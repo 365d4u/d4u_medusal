@@ -230,10 +230,24 @@ test('numbered sketch drafts preserve revision labels', () => {
       const row = classify(order, draft + '_' + index + '.jpg')
       assert.equal(row.decision, 'include')
       assert.equal(row.stage, 'sketch')
-      assert.equal(row.version_hint, ['初稿', '终稿'].includes(draft) ? null : draft)
+      assert.equal(row.version_hint, draft === '初稿' ? null : draft)
     }
   }
   assert.equal(classify(order, '设计-改稿_01.jpg').version_hint, '改稿')
+})
+
+test('revision hints cover drive filenames without interpreting view numbers or unrelated words', () => {
+  for (const [name, hint] of [
+    ['g改稿_01.jpg', '改稿'], ['大型排石确认 改.jpg', '改'], ['确认 改.jpg', '改'],
+    ['大型排石确认_改.webp', '改'], ['大型排石确认-改.jpg', '-改'], ['64.50g改.jpg', '改'],
+    ['改1.png', '改1'], ['改2.jpg', '改2'], ['3D图-改2.png', '-改2'], ['3D图改12.jpg', '改12'],
+    ['3D图改二.jpg', '改二'], ['3D图第2稿.jpg', '第2稿'], ['第十一稿_01.jpg', '第十一稿'],
+    ['3D图v2.jpg', 'v2'], ['3D图-V３.png', 'V3'], ['3D图v12.jpg', 'v12'],
+    ['首稿_01.jpg', null], ['冠军戒指-款1满钻_03.jpg', null], ['未改.jpg', null],
+    ['3D图-改1-改2.jpg', 'ambiguous'],
+  ]) assert.equal(classify(order, name).version_hint, hint, name)
+  for (const name of ['g改稿_01.jpg', '第2稿_04.jpg', '改1_02.jpg', 'v3_03.jpg'])
+    assert.equal(classify(order, name).stage, 'sketch', name)
 })
 
 test('root product views require an allowed keyword, index and image extension', () => {

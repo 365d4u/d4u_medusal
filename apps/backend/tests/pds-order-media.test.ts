@@ -14,7 +14,7 @@ import { auditQueue } from '../src/modules/staff-iam/audit-queue'
 import { backfillOrderProgressQueue } from '../src/modules/customer-account/progress-queue-backfill'
 import { readPlan,signPlan } from '../src/modules/customer-account/pds-order-media-plan'
 import { mediaGroups } from '../src/modules/customer-account/progress-read'
-import { mirrorOrderMedia,visibleOrderMediaBatch } from '../src/modules/customer-account/order-stage-media'
+import { listOrderStageMediaGroups,mirrorOrderMedia,visibleOrderMediaBatch } from '../src/modules/customer-account/order-stage-media'
 import { masterRouter } from './master-iam-fixture'
 
 const batch_id = 'local-734'
@@ -63,7 +63,7 @@ if (process.env.PDS_MEDIA_TEST_PG_DIR) test('PDS order media through the Medusa 
   await pg.query(`INSERT INTO d4u_customer_profile(customer_no) VALUES ('CUS734');
     INSERT INTO d4u_order(id,order_no,customer_no,origin,fulfillment_mode,status,title,current_stage,product_total_cents)
       SELECT 'id'||n,'CD'||n,'CUS734','legacy_flow',CASE WHEN n=7 THEN 'standard' ELSE 'bespoke' END,
-        CASE WHEN n=8 THEN 'cancelled' ELSE 'active' END,'Fixture','cad',10000 FROM generate_series(1,22) n;
+        CASE WHEN n=8 THEN 'cancelled' ELSE 'active' END,'Fixture','cad',10000 FROM generate_series(1,40) n;
     UPDATE d4u_order SET deleted_at=now() WHERE id='id9';
     INSERT INTO d4u_order(id,order_no,origin,title) VALUES ('ambiguous',' cd10 ','legacy_flow','Fixture');
     INSERT INTO d4u_flow_order_staging(id,source_key,flow_product_no,audit_bucket,order_no,status)
@@ -117,7 +117,7 @@ if (process.env.PDS_MEDIA_TEST_PG_DIR) test('PDS order media through the Medusa 
     const items = [...Array.from({length:13},(_,i)=>item('CD'+(i+1))),item('CD13'),item('CD14'),
       ...Array.from({length:10},(_,i)=>item('CD15',String(i))),
       ...Array.from({length:16},(_,i)=>item('CD16',String(i),'finished')),
-      {...item('CD17'),version_hint:'改稿'},item('CD7','test','finished')]
+      {...item('CD17'),version_hint:'ambiguous'},item('CD7','test','finished')]
     const {details,summary} = await api('/plan',200,{items})
     assert.deepEqual(details.map(d=>d.status),['skipped_protected_admin_stage','skipped_protected_admin_stage',
       'needs_review_hidden_stage','skipped_existing_other_source','skipped_existing_other_source','already_committed',
@@ -243,7 +243,8 @@ if (process.env.PDS_MEDIA_TEST_PG_DIR) test('PDS order media through the Medusa 
     const audit = await pg.query("SELECT * FROM d4u_staff_audit_log WHERE resource_type='pds_order_media'")
     assert.equal(audit.rows.length,1)
     assert.equal(audit.rows[0].actor_id,'staff-1')
-    assert.deepEqual(audit.rows[0].safe_summary_json,{batch_id,order_id:'id18',stage:'cad',inserted_count:2,replaced_count:0})
+    assert.deepEqual(audit.rows[0].safe_summary_json,{batch_id,order_id:'id18',stage:'cad',target_version_nos:[1,2],
+      advances_version:true,inserted_count:2,replaced_count:0})
     await backfillOrderProgressQueue(pg,true)
     assert.equal((await pg.query("SELECT * FROM d4u_order_progress_queue WHERE order_id='id18'")).rows.length,0)
     assert.ok((await pg.query("SELECT * FROM d4u_order_progress_queue WHERE order_id='id4'")).rows.length)
@@ -347,5 +348,154 @@ if (process.env.PDS_MEDIA_TEST_PG_DIR) test('PDS order media through the Medusa 
     const {rows} = await pg.query("SELECT sort_order,media_role FROM d4u_order_stage_media WHERE order_id='id20' ORDER BY sort_order")
     assert.deepEqual(rows.map(r=>r.sort_order),[12,13])
     assert.equal(rows[1].media_role,'video')
+  })
+
+  const early = '2026-12-23T00:00:00Z',late = '2026-12-24T00:00:00Z'
+  const draft = (n:number,data:string,version_hint:string|null,source_created_at?:string,source_updated_at?:string)=>{
+    objects.set(key(data),{...head,ContentLength:Buffer.byteLength(data),ChecksumSHA256:checksum(data)})
+    return {...item('CD'+n,data),source_file_id:data,version_hint,source_created_at,source_updated_at}
+  }
+  const files = async(n:number)=>(await pg.query(`SELECT source_system,media_url,version_no,sort_order,captured_at
+    FROM d4u_order_stage_media WHERE order_id=$1 ORDER BY version_no,sort_order`,['id'+n])).rows
+  const apply = async(items:ReturnType<typeof draft>[],mode:string,versions:number[],inserted:number)=>{
+    const {details,summary,objects} = await api('/plan',200,{items})
+    const [detail] = details
+    assert.equal(detail.status,'ready')
+    assert.equal(detail.mode,mode)
+    assert.deepEqual(detail.target_version_nos,versions)
+    assert.equal(summary.advanced_version_stages,Number(detail.advances_version))
+    assert.equal(summary.new_files,inserted)
+    assert.equal(summary.duplicates,items.length-inserted)
+    assert.equal(objects.length,inserted)
+    const result = await commit(detail.plan_token)
+    assert.equal(result.status,'committed')
+    assert.equal(result.inserted_count,inserted)
+    assert.equal(result.replaced_count,mode==='replace_croper'?1:0)
+    const before = await counts()
+    assert.equal((await commit(detail.plan_token)).status,'already_committed')
+    const replay = await api('/plan',200,{items})
+    assert.equal(replay.details[0].status,'already_committed')
+    assert.equal(replay.details[0].plan_token,undefined)
+    assert.equal(replay.summary.duplicates,items.length)
+    assert.equal(replay.summary.new_files+replay.summary.r2_upload_objects+replay.objects.length,0)
+    assert.deepEqual(await counts(),before)
+    return detail
+  }
+  await t.test('single revision groups start at V1 on empty and Croper stages, regardless of label',async()=>{
+    for (const n of [23,24]) {
+      if (n===24) await seed(n,'croper')
+      const items = ['改稿','修改稿','改','-改'].map((hint,i)=>draft(n,'view'+i,hint))
+      await apply(items,n===24?'replace_croper':'insert_empty',[1],4)
+      const stored = await files(n)
+      assert.equal(stored.length,4)
+      assert.ok(stored.every(r=>r.version_no===1 && r.source_system==='pds_order_media' && r.captured_at===null))
+    }
+    for (const [i,label] of ['改1','-改2','第3稿','终稿'].entries())
+      await apply([draft(25+i,'only',label)],'insert_empty',[1],1)
+  })
+  await t.test('new revision alone or beside the retained original only adds V2, unmarked backfill stays on V2',async()=>{
+    for (const n of [29,30]) {
+      const original = draft(n,'original',null,early)
+      await apply([original],'insert_empty',[1],1)
+      const before = await files(n)
+      const items = Array.from({length:4},(_,i)=>draft(n,'revision'+i,'改稿',late))
+      if (n===30) items.push(original)
+      const detail = await apply(items,'append_pds',[2],4)
+      assert.equal(detail.advances_version,true)
+      const stored = await files(n)
+      assert.deepEqual(stored.slice(0,1),before)
+      assert.deepEqual(stored.map(m=>m.version_no),[1,2,2,2,2])
+      assert.equal(stored[1].captured_at.toISOString(),new Date(late).toISOString())
+      const id = 'id'+n
+      const history = await listOrderStageMediaGroups(pg,{id,fulfillment_mode:'bespoke',status:'active',current_stage:'cad'})
+      assert.equal(history.find(g=>g.bucket==='cad')!.latest_version_no,2)
+      const {stages} = await mediaGroups(pg,[{order_id:id,fulfillment_mode:'bespoke'}])
+      assert.equal(stages.get(id+':cad')!.version_no,2)
+      const backfill = await apply([draft(n,'extra',null),original],'append_pds',[2],1)
+      assert.equal(backfill.advances_version,false)
+      assert.equal((await files(n)).at(-1).sort_order,4)
+      const again = await api('/plan',200,{items:[original,...items,draft(n,'extra','改2')]})
+      assert.equal(again.details[0].status,'already_committed')
+      assert.deepEqual(again.objects,[])
+    }
+  })
+  await t.test('initial + revision are atomic, including a Croper rollback during the V2 insert',async()=>{
+    for (const n of [31,32]) {
+      const items = [draft(n,'new','改稿',late),draft(n,'initial','初稿',early)]
+      if (n===32) {
+        await seed(n,'croper')
+        const [d] = (await api('/plan',200,{items})).details
+        await seed(39,'pds_order_media')
+        await pg.query("UPDATE d4u_order_stage_media SET source_report_id=$1 WHERE order_id='id39'",
+          [sha256(JSON.stringify(['id32','cad',2,key('new')]))])
+        const before = await counts(),old = await files(n)
+        await commit(d.plan_token,409)
+        assert.deepEqual(await files(n),old)
+        // The IAM middleware independently audits the failed HTTP request.
+        const after = await counts()
+        assert.equal(after.files,before.files)
+        assert.equal(after.versions,before.versions)
+        assert.equal((await pg.query(`SELECT 1 FROM d4u_staff_audit_log
+          WHERE resource_type='pds_order_media' AND resource_id='id32'`)).rowCount,0)
+        await pg.query("UPDATE d4u_order_stage_media SET source_report_id='restored39' WHERE order_id='id39'")
+      }
+      await apply(items,n===32?'replace_croper':'insert_empty',[1,2],2)
+      assert.deepEqual((await files(n)).map(m=>[m.version_no,m.media_url]),[[1,url('initial')],[2,url('new')]])
+    }
+  })
+  await t.test('semantic ranks collapse aliases, close gaps and support old manifests without timestamps',async()=>{
+    const labels = ['改2','首稿','-改1','二稿','第2稿','V2','改稿','三稿','v3','第十一稿','改10']
+    const items = labels.map((label,i)=>draft(33,'seq'+i,label))
+    await apply(items,'insert_empty',[1,2,3,4],items.length)
+    assert.deepEqual((await files(33)).map(m=>m.version_no),[1,2,2,2,2,2,3,3,3,4,4])
+    await apply([draft(34,'only',null)],'insert_empty',[1],1)
+    await apply([draft(34,'only','改稿'),draft(34,'other','改稿')],'append_pds',[2],1)
+    await apply([draft(34,'only',null),draft(34,'other','改1'),draft(34,'newest','改2')],'append_pds',[3],1)
+    assert.deepEqual((await files(34)).map(m=>m.version_no),[1,2,3])
+  })
+  await t.test('concurrent revision commits serialize under the order lock without creating an extra version',async()=>{
+    await apply([draft(38,'first',null)],'insert_empty',[1],1)
+    const items = [draft(38,'second','generic_revision')]
+    const [a,b] = await Promise.all([api('/plan',200,{items}),api('/plan',200,{items})])
+    const results = await Promise.all([a,b].map(p=>commit(p.details[0].plan_token)))
+    assert.deepEqual(results.map(r=>r.status).sort(),['already_committed','committed'])
+    assert.deepEqual((await files(38)).map(m=>m.version_no),[1,2])
+    assert.equal((await pg.query("SELECT 1 FROM d4u_order_stage_version WHERE order_id='id38'")).rowCount,2)
+    assert.equal((await pg.query("SELECT 1 FROM d4u_order_progress_queue WHERE order_id='id38'")).rowCount,0)
+  })
+  await t.test('CD26DEC0403 time inversion, exact tolerance, fallback, retained groups and final label',async()=>{
+    const original = draft(35,'base',null,late)
+    await apply([original],'insert_empty',[1],1)
+    const before = await counts()
+    const base = draft(36,'base',null,early),revision = draft(36,'revision','改稿',early)
+    const cases = [
+      [original,draft(35,'edit','改稿',early)],
+      [base,draft(36,'newer',null,'2026-12-23T00:10:01Z'),revision,draft(36,'other','改稿',late)],
+      [draft(36,'base',null,undefined,late),revision],
+      [base,revision,draft(36,'third','改2','2026-12-22T23:49:59Z')],
+      [base,draft(36,'final','终稿')],[base,draft(36,'final','终稿',early)],
+    ]
+    for (const items of cases) {
+      const result = await api('/plan',200,{items})
+      assert.equal(result.details[0].status,'needs_review_version')
+      assert.equal(result.details[0].plan_token,undefined)
+      assert.deepEqual(result.objects,[])
+    }
+    assert.deepEqual(await counts(),before)
+    await apply([draft(36,'base',null,'2026-12-23T00:10:00Z',late),revision,
+      draft(36,'final','终稿',late)],'insert_empty',[1,2,3],3)
+    assert.equal((await files(36))[0].captured_at.toISOString(),new Date(late).toISOString())
+  })
+  await t.test('capacity applies separately to each version and blocks the entire stage on overflow',async()=>{
+    for (const [stage,limit] of [['cad',9],['finished',15]] as const) {
+      const items = Array.from({length:limit*2+1},(_,i)=>({...item('CD37','cap'+i,stage),version_hint:i<limit?null:'改1'}))
+      const before = await counts()
+      for (const [group,status] of [[items,'needs_review_capacity'],[items.slice(0,-1),'ready']] as const) {
+        const [detail] = (await api('/plan',200,{items:group,check_r2:false})).details
+        assert.equal(detail.status,status)
+        assert.equal(detail.insertable_count,status==='ready'?limit*2:0)
+      }
+      assert.deepEqual(await counts(),before)
+    }
   })
 })

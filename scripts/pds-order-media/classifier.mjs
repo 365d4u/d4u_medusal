@@ -8,8 +8,18 @@ const casting = /倒模|银模|执模/
 const finished = /成品|出货|发货/
 const cad = /大型排石|排石确认|大型完成|3D确认|3D图/i
 
-const numberedDraft = /(?:初稿|修改稿|改稿|二稿|三稿|终稿)_0[1-4]\.jpg$/i
+const explicitDraft = /-?改(?:\d+|[一二三四五六七八九十]+)|第?(?:\d+|[一二三四五六七八九十]+)稿|(?<![a-z])v\d+|终稿/gi
+const numberedDraft = new RegExp('(?:初稿|修改稿|改稿|' + explicitDraft.source + ')_0[1-4]\\.jpg$', 'i')
 const productView = /(?:戒指|耳钉|耳环|链子模板|手链|项链|吊坠|牙套|手镯|手表).*_0[1-9]\.(?:jpe?g|webp)$/i
+
+// Keep only the label, never the original filename. _01..04 are views of the same draft.
+function versionHint(name) {
+  const labels = name.match(explicitDraft)
+  if (labels) return labels.length === 1 ? labels[0] : 'ambiguous'
+  const stem = name.replace(/\.[a-z0-9]+$/i, '')
+  if (/(?:^|[_\sg])改$/i.test(stem)) return '改'
+  return stem.match(/修改稿|改稿|-改$/)?.[0] ?? null
+}
 
 export function orderNumber(name) {
   return name.match(/^((?:CD\d{2,4}[A-Z]{3}\d+)|(?:(?:TE|YP|GF)\d+))/i)?.[1].toUpperCase() ?? null
@@ -32,7 +42,7 @@ export function classify(order, relativePath, protectedSet) {
   const name = dirs.pop()
   const type = mediaType(name)
   const result = (decision, reason, stage = null) => ({
-    decision, reason, stage, version_hint: name.match(/修改稿|改稿|二稿|三稿|-改(?!稿)\d*|改\d+/)?.[0] ?? null,
+    decision, reason, stage, version_hint: versionHint(name),
   })
   if (!type) return result('blocked', 'non_media_extension')
   if (internal.test(name) || dirs.some(d => internal.test(d))) return result('blocked', 'internal_factory_file')

@@ -76,7 +76,8 @@ async function verifiedFile(root, row, checkpoint) {
     order_no: row.order_no, stage: row.stage, media_type: type, byte_size: bytes, content_sha256: hash,
     width: checkpoint.width, height: checkpoint.height, duration_sec: checkpoint.duration_sec,
     source_file_id: row.file_id, source_revision_id: row.revision_id ?? null, source_sha1: row.pds_sha1 ?? null,
-    source_updated_at: row.source_updated_at ?? null, version_hint: row.version_hint ?? null,
+    source_created_at: row.source_created_at, source_updated_at: row.source_updated_at ?? null,
+    version_hint: row.version_hint ?? null,
   }
   return { item, path, r2_key }
 }
@@ -191,6 +192,7 @@ export async function push(options) {
   const summary = {
     batch_id: batchId, api_base: client.origin, dry_run: !apply, importable_orders: 0, new_files: 0,
     insert_empty_stages: 0, replace_croper_stages: 0, replace_croper_rows: 0, append_pds_stages: 0,
+    advanced_version_stages: 0, needs_review_version: 0,
     r2_reused_objects: 0, r2_upload_objects: 0, r2_upload_bytes: 0, duplicates: 0,
     skipped_protected_admin_stage: local.protectedStages, incomplete_stages: local.incomplete,
     needs_review_hidden_stage: 0, needs_review_existing_legacy_media: 0, needs_review_capacity: 0,
@@ -210,6 +212,9 @@ export async function push(options) {
       summary.duplicates += count(d.duplicate_count)
       if (d.status === 'ready') {
         if (!d.plan_token || !d.r2_keys.length || !['insert_empty', 'replace_croper', 'append_pds'].includes(d.mode)) invalid()
+        if (d.target_version_nos !== undefined && (!Array.isArray(d.target_version_nos) ||
+          !d.target_version_nos.length || d.target_version_nos.some(v => !Number.isSafeInteger(v) || v < 1))) invalid()
+        if (d.advances_version === true) summary.advanced_version_stages++
         summary[d.mode + '_stages']++
         summary.replace_croper_rows += count(d.replace_count)
         summary.new_files += d.r2_keys.length
@@ -239,6 +244,8 @@ export async function push(options) {
       if (!validStatus.has(status) || pair(result) !== pair(d)) invalid()
       const receipt = {
         order_no: d.order_no, stage: d.stage, status, mode: d.status === 'ready' ? d.mode : null,
+        target_version_nos: d.status === 'ready' ? d.target_version_nos : undefined,
+        advances_version: d.advances_version === true,
         inserted_count: count(result.inserted_count ?? 0), replaced_count: count(result.replaced_count ?? 0),
         reused_count: d.r2_keys.filter(key => reused.has(key)).length, r2_keys: d.r2_keys,
       }
@@ -263,6 +270,7 @@ export function formatPush(s) {
     '可导入订单 ' + s.importable_orders + '，净新增文件 ' + s.new_files + '，重复跳过 ' + s.duplicates,
     '空阶段补齐 ' + s.insert_empty_stages + '，同源追加 ' + s.append_pds_stages +
       '，替换旧同步阶段 ' + s.replace_croper_stages + '，预计替换旧行 ' + s.replace_croper_rows,
+    '计划升版阶段 ' + s.advanced_version_stages + '，版本复核 ' + s.needs_review_version,
     'R2 复用 ' + s.r2_reused_objects + '，待上传 ' + s.r2_upload_objects + '，上传字节 ' + s.r2_upload_bytes,
     '人工保护 ' + s.skipped_protected_admin_stage + '，隐藏复核 ' + s.needs_review_hidden_stage +
       '，非规范旧图复核 ' + s.needs_review_existing_legacy_media + '，超限复核 ' + s.needs_review_capacity,
