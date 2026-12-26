@@ -1440,6 +1440,10 @@ describe('Item 791 Live Chat: Haute Atelier UI, 1.5px Vector Icon Suite & Messag
       'ReplyIcon',
       'ReactSmilePlusIcon',
       'CheckIcon',
+      'StatusSendingIcon',
+      'StatusSentIcon',
+      'StatusDeliveredIcon',
+      'StatusFailedIcon',
     ]) {
       assert.ok(
         iconsSrc.includes(`export function ${exportName}`),
@@ -1576,5 +1580,213 @@ describe('Item 791 Live Chat: Haute Atelier UI, 1.5px Vector Icon Suite & Messag
     assert.ok(omniSrc.includes('externalChannelsPopoverRef.current?.contains(target)'))
     assert.ok(omniSrc.includes('if (showExternalChannels) {'))
     assert.equal(/backdrop-blur|backdrop-filter/i.test(omniSrc), false)
+  })
+
+  it('Option B delivery status: renders 4 custom 1.5px micro-icons outside bottom-left of customer bubbles only, removes standalone status text row, and keeps failed Retry clickable', () => {
+    const iconsSource = readFileSync(
+      path.join(WEB_SRC, 'components/live-chat/ChatIcons.tsx'),
+      'utf8'
+    )
+    const iconsTranspiled = ts.transpileModule(iconsSource, {
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2022,
+        jsx: ts.JsxEmit.React,
+      },
+    })
+    const chatIconsExports: Record<string, unknown> = {}
+    new Function('require', 'exports', 'React', iconsTranspiled.outputText)(
+      (name: string) => (name === 'react' ? React : {}),
+      chatIconsExports,
+      React
+    )
+
+    const liveChatSource = readFileSync(
+      path.join(WEB_SRC, 'components/live-chat/OmniLiveChat.tsx'),
+      'utf8'
+    )
+    const { outputText } = ts.transpileModule(liveChatSource, {
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2022,
+        jsx: ts.JsxEmit.React,
+      },
+    })
+
+    const sendingMsg: ClientChatMessage = {
+      ...makeMessage({
+        id: 'msg_optb_sending',
+        text: 'Sending now',
+        deliveryStatus: 'queued',
+        sequenceId: '0',
+      }),
+      clientMessageId: 'cli_sending_1',
+      localStatus: 'sending',
+    }
+    const sentMsg = makeMessage({
+      id: 'msg_optb_sent',
+      text: 'Reached site',
+      deliveryStatus: 'sent',
+      sequenceId: '61',
+    })
+    const deliveredMsg = makeMessage({
+      id: 'msg_optb_delivered',
+      text: 'Reached concierge with reactions',
+      deliveryStatus: 'delivered',
+      sequenceId: '62',
+      reactions: [
+        { emoji: '\u2764\uFE0F', actorRole: 'support', reactedAt: '2026-12-26T10:01:00.000Z' },
+      ],
+    })
+    const failedMsg: ClientChatMessage = {
+      ...makeMessage({
+        id: 'msg_optb_failed',
+        text: 'Offline message',
+        deliveryStatus: 'failed',
+        sequenceId: '0',
+      }),
+      clientMessageId: 'cli_failed_1',
+      localStatus: 'failed',
+      localError: 'Message not sent',
+    }
+    const supportMsg = makeMessage({
+      id: 'msg_optb_support',
+      direction: 'outbound',
+      senderRole: 'support',
+      senderDisplayName: '365D4U Concierge',
+      text: 'Concierge reply',
+      deliveryStatus: 'delivered',
+      sequenceId: '63',
+    })
+
+    const mocks: Record<string, unknown> = {
+      react: React,
+      'next/link': { default: ({ children }: { children: React.ReactNode }) => children },
+      'next/navigation': { useRouter: () => ({}) },
+      '@/components/contact/ContactChannelsProvider': {
+        useContactChannels: () => ({ surfaces: { quick: [] } }),
+      },
+      '@/components/layout/BrandLogo': { BRAND_LOGO_INTRINSIC_SIZE: { width: 12, height: 12 } },
+      '@/components/live-chat/ChatEmojiPicker': { ChatEmojiPicker: () => null },
+      '@/components/live-chat/ChatIcons': chatIconsExports,
+      '@/lib/site-assets': { SITE_BRAND_ASSETS: { logoLight: '/logo.png' } },
+      '@/lib/store-api': { subscribeSessionChanges: () => () => {} },
+      '@/lib/live-chat': {
+        QUICK_REACTION_EMOJIS,
+        aggregateMessageReactions,
+        buildReplyToPreview,
+        canReactToMessage,
+        clearChatMediaUrlCache,
+        computeChatImageBox,
+        formatChannelFilterLabel,
+        formatChannelHeaderTag,
+        formatDateDivider: () => 'Today',
+        formatExternalChannelBadge,
+        formatMessageTime: () => '10:00 AM',
+        formatReplyChannelBadge,
+        formatReplyPreviewText,
+        formatReplySenderLabel,
+        getCachedChatMediaUrl,
+        getCustomerReactionEmoji,
+        getDateKey: () => '2026-12-26',
+        lookupCachedProductContext: () => null,
+        sanitizeLiveChatUrl,
+        sanitizeProductContext,
+        shouldGroupChatMessages: () => false,
+      },
+      '@/hooks/useOmniChat': {
+        useOmniChat: () => ({
+          availableChannels: ['live_chat'],
+          channel: 'all',
+          setChannel: () => {},
+          messages: [sendingMsg, sentMsg, deliveredMsg, failedMsg, supportMsg],
+          pendingUploads: [],
+          maxAttachments: 5,
+          loading: false,
+          loadingOlder: false,
+          hasMore: false,
+          unreadCount: 0,
+          error: null,
+          uploadError: null,
+          reactionError: null,
+          connectionState: 'live',
+          toggleReaction: async () => true,
+          clearReactionError: () => {},
+          resolveMediaUrl: async () => '',
+          markReadToLatest: async () => {},
+          retryMessage: async () => true,
+        }),
+      },
+    }
+
+    const exportsObj = {} as { OmniLiveChat: React.FC<{ variant: string; enabled: boolean }> }
+    new Function('require', 'exports', 'React', outputText)(
+      (name: string) => mocks[name] ?? {},
+      exportsObj,
+      React
+    )
+
+    const html = renderToStaticMarkup(
+      React.createElement(exportsObj.OmniLiveChat, { variant: 'drawer', enabled: true })
+    )
+
+    // No standalone plain-text delivery status lines below bubbles
+    assert.doesNotMatch(html, />Delivered<\/span>/)
+    assert.doesNotMatch(html, />Sent<\/span>/)
+    assert.doesNotMatch(html, />Sending…<\/span>/)
+
+    const sliceFor = (id: string, nextId?: string) => {
+      const start = html.indexOf(`data-message-id="${id}"`)
+      assert.ok(start > 0, `Expected message ${id} in rendered HTML`)
+      const end = nextId ? html.indexOf(`data-message-id="${nextId}"`) : html.length
+      assert.ok(end > start)
+      return html.slice(start, end)
+    }
+
+    // 1. Sending: warm gray rotating arc with motion-reduce guard + Sending… label
+    const sendingHtml = sliceFor('msg_optb_sending', 'msg_optb_sent')
+    assert.match(sendingHtml, /data-testid="live-chat-delivery-status"[^>]*data-status="sending"/)
+    assert.match(sendingHtml, /title="Sending…"/)
+    assert.match(sendingHtml, /aria-label="Sending…"/)
+    assert.match(sendingHtml, /text-\[#9a9389\]/)
+    assert.match(sendingHtml, /motion-reduce:animate-none/)
+    assert.ok(sendingHtml.indexOf('live-chat-delivery-status') < sendingHtml.indexOf('Sending now'))
+
+    // 2. Sent: warm gray 1.5px single checkmark + Sent & time
+    const sentHtml = sliceFor('msg_optb_sent', 'msg_optb_delivered')
+    assert.match(sentHtml, /data-testid="live-chat-delivery-status"[^>]*data-status="sent"/)
+    assert.match(sentHtml, /title="Sent · 10:00 AM"/)
+    assert.match(sentHtml, /aria-label="Sent · 10:00 AM"/)
+    assert.match(sentHtml, /text-\[#9a9389\]/)
+    assert.ok(sentHtml.indexOf('live-chat-delivery-status') < sentHtml.indexOf('Reached site'))
+
+    // 3. Delivered: champagne gold (#9c7b43) 1.5px double checkmark + Delivered & time, anchored before bubble & reaction pills
+    const deliveredHtml = sliceFor('msg_optb_delivered', 'msg_optb_failed')
+    assert.match(deliveredHtml, /data-testid="live-chat-delivery-status"[^>]*data-status="delivered"/)
+    assert.match(deliveredHtml, /title="Delivered · 10:00 AM"/)
+    assert.match(deliveredHtml, /aria-label="Delivered · 10:00 AM"/)
+    assert.match(deliveredHtml, /text-\[#9c7b43\]/)
+    assert.ok(
+      deliveredHtml.indexOf('live-chat-delivery-status') <
+        deliveredHtml.indexOf('Reached concierge with reactions')
+    )
+    assert.ok(
+      deliveredHtml.indexOf('live-chat-delivery-status') <
+        deliveredHtml.indexOf('live-chat-reaction-pills')
+    )
+
+    // 4. Failed: compact warm crimson Retry pill outside bottom-left of bubble with Retry text + onRetry handler
+    const failedHtml = sliceFor('msg_optb_failed', 'msg_optb_support')
+    assert.match(failedHtml, /<button[^>]*data-testid="live-chat-retry-btn"[^>]*data-delivery-status="failed"/)
+    assert.match(failedHtml, /text-\[#b42318\]/)
+    assert.match(failedHtml, /bg-\[#fff5f4\]/)
+    assert.match(failedHtml, /border-\[#efc8c4\]/)
+    assert.match(failedHtml, />Retry<\/span>/)
+    assert.ok(failedHtml.indexOf('live-chat-retry-btn') < failedHtml.indexOf('Offline message'))
+
+    // 5. Support message: never renders delivery status icon or retry button
+    const supportHtml = sliceFor('msg_optb_support')
+    assert.doesNotMatch(supportHtml, /data-testid="live-chat-delivery-status"/)
+    assert.doesNotMatch(supportHtml, /data-testid="live-chat-retry-btn"/)
   })
 })
