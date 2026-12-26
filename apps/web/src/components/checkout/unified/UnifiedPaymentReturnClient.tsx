@@ -93,7 +93,14 @@ export function UnifiedPaymentReturnClient({ fallbackPath }: { fallbackPath?: st
         }
       /> :
       errorKind ? <UnifiedCheckoutStatusCard title="Check Your Payment" body={unavailable}
-        actions={<Button type="button" variant="secondary" onClick={retry}>Try Again</Button>} /> :
+        actions={
+          <div className="flex flex-wrap items-center justify-center gap-3">
+            <ButtonLink href={fallback.href} variant="primary" data-testid="payment-return-transient-fallback">
+              {fallback.label}
+            </ButtonLink>
+            <Button type="button" variant="secondary" onClick={retry}>Try Again</Button>
+          </div>
+        } /> :
         <UnifiedCheckoutLoadingState title="Confirming Your Payment…" subtitle="Checking your payment status." />}
   </PageContainer>
 }

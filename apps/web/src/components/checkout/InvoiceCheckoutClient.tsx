@@ -294,6 +294,7 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
   )
   function editAddress(kind: 'shipping' | 'billing', key: keyof InvoiceAddressFormState, value: string) {
     flow.draft.markEdited()
+    setError('')
     const update = kind === 'shipping' ? setShipping : setBilling
     const currentAddr = kind === 'shipping' ? shipping : billing
     const nextAddr: InvoiceAddressFormState = {
@@ -313,6 +314,7 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
   }
 
   function handleSelectMethod(id: InvoiceProviderId) {
+    setError('')
     if (selectedProvider === id) return
     flow.draft.markEdited()
     setChoice(id)
@@ -541,6 +543,7 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
           onEmailChange={(value) => {
             emailEditedRef.current = true
             flow.draft.markEdited()
+            setError('')
             setEmail(value)
             validation.markChanged(
               'invoice-email',
@@ -557,6 +560,7 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
           sameAddress={sameAddress}
           onSameAddressChange={(checked) => {
             flow.draft.markEdited()
+            setError('')
             setSameAddress(checked)
             if (checked) {
               validation.clearFields(buildOrderedAddressIds('invoice', 'billing'))

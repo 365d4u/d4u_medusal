@@ -301,3 +301,199 @@ test('signed Ocean payment_results=17 with payment_id releases inspect, cancel a
   assert.equal(releasedAfter.status,'failed')
   assert.equal(releasedAfter.safe_to_retry,true)
 })
+
+test('B1/B2/B3: unconfirmed Ocean 40016/-1, sandbox card/ApplePay, PayPal transient cancel unblock retry while protecting auth/evidence and late webhooks',async t=>{
+  const db=new PGlite()
+  const old=process.env
+  t.after(async()=>{process.env=old;await db.close()})
+  const kAcc='k-acc',kTerm='k-term',kCode='k-secret'
+  const oAcc='o-acc',oTerm='o-term',oCode='o-secret'
+  const apTerm='ap-term',apCode='ap-secret'
+  process.env={...old,BUSINESS_ENVIRONMENT:'test',COOKIE_SECRET:'cookie-secret',UNIFIED_PAYMENT_CART_ENABLED:'true',
+    OCEAN_ENABLED:'true',OCEAN_ENVIRONMENT:'sandbox',OCEAN_ACCOUNT:oAcc,OCEAN_TERMINAL:oTerm,OCEAN_SECURE_CODE:oCode,OCEAN_PUBLIC_KEY:'pub-key',
+    OCEAN_APPLEPAY_TERMINAL:apTerm,OCEAN_APPLEPAY_SECURE_CODE:apCode,APPLEPAY_ENABLED:'true',
+    OCEAN_KLARNA_ENABLED:'true',OCEAN_KLARNA_ACCOUNT:kAcc,OCEAN_KLARNA_TERMINAL:kTerm,OCEAN_KLARNA_SECURE_CODE:kCode,
+    PAYPAL_ENABLED:'true',PAYPAL_ENVIRONMENT:'sandbox',PAYPAL_CLIENT_ID:'pp-id',PAYPAL_CLIENT_SECRET:'pp-sec',PAYPAL_WEBHOOK_ID:'pp-hook'}
+  const migration=new Migration20261225070901(null!,null!)
+  await migration.up()
+  for (const sql of migration.getQueries()) await db.exec(String(sql))
+  await db.exec('CREATE TABLE d4u_catalog_sale_hold(attempt_id text,status text,deleted_at timestamptz,updated_at timestamptz,expires_at timestamptz)')
+  await db.exec(`CREATE TABLE d4u_payment_gateway_evidence(
+    id bigserial PRIMARY KEY,business_env text NOT NULL,gateway_family text NOT NULL,psp_transaction_id text NOT NULL,
+    target_type text NOT NULL,target_ref text NOT NULL,session_id text NOT NULL,amount_minor bigint NOT NULL,
+    currency_code text NOT NULL,allocation_status text NOT NULL,note text,updated_at timestamptz DEFAULT now(),
+    UNIQUE(business_env,gateway_family,psp_transaction_id))`)
+  const query=async(sql:string,args?:any[])=>{
+    if (sql.startsWith('WITH linked AS')) return {rows:[]}
+    if (sql.startsWith('INSERT INTO d4u_payment_contact')) return {rows:[{}]}
+    const result=await db.query(sql,args)
+    return {...result,command:sql}
+  }
+  const pool={query,connect:async()=>({query,release(){}})} as any
+  t.mock.method(console,'warn',()=>{})
+  const xml=(row:Record<string,string>)=>Object.entries(row).map(([k,v])=>'<'+k+'>'+v+'</'+k+'>').join('')
+  let tradeSeq=1
+  let oceanQueryMode:'pending_40016'|'empty'|'auth1'|'forged'='pending_40016'
+  let paypalMode:'unpaid'|'approved'|'captured'|'timeout'|'503'='unpaid'
+  let closeCalls=0
+  const credFor=(term:string)=>term===kTerm?{account:kAcc,terminal:kTerm,code:kCode}
+    :term===apTerm?{account:oAcc,terminal:apTerm,code:apCode}:{account:oAcc,terminal:oTerm,code:oCode}
+  const transport:typeof fetch=async(url,init)=>{
+    const s=String(url)
+    if (s.includes('/v1/oauth2/token')) return Response.json({access_token:'tok',expires_in:3600})
+    if (s.endsWith('/v2/checkout/orders') && init?.method==='POST') {
+      const body=JSON.parse(String(init.body))
+      const id='PPORD'+String(tradeSeq++).padStart(4,'0')
+      return Response.json({id,status:'PAYER_ACTION_REQUIRED',
+        purchase_units:[{custom_id:body.purchase_units[0].custom_id,amount:body.purchase_units[0].amount,payee:{merchant_id:'MERCH1'}}],
+        links:[{rel:'payer-action',href:'https://www.sandbox.paypal.com/checkoutnow?token='+id}]})
+    }
+    if (s.includes('/v2/checkout/orders/')) {
+      if (paypalMode==='timeout') throw new DOMException('pp timeout','TimeoutError')
+      if (paypalMode==='503') return new Response('unavailable',{status:503})
+      const id=s.split('/v2/checkout/orders/')[1]
+      const saved=(await db.query('SELECT intent_no FROM d4u_payment_intent WHERE provider_session_id=$1',[id])).rows[0] as any
+      const status=paypalMode==='approved'?'APPROVED':paypalMode==='captured'?'COMPLETED':'PAYER_ACTION_REQUIRED'
+      return Response.json({id,status,purchase_units:[{custom_id:saved.intent_no,amount:{value:'399.00',currency_code:'USD'},
+        payee:{merchant_id:'MERCH1'},...(paypalMode==='captured'?{payments:{captures:[{id:'CAP1',status:'COMPLETED',amount:{value:'399.00',currency_code:'USD'}}]}}:{})}]})
+    }
+    const f=Object.fromEntries(init?.body as URLSearchParams)
+    const cred=credFor(f.terminal)
+    if (s.endsWith('/sendTrade')) {
+      const pid='TR'+String(tradeSeq++).padStart(6,'0')
+      const reply={account:cred.account,terminal:cred.terminal,order_number:f.order_number,order_currency:'USD',order_amount:'399.00',
+        order_notes:'',payment_id:pid,pay_url:'https://test-secure.oceanpayment.com/redirect',pay_results:'1',pay_details:'0000:Success'}
+      return new Response('<respon>'+xml({...reply,signValue:sha256(Object.values(reply).join('')+cred.code)})+'</respon>')
+    }
+    if (s.endsWith('/auth')) {
+      closeCalls++
+      // Reproduce exact testmedusa 40016 response from Oceanpayment
+      const reply={account:cred.account,terminal:cred.terminal,payment_id:f.payment_id,order_number:f.order_number,
+        payment_status:'0',payment_details:"40016:This order doesn't support to be cancelled"}
+      return new Response('<response>'+xml({...reply,signValue:sha256(Object.values(reply).join('')+cred.code)})+'</response>')
+    }
+    if (oceanQueryMode==='empty') return new Response('<response/>')
+    const saved=(await db.query('SELECT provider_session_id FROM d4u_payment_intent WHERE intent_no=$1',[f.order_number])).rows[0] as any
+    const pid=saved?.provider_session_id?.startsWith('TR')?saved.provider_session_id:'OC'+String(tradeSeq++).padStart(6,'0')
+    const row={account:cred.account,terminal:cred.terminal,order_number:f.order_number,order_currency:'USD',order_amount:'399.00',
+      order_sourceUrl:'',payment_id:pid,payment_results:'-1',payment_dateTime:'',auth_status:oceanQueryMode==='auth1'?'1':'0'}
+    const signValue=oceanQueryMode==='forged'?'0'.repeat(64):sha256(Object.values(row).join('')+cred.code)
+    return new Response('<response><paymentInfo>'+xml({...row,signValue})+'</paymentInfo></response>')
+  }
+  const gateway=new UnifiedPspGateway('8.8.8.8',createCustomPaymentGateway({transport,assertEnabled:async()=>{},
+    connections:async()=>environmentConnections(),storefront:'https://shop.example.test',backend:'https://api.example.test'}))
+  gateway.channels=async()=>['klarna','paypal','ocean_card','applepay_hosted']
+  const address={first_name:'Test',last_name:'Buyer',country_code:'us',province:'NY',address_1:'Road',phone:'5551234567'}
+  const q:Quote={type:'cart',id:'cart_b1',display:'Cart',revision:'r1',cents:39900,currency:'usd',plan:{},resources:['cart:cart_b1'],
+    contact:{email:'customer@example.test',billing_address:address,shipping_address:address,same_address:true}}
+  let fulfilledOrderCount=0
+  const core=new UnifiedPaymentCore({pool,secret:'cookie-secret',gateway,publish:async()=>{},
+    adapter:()=>({resolve:async()=>q,validate:async()=>{},fulfill:async()=>({orderId:'ord_'+(++fulfilledOrderCount),display:'1001'})} as any)})
+  const create=(channel:'klarna'|'paypal'|'ocean_card'|'applepay_hosted',key:string)=>
+    core.create({version:1,platform:'web',channel,target:{kind:'cart',cart_id:q.id},
+      target_revision:q.revision,currency_code:q.currency,amount_cents:q.cents} as any,key)
+  const addHold=(ref:string)=>db.query("INSERT INTO d4u_catalog_sale_hold VALUES ($1,'held',NULL,NULL,now()+interval '15 minutes')",[ref])
+
+  // 1. Exact testmedusa scenario: Klarna awaiting_customer -> closeTrade 40016 + check/normal -1/auth_status=0
+  const k1=await create('klarna','k-1')
+  await addHold(k1.ref)
+  assert.equal(k1.status,'awaiting_customer')
+  // Non-cancelled return (/pay/return) does NOT prematurely cancel, keeps safe_to_retry=true
+  const normalReturn=await core.confirm({version:1,platform:'web',return_token:k1.return_token!,cancelled:false})
+  assert.equal(normalReturn.status,'awaiting_customer')
+  assert.equal(normalReturn.safe_to_retry,true)
+  // Clicking Pay again (same channel Klarna) retires k1 -> cancelled AND issues fresh k2 with redirect_url in ONE call!
+  const k2=await create('klarna','k-2')
+  await addHold(k2.ref)
+  assert.notEqual(k2.ref,k1.ref)
+  assert.equal(k2.status,'awaiting_customer')
+  assert.equal(k2.next_action.type,'redirect_url')
+  assert.deepEqual((await db.query('SELECT status,failure_code FROM d4u_payment_intent WHERE id=$1',[k1.ref])).rows,
+    [{status:'cancelled',failure_code:null}])
+  assert.deepEqual((await db.query('SELECT status FROM d4u_catalog_sale_hold WHERE attempt_id=$1',[k1.ref])).rows,[{status:'released'}])
+  // Switching channel from Klarna k2 -> Ocean Card retires k2 and issues fresh ocean_card in ONE call!
+  const c1=await create('ocean_card','c-1')
+  assert.equal(c1.channel,'ocean_card')
+  assert.equal(c1.status,'awaiting_customer')
+  assert.equal(c1.next_action.type,'ocean_embedded')
+  assert.equal(((await db.query('SELECT status FROM d4u_payment_intent WHERE id=$1',[k2.ref])).rows[0] as any).status,'cancelled')
+
+  // 2. Sandbox Ocean Card & Apple Pay (B2): closeTrade IS attempted in sandbox, and 40016 or empty response still retires on cancel/switch
+  closeCalls=0
+  const ap1=await create('applepay_hosted','ap-1')
+  assert.ok(closeCalls>=1,'sandbox ocean_card must attempt closeTrade before retiring unconfirmed')
+  assert.equal(ap1.channel,'applepay_hosted')
+  assert.equal(ap1.next_action.type,'ocean_hosted_post')
+  oceanQueryMode='empty'
+  const apBack=await core.confirm({version:1,platform:'web',return_token:ap1.return_token!,cancelled:true})
+  assert.equal(apBack.status,'cancelled')
+  assert.equal(apBack.safe_to_retry,true)
+
+  // 3. Expired Klarna awaiting_customer with 40016 + -1/auth_status=0 is swept cleanly to expired
+  oceanQueryMode='pending_40016'
+  const kExp=await create('klarna','k-exp')
+  await addHold(kExp.ref)
+  await db.query("UPDATE d4u_payment_intent SET expires_at=now()-interval '1 minute' WHERE id=$1",[kExp.ref])
+  await core.sweep(true)
+  assert.deepEqual((await db.query('SELECT i.status,h.status AS hold FROM d4u_payment_intent i JOIN d4u_catalog_sale_hold h ON h.attempt_id=i.id WHERE i.id=$1',[kExp.ref])).rows,
+    [{status:'expired',hold:'expired'}])
+
+  // 4. PayPal unpaid awaiting_customer encountering transient 503/TimeoutError on cancel safely retires
+  for (const errMode of ['timeout','503'] as const) {
+    paypalMode='unpaid'
+    const pp=await create('paypal','pp-'+errMode)
+    paypalMode=errMode
+    const ppCancelled=await core.cancel(pp.ref,pp.capability_token!)
+    assert.equal(ppCancelled.status,'cancelled')
+    assert.equal(ppCancelled.safe_to_retry,true)
+  }
+
+  // 5. Fail-closed counterexamples: auth_status=1, forged sig, PayPal APPROVED, existing evidence MUST NOT cancel!
+  oceanQueryMode='auth1'
+  const kAuth=await create('klarna','k-auth')
+  assert.equal((await core.cancel(kAuth.ref,kAuth.capability_token!)).status,'awaiting_customer')
+  oceanQueryMode='forged'
+  assert.equal((await core.cancel(kAuth.ref,kAuth.capability_token!)).status,'awaiting_customer')
+  oceanQueryMode='pending_40016'
+  const kAuthRow=(await db.query('SELECT * FROM d4u_payment_intent WHERE id=$1',[kAuth.ref])).rows[0] as any
+  await db.query("INSERT INTO d4u_payment_gateway_evidence(business_env,gateway_family,psp_transaction_id,target_type,target_ref,session_id,amount_minor,currency_code,allocation_status) VALUES ($1,'ocean','EV1','storefront_checkout',$2,$3,39900,'usd','allocated')",
+    [kAuthRow.business_env,q.id,kAuthRow.intent_no])
+  assert.equal((await core.cancel(kAuth.ref,kAuth.capability_token!)).status,'awaiting_customer')
+  await db.exec('DELETE FROM d4u_payment_gateway_evidence')
+  assert.equal((await core.cancel(kAuth.ref,kAuth.capability_token!)).status,'cancelled')
+
+  paypalMode='unpaid'
+  const ppAppr=await create('paypal','pp-appr')
+  paypalMode='approved'
+  assert.equal((await core.cancel(ppAppr.ref,ppAppr.capability_token!)).status,'awaiting_customer')
+  paypalMode='unpaid'
+  assert.equal((await core.cancel(ppAppr.ref,ppAppr.capability_token!)).status,'cancelled')
+
+  // 6. Late 80000 webhook on cancelled Klarna k1 (B3):
+  //    a) when no other intent is clearing/paid -> promotes to awaiting_clearing (zero lost approval)
+  const k1Row=(await db.query('SELECT * FROM d4u_payment_intent WHERE id=$1',[k1.ref])).rows[0] as any
+  const signNotice=(intentNo:string,pid:string,status:string,details:string)=>{
+    const body:Record<string,string>={account:kAcc,terminal:kTerm,order_number:intentNo,order_currency:'USD',order_amount:'399.00',
+      order_notes:'',card_number:'',payment_id:pid,payment_authType:'1',payment_status:status,payment_details:details,
+      payment_risk:'',methods:'Klarna',response_type:'1',notice_type:'transaction'}
+    const fields=['account','terminal','order_number','order_currency','order_amount','order_notes','card_number',
+      'payment_id','payment_authType','payment_status','payment_details','payment_risk']
+    body.signValue=sha256(fields.map(k=>body[k]).join('')+kCode)
+    return {body,headers:{}}
+  }
+  const late80000=await core.handleOceanWebhook(signNotice(k1Row.intent_no,k1Row.provider_session_id,'-1','80000:Approved'))
+  assert.equal(late80000.status,'awaiting_clearing')
+  //    b) second cancelled Klarna k2 receiving late 80000 while k1 is ALREADY awaiting_clearing -> manual_review_required!
+  const k2Row=(await db.query('SELECT * FROM d4u_payment_intent WHERE id=$1',[k2.ref])).rows[0] as any
+  const conflict80000=await core.handleOceanWebhook(signNotice(k2Row.intent_no,k2Row.provider_session_id,'-1','80000:Approved'))
+  assert.equal(conflict80000.status,'manual_review_required')
+  assert.equal(conflict80000.error?.code,'CONCURRENT_APPROVAL')
+  //    c) late real capture webhook on k1 settles the order cleanly (zero lost capture!)
+  const settled=await core.handleOceanWebhook(signNotice(k1Row.intent_no,k1Row.provider_session_id,'1','0000:Approved'))
+  assert.equal(settled.status,'settled')
+  assert.equal(fulfilledOrderCount,1)
+  //    d) late real capture webhook on k2 after k1 settled isolates as manual_review_required (zero double fulfillment!)
+  const extraCapture=await core.handleOceanWebhook(signNotice(k2Row.intent_no,k2Row.provider_session_id,'1','0000:Approved'))
+  assert.equal(extraCapture.status,'manual_review_required')
+  assert.equal(fulfilledOrderCount,1)
+})

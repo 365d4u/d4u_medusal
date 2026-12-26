@@ -303,7 +303,7 @@ export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof us
   const [rollback, setRollback] = useState<{ cart_id: string; view: PaymentView } | null>(null)
   const projected = rollback && rollback.cart_id === cart?.id ? rollback.view : null
   const payment = unified ? unified.current : projected
-  const protectedPayment = payment && (!payment.safe_to_retry || payment.status === 'capturing') ? payment : null
+  const protectedPayment = payment && !payment.safe_to_retry ? payment : null
   const hardLockedPending = !!protectedPayment || Boolean(
     pending &&
       (pending.klarna_approved ||
@@ -574,7 +574,14 @@ export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof us
     : searchParams.get('payment_changed') === '1'
       ? 'Your shopping bag changed. Review the delivery address and total before continuing.'
       : searchParams.get('payment_failed') === '1' ? failedPayment : null)
-  const setPaymentError = flow.setErrorMessage
+  const clearUnifiedError = unified?.setError
+  const setPaymentError = useCallback(
+    (next: string | null) => {
+      flow.setErrorMessage(next)
+      if (!next) clearUnifiedError?.('')
+    },
+    [flow.setErrorMessage, clearUnifiedError]
+  )
   const applePaySupported = flow.applePaySupported
 
   const clearCheckoutIdentityState = useCallback(

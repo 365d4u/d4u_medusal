@@ -149,7 +149,7 @@ test('the live hook ignores stale polls, prevents double submission and gates sw
   let resolveQuote = async () => ({ channels: ['paypal', 'klarna'], current: null })
   let release!: () => void
   const wait = new Promise<void>(done => { release = done })
-  let state: PaymentView = view
+  let state: PaymentView = { ...view, next_action: { type: 'redirect_url', url: 'https://www.paypal.com/checkoutnow', provider_order_id: 'PP_LIVE' } }
   const api = {
     ...transport,
     paymentRequest: async (path: string) => {
@@ -682,4 +682,82 @@ test('OD-14: /pay/return 404 renders safe Return to Checkout or validated paymen
   assert.match(html, /href="\/checkout"/)
   assert.match(html, /Return to Checkout/)
   assert.match(html, /Try Again/)
+
+  // F5: Render transient error state -> ALSO shows safe fallback return link alongside Try Again.
+  stateValues[1] = 'transient'
+  idx = 0
+  const transientHtml = renderToStaticMarkup(React.createElement(mod.UnifiedPaymentReturnClient, { fallbackPath: '/pay/' + token }))
+  assert.match(transientHtml, /data-testid="payment-return-transient-fallback"/)
+  assert.match(transientHtml, new RegExp('href="/pay/' + token + '"'))
+  assert.match(transientHtml, /Return to Payment Page/)
+  assert.match(transientHtml, /Try Again/)
+})
+
+test('F1-F6: silent Back confirm/cart-status, self-healing submit on stale awaiting_customer, unified error clear and consistent protectedPayment', async () => {
+  // F1 & F4: CheckoutPageClient clears unified.error inside setPaymentError and matches protectedPayment on !safe_to_retry only.
+  const checkoutSrc = readFileSync(new URL('../src/components/checkout/CheckoutPageClient.tsx', import.meta.url), 'utf8')
+  assert.match(checkoutSrc, /const protectedPayment = payment && !payment\.safe_to_retry \? payment : null/)
+  assert.match(checkoutSrc, /const clearUnifiedError = unified\?\.setError/)
+  assert.match(checkoutSrc, /if \(!next\) clearUnifiedError\?\.\(''\)/)
+
+  // F6: InvoiceCheckoutClient clears stale payment error on method select and form edits.
+  const invoiceSrc = readFileSync(new URL('../src/components/checkout/InvoiceCheckoutClient.tsx', import.meta.url), 'utf8')
+  assert.match(invoiceSrc, /function handleSelectMethod\(id: InvoiceProviderId\)\s*\{\s*setError\(''\)/)
+  assert.match(invoiceSrc, /function editAddress\([\s\S]*?flow\.draft\.markEdited\(\)\s*setError\(''\)/)
+
+  // F2: Back confirm(true) network error and cart-status refresh error NEVER flash unavailable Payment Notice!
+  let confirmedPayload: unknown
+  const cartInput = { version: 1 as const, target: { kind: 'cart' as const, cart_id: 'cart_1' } }
+  const runSilent = await createLiveHookHarness({
+    paymentRequest: async (path) => {
+      if (path === 'cart-status') throw new Error('network hiccup')
+      return view
+    },
+    confirmPayment: async (body) => {
+      confirmedPayload = body
+      throw new Error('return timeout')
+    },
+  })
+  await runSilent(cartInput).refresh()
+  assert.equal(runSilent(cartInput).error, '', 'cart-status refresh error must not pop Payment Notice')
+  // Seed an active intent, then simulate Back confirm(true) throwing -> must NOT pop unavailable.
+  const runBack = await createLiveHookHarness({
+    paymentRequest: async (path) => {
+      if (path === 'resolve') return { channels: ['klarna'], target_revision: 'a'.repeat(64), currency_code: 'usd', amount_cents: 15000, current: { ...view, channel: 'klarna', status: 'awaiting_customer', safe_to_retry: true } }
+      return view
+    },
+    confirmPayment: async (body) => {
+      confirmedPayload = body
+      throw new Error('confirm failed')
+    },
+  })
+  await runBack().refresh()
+  await (runBack().confirm as (cancelled?: boolean) => Promise<void>)(true)
+  assert.deepEqual(confirmedPayload, { version: 1, intent_id: ref, cancelled: true })
+  assert.equal(runBack().error, '', 'cancelled Back confirm failure must never flash Payment Notice')
+
+  // F3: submit() self-heals once when stale awaiting_customer with next_action=none or old channel is returned.
+  const actions: string[] = []
+  const dispatched: string[] = []
+  const runHeal = await createLiveHookHarness({
+    paymentRequest: async (path, _body, key) => {
+      actions.push(path)
+      if (path === 'resolve') return { channels: ['klarna', 'paypal'], target_revision: 'a'.repeat(64), currency_code: 'usd', amount_cents: 15000, current: null }
+      if (path === 'intents' && actions.filter(p => p === 'intents').length === 1) {
+        return { ...view, ref: 'upi_stale', channel: 'klarna', status: 'awaiting_customer', safe_to_retry: true, next_action: { type: 'none' } }
+      }
+      if (path === 'intents/upi_stale/cancel') {
+        return { ...view, ref: 'upi_stale', channel: 'klarna', status: 'cancelled', safe_to_retry: true, next_action: { type: 'none' } }
+      }
+      assert.ok(key && key.length >= 16)
+      return { ...view, ref: 'upi_new', channel: 'paypal', status: 'awaiting_customer', safe_to_retry: true,
+        next_action: { type: 'redirect_url', url: 'https://www.paypal.com/checkoutnow', provider_order_id: 'PP_HEAL' } }
+    },
+    dispatchPayment: (v) => dispatched.push(v.ref),
+  })
+  await runHeal().refresh()
+  await runHeal().submit({ channel: 'paypal' })
+  assert.deepEqual(actions, ['resolve', 'intents', 'intents/upi_stale/cancel', 'intents'])
+  assert.deepEqual(dispatched, ['upi_new'])
+  assert.equal(runHeal().error, '')
 })

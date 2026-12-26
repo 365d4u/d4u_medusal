@@ -260,13 +260,15 @@ test('PayPal OAuth 5xx/timeout retires immediately as SESSION_LOCAL_FAILED witho
   }
 })
 
-test('closeTrade failure triggers one read-only check/normal follow-up before returning unknown',async t=>{
+test('closeTrade failure triggers one read-only check/normal follow-up distinguishing unconfirmed_unpaid vs authorized unknown',async t=>{
   t.mock.method(console,'warn',()=>{})
   for (const [followUpResult,expectedKind] of [
     [{classification:'confirmed_failed_or_closed',declined:false},'unpaid'],
     [{classification:'confirmed_failed_or_closed',declined:true},'declined'],
     [{classification:'signed_no_order'},'unpaid'],
-    [{classification:'in_flight_or_authorized'},'unknown'],
+    [{classification:'in_flight_or_authorized',closableTrade:'TRADE1',authorized:false},'unconfirmed_unpaid'],
+    [{classification:'incomplete_or_empty',authorized:false},'unconfirmed_unpaid'],
+    [{classification:'in_flight_or_authorized',authorized:true},'unknown'],
   ] as const) {
     let calls=0
     const mockClient={
