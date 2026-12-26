@@ -1,3 +1,6 @@
+import type { Pool, PoolClient } from 'pg'
+import { websiteTransaction } from '../worker/enqueue'
+import { graphileInvoice, queueInvoiceRecord, repairInvoiceJobs } from './invoice-email-queue'
 import { authoritativeOrder, internalAccess } from '../modules/customization/order-authority'
 import { Quarantine, scanNotifications } from './notification-scan'
 import { drainMailOutbox, sendOutboxMail } from './mail-outbox'
@@ -42,12 +45,32 @@ export async function enqueueInvoiceEmail(record:any,invoice:any,resendKey?:stri
  if(!validInvoiceEmail(recipient))throw Error('Invalid invoice recipient')
  const keyFor=(channel:string)=>invoiceMailKey(settings.environment!,record.display_id,recipient,channel)+(resendKey?':resend:'+resendKey:'')
  const customerKey=keyFor('customer'),mail=await customizedMail('invoice',{ORDER_ID:invoice.display_id,PAY_URL:invoice.payment_url,PRICE:'$'+Number(invoice.amount).toFixed(2),AMOUNT:'USD '+Number(invoice.amount).toFixed(2),PRODUCT:invoice.items.map((i:any)=>`${i.title} × ${i.quantity}`).join(', '),NOTE:invoice.customer_note||'',SITE_URL:settings.origin,EMAIL:recipient},renderInvoiceEmail(invoice,settings.origin))
+ // Render both templates before opening the transaction. Template reads use the pool.
+ const envelopes:string[][]=[]
+ const worker=graphileInvoice()
  for(const channel of ['customer','admin_copy']){
   const target=channel==='customer'?recipient:settings.copy_to,key=keyFor(channel)
   const payload={environment:settings.environment,order_email:String(invoice.email||'').trim().toLowerCase(),contact_version:Number(record.contact_version||0),order_id:record.order_id,invoice_number:String(record.display_id),channel,recipient:target,customer_recipient:recipient,depends_on:channel==='admin_copy'?customerKey:null,state:'pending',attempts:0,next_at:new Date().toISOString(),message_id:createHash('sha256').update(key).digest('hex'),mail:channel==='customer'?mail:invoiceCopyEmail(record.display_id,recipient,Number(invoice.amount).toFixed(2),mail)}
   if(channel==='admin_copy')payload.mail=await customizedMail('invoice_copy',{ORDER_ID:record.display_id,EMAIL:recipient,AMOUNT:'USD '+Number(invoice.amount).toFixed(2)},payload.mail)
-  await db().query(`INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at) VALUES($1,$2,$3,now(),now()) ON CONFLICT(key) WHERE deleted_at IS NULL DO UPDATE SET payload=CASE WHEN d4u_content_record.payload->>'state'='canceled' THEN EXCLUDED.payload WHEN d4u_content_record.payload->>'state' IN ('pending','retry') THEN d4u_content_record.payload||jsonb_build_object('mail',EXCLUDED.payload->'mail','contact_version',EXCLUDED.payload->'contact_version','order_email',EXCLUDED.payload->'order_email') ELSE d4u_content_record.payload END`,['invmail_'+randomUUID(),key,JSON.stringify(payload)])
+  const values=['invmail_'+randomUUID(),key,JSON.stringify(payload)]
+  if(worker) envelopes.push(values)
+  else await saveEnvelope(db(),values)
  }
+ if(worker) await websiteTransaction(db(),async tx=>{
+  for(const values of envelopes){
+   const {rows:[row]}=await saveEnvelope(tx,values)
+   await queueInvoiceRecord(tx,row.id)
+  }
+ })
+}
+function saveEnvelope(client:Pool|PoolClient,values:string[]){
+ return client.query(`INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at) VALUES($1,$2,$3,now(),now())
+   ON CONFLICT(key) WHERE deleted_at IS NULL DO UPDATE SET payload=CASE
+     WHEN d4u_content_record.payload->>'state'='canceled' THEN EXCLUDED.payload
+     WHEN d4u_content_record.payload->>'state' IN ('pending','retry') THEN
+       d4u_content_record.payload||jsonb_build_object('mail',EXCLUDED.payload->'mail',
+         'contact_version',EXCLUDED.payload->'contact_version','order_email',EXCLUDED.payload->'order_email')
+     ELSE d4u_content_record.payload END RETURNING id`,values)
 }
 export async function deliverInvoiceEmail(envelope:any){
  const settings=invoiceEmailSettings()
@@ -57,11 +80,20 @@ export async function deliverInvoiceEmail(envelope:any){
    messageId:`<${envelope.message_id}@${new URL(settings.origin).hostname}>`},envelope.recipient)
 }
 export async function drainInvoiceEmails(deliver:(p:any)=>Promise<unknown>=deliverInvoiceEmail,onlyInvoice?:string,logger?:any) {
-  if (process.env.INVOICE_EMAIL_ENABLED!=='true') return
+  if(graphileInvoice() || process.env.INVOICE_EMAIL_ENABLED!=='true') return
+  return processInvoiceMail(db(),deliver,onlyInvoice,logger)
+}
+
+export async function consumeInvoiceEmail(pool:Pool,recordId:string){
+  if(!graphileInvoice() || process.env.INVOICE_EMAIL_ENABLED!=='true') return
+  return processInvoiceMail(pool,deliverInvoiceEmail,undefined,undefined,recordId)
+}
+
+async function processInvoiceMail(pool:Pool,deliver:(p:any)=>Promise<unknown>,onlyInvoice?:string,logger?:any,recordId?:string){
   const settings=invoiceEmailSettings()
-  return drainMailOutbox(db(),{prefix:'invoice-mail',environment:settings.environment!,invoice:onlyInvoice,logger,deliver,
+  return drainMailOutbox(pool,{prefix:'invoice-mail',environment:settings.environment!,recordId,invoice:onlyInvoice,logger,deliver,
     verify:async p=>{
-      const {rows:[r]}=await db().query(`SELECT i.payload,o.email AS order_email FROM d4u_content_record i
+      const {rows:[r]}=await pool.query(`SELECT i.payload,o.email AS order_email FROM d4u_content_record i
         JOIN "order" o ON o.id=i.payload->>'order_id' AND o.deleted_at IS NULL WHERE i.key=$1 AND i.deleted_at IS NULL`,
         ['invoice:'+p.invoice_number])
       const record=r?.payload
@@ -69,7 +101,7 @@ export async function drainInvoiceEmails(deliver:(p:any)=>Promise<unknown>=deliv
           record.invoice_email_recipient!==p.customer_recipient || Number(record.contact_version||0)!==Number(p.contact_version||0) ||
           p.recipient!==(p.channel==='customer'?record.invoice_email_recipient:settings.copy_to)) return 'RECIPIENT_CHANGED'
       if (p.channel==='admin_copy') return null
-      const row=await authoritativeOrder(db(),p.order_id,internalAccess)
+      const row=await authoritativeOrder(pool,p.order_id,internalAccess)
       if (row.order_status==='cancelled' || ['canceled','cancelled'].includes(row.native_status)) return 'ORDER_CANCELLED'
       if (row.refund_status==='full') return 'FULL_REFUND'
       if (Number(row.captured)>0) return 'PAYMENT_RECEIVED'
@@ -101,5 +133,8 @@ export async function reconcileInvoiceEmails(scope:any) {
       const order=await invoiceOrder(scope,payload)
       await enqueueInvoiceEmail(payload,invoiceView(payload,order,true))
     },logger)
-  } finally { await drainInvoiceEmails(undefined,undefined,logger) }
+  } finally {
+    if(graphileInvoice()) await repairInvoiceJobs(db(),invoiceEmailSettings().environment!)
+    else await drainInvoiceEmails(undefined,undefined,logger)
+  }
 }

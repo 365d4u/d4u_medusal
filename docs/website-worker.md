@@ -47,3 +47,13 @@ Graphile 用结构化 crontab 注册带点任务名。四项优先级均为 80�
 `pds.commit_stage` 先核对 R2 大小、类型、缓存和可用的校验和，再在订单锁内重读保护状态。人工上传、隐藏和其他来源保留，只有 croper 可被整批替换。改稿复用现有版本判定。同盘同文件仅在已建立唯一媒体映射且旧 URL 和更新时间仍匹配时原地更新。宽高、字节数、时长记录在追踪表。历史手工导入文件需要先通过相同加工哈希建立映射，无法仅凭文件名识别。不会写进度队列。
 
 巡检 `d4u_pds_sync_state` 的水位、计数和错误码，按 `d4u_pds_media_file.status` 汇总失败、卡住和复核数量。文件名可能包含客户信息，避免打印整行或任务请求。仅在新建的空白本机 PG17 库 `media_809` 完成上述迁移及后台构建后，以 `BUSINESS_ENVIRONMENT=test`、`DATABASE_URL` 指向 127.0.0.1 高端口、`PDS_MEDIA_TEST_PG_DIR` 指向该实例数据目录运行 `node --test tests/pds-auto-sync.pg.cjs`。测试使用真实 Graphile 和模拟远端服务，完成后销毁临时实例。
+
+## 账单邮件（P20）
+
+后端与 Worker 的 `INVOICE_EMAIL_DELIVERY_ENGINE` 默认均为 `legacy`，只有精确值 `graphile_worker` 启用新链路。两端都必须设置 `INVOICE_EMAIL_ENABLED=true` 并核对 `BUSINESS_ENVIRONMENT`、`STOREFRONT_URL` 与 SMTP 配置。默认由分钟任务直接投递，Worker 不注册账单任务。使用既有任务 Schema，无需新增迁移。
+
+新链路先启动 Worker，再切换后端。新建、联系人更新、重发与缺失账本补偿在同一事务内保存两份邮件与对应的 `invoice.send_email` 任务。串行队列 `invoice_email` 使用优先级 20，任务仅含 `record_id`，键为 `invoice_email:<record_id>`。Worker 读取账本内已渲染的模板快照并复核最新订单和收件人，客户信成功后才允许内部抄送。
+
+分钟任务只补入队，不调用 SMTP。每轮最多补 25 条到期且缺少有效任务的账本记录。SMTP 退避由账本控制，明确未提交或拒收后等待至少一小时，最多尝试两次。两分钟租约过期或结果不明时记为 `uncertain`，人工核查后再决定是否重发。Graphile 仅对基础设施异常重试，最多三次，不能绕过账本状态。监控到期积压、队列锁龄、`failed` 和 `uncertain` 数量，禁止输出邮件内容。
+
+回滚时把两端引擎改回 `legacy` 并重启进程，等待 Worker 优雅退出，保留其他任务配置。分钟任务按原租约继续处理，已完成账本不会被残留任务重发。构建后执行 `node --test tests/invoice-email-worker.pg.cjs`，使用临时 PG17 私有套接字与模拟 SMTP。

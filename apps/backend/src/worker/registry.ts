@@ -1,3 +1,4 @@
+import { graphileInvoice, INVOICE_TASK } from '../lib/invoice-email-queue'
 import { pdsTasks } from '../lib/pds-media/tasks'
 import type { TaskList } from 'graphile-worker' with { 'resolution-mode': 'import' }
 import type { Pool } from 'pg'
@@ -19,6 +20,18 @@ export function websiteTasks(db: Pool, tracking?: ReturnType<typeof trackingDisp
         // Graphile persists thrown messages in last_error. Do not forward
         // driver diagnostics, adapter responses, identifiers or credentials.
         throw new Error('Tracking delivery failed')
+      }
+    }
+  }
+  if (graphileInvoice() && process.env.INVOICE_EMAIL_ENABLED==='true') {
+    tasks[INVOICE_TASK] = async (payload:unknown)=>{
+      const id = (payload as {record_id?:unknown}|null)?.record_id
+      if (typeof id!=='string' || !/^invmail_[0-9a-f-]{36}$/.test(id)) throw new Error('Invalid invoice job')
+      try {
+        const {consumeInvoiceEmail}: typeof import('../lib/invoice-email') = require('../lib/invoice-email')
+        await consumeInvoiceEmail(db,id)
+      } catch {
+        throw new Error('Invoice delivery failed')
       }
     }
   }
