@@ -6,6 +6,7 @@ const settings = z.object({
   CRM_LIVE_CHAT_WEBHOOK_SECRET:z.string().min(32),
   CRM_LIVE_CHAT_INBOUND_WEBHOOK_URL:z.url({protocol:/^https?$/}).optional(),
   CRM_LIVE_CHAT_DRY_RUN:enabled,
+  CRM_LIVE_CHAT_SEND_REPLY_TO_CRM_ID:enabled,
   LIVE_CHAT_REDIS_URL:z.url(),
   CRM_LIVE_CHAT_ACCOUNT_ID:z.enum(['live_chat_testing','live_chat_official']),
   CRM_OPEN_API_BASE_URL:z.url({protocol:/^https?$/}).optional(),

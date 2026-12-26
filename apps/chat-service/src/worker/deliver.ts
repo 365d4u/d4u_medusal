@@ -46,7 +46,9 @@ export function tasks(pool:Pool,config:Config,media:Media,streams:Streams):TaskL
         medusa_customer_id:owner,external_message_id:external,crm_id:crm,cus_code:allowed ? m.cus_code : null,
         customer_profile:{display_name:m.sender_display_name,verified_email:allowed ? m.verified_email : null},
         kind:m.kind==='media'?'image':'text',text:m.text,reply_to_external_message_id:m.reply_external,
-        reply_to_crm_message_id:m.reply_channel!=='live_chat' || !m.reply_external ? m.reply_crm ?? undefined : undefined,
+        // The current strict CRM inbox rejects even a null reply_to_crm_message_id.
+        ...(config.CRM_LIVE_CHAT_SEND_REPLY_TO_CRM_ID && m.reply_crm && (m.reply_channel!=='live_chat' || !m.reply_external)
+          ? {reply_to_crm_message_id:m.reply_crm} : {}),
         context:m.context_json,occurred_at:m.occurred_at.toISOString(),
         attachments:await Promise.all(m.attachments_json.map((f:{uploadId:string})=>media.forCrm(owner,f.uploadId))),
       })
