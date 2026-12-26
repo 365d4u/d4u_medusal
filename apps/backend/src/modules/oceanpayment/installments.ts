@@ -1,7 +1,7 @@
 import { gatewayFetch, gatewayRead } from '../payment-shared/gateway-budget'
 import { oceanXml } from './protocol'
 import { decimal, equal, sha256 } from '../payment-shared/security'
-import { oceanHostedSessionFields } from './session'
+import { oceanHostedSessionFields, oceanShippingFields } from './session'
 
 export const plans = [
   { id:'pp_oceanpayment-klarna_oceanpayment', method:'Klarna', label:'Klarna', woo:'oceanpayment_klarana', prefix:'WOO_KLARNA' },
@@ -86,7 +86,8 @@ export function installmentLines(items:Item[], total:string, method:Plan['method
       rows.push({type,title:Array.from(title).slice(0,255).join(''),sku:Array.from(sku).slice(0,100).join(''),quantity:String(count),price:amount(price),total_amount:amount(price*count),
         taxRate:rate,taxPrice:amount(groupTax),
         ...(method==='Klarna' ? {image_url:'',product_url:'',remark:''} : {})})
-      if (type==='1') products.push([title.replace(/,/g,' '),sku.replace(/,/g,' '),String(count),amount(price)])
+      if (type==='1') products.push([title.replace(/[\x00-\x1f\x7f,]/g,' ').trim() || 'Jewelry order',
+        sku.replace(/[\x00-\x1f\x7f,]/g,' ').trim() || 'bundle',String(count),amount(price)])
     }
   }
   if (!products.length || sum!==target) throw new Error('Invalid installment items')
@@ -102,13 +103,11 @@ export function installmentLines(items:Item[], total:string, method:Plan['method
 
 export function installmentRequest(credentials:Credentials, input:Parameters<typeof oceanHostedSessionFields>[1],
   method:Plan['method'], shipping:Record<string,string>, items:Item[]) {
-  const base = oceanHostedSessionFields(credentials, {...input,method})
+  const base = oceanHostedSessionFields(credentials, {...input,method,shipping:undefined})
   if (base.billing_country!=='US' || base.order_currency!=='USD') throw new Error('Unsupported installment market')
   const s = shipping?.country_code ? shipping : input.address
   return {...base,...installmentLines(items,base.order_amount,method),pay_website:new URL(input.storefront).origin+'/',
-    pages:'0',ship_firstName:s.first_name,ship_lastName:s.last_name,ship_email:base.billing_email,
-    ship_phone:s.phone || base.billing_phone,ship_country:s.country_code.toUpperCase(),ship_state:s.province || '',
-    ship_city:s.city || '',ship_zip:s.postal_code || '',ship_addr:[s.address_1,s.address_2].filter(Boolean).join(' ')}
+    pages:'0',...oceanShippingFields(s,base.billing_email,base.billing_phone)}
 }
 
 const redirectKeys = ['account','terminal','order_number','order_currency','order_amount','order_notes','payment_id','pay_url','pay_results','pay_details']

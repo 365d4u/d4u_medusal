@@ -5,16 +5,14 @@ import { paypalEventCapture, paypalException } from '../payment-shared/external-
 import { database } from '../payment-shared/security'
 import { paymentCore } from './runtime'
 import { PaymentError } from './types'
-
-export function unifiedReference(no:unknown):no is string {
-  return typeof no==='string' && no.startsWith('d4u_pi_')
-}
+import { unifiedPayPalReference } from './reference'
+export { unifiedReference } from './reference'
 
 // Only picks the verifier. No callback body is trusted before verification.
 export async function paypalReference(event:Row,db?:Connection) {
   const r=event?.resource,approval=event?.event_type==='CHECKOUT.ORDER.APPROVED'
-  const no=approval?r?.purchase_units?.[0]?.custom_id:r?.custom_id
-  if (unifiedReference(no)) return no
+  const no=unifiedPayPalReference(r)
+  if (no) return no
   if (!approval && !paypalException(event?.event_type) &&
       !/^PAYMENT\.CAPTURE\.(COMPLETED|PENDING|DENIED|DECLINED)$/.test(event?.event_type)) return
   const order=approval?r?.id:r?.supplementary_data?.related_ids?.order_id

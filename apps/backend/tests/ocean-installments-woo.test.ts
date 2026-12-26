@@ -60,7 +60,7 @@ for (const plan of plans) {
       items: [{ id: 'ring', title: 'Ring', quantity: 2, total: '10.01', tax_total: '0.21' }],
       shipping_total: '2.00',
     }, true)
-    const fields: Record<string,string> = installmentRequest(credentials, input, plan.method, input.address, items)
+    const fields: Record<string,string> = installmentRequest(credentials, {...input,shipping:{...input.address,address_1:'stale'}}, plan.method, input.address, items)
     assert.equal(fields.productPrice, '5.00,5.01')
     assert.equal(JSON.parse(fields.itemList)['2'].type, '4')
     for (const amount of ['12.00','12.02','2.01','25.00']) {
@@ -70,7 +70,11 @@ for (const plan of plans) {
     }
     assert.throws(() => installmentRequest(credentials, { ...input, currency_code: 'cad' }, plan.method, input.address, items), /market/)
     const approval = 'https://secure.oceanpayment.com/approve'
-    const respond = (pay_url: string) => async () => {
+    const respond = (pay_url: string) => async (_url:unknown,init?:RequestInit) => {
+      const form=new URLSearchParams(String(init?.body))
+      assert.equal(form.has('ship_address'),false)
+      assert.deepEqual(form.getAll('ship_addr'),[fields.ship_addr])
+      assert.ok(fields.ship_addr.includes(input.address.address_1))
       const reply = { account: fields.account, terminal: fields.terminal, order_number: input.id,
         order_currency: 'USD', order_amount: input.amount, order_notes: '', payment_id: 'trade-1',
         pay_url, pay_results: '1', pay_details: 'ok' }

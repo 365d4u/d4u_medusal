@@ -157,3 +157,52 @@ test('cart edits take the edit barrier before the target and still protect evide
     assert.equal(await protectedCart(db,'cart_709'),present)
   }
 })
+
+test('PayPal invoice approval and capture stop at the unified webhook before native handlers',async t=>{
+  const middleware=require('../src/api/middlewares').default
+  const route=middleware.routes.find((r:any)=>r.matcher==='/hooks/payment/paypal_paypal')
+  const seen:string[]=[]
+  const previous=process.env.COOKIE_SECRET
+  process.env.COOKIE_SECRET='test-only'
+  t.after(()=>{if (previous===undefined) delete process.env.COOKIE_SECRET
+    else process.env.COOKIE_SECRET=previous})
+  t.mock.method(require('../src/modules/unified-payment/core').UnifiedPaymentCore.prototype,
+    'handlePayPalWebhook',async(no:string)=>seen.push(no))
+  const unit={custom_id:'d4u_pi_709',invoice_id:'100709'}
+  const res={type:()=>res,send:(value:string)=>assert.equal(value,'OK')}
+  for (const body of [{event_type:'CHECKOUT.ORDER.APPROVED',resource:{purchase_units:[unit]}},
+    {event_type:'PAYMENT.CAPTURE.COMPLETED',resource:unit}])
+    await route.middlewares[0]({body,headers:{}},res,()=>assert.fail('legacy handler reached'))
+  assert.deepEqual(seen,[unit.custom_id,unit.custom_id])
+  const legacy=require('../src/lib/woo-legacy-notices')
+  const resource={...unit,supplementary_data:{related_ids:{order_id:'ORDER709'}}}
+  for (const event_type of ['PAYMENT.CAPTURE.COMPLETED','PAYMENT.CAPTURE.REFUNDED'])
+    assert.equal(await legacy.legacyGatewayResult({params:{gateway:'paypal'},headers:{},
+      body:Buffer.from(JSON.stringify({event_type,resource}))}),null)
+})
+
+test('a duplicate PayPal invoice stops capture recovery and exposes a non-retryable review',async()=>{
+  const {UnifiedPaymentCore}=require('../src/modules/unified-payment/core')
+  const {PayPalDuplicateInvoice}=require('../src/modules/paypal/client')
+  const row={id:'upi_709',intent_no:'d4u_pi_709',target_type:'invoice',target_display_ref:'200709',
+    version:2,status:'capturing',capture_lease_until:new Date(0),platform:'web',channel:'paypal',
+    amount_cents:'1234',currency_code:'usd',expires_at:new Date(),clearing_kind:null,settlement_receipt_json:null}
+  let attempts=0
+  const query=async(sql:string,params:unknown[])=>{
+    if (sql.includes("SET status='manual_review_required'")) {
+      assert.match(sql,/next_recovery_at=NULL/)
+      Object.assign(row,{status:'manual_review_required',failure_code:params[1]})
+    }
+    return {rows:[row],command:sql}
+  }
+  const core=new UnifiedPaymentCore({secret:'test',pool:{query,connect:async()=>({query,release(){}})},
+    gateway:{inspect:async()=>{attempts++;throw new PayPalDuplicateInvoice(422)}}})
+  for (let n=0;n<2;n++) {
+    const view=await core.confirm({platform:'web',return_token:'urt_fixture'})
+    assert.equal(view.status,'manual_review_required')
+    assert.equal(view.error.code,'DUPLICATE_INVOICE_ID')
+    assert.equal(view.safe_to_retry,false)
+    assert.equal(view.next_action.type,'none')
+  }
+  assert.equal(attempts,1)
+})

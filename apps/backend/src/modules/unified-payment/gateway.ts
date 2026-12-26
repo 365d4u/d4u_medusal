@@ -21,7 +21,8 @@ export function eligible(q:Quote,ch:UnifiedPaymentChannel) {
 export function gatewayInput(i:Intent):PaymentIntent {
   const plan=i.plan_json
   return {
-    ...i,target_type:i.target_type==='custom_order'?'custom_order':'payment_card',
+    ...i,paypalInvoiceNumber:i.target_type==='invoice'?i.target_display_ref:undefined,
+    target_type:i.target_type==='custom_order'?'custom_order':'payment_card',
     payment_card_id:i.target_type==='custom_order'?null:i.target_id,
     custom_order_id:i.target_type==='custom_order'?i.target_id:null,
     payment_provider:provider(i.channel),payment_method:provider(i.channel),

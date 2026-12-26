@@ -3,6 +3,7 @@ import { Modules } from '@medusajs/framework/utils'
 import { database, decimal } from '../modules/payment-shared/security'
 import { oceanFinality } from '../modules/payment-shared/ocean-finality'
 import { verifyNotification } from '../modules/oceanpayment/protocol'
+import { unifiedPayPalReference } from '../modules/unified-payment/reference'
 import { paypalException, recordPaypalException } from '../modules/paypal/events'
 import { PayPalClient, webhookVerification } from '../modules/paypal/client'
 import { recordEvidence } from '../modules/payment-shared/evidence'
@@ -20,6 +21,7 @@ type Result={number:string,method:string,transaction:string,amount:string,curren
 // Only older Woo sessions use this protocol. New sessions use native provider webhooks.
 async function oldPayPal(event:any,headers:Record<string,string>,raw:Buffer):Promise<Result|null>{
   const resource=event?.resource
+  if (unifiedPayPalReference(resource)) return null
   const ref=resource?.supplementary_data?.related_ids?.order_id
   const capture=resource?.supplementary_data?.related_ids?.capture_id||resource?.id
   const exception=paypalException(event?.event_type)
