@@ -53,6 +53,15 @@ def _ensure_sha256sum(bin_dir):
     )
 
 
+def _check_mode_600_shell(path_expr):
+    return (
+        f'mode=$("{sys.executable}" -c '
+        '"import os, sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777)[2:])" '
+        f'{path_expr})\n'
+        'test "$mode" = "600"'
+    )
+
+
 class Guard(unittest.TestCase):
     def setUp(self):
         self.commits = dict.fromkeys(guard["APPS"], BASE)
@@ -205,14 +214,12 @@ class Guard(unittest.TestCase):
 
             _write_exe(
                 bin_dir / "ssh",
-                textwrap.dedent(
-                    """\
-                    #!/bin/sh
-                    set -eu
-                    echo "ssh $*" >> "$FAKE_LOG"
-                    printf '%s\n' "$FAKE_PREFLIGHT_OUT"
-                    """
-                ),
+                "#!/bin/sh\n"
+                "set -eu\n"
+                + _check_mode_600_shell('"$RUNNER_TEMP/worker69_key"') + "\n"
+                + _check_mode_600_shell('"$RUNNER_TEMP/worker69_known_hosts"') + "\n"
+                + 'echo "ssh $*" >> "$FAKE_LOG"\n'
+                + "printf '%s\\n' \"$FAKE_PREFLIGHT_OUT\"\n",
             )
 
             def run_preflight(prod_include_nm, prod_lock_sha, preflight_lines):
@@ -315,30 +322,24 @@ class Guard(unittest.TestCase):
             bin_dir.mkdir()
             _write_exe(
                 bin_dir / "ssh",
-                textwrap.dedent(
-                    """\
-                    #!/bin/sh
-                    set -eu
-                    key_mode=$(stat -f '%Lp' "$RUNNER_TEMP/worker69_key" 2>/dev/null || stat -c '%a' "$RUNNER_TEMP/worker69_key")
-                    test "$key_mode" = "600"
-                    echo "ssh $*" >> "$FAKE_LOG"
-                    case "$*" in
-                      *"d4u-worker-deploy status"*)
-                        printf '%s\n' "$FAKE_STATUS_OUT"
-                        ;;
-                    esac
-                    """
-                ),
+                "#!/bin/sh\n"
+                "set -eu\n"
+                + _check_mode_600_shell('"$RUNNER_TEMP/worker69_key"') + "\n"
+                + _check_mode_600_shell('"$RUNNER_TEMP/worker69_known_hosts"') + "\n"
+                + 'echo "ssh $*" >> "$FAKE_LOG"\n'
+                + 'case "$*" in\n'
+                + '  *"d4u-worker-deploy status"*)\n'
+                + "    printf '%s\\n' \"$FAKE_STATUS_OUT\"\n"
+                + "    ;;\n"
+                + "esac\n",
             )
             _write_exe(
                 bin_dir / "scp",
-                textwrap.dedent(
-                    """\
-                    #!/bin/sh
-                    set -eu
-                    echo "scp $*" >> "$FAKE_LOG"
-                    """
-                ),
+                "#!/bin/sh\n"
+                "set -eu\n"
+                + _check_mode_600_shell('"$RUNNER_TEMP/worker69_key"') + "\n"
+                + _check_mode_600_shell('"$RUNNER_TEMP/worker69_known_hosts"') + "\n"
+                + 'echo "scp $*" >> "$FAKE_LOG"\n',
             )
 
             release_name = "20261227-abcdef1-r99"
