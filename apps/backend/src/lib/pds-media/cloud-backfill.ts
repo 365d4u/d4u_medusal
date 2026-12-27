@@ -153,8 +153,15 @@ type Receipt = {
   drive_id:string,pds_file_id:string,pds_sha1:string,order_no:string,stage_bucket:string,
   media_kind:'image'|'video',status:string,stage_media_id:string|null,committed_url:string|null,
   committed_stamp:string|null,generation:string,source_created_at:Date|null,source_updated_at:Date|null,
-  version_hint:string|null,r2_sha256:string,bytes:string
+  version_hint:string|null,r2_sha256:string|null,bytes:string|null
 }
+
+// A failed live overwrite can clear the output while retaining its published link.
+function retainedDigest(row:Receipt) {
+  if (row.r2_sha256 && /^[a-f0-9]{64}$/.test(row.r2_sha256)) return row.r2_sha256
+  return row.committed_url?.match(/\/([a-f0-9]{64})\.(?:webp|mp4)$/)?.[1]
+}
+
 function groupBy<T>(items:T[],key:(item:T)=>string) {
   const groups = new Map<string,T[]>()
   for (const item of items) {
@@ -217,17 +224,25 @@ async function inspect(db:Pool|PoolClient,files:Source[],lock=false) {
     const retained = prior.filter(r=>r.status==='committed' && !changed.has(r.drive_id+':'+r.pds_file_id))
     const candidates = [
       ...retained.map(r=>({order_no:order,stage,media_type:r.media_kind,source_file_id:r.pds_file_id,
-        source_revision_id:null,content_sha256:r.r2_sha256,byte_size:Number(r.bytes),version_hint:r.version_hint,
+        source_revision_id:null,content_sha256:retainedDigest(r),byte_size:Number(r.bytes),version_hint:r.version_hint,
         source_created_at:r.source_created_at?.toISOString(),source_updated_at:r.source_updated_at?.toISOString()})),
       ...pending.map(({file,drive,kind,hint})=>{
         const old = identities.get(drive+':'+file.file_id)
         return {order_no:order,stage,media_type:kind,source_file_id:file.file_id,source_revision_id:file.revision_id??null,
-          content_sha256:old?.stage_media_id ? old.r2_sha256 : createHash('sha256').update(file.file_id).digest('hex'),
+          content_sha256:old?.stage_media_id ? retainedDigest(old) : createHash('sha256').update(file.file_id).digest('hex'),
           byte_size:old?.stage_media_id ? Number(old.bytes) : 1,version_hint:hint,
           source_created_at:file.created_at,source_updated_at:file.updated_at}
       })
     ]
-    const decision = decide(state,candidates,'pds_worker')
+    // Use a sibling's size for duplicate content, or a preflight-only placeholder.
+    const sizes = new Map(candidates.filter(c=>c.byte_size>0).map(c=>[c.content_sha256,c.byte_size]))
+    const projected:Parameters<typeof decide>[1] = []
+    for (const candidate of candidates) {
+      const {content_sha256} = candidate
+      if (!content_sha256) return skip('needs_review_version')
+      projected.push({...candidate,content_sha256,byte_size:candidate.byte_size || sizes.get(content_sha256) || 1})
+    }
+    const decision = decide(state,projected,'pds_worker')
     if (!decision.plan && decision.status!=='already_committed') return skip(decision.status)
     if (decision.plan?.replace_ids.length && prior.some(r=>['failed','needs_review'].includes(r.status) &&
       !changed.has(r.drive_id+':'+r.pds_file_id))) return skip('needs_review_incomplete')

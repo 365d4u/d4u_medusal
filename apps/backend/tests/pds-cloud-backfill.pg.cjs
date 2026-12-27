@@ -144,6 +144,29 @@ test('cloud backfill against isolated PG17 and JSON-only fake endpoints',async t
     assert.notEqual(after.find(r=>r.id===before.id).media_url,before.media_url)
     assert.deepEqual(after.map(r=>r.version_no).sort(),[1,2])
   })
+  await t.test('failed live overwrite with cleared output metadata recovers from the committed URL',async()=>{
+    const file=tree[no(5)][0]
+    file.content_hash=digest('retry','sha1')
+    file.revision_id='r3'
+    const [before]=await sql(`UPDATE d4u_pds_media_file SET status='failed',r2_sha256=NULL,bytes=NULL,
+      r2_key=NULL,pds_sha1=$1,pds_revision_id='r3' WHERE pds_file_id='id5' AND stage_media_id IS NOT NULL
+      RETURNING stage_media_id,committed_url`,[file.content_hash])
+    assert.ok(before.stage_media_id && before.committed_url)
+    downloads.length=0
+    assert.equal(await run(false),0)
+    assert.equal(logs.at(-1).pending,1)
+    assert.deepEqual(downloads,[])
+    assert.equal((await receipts()).find(r=>r.pds_file_id==='id5').status,'failed')
+    assert.equal(await run(true),0)
+    assert.deepEqual(downloads,['id5'])
+    const saved=(await receipts()).find(r=>r.pds_file_id==='id5')
+    assert.equal(saved.status,'committed')
+    assert.equal(saved.stage_media_id,before.stage_media_id)
+    assert.equal(saved.r2_sha256,digest(file.content_hash))
+    assert.equal(Number(saved.bytes),100)
+    assert.notEqual(saved.committed_url,before.committed_url)
+    assert.equal((await media(5)).length,2)
+  })
   await t.test('two distinct files with the same output share one visible item',async()=>{
     add(4,'copy','初稿_03.jpg')
     assert.equal(await run(true),0)
