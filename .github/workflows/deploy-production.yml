@@ -156,6 +156,70 @@ jobs:
             echo "- $target dependency lock changed: $include" >> "$GITHUB_STEP_SUMMARY"
           done
 
+      - name: Preflight worker 69 and compare backend dependency lock
+        id: preflight-worker69
+        if: env.DEPLOY_BACKEND == 'true' || inputs.targets == 'verify'
+        env:
+          PROD_LOCK_SHA_BACKEND: ${{ steps.preflight.outputs.LOCK_SHA_BACKEND }}
+          WORKER_69_SSH_HOST: ${{ secrets.WORKER_69_SSH_HOST }}
+          WORKER_69_SSH_PORT: ${{ secrets.WORKER_69_SSH_PORT }}
+          WORKER_69_SSH_USER: ${{ secrets.WORKER_69_SSH_USER }}
+          WORKER_69_SSH_KEY: ${{ secrets.WORKER_69_SSH_KEY }}
+          WORKER_69_SSH_KNOWN_HOSTS: ${{ secrets.WORKER_69_SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          # Remove worker 69 credentials before running any build or dependency scripts.
+          trap 'rm -f "$RUNNER_TEMP/worker69_key" "$RUNNER_TEMP/worker69_known_hosts"' EXIT
+          printf '%s\n' "${WORKER_69_SSH_KEY:?}" > "$RUNNER_TEMP/worker69_key"
+          printf '%s\n' "${WORKER_69_SSH_KNOWN_HOSTS:?}" > "$RUNNER_TEMP/worker69_known_hosts"
+          chmod 600 "$RUNNER_TEMP/worker69_key" "$RUNNER_TEMP/worker69_known_hosts"
+          unset WORKER_69_SSH_KEY WORKER_69_SSH_KNOWN_HOSTS
+          worker69_info() {
+            ssh -i "$RUNNER_TEMP/worker69_key" -p "${WORKER_69_SSH_PORT:?}" \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$RUNNER_TEMP/worker69_known_hosts" \
+            -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=15 \
+            "${WORKER_69_SSH_USER:?}@${WORKER_69_SSH_HOST:?}" "$@"
+          }
+          metrics=$(worker69_info sudo /usr/local/sbin/d4u-worker-deploy preflight)
+          metric() {
+            awk -F= -v key="$1" '$1 == key {print substr($0, length(key)+2); exit}' <<< "$metrics"
+          }
+          active=$(metric ACTIVE_BASENAME)
+          [[ "$active" =~ ^[0-9]{8}-[0-9a-f]{7,12}-r[0-9]+$ ]] ||
+            { echo "::error::Cannot identify the active worker 69 release"; exit 1; }
+          svc_worker=$(metric SVC_WORKER)
+          [[ "$svc_worker" == active ]] ||
+            { echo "::error::Worker 69 service is not active: ${svc_worker:-missing}"; exit 1; }
+          shared_env_ready=$(metric SHARED_ENV_READY)
+          [[ "$shared_env_ready" == true ]] ||
+            { echo "::error::Worker 69 shared env is not ready: ${shared_env_ready:-missing}"; exit 1; }
+          remote_sha=$(metric LOCK_SHA_BACKEND)
+          [[ "$remote_sha" =~ ^[0-9a-f]{64}$ ]] ||
+            { echo "::error::Invalid or missing worker 69 backend lock digest"; exit 1; }
+
+          local_sha=$(sha256sum "apps/backend/package-lock.json")
+          local_sha="${local_sha%% *}"
+          worker69_lock_changed=true
+          if [[ "$local_sha" == "$remote_sha" ]]; then
+            worker69_lock_changed=false
+          fi
+          include_nm_backend=true
+          if [[ "${INCLUDE_NM_BACKEND:-true}" == false && "$local_sha" == "${PROD_LOCK_SHA_BACKEND:-}" && "$worker69_lock_changed" == false ]]; then
+            include_nm_backend=false
+          fi
+          echo "active=$active" >> "$GITHUB_OUTPUT"
+          echo "LOCK_SHA_BACKEND=$remote_sha" >> "$GITHUB_OUTPUT"
+          echo "INCLUDE_NM_BACKEND=$include_nm_backend" >> "$GITHUB_ENV"
+
+          echo '#### Preflight (worker 69)' >> "$GITHUB_STEP_SUMMARY"
+          echo "- Active release: $active" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Service state: $svc_worker" >> "$GITHUB_STEP_SUMMARY"
+          awk -F= 'NF == 2 && $1 ~ /^(MEM_AVAILABLE_MIB|OPT_AVAIL_MB|OPT_AVAIL_KB|OPT_USE_PCT|WORKER_NRESTARTS)$/ &&
+            $2 ~ /^[0-9]+%?$/ {print "- " $1 ": " $2}' <<< "$metrics" >> "$GITHUB_STEP_SUMMARY"
+          echo "- backend dependency lock changed (worker 69): $worker69_lock_changed" >> "$GITHUB_STEP_SUMMARY"
+          echo "- backend node_modules included (165 + worker 69): $include_nm_backend" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Verify per-service ancestry, production files, targets and remote HEAD
         env:
           GH_TOKEN: ${{ github.token }}
@@ -347,6 +411,14 @@ jobs:
               echo "::error::Disallowed file in $target archive"
               exit 1
             fi
+            if [[ "$target" == backend ]]; then
+              grep -Fxq '.medusa/server/src/worker/index.js' "$RUNNER_TEMP/$target.files" ||
+                { echo "::error::Missing .medusa/server/src/worker/index.js in backend archive"; exit 1; }
+              if grep -E '(^|/)\.medusa/server/public/admin(/|$)' "$RUNNER_TEMP/$target.files" > /dev/null; then
+                echo "::error::Disallowed .medusa/server/public/admin in backend archive"
+                exit 1
+              fi
+            fi
             if [[ "$target" == web ]]; then
               for required in next.config.ts src/invoice-routes.mjs src/lib/preview-orders-path.ts src/lib/site-assets.ts; do
                 grep -Fxq "$required" "$RUNNER_TEMP/$target.files" || { echo "::error::Missing $required in web archive"; exit 1; }
@@ -398,9 +470,53 @@ jobs:
           run_remote sudo /usr/local/sbin/d4u-actions-deploy gc --keep "$KEEP_RELEASES"
           run_remote sudo /usr/local/sbin/d4u-actions-deploy status
 
+      - name: Sync backend release to worker 69
+        if: inputs.targets != 'verify' && env.DEPLOY_BACKEND == 'true'
+        env:
+          WORKER_69_SSH_HOST: ${{ secrets.WORKER_69_SSH_HOST }}
+          WORKER_69_SSH_PORT: ${{ secrets.WORKER_69_SSH_PORT }}
+          WORKER_69_SSH_USER: ${{ secrets.WORKER_69_SSH_USER }}
+          WORKER_69_SSH_KEY: ${{ secrets.WORKER_69_SSH_KEY }}
+          WORKER_69_SSH_KNOWN_HOSTS: ${{ secrets.WORKER_69_SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          trap 'rm -f "$RUNNER_TEMP/worker69_key" "$RUNNER_TEMP/worker69_known_hosts"' EXIT
+          printf '%s\n' "${WORKER_69_SSH_KEY:?}" > "$RUNNER_TEMP/worker69_key"
+          printf '%s\n' "${WORKER_69_SSH_KNOWN_HOSTS:?}" > "$RUNNER_TEMP/worker69_known_hosts"
+          chmod 600 "$RUNNER_TEMP/worker69_key" "$RUNNER_TEMP/worker69_known_hosts"
+          unset WORKER_69_SSH_KEY WORKER_69_SSH_KNOWN_HOSTS
+          options=(-i "$RUNNER_TEMP/worker69_key" -o StrictHostKeyChecking=yes
+            -o UserKnownHostsFile="$RUNNER_TEMP/worker69_known_hosts" -o IdentitiesOnly=yes
+            -o BatchMode=yes -o ConnectTimeout=15)
+          remote="${WORKER_69_SSH_USER:?}@${WORKER_69_SSH_HOST:?}"
+          stage="/opt/d4u-medusa-worker/actions-stage/${STAGE_ID}"
+          run_remote() { ssh "${options[@]}" -p "${WORKER_69_SSH_PORT:?}" "$remote" "$@"; }
+          status_field() {
+            awk -F= -v key="$1" '$1 == key {print substr($0, length(key)+2); exit}' <<< "$2"
+          }
+          test -f "$RUNNER_TEMP/bundles/backend.tar.gz"
+          run_remote mkdir -m 700 "$stage"
+          scp "${options[@]}" -P "${WORKER_69_SSH_PORT:?}" "$RUNNER_TEMP/bundles/backend.tar.gz" "$remote:$stage/"
+          run_remote sudo /usr/local/sbin/d4u-worker-deploy stage --release "$RELEASE_NAME" --stage-id "$STAGE_ID"
+          run_remote sudo /usr/local/sbin/d4u-worker-deploy activate --release "$RELEASE_NAME"
+          status_out=$(run_remote sudo /usr/local/sbin/d4u-worker-deploy status)
+          active=$(status_field ACTIVE "$status_out")
+          svc_worker=$(status_field SVC_WORKER "$status_out")
+          nrestarts=$(status_field WORKER_NRESTARTS "$status_out")
+          [[ "$active" == "/opt/d4u-medusa-worker/releases/${RELEASE_NAME}" ]] ||
+            { echo "::error::Unexpected active worker 69 release: ${active:-missing}"; exit 1; }
+          [[ "$svc_worker" == active ]] ||
+            { echo "::error::Worker 69 service is not active after activate: ${svc_worker:-missing}"; exit 1; }
+          [[ "$nrestarts" == 0 ]] ||
+            { echo "::error::Worker 69 reported non-zero restarts after activate: ${nrestarts:-missing}"; exit 1; }
+          echo "Verified worker 69 active release: $RELEASE_NAME" >> "$GITHUB_STEP_SUMMARY"
+          run_remote sudo /usr/local/sbin/d4u-worker-deploy gc --keep "$KEEP_RELEASES"
+          run_remote sudo /usr/local/sbin/d4u-worker-deploy status
+
       - name: Remove production SSH credentials
         if: always()
-        run: rm -f "$RUNNER_TEMP/deploy_key" "$RUNNER_TEMP/known_hosts"
+        run: rm -f "$RUNNER_TEMP/deploy_key" "$RUNNER_TEMP/known_hosts" "$RUNNER_TEMP/worker69_key" "$RUNNER_TEMP/worker69_known_hosts"
 
       - name: Smoke test public endpoints
         run: |
