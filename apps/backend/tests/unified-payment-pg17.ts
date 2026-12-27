@@ -35,6 +35,8 @@ import { invoiceAction } from '../src/lib/invoice-actions'
 import { invoiceStaffDetail } from '../src/lib/invoice-reporting'
 import { selectedBills } from '../src/lib/payment-bills-query'
 import { storeInvoiceEndpoint } from '../src/lib/store-invoice-http'
+import { WooRepository } from '../src/lib/woocommerce-repository'
+import { listOptions } from '../src/lib/woocommerce-contract'
 import { allocatedInvoice,updateInvoiceContact,invoiceStaffWrite,beginInvoicePayment,changeInvoicePaymentMethod,createInvoice, invoiceRecord, invoiceRecordByToken, invoiceCompatKey, invoiceReturnToken, invoiceUnifiedToken } from '../src/lib/invoices'
 import { database, sha256 } from '../src/modules/payment-shared/security'
 import { RESPONSE_FIELDS } from '../src/modules/oceanpayment/protocol'
@@ -1548,6 +1550,76 @@ export default async function run(args:ExecArgs) {
       assert.equal(bound.cart_id,memberCart.cart_id)
       assert.equal((await payment.listPaymentSessions({payment_collection_id:memberColl})).length,0)
       console.info('PASS OD-10 member cart merge retires leftover terminal native sessions offline')
+    }
+
+    // WOO-01, WOO-02 & WOO-04: Woo App 80000 awaiting_clearing readback, rollback unpaid retirement vs protected 409, and PayPal _ppcp_paypal_order_id meta.
+    {
+      const wooRepo=new WooRepository(container,db,'UTC')
+      // WOO-01: unified Klarna 80000 awaiting_clearing shows paid + oceanklarna/Klarna in Woo list/detail/status before capture.
+      const wooKlarnaInv=await invoice()
+      const wooKlarna=await create(wooKlarnaInv,'klarna')
+      const wooKlarnaRow=await intent(db,wooKlarna.ref)
+      assert.equal((await notice(wooKlarna.ref,'-1')).status,'awaiting_clearing')
+      const wooKlarnaDetail=(await wooRepo.detail(wooKlarnaRow.target_display_ref)).order
+      assert.equal(wooKlarnaDetail.status,'paid')
+      assert.equal(wooKlarnaDetail.payment_method,'oceanpayment_klarana')
+      assert.equal(wooKlarnaDetail.payment_method_title,'Klarna')
+      assert.equal((await wooRepo.status([wooKlarnaRow.target_display_ref]))[wooKlarnaRow.target_display_ref].status,'paid')
+      assert.ok((await wooRepo.list(listOptions({status:'paid'}))).orders.some(o=>String(o.id)===wooKlarnaRow.target_display_ref && o.payment_method==='oceanpayment_klarana'))
+
+      // WOO-04: settled unified PayPal invoice exposes _ppcp_paypal_order_id in Woo meta_data alongside transaction_id.
+      const wooPpInv=await invoice()
+      const wooPp=await create(wooPpInv,'paypal')
+      const wooPpRow=await intent(db,wooPp.ref)
+      const wooPpPaid=await core.confirm({version:1,platform:'web',return_token:wooPp.return_token!,provider_order_id:wooPpRow.provider_session_id!})
+      assert.equal(wooPpPaid.status,'settled')
+      const wooPpSettled=await intent(db,wooPp.ref)
+      const wooPpDetail=(await wooRepo.detail(wooPpRow.target_display_ref)).order
+      assert.equal(wooPpDetail.status,'processing')
+      assert.equal(wooPpDetail.transaction_id,wooPpSettled.provider_payment_id)
+      assert.deepEqual(
+        wooPpDetail.meta_data.find((m:{key:string;value:unknown})=>m.key==='_ppcp_paypal_order_id'),
+        {key:'_ppcp_paypal_order_id',value:wooPpRow.provider_session_id}
+      )
+
+      // WOO-02: under UNIFIED_PAYMENT_INVOICE_ENABLED=false rollback, unpaid awaiting_customer and unissued created
+      // unified intents retire cleanly so customer can switch/pay immediately, while awaiting_clearing / capturing / settled / evidence stay strictly blocked (409).
+      const rbAwaiting=await create(await invoice(),'ocean_card')
+      const rbAwaitingRec=await billFor(rbAwaiting.ref)
+      const rbCreated=await create(await invoice(),'ocean_card')
+      const rbCreatedRec=await billFor(rbCreated.ref)
+      await db.query(`UPDATE d4u_payment_intent SET status='created',provider_session_id=NULL,action_ciphertext=NULL,
+        gateway_session_json=NULL WHERE id=$1`,[rbCreated.ref])
+      const rbProtectedRec=await billFor(wooKlarna.ref) // still awaiting_clearing!
+      const prevInvFlag=process.env.UNIFIED_PAYMENT_INVOICE_ENABLED
+      process.env.UNIFIED_PAYMENT_INVOICE_ENABLED='false'
+      try {
+        const switched=await changeInvoicePaymentMethod(container,rbAwaitingRec,{provider_id:'pp_oceanpayment_oceanpayment',payment_version:0})
+        assert.equal(switched.invoice.status,'unpaid')
+        assert.equal((await intent(db,rbAwaiting.ref)).status,'cancelled')
+        const begun=await beginInvoicePayment(container,await invoiceRecord(String(rbAwaitingRec.display_id)),{
+          provider_id:'pp_oceanpayment_oceanpayment',payment_version:switched.invoice.payment_choice.version,email:contact.email,shipping_address:address,same_address:true,
+        },'8.8.8.8')
+        assert.ok(begun.session?.id)
+
+        const begunCreated=await beginInvoicePayment(container,rbCreatedRec,{
+          provider_id:'pp_oceanpayment_oceanpayment',payment_version:0,email:contact.email,shipping_address:address,same_address:true,
+        },'8.8.8.8')
+        assert.ok(begunCreated.session?.id)
+        assert.equal((await intent(db,rbCreated.ref)).status,'cancelled')
+
+        // Protected awaiting_clearing invoice must stay strictly blocked with 409 CONFLICT!
+        await assert.rejects(
+          beginInvoicePayment(container,rbProtectedRec,{provider_id:'pp_oceanpayment_oceanpayment',payment_version:0,email:contact.email,shipping_address:address,same_address:true},'8.8.8.8'),
+          (err:any)=>err?.type==='conflict' && /not been confirmed/.test(String(err?.message))
+        )
+        assert.equal((await intent(db,wooKlarna.ref)).status,'awaiting_clearing')
+      } finally {
+        process.env.UNIFIED_PAYMENT_INVOICE_ENABLED=prevInvFlag
+      }
+      // Clean up wooKlarna intent by settling it before rollback/reapply checks below.
+      assert.equal((await notice(wooKlarna.ref)).status,'settled')
+      console.info('PASS WOO-01 Klarna 80000 Woo readback, WOO-02 rollback unpaid retirement vs 409 fence, WOO-04 PayPal _ppcp_paypal_order_id')
     }
 
     assert.deepEqual(held,[])
