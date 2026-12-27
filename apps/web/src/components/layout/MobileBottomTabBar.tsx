@@ -832,6 +832,9 @@ export function MobileBottomTabBar() {
           <button
             ref={messageButtonRef}
             type="button"
+            onPointerEnter={() => liveChat?.preloadLiveChat()}
+            onFocus={() => liveChat?.preloadLiveChat()}
+            onTouchStart={() => liveChat?.preloadLiveChat()}
             onClick={() => void handleMessageClick()}
             aria-label={
               guestSheetOpen || liveChatDrawerOpen

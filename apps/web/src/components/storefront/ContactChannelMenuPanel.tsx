@@ -391,6 +391,8 @@ export function ContactChannelMenuPanel({
             <button
               type="button"
               tabIndex={tabIndex}
+              onPointerEnter={() => liveChat?.preloadLiveChat()}
+              onFocus={() => liveChat?.preloadLiveChat()}
               onClick={() => {
                 onNavigateLinkClick?.()
                 liveChat?.openLiveChat(resolvedProductContext)

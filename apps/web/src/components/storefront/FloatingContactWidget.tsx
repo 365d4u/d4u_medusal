@@ -728,6 +728,12 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
         ref={triggerRef}
         type="button"
         tabIndex={hideForMobileProtectedZone ? -1 : 0}
+        onPointerEnter={() => {
+          if (liveChatActiveDesktop) liveChat?.preloadLiveChat()
+        }}
+        onFocus={() => {
+          if (liveChatActiveDesktop) liveChat?.preloadLiveChat()
+        }}
         onClick={() => {
           if (liveChatActiveDesktop) {
             setOpen(false)
