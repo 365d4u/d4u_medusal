@@ -34,7 +34,7 @@ export async function catalogFixture(t, size: number, real = false) {
     INSERT INTO region VALUES('r','usd',now(),null);
     CREATE TABLE product(id text PRIMARY KEY,status text,collection_id text,deleted_at timestamptz,
       title text,handle text,subtitle text,description text,created_at timestamptz,metadata jsonb,thumbnail text);
-    CREATE TABLE sales_channel(id text PRIMARY KEY,deleted_at timestamptz,is_disabled boolean DEFAULT false,created_at timestamptz DEFAULT now());
+    CREATE TABLE sales_channel(id text PRIMARY KEY,deleted_at timestamptz,is_disabled boolean DEFAULT false,created_at timestamptz DEFAULT now(),name text);
     INSERT INTO sales_channel VALUES('A',null),('B',null);
     CREATE TABLE product_sales_channel(product_id text,sales_channel_id text,deleted_at timestamptz);
     CREATE TABLE product_category(id text,parent_category_id text,is_active boolean,is_internal boolean,deleted_at timestamptz,handle text,name text,rank int,metadata jsonb);

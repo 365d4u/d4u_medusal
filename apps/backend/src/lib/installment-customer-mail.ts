@@ -4,6 +4,7 @@ import { installmentProvider } from '../modules/oceanpayment/installments'
 import { amountCard, brandEmailLayout, brandFooterText, emailButton, emailIntro, emailMoney,
   emailNote, secureEmailUrl } from './brand-email-layout'
 import { validInvoiceEmail } from './invoice-note'
+import { savePaidRecord } from './paid-notifications-queue'
 import { notificationKey, notificationTargets } from './payment-notification-outbox'
 
 // Activation is independent from the optional store-wide customer receipt
@@ -69,7 +70,5 @@ export async function saveCustomerRetry(db:Connection,row:Row) {
     recipient:valid?recipient:'',state:valid?'pending':'skipped',attempts:0,next_at:new Date().toISOString(),
     last_error:valid?null:'MISSING_OR_INVALID_PAYER_EMAIL',email_body:retryMessage(row),
     message_id:createHash('sha256').update(key).digest('hex')}
-  await db.query(`INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at)
-    VALUES ($1,$2,$3,now(),now()) ON CONFLICT(key) WHERE deleted_at IS NULL DO NOTHING`,
-    ['paid_'+randomUUID(),key,JSON.stringify(job)])
+  await savePaidRecord(db,key,job)
 }

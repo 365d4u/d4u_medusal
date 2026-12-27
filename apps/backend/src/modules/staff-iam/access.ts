@@ -154,12 +154,16 @@ export function effective(directory: Directory, person: Person): StaffEffectiveA
   if (!isSuperAdmin && (sources['stories-edit'] || sources['stories-publish']))
     sources['stories-read'] = [...(sources['stories-read'] ?? []), ...(sources['stories-edit'] ?? []),
       ...(sources['stories-publish'] ?? [])]
+  // add() shares one source object across all permissions from the same grant.
+  if (!isSuperAdmin && sources['for-you-manage'])
+    sources['for-you-select'] = [...new Set([...(sources['for-you-select'] ?? []), ...sources['for-you-manage']])]
   const permissions = STAFF_PERMISSION_CODES.filter(code => sources[code])
   return { enabled:!!permissions.length,isSuperAdmin,permissions,sources }
 }
 
 // CLI-only grants remain visible in role previews but cannot enable browser access.
 const cliOnlyPermissions = new Set<StaffPermission>([
+  'for-you-select', 'for-you-manage',
   'content-read', 'catalog-read', 'stories-read', 'stories-edit', 'stories-publish',
 ])
 

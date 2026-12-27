@@ -17,7 +17,7 @@ import {
   formatAuditOutcomeLabel,
   formatAuditResource,
   formatAuditSourceLabel,
-  formatStoriesAudit,
+  formatContentAudit,
   formatAuditTimestamp,
   formatSafeSummary,
   formatStaffAuditError,
@@ -160,7 +160,7 @@ export function StaffAuditLogTab({ active, isSuperAdmin }: StaffAuditLogTabProps
   const rangeEnd = totalCount > 0 ? Math.min(offset + logs.length, totalCount) : 0
 
   const selectedActor = selectedLog ? formatAuditActor(selectedLog, locale) : null
-  const story = selectedLog ? formatStoriesAudit(selectedLog, locale) : null
+  const story = selectedLog ? formatContentAudit(selectedLog, locale) : null
   const selectedResource = selectedLog
     ? story?.resource ?? formatAuditResource(selectedLog.resource_type, selectedLog.resource_id)
     : null
@@ -336,7 +336,7 @@ export function StaffAuditLogTab({ active, isSuperAdmin }: StaffAuditLogTabProps
             <TableBody>
               {logs.map(log => {
                 const actor = formatAuditActor(log, locale)
-                const storyRow = formatStoriesAudit(log, locale)
+                const storyRow = formatContentAudit(log, locale)
                 const resource = storyRow?.resource ?? formatAuditResource(log.resource_type, log.resource_id)
                 const sourceLabel = formatAuditSourceLabel(
                   log.source_channel,

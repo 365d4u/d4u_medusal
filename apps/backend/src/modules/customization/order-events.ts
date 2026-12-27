@@ -1,3 +1,4 @@
+import { graphileOrders, queueOrder } from './outbox-queue'
 import { orderSender, orderTargets, type OrderTarget } from '../../adapters/order-event-targets'
 import { availableStockSince } from '../../adapters/order-center-native'
 import { assertOrderCenterEvent, orderAmounts, orderEventId, ORDER_EVENT_KEYS,
@@ -48,16 +49,19 @@ async function readyAt(db:Connection,row:Row,stockAt:number,paidAt:Date|null) {
 // Restore only eligibility holds (including pre-fix suppressions). Destination,
 // activation, ambiguous delivery and operator holds always require manual review.
 async function resumeReady(db:Connection,environment:string,eventId:string) {
-  await db.query(`WITH previous AS (
+  const {rows}=await db.query(`WITH previous AS (
     SELECT * FROM d4u_order_delivery WHERE business_env=$1 AND event_id=$2 AND sent_at IS NULL
       AND (state='held' AND last_error='WAITING_FOR_FULFILLMENT'
         OR state='suppressed' AND last_error='NO_LONGER_READY') FOR UPDATE
   ), resumed AS (
     UPDATE d4u_order_delivery d SET state='pending',last_error=NULL,next_at=now(),updated_at=now()
       FROM previous p WHERE d.id=p.id RETURNING p.*
-  ) INSERT INTO d4u_notification_review (business_env,job,source_id,revision,reason,state,attempts)
-    SELECT business_env,'fulfillment-resumed',id,state||':'||updated_at::text,last_error,'resolved',attempts
-    FROM resumed ON CONFLICT DO NOTHING`,[environment,eventId])
+  ), audit AS (
+    INSERT INTO d4u_notification_review (business_env,job,source_id,revision,reason,state,attempts)
+      SELECT business_env,'fulfillment-resumed',id,state||':'||updated_at::text,last_error,'resolved',attempts
+      FROM resumed ON CONFLICT DO NOTHING
+  ) SELECT id FROM resumed`,[environment,eventId])
+  for (const row of rows) await queueOrder(db,row.id)
 }
 
 // Called after all allocations, card receipts, approvals and action rows have been
@@ -91,17 +95,32 @@ export async function recordOrderEvents(db:Connection,id:string) {
     const {rows:inserted}=await db.query(`INSERT INTO d4u_order_event
       (business_env,order_id,event_type,cause_key,event_id,occurred_at,payload) VALUES ($1,$2,$3,$4,$5,$6,$7)
       ON CONFLICT DO NOTHING RETURNING event_id`,[...key,event.event_type,String(causeKey),event_id,event.occurred_at,JSON.stringify(event)])
-    if (!inserted.length) return event_id
-    if (!routing) await reviewNotification(db,'order-event-routing',event_id,'source','UNTRUSTED_CRM_REMOVED')
-    for (const target of orderTargets) {
+    // Older projections may lack a destination. Never replace or release an
+    // existing delivery, and keep the original occurrence for activation checks.
+    let targets:readonly OrderTarget[]=orderTargets
+    let occurred=known?Date.parse(event.occurred_at):null
+    if (!inserted.length) {
+      if (!graphileOrders()) return event_id
+      const {rows}=await db.query(`SELECT e.occurred_at,d.target FROM d4u_order_event e
+        LEFT JOIN d4u_order_delivery d USING(event_id,business_env)
+        WHERE e.business_env=$1 AND e.event_id=$2`,[environment,event_id])
+      if (!rows.length) return event_id
+      targets=orderTargets.filter(target=>!rows.some(row=>row.target===target))
+      occurred=new Date(rows[0].occurred_at).getTime() || null
+    }
+    if (inserted.length && !routing) await reviewNotification(db,'order-event-routing',event_id,'source','UNTRUSTED_CRM_REMOVED')
+    for (const target of targets) {
       const sender=orderSender(target)
       if (!sender && !frozen.has(target)) {
         await holdDisabledTarget(db,environment,target)
         frozen.add(target)
       }
-      const hold=!known?'UNKNOWN_OCCURRENCE':!sender?'TARGET_UNCONFIGURED':Date.parse(event.occurred_at)<sender.start?'BEFORE_ACTIVATION':null
+      const hold=occurred===null?'UNKNOWN_OCCURRENCE':!sender?'TARGET_UNCONFIGURED':
+        occurred<sender.start?'BEFORE_ACTIVATION':null
+      const delivery=newId('odel')
       await db.query(`INSERT INTO d4u_order_delivery(id,event_id,business_env,target,destination_hash,state,last_error)
-        VALUES ($1,$2,$3,$4,$5,$6,$7)`,[newId('odel'),event_id,environment,target,sender?.hash??null,hold?'held':'pending',hold])
+        VALUES ($1,$2,$3,$4,$5,$6,$7)`,[delivery,event_id,environment,target,sender?.hash??null,hold?'held':'pending',hold])
+      if (!hold) await queueOrder(db,delivery)
     }
     return event_id
   }

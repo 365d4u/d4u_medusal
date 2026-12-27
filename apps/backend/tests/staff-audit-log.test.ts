@@ -69,10 +69,10 @@ test('all writes, CLI reads, version denials, export/preview, aborts and redacti
   assert.equal(rows.length,9)
   assert(rows.every(r=>r.status_code===426 && r.outcome==='denied' && !r.cli_command))
   request('/auth/staff/iam/cli/logout','POST',200)
-  request('/admin/catalog-cli/products/list','GET',200,'0.10.0')
-  request('/admin/catalog-cli/products/upsert','POST',200,'0.10.0','catalog push')
+  request('/admin/catalog-cli/products/list','GET',200,'0.11.0')
+  request('/admin/catalog-cli/products/upsert','POST',200,'0.11.0','catalog push')
   assert.equal(rows.at(-1)?.cli_command,'catalog push')
-  assert.equal(rows.at(-2)?.cli_version,'0.10.0')
+  assert.equal(rows.at(-2)?.cli_version,'0.11.0')
   request('/admin/products/prod_abc','PATCH',403)
   const denied = rows.at(-1)!
   assert.equal(denied.resource_id,'prod_abc')
@@ -108,9 +108,9 @@ test('category audit records allowlisted commands without arguments and applies 
   const base = '/admin/catalog-cli/categories/'
   request(base+'rings/publish','POST',426,'0.8.0','category page publish')
   assert.equal(rows.at(-1)?.outcome,'denied')
-  request(base+'rings/page','GET',200,'0.10.0','category get')
+  request(base+'rings/page','GET',200,'0.11.0','category get')
   assert.equal(rows.at(-1)?.cli_command,'category get')
-  request('/admin/catalog-cli/taxonomy','GET',200,'0.10.0','category list')
+  request('/admin/catalog-cli/taxonomy','GET',200,'0.11.0','category list')
   assert.equal(rows.at(-1)?.cli_command,'category list')
   for (const [name,method,path] of [
     ['schema','GET','schema'],['media upload','POST','media/prepare'],['media upload','POST','media/complete'],
@@ -120,12 +120,12 @@ test('category audit records allowlisted commands without arguments and applies 
     ...['validate','draft','publish','rollback','reset','revalidate'].map(action=>['page '+action,'POST','rings/'+action]),
   ]) {
     const cmd = 'category '+name
-    request(base+path,method,200,'0.10.0',cmd)
+    request(base+path,method,200,'0.11.0',cmd)
     assert.equal(rows.at(-1)?.cli_command,cmd)
     assert.equal(rows.at(-1)?.resource_type,'categories')
     assert.doesNotMatch(rows.at(-1)!.route_template,/rings/)
   }
-  request(base+'rings/draft','POST',403,'0.10.0','category page draft '+sensitive)
+  request(base+'rings/draft','POST',403,'0.11.0','category page draft '+sensitive)
   assert.equal(rows.at(-1)?.cli_command,null)
   request('/store/internal/category-preview/exchange','POST',200)
   assert.equal(rows.at(-1)?.resource_type,'category-preview')

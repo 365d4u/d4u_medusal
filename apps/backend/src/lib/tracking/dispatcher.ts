@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import type { MedusaContainer } from '@medusajs/framework/types'
-import type { TrackingAdapterName, TrackingOutboxEvent, TrackingOutboxStatus } from '../../shared/contracts'
-import TrackingService, { type TrackingClient, type TrackingDatabase } from '../../modules/tracking/service'
+import type { TrackingOutboxEvent, TrackingOutboxStatus } from '../../shared/contracts'
+import { adapterChannel, runtimeAdapters } from './runtime'
+import { channelRows } from './channels'
+import TrackingService, { deliveryPayload, type TrackingClient, type TrackingDatabase } from '../../modules/tracking/service'
 import { businessEnvironment } from '../../modules/payment-shared/environment'
 import { capturedSessions, receiptContact } from '../../modules/payment-shared/payment-contact'
 import { submittedCardContact } from '../../modules/customization/card-contact'
@@ -15,10 +17,9 @@ import { ZernioTrackingAdapter } from './zernio'
 
 type Claimed = TrackingOutboxEvent & { lease_token: string }
 type Attempt = Delivery & { adapter: TrackingDestinationAdapter; duration: number }
-type Registry = Record<TrackingAdapterName,TrackingDestinationAdapter | undefined>
 export function destinations() {
   return {zernio:new ZernioTrackingAdapter(),meta_capi:undefined,google_ads:undefined,
-    ga4_mp:new Ga4MpTrackingAdapter()} satisfies Registry
+    ga4_mp:new Ga4MpTrackingAdapter()}
 }
 
 function invoicePurchase(row: TrackingOutboxEvent) {
@@ -154,8 +155,10 @@ export class TrackingDispatcher {
     const rejected = previous.rows.filter(p=>p.permanent &&
       this.adapters.some(a=>p.adapter===a.name && p.mode===a.mode))
     const pending = this.adapters.filter(a=>(!a.subscription || isGa4Conversion(row.payload_json)) &&
-      !previous.rows.some(p=>p.adapter===a.name && p.mode===a.mode &&
-        (p.status==='sent' || p.status==='not_supported_by_platform' || p.permanent)))
+      // A successful send survives an engine change while a sibling retries.
+      !previous.rows.some(p=>p.mode===a.mode && (p.status==='sent'
+        ? adapterChannel(p.adapter)===adapterChannel(a.name)
+        : p.adapter===a.name && (p.status==='not_supported_by_platform' || p.permanent))))
     let blocked: Delivery | undefined
     // Preserve receipt binding checks on payment links. A GA-only retry on a
     // standard order needs no customer or billing information.
@@ -174,7 +177,7 @@ export class TrackingDispatcher {
       let delivery: Delivery
       const recipient: Identity = adapter.name==='ga4_mp' ? {externalId:row.customer_id ?? undefined,
         ...(identity.differentPayer && {differentPayer:true})} : identity
-      try { delivery = blocked ?? await adapter.deliver(row.payload_json,recipient) }
+      try { delivery = blocked ?? await adapter.deliver(deliveryPayload(row.payload_json),recipient) }
       catch { delivery = {status:'failed',error:'Adapter failed',request:{},retry:true} }
       return {...delivery,adapter,duration:Date.now()-start}
     }))
@@ -281,10 +284,18 @@ export function dispatcher(scope: MedusaContainer) {
 }
 
 export function trackingDispatcher(db: TrackingDatabase, readers: TrackingReaders) {
-  const registry: Registry = destinations()
-  const adapters = Object.values(registry).filter((a): a is TrackingDestinationAdapter=>
-    !!a && (a.enabled || (a.name==='zernio' && a.mode==='dry_run')))
-  return new TrackingDispatcher(db,adapters,async row=>{
+  // Workers live across config updates. Each job gets an immutable snapshot,
+  // including concurrent jobs in this same process.
+  const env = {...process.env}
+  async function current() {
+    return new TrackingDispatcher(db,runtimeAdapters(await channelRows(db,true),env),identify)
+  }
+  return {
+    async dispatch(limit?:number,scheduled?:boolean) { return (await current()).dispatch(limit,scheduled) },
+    async deliverJob(id:string,attempt:number,max:number) { return (await current()).deliverJob(id,attempt,max) },
+    async replay(id:string) { return (await current()).replay(id) },
+  }
+  async function identify(row:TrackingOutboxEvent):Promise<Identity> {
     // Resolve contact details just in time. They never enter the outbox.
     if (invoicePurchase(row)) return invoicePayer(readers,db,row)
     if (memberDepositRefund(row)) {
@@ -300,7 +311,7 @@ export function trackingDispatcher(db: TrackingDatabase, readers: TrackingReader
     const customer = row.customer_id
     const order = row.entity_type==='order' || row.entity_type==='invoice'
     if (!customer && !order) return {}
-    const identity: Identity = {externalId:customer ?? undefined}
+    const identity: Identity = {externalId:row.payload_json.external_id ?? customer ?? undefined}
     const enrich = ['purchase','custom_payment_received','complete_registration'].includes(row.event_name)
     if (customer) {
       const person = await readers.customer(customer,enrich).catch(()=>undefined)
@@ -323,7 +334,7 @@ export function trackingDispatcher(db: TrackingDatabase, readers: TrackingReader
       if (enrich && bill?.billing_address) applyBillingAddress(identity,bill.billing_address)
     }
     return identity
-  })
+  }
 }
 
 function applyBillingAddress(identity: Identity, address: Address) {

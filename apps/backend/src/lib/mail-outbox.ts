@@ -3,7 +3,8 @@ import type { Readable } from 'node:stream'
 import type { Transporter } from 'nodemailer'
 import type { Connection, Row } from '../modules/customization/store'
 import { validInvoiceEmail } from './invoice-note'
-import { Quarantine } from './notification-scan'
+import { websiteTransaction } from '../worker/enqueue'
+import { Quarantine, reviewNotification } from './notification-scan'
 import { paidSmtpSettings } from './paid-smtp'
 
 const mailAttemptLimit=2
@@ -85,16 +86,26 @@ interface Options {
   prefix:'invoice-mail'|'paid-notification'
   environment:string
   invoice?:string
+  recordId?:string
   verify:(payload:Row)=>Promise<string|null>
   deliver:(payload:Row)=>Promise<unknown>
   logger?:{warn(message:string):void}
 }
 
+// Shared by claim and repair so waiting copies and future retries cannot
+// crowd ready mail out of a bounded sweep. Old retries had a one-minute delay.
+export const mailDueSql = `CASE WHEN r.payload->>'state'='retry' AND r.payload->>'channel'<>'queue'
+    AND r.payload->>'attempts'='1' THEN r.updated_at <= now()-interval '1 hour' ELSE true END
+  AND CASE WHEN pg_input_is_valid(r.payload->>'next_at','timestamptz')
+    THEN (r.payload->>'next_at')::timestamptz<=now() OR NOT isfinite((r.payload->>'next_at')::timestamptz) ELSE true END
+  AND (r.payload->>'channel' IS DISTINCT FROM 'admin_copy' OR p.id IS NULL OR
+    p.payload->>'channel' IS DISTINCT FROM 'customer' OR p.payload->>'state' NOT IN ('pending','retry','sending'))`
+
 // Invalid JSON fields never take an unchecked SQL cast. Malformed jobs leave
 // the live index on the first claim, including ones with broken dependencies.
 export async function drainMailOutbox(db:Connection,options:Options) {
   let failures=0
-  for (let i=0;i<20;i++) {
+  for (let i=0;i<(options.recordId?1:20);i++) {
     const lease=randomUUID()
     const {rows:[row]}=await db.query(`WITH candidate AS (
       SELECT r.id,r.payload->>'state' AS previous,p.payload->>'state' AS parent,
@@ -104,18 +115,13 @@ export async function drainMailOutbox(db:Connection,options:Options) {
       FROM d4u_content_record r LEFT JOIN d4u_content_record p ON p.key=r.payload->>'depends_on' AND p.deleted_at IS NULL
       WHERE starts_with(r.key,$1) AND r.deleted_at IS NULL AND ($3::text IS NULL OR r.payload->>'invoice_number'=$3)
         AND coalesce(r.payload->>'state','') NOT IN ('sent','canceled','suppressed','failed','quarantined','uncertain','skipped')
-        -- Older versions scheduled the first mail retry after only one minute.
-        AND CASE WHEN r.payload->>'state'='retry' AND r.payload->>'channel'<>'queue'
-            AND r.payload->>'attempts'='1' THEN r.updated_at <= now()-interval '1 hour' ELSE true END
-        AND CASE WHEN pg_input_is_valid(r.payload->>'next_at','timestamptz')
-          THEN (r.payload->>'next_at')::timestamptz<=now() OR NOT isfinite((r.payload->>'next_at')::timestamptz) ELSE true END
-        AND (r.payload->>'channel' IS DISTINCT FROM 'admin_copy' OR p.id IS NULL OR
-          p.payload->>'channel' IS DISTINCT FROM 'customer' OR p.payload->>'state' NOT IN ('pending','retry','sending'))
+        AND ($4::text IS NULL OR r.id=$4)
+        AND ${mailDueSql}
       ORDER BY r.created_at,r.id LIMIT 1 FOR UPDATE OF r SKIP LOCKED
     ) UPDATE d4u_content_record r SET payload=(CASE WHEN jsonb_typeof(r.payload)='object' THEN r.payload ELSE '{}'::jsonb END)||
       jsonb_build_object('state','sending','lease',$2::text,'next_at',now()+interval '2 minutes','attempts',coalesce(c.attempts,0)+1),
       updated_at=now() FROM candidate c WHERE r.id=c.id RETURNING r.id,r.key,r.payload,c.previous,c.parent,c.valid_time,c.attempts`,
-      [options.prefix+':'+options.environment+':',lease,options.invoice??null])
+      [options.prefix+':'+options.environment+':',lease,options.invoice??null,options.recordId??null])
     if (!row) break
     const p=row.payload
     const started=Date.now()
@@ -157,8 +163,16 @@ export async function drainMailOutbox(db:Connection,options:Options) {
     if (patch.state!=='sent') failures++
     // Do not catch write-back failures as transport failures. The stale lease
     // above is the recovery path and never reissues an ambiguous SMTP send.
-    const saved=await db.query(`UPDATE d4u_content_record SET payload=(payload-'lease')||$2::jsonb,updated_at=now()
+    const save=(client:Connection)=>client.query(`UPDATE d4u_content_record SET payload=(payload-'lease')||$2::jsonb,updated_at=now()
       WHERE id=$1 AND payload->>'lease'=$3 AND payload->>'state'='sending' RETURNING id`,[row.id,JSON.stringify(patch),lease])
+    if (options.prefix==='paid-notification' && options.recordId && patch.state==='uncertain') {
+      await websiteTransaction(db,async tx=>{
+        if ((await save(tx)).rows.length) await reviewNotification(tx,'paid-delivery',row.id,'smtp',
+          patch.smtp_error?.code==='LEASE_EXPIRED'?'LEASE_EXPIRED':'SMTP_UNCONFIRMED')
+      })
+      continue
+    }
+    const saved=await save(db)
     if (saved.rows.length && patch.smtp_error) {
       const number=String(p.order_no??p.invoice_number??'')
       options.logger?.warn(JSON.stringify({event:'smtp_delivery',outbox:options.prefix,state:patch.state,

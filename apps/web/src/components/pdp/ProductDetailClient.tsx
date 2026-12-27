@@ -99,7 +99,7 @@ export interface ProductDetailClientProps {
 }
 
 const CUSTOM_ORDER_PROCESS_STEPS = [
-  { number: '01', label: '2D Sketch' },
+  { number: '01', label: 'Sketch' },
   { number: '02', label: '3D CAD' },
   { number: '03', label: 'Crafting' },
   { number: '04', label: 'Insured Ship' },

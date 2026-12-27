@@ -1,3 +1,4 @@
+import { customId, graphileCustom, queueCustom, type DeliveryRuntime } from './outbox-queue'
 import { feishuSender } from '../../adapters/custom-outbox-feishu'
 import { safeRoutingPayload } from './crm'
 import { authoritativeOrder, internalAccess } from './order-authority'
@@ -26,12 +27,14 @@ function outboundBody(event: unknown) {
 type EventIdentity = Pick<CustomOutboxEvent, 'event_id' | 'idempotency_key' | 'event_type'>
 async function enqueue(db: Connection, channel: CustomDeliveryChannel, identity: EventIdentity,
   aggregateType: string, aggregateId: string, payload: unknown, eventType: string = identity.event_type) {
-  return db.query(`INSERT INTO d4u_custom_outbox_event
+  const result = await db.query(`INSERT INTO d4u_custom_outbox_event
     (id,delivery_channel,event_key,aggregate_type,aggregate_id,event_type,payload_json,next_retry_at)
     VALUES ($1,$2,$3,$4,$5,$6,$7,now())
     ON CONFLICT (delivery_channel,event_key) WHERE ${allPaymentRows} DO NOTHING RETURNING id`,
     [channel === 'webhook' ? identity.event_id : newId('delivery'), channel, identity.idempotency_key,
       aggregateType, aggregateId, eventType, outboundBody(payload)])
+  if (result.rows.length) await queueCustom(db,result.rows[0].id,channel)
+  return result
 }
 
 async function routingMetadata(db: Connection, type: string, id: string, paymentCardId?: string) {
@@ -89,6 +92,7 @@ export async function enqueueDepositNotice(tx: Transaction, event: CustomOutboxE
   const key = 'feishu-deposit:'+orderId
   await enqueue(tx,'webhook',{...event,event_id:newId('delivery'),idempotency_key:key},'custom_order',orderId,
     {order_id:orderId,capture_id:captureId,paid_at:paidAt},depositEvent)
+  if (graphileCustom()) return
   // A card receipt is inserted later in this same transaction. Wait for commit
   // and claim only this pair, even if older deliveries are overdue.
   tx.afterCommit?.((_db,rt)=>dispatchPendingCustomOutboxEvents(rt,{
@@ -137,31 +141,59 @@ function cutoff(value?: string) {
   return date
 }
 
-async function dispatchChannel(rt: CustomizationRuntime, channel: Target, limit: number, deliver: Deliver | null,
-  env: NodeJS.ProcessEnv, key?: string) {
+function destinationFor(channel: Target) {
+  return channel==='feishu' ? "event_type='"+depositEvent+"'" : "event_type<>'"+depositEvent+"'"
+}
+
+async function recoverExpired(tx:Connection,channel:Target,key?:string,id?:string) {
+  const storedChannel = channel==='feishu' ? 'webhook' : channel
+  const destination = destinationFor(channel)
+  // A lease belongs to one delivery. Fence late completions after recovering an abandoned batch.
+  await tx.query(`WITH stale AS (
+    SELECT id FROM d4u_custom_outbox_event WHERE delivery_channel=$1 AND ${destination}
+      AND ($2::text IS NULL OR event_key=$2) AND ($3::text IS NULL OR id=$3)
+      AND status='processing' AND locked_at < now()-interval '2 minutes'
+      AND deleted_at IS NULL ORDER BY created_at,id LIMIT 100 FOR UPDATE SKIP LOCKED
+  ) UPDATE d4u_custom_outbox_event e SET
+    status=CASE WHEN delivery_channel='customer_email' THEN 'suppressed'
+      WHEN attempts >= max_attempts THEN 'dead_letter' ELSE 'pending' END,
+    last_error=CASE WHEN delivery_channel='customer_email' THEN 'SMTP_UNCONFIRMED' ELSE 'DELIVERY_UNCONFIRMED' END,locked_at=NULL,lock_token=NULL,updated_at=now()
+    FROM stale WHERE e.id=stale.id`, [storedChannel,key ?? null,id ?? null])
+}
+
+async function repairChannel(rt:DeliveryRuntime,channel:Target,enabled:boolean,limit:number) {
+  return rt.transaction(async tx=>{
+    await recoverExpired(tx,channel)
+    if (!enabled) return 0
+    const {rows}=await tx.query(`SELECT id,delivery_channel FROM d4u_custom_outbox_event e
+      WHERE delivery_channel=$1 AND ${destinationFor(channel)} AND deleted_at IS NULL
+        AND status='pending' AND next_retry_at<=now() AND id ~ $2
+        AND NOT EXISTS (SELECT FROM graphile_worker.jobs j WHERE j.key='custom_outbox:'||e.id
+          AND (j.locked_at IS NOT NULL OR j.attempts<j.max_attempts))
+      ORDER BY created_at,id LIMIT $3 FOR UPDATE SKIP LOCKED`,
+      [channel==='feishu'?'webhook':channel,customId.source,limit])
+    for (const row of rows) await queueCustom(tx,row.id,row.delivery_channel)
+    return rows.length
+  })
+}
+
+async function dispatchChannel(rt: DeliveryRuntime, channel: Target, limit: number, deliver: Deliver | null,
+  env: NodeJS.ProcessEnv, key?: string, id?:string) {
   if (!deliver) return 0
   const receipt = channel==='feishu' || channel==='customer_email'
   const since = receipt ? cutoff(env.CUSTOM_ORDER_NOTIFY_SINCE) : null
   const storedChannel = channel==='feishu' ? 'webhook' : channel
-  const destination = channel==='feishu' ? "event_type='"+depositEvent+"'" : "event_type<>'"+depositEvent+"'"
+  const destination = destinationFor(channel)
   const token = randomUUID()
   const events = await rt.transaction(async tx => {
-    // A lease belongs to one delivery. Fence late completions after recovering an abandoned batch.
-    await tx.query(`WITH stale AS (
-      SELECT id FROM d4u_custom_outbox_event WHERE delivery_channel=$1 AND ${destination}
-        AND ($2::text IS NULL OR event_key=$2) AND status='processing' AND locked_at < now()-interval '2 minutes'
-        AND deleted_at IS NULL ORDER BY created_at,id LIMIT 100 FOR UPDATE SKIP LOCKED
-    ) UPDATE d4u_custom_outbox_event e SET
-      status=CASE WHEN delivery_channel='customer_email' THEN 'suppressed'
-        WHEN attempts >= max_attempts THEN 'dead_letter' ELSE 'pending' END,
-      last_error=CASE WHEN delivery_channel='customer_email' THEN 'SMTP_UNCONFIRMED' ELSE 'DELIVERY_UNCONFIRMED' END,locked_at=NULL,lock_token=NULL,updated_at=now()
-      FROM stale WHERE e.id=stale.id`, [storedChannel,key ?? null])
+    await recoverExpired(tx,channel,key,id)
     const result = await tx.query<Delivery>(`WITH batch AS (
       SELECT id FROM d4u_custom_outbox_event WHERE delivery_channel=$3 AND ${destination}
-        AND ($4::text IS NULL OR event_key=$4) AND status='pending' AND next_retry_at <= now() AND deleted_at IS NULL
+        AND ($4::text IS NULL OR event_key=$4) AND ($5::text IS NULL OR id=$5)
+        AND status='pending' AND next_retry_at <= now() AND deleted_at IS NULL
       ORDER BY created_at,id LIMIT $1 FOR UPDATE SKIP LOCKED
     ) UPDATE d4u_custom_outbox_event e SET status='processing',locked_at=now(),lock_token=$2,updated_at=now(),attempts=attempts+1
-      FROM batch WHERE e.id=batch.id RETURNING e.id,e.event_key,e.payload_json,e.attempts,e.max_attempts,e.created_at`, [limit, token, storedChannel,key ?? null])
+      FROM batch WHERE e.id=batch.id RETURNING e.id,e.event_key,e.payload_json,e.attempts,e.max_attempts,e.created_at`, [limit, token, storedChannel,key ?? null,id ?? null])
     return result.rows
   })
   await Promise.all(events.map(async event => {
@@ -198,7 +230,7 @@ async function dispatchChannel(rt: CustomizationRuntime, channel: Target, limit:
 
 // Check every selected unit against the captured tranche, native anchor and
 // current owner. A combined receipt is indivisible, never redirect part of it.
-async function verifyReceipt(rt:CustomizationRuntime,event:Delivery) {
+async function verifyReceipt(rt:DeliveryRuntime,event:Delivery) {
   const db=rt.reader
   const email=event.payload_json
   if (!Array.isArray(email?.items) || !email.items.length || !validInvoiceEmail(email.recipient??''))
@@ -294,10 +326,7 @@ async function receiptForDelivery(db: Connection, event: Delivery): Promise<Rece
   return rows[0]?.paid_at ? { ...email, paid_at: new Date(rows[0].paid_at).toISOString() } : email
 }
 
-export async function dispatchPendingCustomOutboxEvents(rt: CustomizationRuntime, options: DispatchOptions = {}) {
-  const env = options.env ?? process.env
-  const limit = options.limit ?? 20
-  if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error('Invalid outbox batch size')
+function channelSenders(rt:DeliveryRuntime,options:DispatchOptions,env:NodeJS.ProcessEnv) {
   const senders: Record<Target, () => Deliver | null> = {
     feishu: () => feishuSender(rt.reader,env,options.transport),
     webhook: () => webhookSender(options, env),
@@ -315,11 +344,32 @@ export async function dispatchPendingCustomOutboxEvents(rt: CustomizationRuntime
       })
     },
   }
+  return senders
+}
+
+export async function consumeCustomEvent(rt:DeliveryRuntime,id:string) {
+  if (!graphileCustom() || !customId.test(id)) return
+  const {rows:[row]}=await rt.reader.query(`SELECT delivery_channel,event_type FROM d4u_custom_outbox_event
+    WHERE id=$1 AND deleted_at IS NULL AND status IN ('pending','processing')`,[id])
+  if (!row) return
+  const channel:Target=row.event_type===depositEvent?'feishu':row.delivery_channel
+  const send=channelSenders(rt,{},process.env)[channel]()
+  await dispatchChannel(rt,channel,1,send,process.env,undefined,id)
+}
+
+export async function dispatchPendingCustomOutboxEvents(rt: CustomizationRuntime, options: DispatchOptions = {}) {
+  const env = options.env ?? process.env
+  const limit = options.limit ?? 20
+  if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error('Invalid outbox batch size')
+  const senders=channelSenders(rt,options,env)
   // Even a configuration error is isolated to its channel. Surface it after all enabled channels finish.
   const keys = options.receiptKeys
   const channels = Object.keys(keys ?? senders) as Target[]
-  const results = await Promise.allSettled(channels.map(async channel => dispatchChannel(rt,channel,limit,
-    senders[channel](),env,channel==='feishu' || channel==='customer_email' ? keys?.[channel] : undefined)))
+  const results = await Promise.allSettled(channels.map(async channel => {
+    if (graphileCustom()) return repairChannel(rt,channel,!!senders[channel](),limit)
+    return dispatchChannel(rt,channel,limit,senders[channel](),env,
+      channel==='feishu' || channel==='customer_email' ? keys?.[channel] : undefined)
+  }))
   let count = 0
   for (const result of results) {
     if (result.status === 'rejected') throw result.reason
@@ -334,7 +384,10 @@ export async function retryOutboxEvent(rt: CustomizationRuntime, { actor, id }: 
   return rt.transaction(async tx => {
     const row = (await tx.query('SELECT status,attempts FROM d4u_custom_outbox_event WHERE id=$1 AND deleted_at IS NULL FOR UPDATE', [id])).rows[0] ?? notFound()
     if (row.status !== 'dead_letter' && !(row.status === 'pending' && row.attempts > 0)) conflict('Only failed deliveries can be retried')
-    return (await tx.query(`UPDATE d4u_custom_outbox_event SET status='pending',attempts=0,last_error=NULL,
-      next_retry_at=now(),updated_at=now() WHERE id=$1 RETURNING id,status,next_retry_at`, [id])).rows[0]
+    const updated=(await tx.query(`UPDATE d4u_custom_outbox_event SET status='pending',attempts=0,last_error=NULL,
+      next_retry_at=now(),updated_at=now() WHERE id=$1 RETURNING id,status,next_retry_at,delivery_channel`, [id])).rows[0]
+    const {delivery_channel,...result}=updated
+    await queueCustom(tx,result.id,delivery_channel)
+    return result
   })
 }

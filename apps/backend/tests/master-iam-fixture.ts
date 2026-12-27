@@ -100,5 +100,5 @@ export async function masterRouter(t:TestContext,base:string,
     if (response.ok) assert.match(response.headers.get('cache-control')??'',/no-store/)
     return text.startsWith('{') ? JSON.parse(text) : {}
   }
-  return {api,preview,origin}
+  return {api,preview,origin,scope}
 }

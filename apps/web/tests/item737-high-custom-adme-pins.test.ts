@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { createHmac } from 'node:crypto'
+import { REVALIDATE_INTERNAL_HEADERS, handleInternalRevalidatePost } from '../src/lib/revalidate-internal.ts'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { once } from 'node:events'
 import { existsSync, readFileSync } from 'node:fs'
@@ -25,7 +27,7 @@ import {
 import { handleCatalogProductsQuery } from '../src/lib/catalog-products-bff.ts'
 import {
   DEFAULT_DAILY_STORY_DEPOSIT_HINT,
-  HIGH_CUSTOM_PINS_TIMEOUT_MS,
+  PINS_STOREFRONT_TIMEOUT_MS,
   fetchHighCustomPins,
   handleHighCustomPinsQuery,
   parseHighCustomPinCategoryParam,
@@ -35,6 +37,21 @@ import {
 } from '../src/lib/high-custom-pins-api.ts'
 import { projectProductCard, type CatalogProductCard } from '../src/lib/storefront-api.ts'
 import { computeWaterfallAspectRatio } from '../src/lib/waterfall-layout.ts'
+
+const pinRefreshSecret = 'local-e2e-pin-refresh'
+function pinRefreshRequest(origin: string, tamper = false) {
+  const timestamp = String(Date.now())
+  const body = JSON.stringify({ tags: ['high-custom-pins'], paths: ['/product-category/high-custom'] })
+  const signature = createHmac('sha256', pinRefreshSecret).update(timestamp + '.' + body).digest('hex')
+  return new Request(origin + '/api/internal/revalidate', {
+    method: 'POST', body, headers: {
+      'Content-Type': 'application/json',
+      [REVALIDATE_INTERNAL_HEADERS.secret]: pinRefreshSecret,
+      [REVALIDATE_INTERNAL_HEADERS.timestamp]: timestamp,
+      [REVALIDATE_INTERNAL_HEADERS.signature]: tamper ? '0'.repeat(64) : signature,
+    },
+  })
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const WEB_ROOT = path.resolve(__dirname, '..')
@@ -260,7 +277,7 @@ describe('Item 737 Unit: Pins API client, BFF, exclude_product_ids passthrough &
   })
 
   it('fetches GET /store/catalog/high-custom-pins with publishable key, projects products & daily stories, and degrades safely on timeout/errors', async () => {
-    assert.equal(HIGH_CUSTOM_PINS_TIMEOUT_MS, 1200)
+    assert.equal(PINS_STOREFRONT_TIMEOUT_MS, 1200)
     assert.deepEqual(parseHighCustomPinCategoryParam(null), { ok: true, category: null })
     assert.deepEqual(parseHighCustomPinCategoryParam(''), { ok: true, category: null })
     assert.deepEqual(parseHighCustomPinCategoryParam('all'), { ok: true, category: null })
@@ -268,6 +285,7 @@ describe('Item 737 Unit: Pins API client, BFF, exclude_product_ids passthrough &
       ok: true,
       category: 'group-product',
     })
+    assert.deepEqual(parseHighCustomPinCategoryParam('rings'), { ok: false })
     assert.deepEqual(parseHighCustomPinCategoryParam('Ring'), { ok: false })
     assert.deepEqual(parseHighCustomPinCategoryParam('../secret'), { ok: false })
     assert.deepEqual(parseHighCustomPinCategoryParam('adme'), { ok: false })
@@ -1103,6 +1121,7 @@ describe('Item 737 Playwright E2E: high-custom adme pins, pagination dedup, dail
           NEXT_PUBLIC_SITE_URL: webOrigin,
           MEDUSA_BACKEND_URL: `http://127.0.0.1:${upstreamPort}`,
           MEDUSA_PUBLISHABLE_KEY: 'pk_test_737_e2e',
+          STOREFRONT_REVALIDATE_INTERNAL_SECRET: pinRefreshSecret,
           STOREFRONT_COOKIE_SECRET: 'item737_e2e_secret_at_least_32_characters_long',
         },
         stdio: 'ignore',
@@ -1206,6 +1225,7 @@ describe('Item 737 Playwright E2E: high-custom adme pins, pagination dedup, dail
 
   it('renders mixed pins in position order with natural ratios, zero overlap, zero leaks on desktop & mobile', async () => {
     pinsEnabled = true
+    assert.equal((await fetch(pinRefreshRequest(webOrigin))).status, 200)
 
     for (const viewport of [
       { width: 1440, height: 900 },
@@ -1336,6 +1356,7 @@ describe('Item 737 Playwright E2E: high-custom adme pins, pagination dedup, dail
 
   it('paginates across batches with a fixed exclude_product_ids snapshot, zero duplicates, zero missing products, and zero pin refetches', async () => {
     pinsEnabled = true
+    assert.equal((await fetch(pinRefreshRequest(webOrigin))).status, 200)
     clearRecordedRequests()
 
     const context = await browser!.newContext({ viewport: { width: 1440, height: 900 } })
@@ -1428,6 +1449,7 @@ describe('Item 737 Playwright E2E: high-custom adme pins, pagination dedup, dail
 
   it('opens fullscreen Story player for video & pure-image daily stories, handles 3-channel contact & native tracking events without fake get_price_click', async () => {
     pinsEnabled = true
+    assert.equal((await fetch(pinRefreshRequest(webOrigin))).status, 200)
     clearRecordedRequests()
 
     const context = await browser!.newContext({ viewport: { width: 1440, height: 900 } })
@@ -1553,6 +1575,7 @@ describe('Item 737 Playwright E2E: high-custom adme pins, pagination dedup, dail
 
   it('links subcategory pills with category pins, keeps pins visible when normal products are empty, and hides pins on non-Featured sort', async () => {
     pinsEnabled = true
+    assert.equal((await fetch(pinRefreshRequest(webOrigin))).status, 200)
     clearRecordedRequests()
 
     const context = await browser!.newContext({ viewport: { width: 1440, height: 900 } })
@@ -1640,4 +1663,35 @@ describe('Item 737 Playwright E2E: high-custom adme pins, pagination dedup, dail
 
     await context.close()
   })
+})
+
+it('invalidates only the exact pin tag and lets callers bypass the 30 second cache', async () => {
+  const { isAllowedRevalidateTag, isAllowedRevalidatePath } = await import('../src/lib/revalidate-internal.ts')
+  assert.ok(isAllowedRevalidateTag('high-custom-pins'))
+  assert.ok(isAllowedRevalidatePath('/product-category/high-custom'))
+  for (const tag of ['high-custom-pins:*','high-custom-pins:ring','high-custom-pin']) {
+    assert.equal(isAllowedRevalidateTag(tag), false)
+  }
+  for (const noStore of [false, true]) {
+    let options: RequestInit | undefined
+    await fetchHighCustomPins(null, { env: TEST_ENV, noStore, fetchImpl: async (_, init) => {
+      options = init
+      return Response.json({ enabled: true, items: [] })
+    } })
+    assert.ok(options)
+    assert.equal(options.cache, noStore ? 'no-store' : undefined)
+    assert.deepEqual(Reflect.get(options,'next'), noStore ? undefined : { tags: ['high-custom-pins'], revalidate: 30 })
+  }
+})
+
+it('verifies the signed pin invalidation before refreshing tag and category page', async () => {
+  const calls: string[] = []
+  const send = (tamper: boolean) => handleInternalRevalidatePost(pinRefreshRequest('https://mock.invalid', tamper), {
+    env: { STOREFRONT_REVALIDATE_INTERNAL_SECRET: pinRefreshSecret },
+    revalidateTagFn: tag => calls.push(tag), revalidatePathFn: path => calls.push(path),
+  })
+  assert.equal((await send(true)).ok, false)
+  assert.equal(calls.length, 0)
+  assert.equal((await send(false)).ok, true)
+  assert.deepEqual(calls, ['high-custom-pins', '/product-category/high-custom'])
 })

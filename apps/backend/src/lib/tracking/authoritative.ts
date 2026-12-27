@@ -1,3 +1,5 @@
+import { businessEnvironment } from '../../modules/payment-shared/environment'
+import { resolveRootCustomer } from '../../modules/customer-account/customer-root'
 import { paymentMethod } from './purchase-dimensions'
 import { parseAttributionSnapshot, trackingId, trackingIsoTime, trackingText, type StandardTrackingEvent,
   type AttributionSnapshot, type TrackingItem, type TrackingOrderType, type TrackingPaymentStage } from '../../shared/contracts'
@@ -34,6 +36,7 @@ export async function customSource(db: TrackingDatabase, order: OrderReference, 
 type Receipt = {
   order_type: TrackingOrderType
   payment_stage: TrackingPaymentStage
+  invoice_no?: string
   payment_id: string
   refund_id?: string
   currency: string
@@ -57,12 +60,42 @@ export function recentCapture(time: string | Date) {
   return age >= -5*60*1000 && age < 48*60*60*1000
 }
 
+async function customerDimensions(db:TrackingDatabase,target:TrackingTarget,paymentId?:string) {
+  // Guest receipts can already be bound to an authoritative customer via an
+  // allocated order even when no registered Medusa account exists.
+  let customerNo:string|undefined
+  if (paymentId) {
+    const {rows:[tables]} = await db.query(`SELECT to_regclass('public.d4u_order_source') AS sources,
+      to_regclass('public.d4u_order_payment_link') AS payments`)
+    const invoice = target.entity_type==='invoice'
+    if (invoice ? tables?.payments : tables?.sources) {
+      const {rows} = invoice ? await db.query(`SELECT DISTINCT o.customer_no FROM public.d4u_order_payment_link l
+        JOIN public.d4u_order o ON o.id=l.order_id AND o.deleted_at IS NULL
+        WHERE l.source_kind='invoice' AND l.source_ref=$1 AND l.business_env=$2`,[paymentId,businessEnvironment()])
+        : await db.query(`SELECT o.customer_no FROM public.d4u_order_source s
+          JOIN public.d4u_order o ON o.id=s.order_id AND o.deleted_at IS NULL
+          WHERE s.source_system=$1 AND s.source_key=$2`,
+        [target.entity_type==='custom_order' ? 'legacy_custom_order' : 'medusa_native',target.entity_id])
+      if (rows.length>1) return {}
+      customerNo = rows[0]?.customer_no
+    }
+  }
+  if (!customerNo && !target.customer_id) return {}
+  const root = await resolveRootCustomer(db,customerNo ? {customer_no:customerNo} : {medusa_customer_id:target.customer_id!})
+  if (!root || !/^CUS\d+$/.test(root.root_customer_no)) return {}
+  const {rows:[profile]} = await db.query('SELECT crm_id FROM public.d4u_customer_profile WHERE customer_no=$1',[root.root_customer_no])
+  return {external_id:root.root_customer_no,...(profile?.crm_id && /^[\w-]{1,128}$/.test(profile.crm_id) &&
+    {crm_customer_id:String(profile.crm_id)})}
+}
+
 export async function recordReceipt(db: TrackingDatabase, target: TrackingTarget, input: Receipt) {
   const {order_type,currency,value_cents,items,payment_stage,refund_id,metadata} = input
   if (!Number.isSafeInteger(value_cents) || value_cents <= 0 || !/^[a-z]{3}$/i.test(currency)) throw new Error('Invalid receipt')
   const original = purchaseEventId(order_type,input.payment_id)
   const record = await attribution(db,target.entity_type,target.entity_id)
   const event: StandardTrackingEvent = {
+    order_id:target.entity_id,payment_id:input.payment_id,...(input.invoice_no && {invoice_no:input.invoice_no}),
+    ...await customerDimensions(db,target,input.payment_id).catch(()=>({})),
     event_id:refund_id ? 'ref_'+trackingId(refund_id) : original,
     event_name:refund_id ? 'order_refunded' : order_type === 'custom' ? 'custom_payment_received' : 'purchase',
     source:'server',event_time:trackingIsoTime(new Date(input.time).toISOString()),order_type,
@@ -99,7 +132,7 @@ export async function customReceipt(db: TrackingDatabase, order: CustomOrderRefe
 export type RegistrationMethod = 'email_otp' | 'google'
 export async function registration(db: TrackingDatabase, id: string, method?: RegistrationMethod, client?: TrackingClient) {
   const target = {entity_type:'customer' as const,entity_id:id,customer_id:id}
-  return enqueue(db,target,{event_id:'cust_reg_'+trackingId(id),event_name:'complete_registration',source:'server',
+  return enqueue(db,target,{...await customerDimensions(db,target).catch(()=>({})),event_id:'cust_reg_'+trackingId(id),event_name:'complete_registration',source:'server',
     event_time:new Date().toISOString(),order_type:null,payment_stage:null,currency:null,value_cents:null,items:[],
     ...(client && Object.keys(client).length && {client}),
     attribution:snapshot(await attribution(db,'customer',id)),metadata:method ? {method} : {}})

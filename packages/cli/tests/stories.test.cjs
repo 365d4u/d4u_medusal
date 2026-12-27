@@ -30,7 +30,7 @@ async function fixture(t) {
       return res.end()
     }
     assert.equal(req.headers.authorization,'Bearer local-test')
-    assert.equal(req.headers['x-d4u-cli-version'],'0.10.0')
+    assert.equal(req.headers['x-d4u-cli-version'],'0.11.0')
     const body = chunks.length ? JSON.parse(Buffer.concat(chunks)) : undefined
     const path = req.url.replace('/admin/catalog-cli/stories','')
     requests.push({ path,body,method:req.method,command:req.headers['x-d4u-cli-command'] })

@@ -3,7 +3,11 @@ import {
   createDebugConsoleAdapter,
   createFirstPartyStoreAdapter,
   createGa4Adapter,
+  createGoogleAdsTagAdapter,
+  createGtmRestrictedAdapter,
   createMetaPixelAdapter,
+  createPinterestTagAdapter,
+  createTikTokPixelAdapter,
   createZernioWebAdapter,
   hasReservedServerEventIdPrefix,
   isPaymentCardIsolatedEvent,
@@ -68,6 +72,10 @@ function ensureDefaultAdaptersInitialized(): DispatcherState {
       createGa4Adapter(),
       createMetaPixelAdapter(),
       createClarityAdapter(),
+      createPinterestTagAdapter(),
+      createGoogleAdsTagAdapter(),
+      createTikTokPixelAdapter(),
+      createGtmRestrictedAdapter(),
     ]
     state.initialized = true
   }

@@ -122,6 +122,12 @@ async function setup(t: TestContext) {
     }
   } else {
     const f=await fixture()
+    await f.pg.exec(`CREATE TABLE "order"(id text PRIMARY KEY,customer_id text,deleted_at timestamptz,
+        status text,is_draft_order boolean,metadata jsonb);
+      CREATE TABLE provider_identity(entity_id text,auth_identity_id text,provider text,deleted_at timestamptz);
+      CREATE TABLE auth_identity(id text,app_metadata jsonb,deleted_at timestamptz);
+      CREATE TABLE d4u_customer_auth_identity(customer_id text,email_normalized text,email_verified boolean,deleted_at timestamptz);
+      CREATE TABLE d4u_content_record(id text PRIMARY KEY,key text,payload jsonb,updated_at timestamptz,deleted_at timestamptz)`)
     rt=f.rt
     t.after(()=>f.pg.close())
     t.mock.method(db,'query',f.pg.query.bind(f.pg))

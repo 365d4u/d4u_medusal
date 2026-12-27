@@ -18,7 +18,7 @@ export const STAFF_PAGES = [
   {id:'landing-preview',label:'落地页草稿预览',paths:[],api:[]},
   {id:'store-settings-edit',label:'编辑店铺与网站设置',paths:['/settings/store'],api:['store-management/website','store-management/payments','store-management/payment-connections']},
   {id:'email-manage',label:'管理邮件模板与发信设置',paths:['/settings/store'],api:['email-management']},
-  {id:'tracking-manage',label:'派发与重放归因事件',paths:['/analytics/tracking'],api:['tracking']},
+  {id:'tracking-manage',label:'配置追踪渠道、派发与重放归因事件',paths:['/analytics/tracking'],api:['tracking']},
   {id:'tracking',label:'流量与归因',paths:['/analytics/tracking'],api:['tracking']},
   {id:'email-log',label:'邮件日志',paths:['/settings/store'],api:['email-management']},
   {id:'reviews',label:'店铺评价管理',paths:['/reviews'],api:['store-management/reviews']},
@@ -197,7 +197,8 @@ export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:stri
   if (method==='POST' && clean==='/admin/store-management/website') return has('store-settings-edit')
   if (method==='GET' && financeGrant(grant) && /^\/admin\/store-management\/(?:payments|payment-connections)$/.test(clean)) return true
   if (method==='POST' && clean==='/admin/email-management') return has('email-manage')
-  if (method==='POST' && /^\/admin\/tracking\/(?:dispatch|events\/[\w-]{1,128}\/replay)$/.test(clean)) return has('tracking-manage')
+  if (method==='PUT' && /^\/admin\/tracking\/channels\/[a-z0-9_]+(?:\/secret)?$/.test(clean)) return has('tracking-manage')
+  if (method==='POST' && /^\/admin\/tracking\/(?:dispatch|events\/[\w.:-]{1,200}\/replay|channels\/[a-z0-9_]+\/test-event)$/.test(clean)) return has('tracking-manage')
   if (method==='POST' && clean==='/admin/order-center/events/replay') return grant.custom_order_role==='admin'
   if (method==='GET' && clean==='/admin/sms-consent-submissions') return has('customers')
   if (method==='POST' && /^\/admin\/customers\/cus_[\w-]+$/.test(clean)) return has('customers')

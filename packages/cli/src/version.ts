@@ -1,10 +1,10 @@
 import { rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { CATALOG_CLI_VERSION_HEADER, compareSemver, isCatalogCliVersion } from '../../contracts/src/catalog-cli'
+import { compareSemver, isCatalogCliVersion } from '../../contracts/src/cli-version'
 
-export const version: string = require('../package.json').version
-export const cliHeaders = { [CATALOG_CLI_VERSION_HEADER]: version, 'User-Agent': 'd4u-cli/' + version }
+import { version } from './cli-headers'
+export { cliHeaders, version } from './cli-headers'
 export const updateCache = join(homedir(), '.d4u', 'update-check.json')
 
 export function requiresUpgrade(min: unknown) {

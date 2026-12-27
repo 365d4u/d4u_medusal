@@ -111,7 +111,7 @@ export function canAccessSettings(grant: StaffGrant | null | undefined): boolean
   )
 }
 
-const nonConsolePages = new Set(['catalog-read', 'content-read', 'stories-read', 'stories-edit', 'stories-publish'])
+const nonConsolePages = new Set(['catalog-read', 'content-read', 'stories-read', 'stories-edit', 'stories-publish', 'for-you-select', 'for-you-manage'])
 
 export function hasConsoleAccess(grant: StaffGrant | null | undefined): grant is StaffGrant {
   if (grant?.enabled !== true) return false

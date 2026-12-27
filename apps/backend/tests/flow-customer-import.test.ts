@@ -342,6 +342,8 @@ if (process.env.FLOW_CUSTOMER_TEST_PG_DIR) test('PG17 CLI and real Medusa histor
     assert.deepEqual(await noise(),prior)
   })
 
+  // The following legacy onboarding assertions exercise explicit issuance rollback.
+  process.env.WEBSITE_CUS_ISSUANCE_ENABLED='true'
   await t.test('real OTP, password guest promotion and named Google registrations initialize both names once',async()=>{
     const check = async (id:string,name:string)=>{
       const {rows} = await db.query(`SELECT c.first_name,c.last_name,p.display_name FROM customer c

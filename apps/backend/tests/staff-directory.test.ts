@@ -6,7 +6,7 @@ import { Migration20261214210000 } from '../src/modules/staff-iam/migrations/Mig
 import { Migration20261216210000 } from '../src/modules/staff-iam/migrations/Migration20261216210000'
 import { Migration20261220180000 } from '../src/modules/staff-iam/migrations/Migration20261220180000'
 import { iamConfig } from '../src/modules/staff-iam/config'
-import { departmentTree, effective, hasAdminAccess, readDirectory } from '../src/modules/staff-iam/access'
+import { departmentTree, effective, hasAdminAccess, readDirectory, syncStatus, type Directory, type Person } from '../src/modules/staff-iam/access'
 import { parseSnapshot, syncDirectory } from '../src/modules/staff-iam/directory'
 import { AccessError, changeAccess, changeInput } from '../src/modules/staff-iam/management'
 import { login, validateSession } from '../src/modules/staff-iam/sessions'
@@ -37,6 +37,42 @@ const env = {
   STAFF_IAM_UPSTREAM_APP_ID:'app',BUSINESS_ENVIRONMENT:'test',FEISHU_ENABLED:'false',STAFF_LEGACY_SSO_SECRET:'retired',
 }
 const config = iamConfig(env)
+test('For You management inherits selection per direct, person and ancestor source without console access',()=>{
+  const person:Person = {openId:'editor',name:'Editor',avatarUrl:null,status:'active',userId:null,lastLoginAt:null,
+    permissionVersion:null,membershipsKnown:true,departmentIds:['child'],ancestorDepartmentIds:['root'],
+    directGrant:{isSuperAdmin:false,permissions:[]}}
+  const directory:Directory = {revision:'1',people:new Map(),roles:[],
+    sync:syncStatus({directory_fresh:true,last_trusted_at:new Date().toISOString()},config),
+    departments:new Map([['child',{id:'child',name:'Child',parentId:'root',directMemberCount:1,totalMemberCount:1}],
+      ['root',{id:'root',name:'Root',parentId:null,directMemberCount:0,totalMemberCount:1}]])}
+  const select = 'for-you-select', manage = 'for-you-manage'
+  assert(!STAFF_PAGES.some(page=>[select,manage].includes(page.id)))
+  function check() {
+    const result = effective(directory,person)
+    assert.deepEqual(result.permissions,[select,manage])
+    assert.equal(hasAdminAccess(result),false)
+    return result.sources[select]
+  }
+  person.directGrant.permissions=[manage]
+  assert.deepEqual(check(),[{type:'direct'}])
+  person.directGrant.permissions=[select,manage]
+  assert.deepEqual(check(),[{type:'direct'}])
+  person.directGrant.permissions=[]
+  const role = {id:'curators',name:'Curators',description:''}
+  directory.roles=[{...role,permissions:[manage],subjects:[{type:'person',id:'editor'}]}]
+  assert.deepEqual(check(),[{type:'person',roleId:role.id}])
+  directory.roles[0].subjects=[{type:'department',id:'root'}]
+  const dept = {type:'department',roleId:role.id,departmentId:'root',viaDepartmentId:'child'}
+  assert.deepEqual(check(),[dept])
+  person.directGrant.permissions=[select]
+  assert.deepEqual(check(),[{type:'direct'},dept])
+  directory.roles=[]
+  const remaining = effective(directory,person)
+  assert.deepEqual(remaining.permissions,[select])
+  assert.deepEqual(remaining.sources[select],[{type:'direct'}])
+  assert.equal(hasAdminAccess(remaining),false)
+})
+
 const member = (openId:string,dept='child') => ({
   openId,name:'Same',avatarUrl:null,employmentStatus:'active',eligible:true,membershipsKnown:true,
   departmentIds:dept ? [dept] : [],ancestorDepartmentIds:dept === 'child' ? ['0'] : dept === '0' ? ['child'] : [],

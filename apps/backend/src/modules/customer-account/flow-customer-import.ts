@@ -1,4 +1,5 @@
 import { insertSilentCustomers, lockAccountOwners, type SilentCustomer } from './silent-accounts'
+import { blockedFlowProfiles } from './flow-profile-guard'
 import { hasCustomerMaster } from './customer-root'
 import { generateEntityId } from '@medusajs/framework/utils'
 import type { Connection } from '../customization/store'
@@ -41,6 +42,7 @@ function eligible(s: Staged, c: Candidate) {
 export async function blockedImportEmails(db:Connection, batch:{email_normalized:string,flow_cus_id:string}[],
   owners:Awaited<ReturnType<typeof lockAccountOwners>>['owners']) {
   const master = await hasCustomerMaster(db)
+  const forbidden=master ? (await blockedFlowProfiles(db,batch.map(c=>c.flow_cus_id))).numbers : new Set<string>()
   const live = new Map(owners.filter(o=>!o.removed).map(o=>[o.email,o.id]))
   const input = batch.map(({email_normalized,flow_cus_id})=>({email_normalized,flow_cus_id,owner:live.get(email_normalized)}))
   const {rows} = await db.query<{email:string}>(`WITH batch AS (
@@ -67,7 +69,8 @@ export async function blockedImportEmails(db:Connection, batch:{email_normalized
         ON p.primary_medusa_customer_id=b.owner WHERE p.customer_no<>b.flow_cus_id
       UNION ALL SELECT b.email_normalized FROM batch b JOIN public.d4u_customer_profile p
         ON p.customer_no=b.flow_cus_id WHERE p.status<>'active'` : ''}`,[JSON.stringify(input)])
-  return new Set(rows.map(row=>row.email))
+  return new Set([...rows.map(row=>row.email),
+    ...batch.filter(c=>forbidden.has(c.flow_cus_id)).map(c=>c.email_normalized)])
 }
 
 // A directory import can follow the customer-master migration. Fill only
@@ -78,7 +81,8 @@ export async function attachImportedAccounts(db:Connection, links:{email:string,
       UPDATE public.d4u_customer_identity i SET medusa_customer_id=l.customer_id,updated_at=now()
       FROM jsonb_to_recordset($1) l(email text,customer_id text,cus text)
       WHERE i.email_normalized=l.email AND i.customer_no=l.cus AND i.status='active' AND i.medusa_customer_id IS NULL
-        AND i.source='legacy_flow_migration'
+        AND i.source='legacy_flow_migration' AND EXISTS (SELECT 1 FROM public.d4u_customer_profile p
+          WHERE p.customer_no=i.customer_no AND p.source='legacy_flow_migration' AND p.status='active')
       RETURNING i.customer_no,i.email_normalized,i.medusa_customer_id,i.is_primary,i.created_at,i.id
     ), preferred AS (
       SELECT DISTINCT ON (customer_no) customer_no,medusa_customer_id,email_normalized FROM attached

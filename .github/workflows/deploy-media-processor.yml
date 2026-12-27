@@ -1,0 +1,46 @@
+name: Deploy media processor
+on:
+  workflow_dispatch:
+  push:
+    tags: ['media-processor-poc-*']
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: apps/media-processor
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/media-processor/package-lock.json
+      - name: Install test codecs
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg webp
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - name: Build and deploy Worker and container
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          npx wrangler deploy
+          echo "Deployed d4u-media-processor from $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+      - name: Configure Worker HMAC secret when provided
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          MEDIA_PROCESSOR_HMAC_SECRET: ${{ secrets.MEDIA_PROCESSOR_HMAC_SECRET }}
+        run: |
+          if [ -n "$MEDIA_PROCESSOR_HMAC_SECRET" ]; then
+            printf '%s' "$MEDIA_PROCESSOR_HMAC_SECRET" | npx wrangler secret put MEDIA_PROCESSOR_HMAC_SECRET
+          fi

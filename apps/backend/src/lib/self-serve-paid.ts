@@ -1,5 +1,7 @@
 import { submittedCardContact } from '../modules/customization/card-contact'
 import type { Connection, Row } from '../modules/customization/store'
+import { websiteTransaction } from '../worker/enqueue'
+import { graphilePaid } from './paid-notifications-queue'
 import { customizedMail } from './email-management'
 import { Quarantine, scanNotifications } from './notification-scan'
 import { chinaTime, notificationTargets, paidEmail, saveInternalNotification } from './payment-notification-outbox'
@@ -83,13 +85,17 @@ export function buildSelfServeEvent(row:Row, contact:Row|null) {
 export async function enqueueSelfServe(db:Connection,{orderId,event}:Awaited<ReturnType<typeof selfServeEvent>>) {
   const targets=notificationTargets()
   const notice={order_no:event.order_no, self_serve_tranche_id:event.payment_tranche_id, payload:event}
-  await saveInternalNotification(db,targets,orderId,{...notice,channel:'queue'})
+  const queued=graphilePaid()
+  const relay=(client:Connection)=>saveInternalNotification(client,targets,orderId,{...notice,channel:'queue'})
+  if (!queued) await relay(db)
   const label=`INV-${event.order_no} · ${event.payment_stage} #${event.payment_sequence}`
   const email=await customizedMail('paid_notification',{
     ORDER_ID:event.order_no, EMAIL:event.email, AMOUNT:'USD '+event.amount.toFixed(2),
   },paidEmail(event,'USD',process.env.STOREFRONT_URL!,null))
-  await saveInternalNotification(db,targets,orderId,{...notice,channel:'email',
+  const mail=(client:Connection)=>saveInternalNotification(client,targets,orderId,{...notice,channel:'email',
     email_body:{...email,subject:email.subject+' · '+label}})
+  if (!queued) return mail(db)
+  await websiteTransaction(db,async tx=>{ await relay(tx); await mail(tx) })
 }
 
 export async function verifySelfServe(db:Connection,p:Row) {

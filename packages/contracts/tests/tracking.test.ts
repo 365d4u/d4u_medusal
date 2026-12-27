@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { freshMetaFbc, isMetaClickId, isMetaFbc, META_FBC_MAX_AGE_MS, metaFbc, metaProductContentId, purchaseSignals,
+import { parseTrackingPublicConfig, type TrackingChannelKey, freshMetaFbc, isMetaClickId, isMetaFbc, META_FBC_MAX_AGE_MS, metaFbc, metaProductContentId, purchaseSignals,
   parseAttributionV1, parseAttributionSnapshot, parseStoreTrackingAttribution, parseStoreTrackingEvent, SERVER_TRACKING_EVENTS,
   STORE_TRACKING_EVENTS, TRACKING_EVENTS, TrackingInputError, trackingIsoTime, trackingUnixSeconds } from '../src'
 
@@ -228,4 +228,31 @@ test('legacy V1 preserves long mixed-case Meta IDs without increasing any other 
   }
   for (const touch of [{fbclid:'A'.repeat(513)},{fbclid:'+'},{gclid:'x'.repeat(257)}])
     assert.throws(()=>parseAttributionV1({first_touch:touch}))
+})
+
+test('public tracking config accepts only channel-specific safe browser identifiers and verification tags',()=>{
+  for (const [key,value] of Object.entries({meta:{pixel_id:'12345678'},ga4:{measurement_id:'G-ABCD12'},
+    google_ads:{conversion_id:'AW-123456',labels:{purchase:'safe-label'}},pinterest:{tag_id:'987654'},
+    tiktok:{pixel_id:'ABCDEFGH'},clarity:{project_id:'abcdef'},gtm_restricted:{container_id:'GTM-ABC123'}})) {
+    const channel = key as Exclude<TrackingChannelKey,'site_verifications'>
+    assert.equal(parseTrackingPublicConfig(channel,{enabled:true,...value}).enabled,true)
+    assert.throws(()=>parseTrackingPublicConfig(channel,{...value,access_token:'forbidden'}))
+    assert.throws(()=>parseTrackingPublicConfig(channel,{...value,[Object.keys(value)[0]]:'<script>'}))
+    assert.throws(()=>parseTrackingPublicConfig(channel,{enabled:true}))
+  }
+  assert.throws(()=>parseTrackingPublicConfig('google_ads',{labels:{unknown:'x'}}))
+  assert.throws(()=>parseTrackingPublicConfig('google_ads',{labels:{lead:'<img>'}}))
+  const tag = {name:'p:domain_verify',content:'Safe-token+123='}
+  assert.deepEqual(parseTrackingPublicConfig('site_verifications',[tag]),[tag])
+  for (const bad of [[tag,tag],[{...tag,name:'script'}],[{...tag,content:'" onload="alert(1)'}]])
+    assert.throws(()=>parseTrackingPublicConfig('site_verifications',bad))
+})
+
+test('attribution normalizes flat dimensions and falls back only to numeric UTM content',()=>{
+  const fields = {epik:'ABC-xyz',platform:'pinterest',ad_account_id:'12345'}
+  const {attribution} = parseStoreTrackingEvent({...base,attribution:{...fields,last_touch:{utm_content:'123456789123456'}}})
+  assert.deepEqual(attribution.last_touch,{...fields,utm_content:'123456789123456',ad_id:'123456789123456'})
+  assert.equal(parseAttributionSnapshot({last_touch:{utm_content:'123abc'}}).last_touch?.ad_id,undefined)
+  assert.equal(parseAttributionSnapshot({first_touch:{ad_id:'explicit',utm_content:'123'}}).first_touch?.ad_id,'explicit')
+  assert.throws(()=>parseAttributionSnapshot({epik:'<script>'}))
 })

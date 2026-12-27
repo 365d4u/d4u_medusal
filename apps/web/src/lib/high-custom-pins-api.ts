@@ -1,4 +1,4 @@
-import { highCustomPinMediaUrl, highCustomPinProductMedia } from '@d4u/contracts/high-custom-pins'
+import { highCustomPinMediaUrl, highCustomPinProductMedia, pinScope } from '@d4u/contracts/high-custom-pins'
 import {
   readBoundedJson,
   UpstreamResponseTooLargeError,
@@ -16,13 +16,12 @@ import {
   type StorefrontFetchOptions,
 } from './storefront-api.ts'
 
-export const HIGH_CUSTOM_PINS_TIMEOUT_MS = 1200
-export const HIGH_CUSTOM_PINS_REVALIDATE_SECONDS = 15
+export const PINS_STOREFRONT_TIMEOUT_MS = 1200
+export const HIGH_CUSTOM_PINS_REVALIDATE_SECONDS = 30
 export const MAX_HIGH_CUSTOM_PINS_BYTES = 1024 * 1024 // 1 MiB
 export const MAX_HIGH_CUSTOM_PIN_ITEMS = 60
 export const DEFAULT_DAILY_STORY_DEPOSIT_HINT = 'Start with $100 deposit'
 
-const SAFE_PIN_CATEGORY_SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 const CANONICAL_PRODUCT_ID = /^prod_[A-Za-z0-9_-]{1,120}$/
 const SAFE_OPAQUE_ID = /^[A-Za-z0-9_-]{1,128}$/
 const SENSITIVE_TEXT_PATTERN =
@@ -81,13 +80,7 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 }
 
 export function isValidHighCustomPinSlug(value: unknown): value is string {
-  return (
-    typeof value === 'string' &&
-    value.length >= 1 &&
-    value.length <= 80 &&
-    SAFE_PIN_CATEGORY_SLUG.test(value) &&
-    !SENSITIVE_TEXT_PATTERN.test(value)
-  )
+  return typeof value === 'string' && pinScope(value) !== null
 }
 
 export function parseHighCustomPinCategoryParam(
@@ -373,7 +366,7 @@ export async function fetchHighCustomPins(
   }
 
   const fetchImpl = options.fetchImpl ?? fetch
-  const timeoutMs = options.timeoutMs ?? HIGH_CUSTOM_PINS_TIMEOUT_MS
+  const timeoutMs = options.timeoutMs ?? PINS_STOREFRONT_TIMEOUT_MS
   const maxBytes = options.maxResponseBytes ?? MAX_HIGH_CUSTOM_PINS_BYTES
   const controller = new AbortController()
   let timedOut = false
@@ -392,7 +385,7 @@ export async function fetchHighCustomPins(
       ? `/store/catalog/high-custom-pins?${qs.toString()}`
       : '/store/catalog/high-custom-pins'
 
-    const init: RequestInit & { next?: { revalidate?: number } } = {
+    const init: RequestInit & { next?: { revalidate?: number; tags: string[] } } = {
       method: 'GET',
       headers: {
         'x-publishable-api-key': config.publishableKey,
@@ -401,9 +394,10 @@ export async function fetchHighCustomPins(
       redirect: 'manual',
       signal: controller.signal,
     }
-    if (typeof options.revalidate === 'number' && !options.noStore) {
+    if (!options.noStore) {
       init.next = {
-        revalidate: options.revalidate,
+        revalidate: options.revalidate ?? HIGH_CUSTOM_PINS_REVALIDATE_SECONDS,
+        tags: ['high-custom-pins'],
       }
     } else {
       init.cache = 'no-store'

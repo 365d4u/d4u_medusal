@@ -70,7 +70,7 @@ export default async function probe({ container }: { container: MedusaContainer 
   assert.equal(verified.filter(r => r.status === 'fulfilled').length,1)
   const session = verified.find(r => r.status === 'fulfilled')!.value
   assert.equal(session.customer.id,owner.id)
-  assert.equal(session.customer.first_name,'Ada')
+  assert.equal(session.customer.first_name,email.split('@')[0])
   assert.equal((await customer.retrieveCustomer(owner.id)).has_account,true)
   const raced = await Promise.allSettled([1,2].map(() => service.refresh({ refresh_token: session.refresh_token })))
   assert.equal(raced.filter(r => r.status === 'fulfilled').length,1)

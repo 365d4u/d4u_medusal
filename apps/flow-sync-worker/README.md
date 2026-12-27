@@ -35,22 +35,27 @@
 node dist/index.js --dry-run
 node dist/index.js --once
 node dist/index.js --daemon
+node dist/index.js sync --once --since 2026-12-24 --dry-run
+node dist/index.js sync --once --since 2026-12-24
 node dist/index.js reconcile --once
 node dist/index.js reconcile --once --dry-run
 node dist/index.js media --once
 node dist/index.js media --daemon
 ```
 
-dry-run 只读取水位和源快照。正式同步按客户、订单、发货素材和删单分批提交，最后一次请求提交全部流的水位。中途失败保留旧水位，下一轮可重放。单号重复、缺少归属或更新水位已过期时，后端拒绝有歧义的批次。每个环境运行一个同步 daemon。
+dry-run 只读取水位和源快照。正式同步按客户、订单、发货素材和删单分批提交，最后一次请求提交全部流的水位。中途失败保留旧水位，下一轮可重放。单号重复或更新水位已过期时，后端拒绝有歧义的批次。每个环境运行一个同步 daemon。
+
+回扫只接受 `sync --once --since YYYY-MM-DD`，起点为指定日期北京时间零点（含），截止于本轮只读快照。按产品更新时间或兼容分类迁移时间选取订单，读取当前整单实付。仅提交订单页，校验原水位，不修改任何游标，也不重放客户、冲突、素材和删单事件。先 dry-run，检查 `counts.orders`（窗口内有效载荷总数，包含旧单）及 `skipped.orders`。正式回扫期间暂停同步 daemon，完成或失败后恢复。中断可重跑同一窗口，恢复后用 `reconcile --once --dry-run` 核对。
 
 升级时先更新后端，再更新 worker。旧后端会拒绝新增的客户字段 `updated_at`，新后端兼容不带该字段的旧 worker。客户更新时间保留源库微秒精度，同一批的重复 `crm_id` 归更新时间最新的客户，时间相同或均缺失时按客户号升序取首位。其余客户保留档案并清空该绑定。后端在同一事务内先释放旧归属再写入新归属，水位按毫秒比较。
 
-- new_products 和 new_product_media 的本地 timestamp 按 Asia/Shanghai 解释，其他时间列为 timestamptz。主分类只接受定制品、高定品、半定品。订单、媒体、对账均关联 new_product_custom_type_compat，排除非空且与主分类不属于同一履约模式的记录和测试单。
+- new_products 和 new_product_media 的本地 timestamp 按 Asia/Shanghai 解释，其他时间列为 timestamptz。订单、媒体和对账均排除空单号、TEST_WEB_ 前缀或标题以 [Test] 开头的测试单。主分类非空时以主分类为准，否则回退到 new_product_custom_type_compat。定制品、高定品、半定品为 bespoke，库存品、模板标品及缺失或未知分类为 standard。补填后可双向切换。仅 bespoke 使用通用定制商品。
+- 仅修改 legacy_flow 订单。客户增量、冲突对账和合档时，仅对来源 legacy_flow_migration、活跃、未合并、审核 ok 且无 conflict/hold 身份的档案反补历史无主订单。优先使用 flow_staging 来源映射，无映射时要求两侧单号唯一。旧快照不能覆盖最新 Flow 明确清空或改变的客户号。
 - 付款明细 new_product_payment_detail_allocations 变更只决定哪些订单需要刷新。按 product_no 从 new_products_with_work_fields 读取 total_received_amount 作为整单实付。商品价 total_price_amount 缺失或为负时商品额和总价都传 null，已知总价只加一次 shipping_fee，负运费和负实付归零。
 - 取消和完成优先于普通制作阶段。结合英文状态映射、中文阶段、阶段子状态和物流签收证据解析终态。非终态售后和未知阶段保守置 hold。标题、电话及联络渠道清除控制字符和多余空白后分别限制在 500、128、128 个 UTF-16 单元内。
 - 每轮同步通过 `state?conflicts=1` 获取本地冲突邮箱。在同一只读快照中查询这些邮箱的全部活跃归属和全库多客冲突集，客户增量提交后按邮箱分页发送 `conflict_snapshot`。即使没有客户更新也会对账。每个邮箱的归属不可拆页，空数组表示已无人持有。仅在确认唯一归属、账号与凭据一致、无其他有效身份或独立拒绝记录后恢复。已验证身份、人工撤销和订单挂起状态保留。新后端兼容旧同步请求，升级 worker 前须先升级后端。
 - 客户邮箱为完整快照，跨档案冲突不静默建号。删除后档案置 hold，优先采用 merged_into_customer_no。respond_merge 的 merged_contact_id 和 final_primary_contact_id 分别以文本匹配 new_customers.respond_id。仅接受两端各自唯一、不同且目标唯一的归属，不据历史付款或联络信息推断归属。无法安全解析的行计入 skipped.merges。异常标识、邮箱快照、金额或媒体 URL 跳过并按类别计数。删单事件在同一快照二次排除仍存在的单号。
-- 对账比较非取消定制单的数量与排序后单号的 SHA-256，网站侧排除软删除和测试单。count_delta 为网站数减源数。日志仅包含计数和告警结果。缺水位、滞后、摘要不同或数量不同会告警。正式对账将摘要写入 reconcile 流，dry-run 不落库。
+- 对账比较非取消 Flow 产品订单的数量与排序后单号的 SHA-256，网站侧排除软删除和测试单。count_delta 为网站数减源数。日志仅包含计数和告警结果。缺水位、滞后、摘要不同或数量不同会告警。正式对账将摘要写入 reconcile 流，dry-run 不落库。
 - 媒体按需逐条领取，租约 15 分钟，超时可重新领取。图片为最长边 2048 的 WebP，质量 82。HEIC、HEIF 和 AVIF 识别为图片，sharp 解码失败后在 macOS 上尝试 sips，再由 ffmpeg 单帧解码。视频转 H.264 / AAC MP4，等比缩放到宽不超过 1080、高不超过 1920 的偶数尺寸、CRF 24、medium、128k、faststart。按压缩内容散列写入 `c365/order-media/finished/<前两位>/<SHA-256>.webp` 或 .mp4。条件 PUT 返回 412 可复用，公网 HEAD 必须为 200。回调重试间隔依次为 1、2、4、8 分钟，第 5 次失败后停止。来源不在白名单时标记 skipped。
 - 单次命令退出码 0 表示成功，1 表示配置或执行错误，2 表示对账告警或本轮有转存失败。daemon 捕获异常后只输出固定错误码并等待下一轮。
 

@@ -1,5 +1,6 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
+import { trackingChannelSchema } from '../src/modules/tracking/schema-v2'
 import { trackingSchema } from '../src/modules/tracking/schema-v1'
 import { mergeAttribution } from '../src/modules/tracking/service'
 import { Ga4MpTrackingAdapter, ga4MpConfig } from '../src/lib/tracking/ga4-mp'
@@ -489,7 +490,7 @@ test('only a single self-serve first deposit is projected and a failed link look
 
 test('v3 member deposit goes through card allocation and GA-only dispatch with its own session',async t=>{
   const {pg,rt,submit,settle} = await depositFixture(t)
-  for (const sql of trackingSchema) await pg.query(sql)
+  for (const sql of [...trackingSchema,...trackingChannelSchema]) await pg.query(sql)
   const transaction = rt.transaction
   rt.transaction = async run=>{
     const pending: (()=>Promise<unknown>)[] = []

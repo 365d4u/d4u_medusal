@@ -72,3 +72,13 @@ test('conflict ownership is complete without customer deltas and refuses ambiguo
   await assert.rejects(snapshotFor(['CUS1','cus1']),/Ambiguous directory key/)
   await assert.rejects(snapshotFor(['CUS1',null]),/Ambiguous directory key/)
 })
+
+test('all product types project, with the current type taking precedence over compat',()=>{
+  for (const custom_type of ['定制品','高定品',' 半定品 '])
+    assert.equal(order({product_no:'O',custom_type,compat_type:'库存品'}).fulfillment_mode,'bespoke')
+  for (const custom_type of [null,'  ','库存品','模版标品','模板标品','unknown'])
+    assert.equal(order({product_no:'O',custom_type}).fulfillment_mode,'standard')
+  assert.equal(order({product_no:'O',custom_type:' ',compat_type:'高定品'}).fulfillment_mode,'bespoke')
+  assert.equal(order({product_no:'O',custom_type:'库存品',compat_type:'定制品'}).fulfillment_mode,'standard')
+  for (const product_no of [null,'','  ']) assert.equal(order({product_no}),null)
+})

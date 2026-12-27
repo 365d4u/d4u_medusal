@@ -10,8 +10,10 @@ const MAX_REVALIDATE_BODY_BYTES = 16 * 1024
 const MAX_REVALIDATE_ITEMS = 50
 const MAX_CLOCK_SKEW_MS = 5 * 60 * 1000
 const ALLOWED_EXACT_TAGS = new Set<string>([
+  'high-custom-pins',
   'stories:high-custom',
   'stories:homepage',
+  'tracking-config',
 ])
 const ALLOWED_TAG_PATTERN = /^(?:category-index|category-page:[A-Za-z0-9_-]{1,128})$/
 const ALLOWED_EXACT_PATHS = new Set<string>(['/'])

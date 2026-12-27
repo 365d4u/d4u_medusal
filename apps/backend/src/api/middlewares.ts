@@ -1,6 +1,7 @@
 import { withGatewayBudget } from '../modules/payment-shared/gateway-budget'
 import { paymentFailure } from '../lib/payment-alerts'
-
+import { hubPath, requireMarketingHubAuth } from '../lib/marketing-hub/auth'
+import { errorHandler } from '@medusajs/framework/http'
 import { staffAudit } from '../lib/staff-audit'
 import { paypalException, paypalEventCapture } from '../modules/paypal/events'
 import { database as paymentDatabase } from '../modules/payment-shared/security'
@@ -29,6 +30,7 @@ import { protectGenericProduct } from '../lib/generic-custom-product'
 import { validateNativeProductVideos } from '../lib/admin-product-video'
 import { guardNativeProductStatus } from '../lib/admin-product-status'
 import { catalogAccess, requireCliStaffAuth } from '../lib/catalog-cli/auth'
+import { requirePdsOrderMedia } from '../lib/pds-order-media-http'
 import { guardLanding, guardCategory } from '../lib/landing-preview'
 import { guardPreview } from '../lib/storefront-preview'
 
@@ -83,7 +85,20 @@ const protectCustomOrderFields: express.RequestHandler = (req, res, next) => {
   next()
 }
 
-export default defineMiddlewares({ routes: [
+const defaultError = errorHandler()
+export default defineMiddlewares({
+  errorHandler(error,req,res,next) {
+    if (!hubPath.test(req.originalUrl.split('?')[0])) return void defaultError(error,req,res,next)
+    // Parser errors precede route middleware and may carry the entire original body.
+    staffAudit(req,res,()=>{})
+    if (process.env.MARKETING_HUB_S2S_ENABLED!=='true') {
+      res.status(503).json({code:'MARKETING_HUB_DISABLED'})
+      return
+    }
+    const status = error.status===413 ? 413 : error.status>=400 && error.status<500 ? 400 : 500
+    res.status(status).json({code:status===500 ? 'MARKETING_HUB_ERROR' : 'INVALID_BODY'})
+  },
+  routes: [
   { matcher: /^\/(?:store\/(?:payment-cards|custom-orders|invoices|checkout|payment-collections)|hooks\/payment|webhooks)(?:\/|$)/i,
     middlewares: [(req:MedusaRequest,res:MedusaResponse,next)=>{
       if (/^\/(?:hooks\/payment|webhooks\/(?:oceanpayment|woo-legacy))/.test(req.originalUrl)) {
@@ -92,6 +107,8 @@ export default defineMiddlewares({ routes: [
       }
       return withGatewayBudget(()=>next())
     }] },
+  { matcher: hubPath, method:['POST','PUT','DELETE','GET'], bodyParser:{preserveRawBody:true,sizeLimit:'1mb'} },
+  { matcher: hubPath, middlewares:[requireMarketingHubAuth] },
   { matcher: /^\/store\/internal\/landing-preview.*$/i, bodyParser: false, middlewares: [guardLanding] },
   { matcher: '/store/internal/landing-preview/exchange', method: 'POST',
     middlewares: [express.json({ limit: '2kb', inflate: false })] },
@@ -188,6 +205,7 @@ export default defineMiddlewares({ routes: [
   ] },
   { matcher: '/store/staff/*', middlewares: [authenticate('invoice_staff',['bearer']),requireFeishuAccess] },
   { matcher: '/admin/catalog-cli/*', middlewares: [requireCliStaffAuth, catalogAccess] },
+  { matcher: '/admin/catalog-cli/high-custom-pins/*', method: ['POST','PUT'], bodyParser: { sizeLimit: '1mb' } },
   { matcher: '/admin/catalog-cli/stories/*', method: ['POST','PUT'], bodyParser: { sizeLimit: '2mb' } },
   { matcher: '/admin/catalog-cli/categories/*', method: 'POST', bodyParser: { sizeLimit: '256kb' } },
   { matcher: '/admin/category-preview/handoff', method: 'POST', bodyParser: { sizeLimit: '2kb' } },
@@ -199,7 +217,9 @@ export default defineMiddlewares({ routes: [
   { matcher: /^\/admin\/unified-orders(?:\/|$)/i, middlewares: [privateAccountHeaders] },
   { matcher: /^\/admin\/customer-profiles(?:\/|$)/i, middlewares: [privateAccountHeaders] },
   { matcher: '/admin/internal/flow-sync/apply-batch', method:'POST', bodyParser:{sizeLimit:'2mb'} },
-  { matcher: /^\/admin(?!\/catalog-cli(?:\/|$)|\/internal\/flow-sync\/(?:state|apply-batch|media-transferred)\/?$)(?=\/|$)/i, middlewares: [authenticateStaffIam, adminIntegrationAccess] },
+  { matcher: '/admin/order-media/pds-import/*', method:'POST', bodyParser:{sizeLimit:'2mb'},
+    middlewares:[authenticateStaffIam,requirePdsOrderMedia] },
+  { matcher: /^\/admin(?!\/marketing-hub(?:\/|$)|\/catalog-cli(?:\/|$)|\/order-media\/pds-import\/(?:plan|presign|commit)\/?$|\/internal\/flow-sync\/(?:state|apply-batch|media-transferred)\/?$)(?=\/|$)/i, middlewares: [authenticateStaffIam, adminIntegrationAccess] },
   { matcher: '/admin/products/:id/status', method: 'POST', bodyParser: { sizeLimit: '2kb' } },
   { matcher: /^\/admin\/products(?:\/[^/]+)?\/?$/i, method: 'POST', middlewares: [protectGenericProduct, validateNativeProductVideos, guardNativeProductStatus] },
   { matcher: '/auth/staff/iam/cli/*', method: 'POST', bodyParser: { sizeLimit: '4kb' } },

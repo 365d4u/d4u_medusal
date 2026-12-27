@@ -1,3 +1,5 @@
+import { nativeProgressJoin } from './native-order-owner'
+import { progressLinks, nativePrefix } from './native-progress'
 import { safeOrderProfile } from './order-visibility'
 import { customKeys, lockTarget } from '../payment-shared/target'
 import { assertCustomWritable, CustomizationError, type Connection } from '../customization/store'
@@ -6,7 +8,7 @@ import { progressEligible } from './progress-owner'
 
 // Start from the current formal owner, never the stale customer_no cached at enqueue.
 export const queueRoots = `lineage AS (
-    SELECT DISTINCT customer_no AS member, customer_no, 1 AS depth FROM candidates
+    SELECT DISTINCT customer_no AS member, customer_no, 1 AS depth FROM candidates WHERE native_key IS NULL
     UNION ALL
     SELECT l.member,p.merged_into_customer_no,l.depth+1
     FROM lineage l JOIN public.d4u_customer_profile p USING(customer_no)
@@ -14,6 +16,7 @@ export const queueRoots = `lineage AS (
   ), roots AS (
     SELECT l.member,p.customer_no,p.display_name FROM lineage l
     JOIN public.d4u_customer_profile p USING(customer_no) WHERE p.status='active' AND ${safeOrderProfile}
+    UNION ALL SELECT DISTINCT native_key,native_key,NULL FROM candidates WHERE native_key IS NOT NULL
   )`
 
 export const inProgress = `${progressEligible}
@@ -26,7 +29,7 @@ export const inProgress = `${progressEligible}
 export async function enqueueProgressMedia(db:Connection,id:string,bucket:OrderProgressNotifyBucket,
   versionId:string|null,version:number,preserveNotice=false) {
   await db.query(`WITH RECURSIVE candidates AS (
-      SELECT o.customer_no FROM public.d4u_order o WHERE o.id=$1 AND ${inProgress}
+      SELECT o.customer_no,native.owner_key native_key FROM public.d4u_order o ${nativeProgressJoin} WHERE o.id=$1 AND ${inProgress}
         AND (o.fulfillment_mode='bespoke' OR $2='finished')
     ), ${queueRoots}
     INSERT INTO public.d4u_order_progress_queue
@@ -71,12 +74,16 @@ export async function assertProgressWritable(tx:Connection,link:string) {
 // Both the progress history and the short-link manager can revoke a bearer.
 export async function revokeProgressNotice(db:Connection,key:'id'|'short_code',value:string) {
   const link=await db.query(`SELECT id FROM public.d4u_order_progress_link WHERE ${key}=$1 FOR UPDATE`,[value])
-  if (!link.rows.length) return
-  await assertProgressWritable(db,link.rows[0].id)
-  const {rows}=await db.query<{id:string;revoked_at:Date;short_code:string|null}>(`WITH revoked AS (
+  if (link.rows.length) await assertProgressWritable(db,link.rows[0].id)
+  const {rows}=await db.query<{id:string;revoked_at:Date;short_code:string|null}>(`WITH formal AS (
       UPDATE public.d4u_order_progress_link SET revoked_at=coalesce(revoked_at,now()),updated_at=now()
       WHERE ${key}=$1 RETURNING id,revoked_at,short_code
-    ), requeued AS (
+    ), local_notice AS (
+      UPDATE public.d4u_content_record SET updated_at=now(),
+        payload=jsonb_set(payload,'{revoked_at}',coalesce(payload->'revoked_at',to_jsonb(now())))
+      WHERE key LIKE '${nativePrefix}%' AND deleted_at IS NULL AND payload->>'${key}'=$1
+      RETURNING id,(payload->>'revoked_at')::timestamptz revoked_at,payload->>'short_code' short_code
+    ), revoked AS (SELECT * FROM formal UNION ALL SELECT * FROM local_notice), requeued AS (
       UPDATE public.d4u_order_progress_queue q SET status='pending',notified_at=NULL,latest_link_id=NULL,updated_at=now()
       FROM revoked r WHERE q.latest_link_id=r.id AND q.status='notified'
     ) SELECT * FROM revoked`,[value])
@@ -96,7 +103,7 @@ export const progressStatusColumns = `q.status queue_status,q.notify_bucket,q.ve
 
 export async function latestProgressStatus(db:Connection,id:string) {
   const {rows}=await db.query<LatestProgressStatus>(`SELECT ${progressStatusColumns}
-    FROM public.d4u_order_progress_queue q LEFT JOIN public.d4u_order_progress_link l ON l.id=q.latest_link_id
+    FROM public.d4u_order_progress_queue q LEFT JOIN ${progressLinks} l ON l.id=q.latest_link_id
     WHERE q.order_id=$1`,[id])
   return rows[0]??null
 }

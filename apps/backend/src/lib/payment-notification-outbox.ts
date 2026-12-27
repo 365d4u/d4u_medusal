@@ -1,6 +1,7 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import type { Connection, Row } from '../modules/customization/store'
 import type { OrderPaidAddressV1, OrderPaidQueueEventV10 } from '../shared/contracts/events'
+import { savePaidRecord } from './paid-notifications-queue'
 import { secureEmailUrl } from './brand-email-layout'
 import { mailEscape } from './mail-escape'
 
@@ -93,6 +94,5 @@ export async function saveInternalNotification(db: Connection, targets: ReturnTy
   const key=notificationKey(targets.environment,orderId,suffix ? notice.channel+':'+suffix : notice.channel)
   const envelope={...targets,...notice,order_id:orderId,state:'pending',attempts:0,next_at:new Date().toISOString(),
     message_id:createHash('sha256').update(key).digest('hex')}
-  await db.query(`INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at) VALUES($1,$2,$3,now(),now())
-    ON CONFLICT(key) WHERE deleted_at IS NULL DO NOTHING`,['paid_'+randomUUID(),key,JSON.stringify(envelope)])
+  await savePaidRecord(db,key,envelope)
 }

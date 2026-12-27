@@ -516,6 +516,7 @@ export type PermissionGroupKey =
   | 'catalog_customers'
   | 'customers_reviews'
   | 'cli_workflows'
+  | 'material_library'
   | 'analytics_settings'
   | 'actions_custom_roles'
 
@@ -553,6 +554,7 @@ export const PERMISSION_GROUP_META: Array<{
     zhHint: '这些权限不增加后台菜单。',
     enHint: 'These permissions add no admin menus.',
   },
+  { key: 'material_library', zh: '素材库', en: 'Material Library' },
 ]
 
 export const PERMISSION_PREREQUISITES: Partial<Record<StaffPermission, StaffPermission>> = {
@@ -564,6 +566,7 @@ export const PERMISSION_PREREQUISITES: Partial<Record<StaffPermission, StaffPerm
   'tracking-manage': 'tracking',
   'category-edit': 'category-preview',
   'category-publish': 'category-preview',
+  'for-you-manage': 'for-you-select',
   'stories-edit': 'stories-read',
   'stories-publish': 'stories-read',
   'landing-edit': 'landing-preview',
@@ -808,6 +811,22 @@ export const STAFF_PERMISSION_META: Record<StaffPermission, PermissionMeta> = {
     en: 'Category Page Publish',
     zhDesc: '正式发布新版分类页、回滚历史版本、恢复默认模板及刷新前台缓存',
     enDesc: 'Publish live category pages, roll back releases, reset to default template, and revalidate storefront cache',
+  },
+  'for-you-select': {
+    code: 'for-you-select',
+    group: 'material_library',
+    zh: 'For You 栏目素材选品',
+    en: 'For You Curated Selection',
+    zhDesc: '落地页选品 · 仅用于营销中台/CLI，不开放运营台登录；可浏览候选与 10 分类置顶、保存草稿、预检与 Diff、发布非空置顶',
+    enDesc: 'Curate landing pages in Marketing Hub or the CLI without admin console access. Browse candidates and pins across 10 categories, save drafts, validate, compare changes and publish nonempty pin lists.',
+  },
+  'for-you-manage': {
+    code: 'for-you-manage',
+    group: 'material_library',
+    zh: 'For You 栏目素材管理',
+    en: 'For You Curated Management',
+    zhDesc: '落地页选品 · 含全部选品能力，额外开放放弃共享草稿、一键清空回原版、历史版本查看与回滚、处理日志查询',
+    enDesc: 'Includes all landing page selection permissions. Discard shared drafts, reset to the original order, view and restore previous versions, and review activity logs.',
   },
   'stories-read': {
     code: 'stories-read',

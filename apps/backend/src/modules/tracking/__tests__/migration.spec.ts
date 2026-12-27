@@ -1,6 +1,16 @@
 import { PGlite } from '@electric-sql/pglite'
 import { Migration20261215100000 } from '../migrations/Migration20261215100000'
+import { Migration20261227090000 } from '../migrations/Migration20261227090000'
 import { mergeAttribution, attribution, inheritRegistrationAttribution, snapshot } from '../service'
+
+async function upgrade(db:PGlite) {
+  const migration = new Migration20261227090000(null!,null!)
+  expect(migration.isTransactional()).toBe(true)
+  await migration.up()
+  await db.transaction(async tx=>{
+    for (const sql of migration.getQueries()) await tx.query(String(sql))
+  })
+}
 
 test('tracking migration is reversible and merges touches without regressing source dimensions',async ()=>{
   const db = new PGlite()
@@ -13,6 +23,7 @@ test('tracking migration is reversible and merges touches without regressing sou
     await migrate('up')
     await migrate('down')
     await migrate('up')
+    await upgrade(db)
     const target = {entity_type:'cart' as const,entity_id:'cart_1'}
     const first = {utm_source:'social',ad_id:'1',captured_at:'2026-01-01T00:00:00.000Z',gclid:'click'}
     await mergeAttribution(db,target,{first_touch:first})
@@ -83,6 +94,7 @@ test('registration claims one owner and copies retained IDs without replacing an
     const migration = new Migration20261215100000(null!,null!)
     await migration.up()
     for (const sql of migration.getQueries()) await db.query(String(sql))
+    await upgrade(db)
     const session = {entity_type:'session' as const,entity_id:'shared'}
     const first = {utm_source:'first',captured_at:'2026-01-01T00:00:00.000Z'}
     const last = {utm_source:'direct',captured_at:'2026-01-03T00:00:00.000Z'}

@@ -1,5 +1,5 @@
 // AUTO-GENERATED from packages/*/src — DO NOT EDIT DIRECTLY
-export const auditChannels = ['cli','admin_web','crm','unknown'] as const
+export const auditChannels = ['cli','admin_web','crm','marketing_hub','unknown'] as const
 export const auditOutcomes = ['success','denied','error'] as const
 export interface StaffAuditLog {
   id: string
@@ -22,8 +22,10 @@ export interface StaffAuditLog {
   duration_ms: number
   safe_summary_json: {
     body_keys: string[], query_keys: string[], error_code?: string
-    placement?:string, previous_version?:number|null, version?:number|null, revision?:number
+    scope?:string, previous_revision?:number, placement?:string, previous_version?:number|null, version?:number|null, revision?:number
     count?:number, summary?:string
+    action_kind?:PinActionKind, actor_mode?:'human'|'ai_assisted', ai_task_id?:string, request_id?:string
+    target_version?:number, changes?:PinChanges
     product_id?: string, before_status?: string, after_status?: string
   }
   ip_hash: string | null
@@ -38,3 +40,24 @@ export interface StaffAuditQuery extends Partial<Pick<StaffAuditLog,'source_chan
   offset?: number
 }
 export interface StaffAuditPage { logs: StaffAuditLog[], count: number, limit: number, offset: number }
+
+export const pinActionKinds = ['draft','prepend_draft','prepend_publish','publish','reset','rollback','revoke'] as const
+export type PinActionKind = typeof pinActionKinds[number]
+export interface PinChange {
+  pin_id:string
+  kind:'product'|'daily_story'
+  product_id?:string
+  product_handle?:string
+  daily_record_id?:string|number
+  media_index?:number
+  title?:string
+  from_position?:number
+  to_position?:number
+}
+export interface PinChanges {
+  added:PinChange[]
+  removed:PinChange[]
+  moved:PinChange[]
+  updated:PinChange[]
+  truncated?:boolean
+}

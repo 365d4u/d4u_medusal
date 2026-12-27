@@ -137,7 +137,7 @@ test('storefront prefers 5-bucket stage_media_groups, defaults to latest version
   assert.deepEqual(
     display.stageMediaGroups.map((g) => [g.stage, g.label]),
     [
-      ['sketch', '2D Design'],
+      ['sketch', 'Sketch'],
       ['wax', 'Wax Mold'],
       ['casting', 'Silver Mold'],
     ]
@@ -278,7 +278,7 @@ test('UnifiedOrderDetailView renders multi-version selector with solid surfaces 
   assert.equal(src.includes('unified-media-version-tabs-'), true)
   assert.equal(src.includes('unified-media-version-tab-'), true)
   assert.equal(src.includes('resolveSelectedStageMediaVersion'), true)
-  assert.equal(src.includes('aspect-[4/3]'), true)
+  assert.equal(src.includes('aspect-[4/5]'), true)
 
   const mediaSrc = readFileSync(
     path.join(WEB_SRC, 'components/account/StudioOrderMedia.tsx'),
@@ -294,5 +294,5 @@ test('UnifiedOrderDetailView renders multi-version selector with solid surfaces 
   assert.equal(mediaSrc.includes('object-cover'), false)
   assert.equal(mediaSrc.includes('absolute inset-0'), true)
   assert.equal(mediaSrc.includes('max-h-full max-w-full'), true)
-  assert.equal(trackSrc.includes('aspect-[4/3]'), true)
+  assert.equal(trackSrc.includes('aspect-[4/5]'), true)
 })

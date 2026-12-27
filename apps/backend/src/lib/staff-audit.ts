@@ -1,13 +1,32 @@
 import { transitionAuditCode } from './flow-transition-guards'
 import { randomUUID } from 'node:crypto'
 import type { MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
-import { isCatalogCliVersion, type StaffAuditLog } from '../shared/contracts'
+import { isCatalogCliVersion, pinActionKinds, type StaffAuditLog } from '../shared/contracts'
 import { auditQueue } from '../modules/staff-iam/audit-queue'
 import { staffIam, isTrustedConsoleBff } from '../modules/staff-iam/http'
 import { iamConfig } from '../modules/staff-iam/config'
 import { cliActor, acceptsCliVersion } from './catalog-cli/auth'
 import { crmPrincipal } from './crm-integration-auth'
-import { auditActor } from '../modules/staff-iam/audit-actor'
+import { hubActor, hubPath } from './marketing-hub/auth'
+import { pinScope } from '../shared/contracts/high-custom-pins'
+import { auditActor, auditName } from '../modules/staff-iam/audit-actor'
+
+function hubTarget(req:MedusaRequest,path:string) {
+  const match = /^\/admin\/marketing-hub\/high-custom-pins\/([^/]+)\/(draft|publish|prepend|rollback|reset|validate)\/?$/i.exec(path)
+  const scope = match && pinScope(match[1])
+  const route = '/admin/marketing-hub/'+(match ? 'high-custom-pins/:scope/'+match[2].toLowerCase() : '*')
+  return {route_template:route,action:req.method+' '+route,resource_type:match ? 'high_custom_pins' : null,resource_id:scope}
+}
+
+function hubFailure(req:MedusaRequest,route:string,scope:string|null) {
+  const actor = hubActor(req)
+  const action = route.split('/').at(-1)
+  const kind = action==='draft' && req.method==='DELETE' ? 'revoke'
+    : action==='prepend' ? ((req.body as {publish?:unknown})?.publish===true ? 'prepend_publish' : 'prepend_draft')
+    : action
+  return {scope:scope ?? undefined,action_kind:pinActionKinds.find(k=>k===kind),
+    actor_mode:actor?.actor_mode,ai_task_id:actor?.ai_task_id,request_id:actor?.request_id}
+}
 
 const seen = new WeakSet<object>()
 type ProductStatusChange = { product_id:string, before_status:string, after_status:string }
@@ -35,11 +54,11 @@ export function markAuditCommitted(req: MedusaRequest) {
   committed.add(req)
 }
 const cliPath = /^\/(admin\/catalog-cli|auth\/staff\/iam\/cli)(?:\/|$)/i
-const command = /^(?:login|logout|whoami|stories (?:list|get|media upload|validate|draft|prepend|diff|publish|history|rollback|revoke)|storefront config|category (?:schema|update|media upload|page (?:init|get|validate|draft|diff|revoke|publish|history|rollback|reset|revalidate))|landing (?:schema|validate|preview|get|status|refresh|revoke)|(?:catalog|product|category|reviews?|daily|customer-say) (?:get|list)|(?:catalog|reviews|daily) (?:validate|push|status)|catalog taxonomy|(?:catalog|daily) publish|daily unpublish|reviews (?:approve|hide|trash|policy))$/
+const command = /^(?:tracking (?:channels list|channel set|secret set|verify-meta (?:list|set|rm)|test-event|events list|replay|attribution show)|login|logout|whoami|pins (?:list|get|validate|set|prepend|remove|clear|diff|publish|revoke|history|rollback)|stories (?:list|get|media upload|validate|draft|prepend|diff|publish|history|rollback|revoke)|storefront config|category (?:schema|update|media upload|page (?:init|get|validate|draft|diff|revoke|publish|history|rollback|reset|revalidate))|landing (?:schema|validate|preview|get|status|refresh|revoke)|(?:catalog|product|category|reviews?|daily|customer-say) (?:get|list)|(?:catalog|reviews|daily) (?:validate|push|status)|catalog taxonomy|(?:catalog|daily) publish|daily unpublish|reviews (?:approve|hide|trash|policy))$/
 const fields = ['config','entity_patch','expected_live_version','confirm_publish','dry_run','version','slot','restore_entity','id','title','status','handle','sku','variants','items','products','images','media','price','quantity','metadata','description','options','roleIds','directGrant','revision','permissions','enabled','action','draft_id','limit','offset','q','search','sort','export','preview','from','to','category','rating','ids','handles','fields','order']
 const keys = (obj: unknown) => fields.filter(k => obj && Object.hasOwn(obj,k))
 // Before Express resolves a route (including early denials), retain only known literals.
-const literals = new Set(('admin auth staff store api internal exchange catalog-cli stories prepend categories page draft diff history rollback reset revalidate category-preview iam cli start poll logout login console exchange callback whoami taxonomy products product-categories catalog media prepare complete reviews daily landing storefront schema config validate preview refresh revoke list status get upsert publish unpublish moderate orders custom-orders order-center actions invoices payment-cards order-progress order-progress-links order-progress-queue dismiss payment-bills drafts cancel refund capture customers customer-tools customer-profiles identities merge preview-codes store-management staff-access roles employees directory sync detail me users export download landing-preview storefront-preview handoff session').split(' '))
+const literals = new Set(('admin auth staff store api internal exchange catalog-cli high-custom-pins stories prepend categories page draft diff history rollback reset revalidate category-preview iam cli start poll logout login console exchange callback whoami taxonomy products product-categories catalog media prepare complete reviews daily landing storefront schema config validate preview refresh revoke list status get upsert publish unpublish moderate orders custom-orders order-center actions invoices payment-cards order-progress order-progress-links order-progress-queue dismiss payment-bills drafts cancel refund capture customers customer-tools customer-profiles identities merge preview-codes store-management staff-access roles employees directory sync detail me users export download landing-preview storefront-preview handoff session').split(' '))
 const internalId = /^(?:prod|order|cus|user|draft|role|review|daily|inv|pay|co|CO|pcol|variant|pcat|cpd|cpr|prv|ord|cart)_[a-zA-Z0-9_-]{1,80}$|^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i
 function target(req: MedusaRequest, path: string) {
   if (/^\/admin\/short-links(?:\/|$)/i.test(path)) {
@@ -58,16 +77,21 @@ function target(req: MedusaRequest, path: string) {
     action:req.method+' '+template }
 }
 
-// Successful Stories writes insert this row on the mutation connection before COMMIT.
-export function storiesAudit(req:MedusaRequest, start:number, details:{
-  placement:string; version:number|null; previous_version:number|null; revision:number; count:number; summary:string
+// Successful publishing and draft writes insert this row on the mutation connection before COMMIT.
+export function contentAudit(req:MedusaRequest, start:number, details:(
+  {placement:string} | {scope:string;previous_revision:number}
+) & {
+  version:number|null; previous_version:number|null; revision:number; count:number; summary:string
 }):StaffAuditLog {
   const cmd = req.get('x-d4u-cli-command')
+  const hub = hubActor(req)
+  const path = req.originalUrl.split('?')[0]
   return {
     id:randomUUID(),request_id:randomUUID(),occurred_at:new Date().toISOString(),
-    ...identity(req,true),...target(req,req.originalUrl.split('?')[0]),resource_id:details.placement,
-    http_method:req.method,status_code:200,outcome:'success',cli_version:req.get('x-d4u-cli-version') ?? null,
-    cli_command:cmd && command.test(cmd) ? cmd : null,ip_hash:null,user_agent:null,
+    ...identity(req,!hub),...(hub ? hubTarget(req,path) : target(req,path)),
+    ...('scope' in details && {resource_type:'high_custom_pins'}),resource_id:'scope' in details ? details.scope : details.placement,
+    http_method:req.method,status_code:200,outcome:'success',cli_version:hub ? null : req.get('x-d4u-cli-version') ?? null,
+    cli_command:!hub && cmd && command.test(cmd) ? cmd : null,ip_hash:null,user_agent:null,
     duration_ms:Math.round(performance.now()-start),
     safe_summary_json:{ body_keys:keys(req.body),query_keys:[],...details },
   }
@@ -78,6 +102,11 @@ export function staffAuditIdentity(req: MedusaRequest) {
 }
 
 function identity(req: MedusaRequest, cli: boolean) {
+  if (hubPath.test(req.originalUrl?.split('?')[0] ?? '')) {
+    const actor = hubActor(req)
+    return {actor_type:actor ? 'staff' : 'anonymous',actor_id:actor?.actor_id ?? null,
+      actor_open_id:actor?.open_id ?? null,actor_name:actor?.name ?? null,source_channel:'marketing_hub'} as const
+  }
   const user = cliActor(req) ?? auditActor(req)
   const iam = cli ? undefined : staffIam(req)
   const crm = crmPrincipal(req)
@@ -90,7 +119,7 @@ function identity(req: MedusaRequest, cli: boolean) {
     actor_type:cli && user ? 'cli_staff' : crm ? 'crm_integration' : iam || user || native ? 'staff' : 'anonymous',
     actor_id:user?.user_id ?? crm?.id ?? iam?.context.actor_id ?? native ?? null,
     actor_open_id:user?.open_id ?? iam?.openId ?? null,
-    actor_name:typeof name === 'string' && /^[\p{L}\p{M} .·'-]{1,100}$/u.test(name) ? name : null,
+    actor_name:auditName(name),
     source_channel:cli ? 'cli' : crm ? 'crm' : web ? 'admin_web' : 'unknown',
   } satisfies Partial<StaffAuditLog>
 }
@@ -100,6 +129,7 @@ export function staffAudit(req: MedusaRequest, res: MedusaResponse, next: () => 
   const path = rawPath.toLowerCase().replace(/\/+$/,'')
   if (seen.has(req) || !/^\/(admin|store\/staff|auth\/staff|api\/internal\/storefront-preview|store\/internal\/(?:landing|category)-preview)(?:\/|$)/.test(path)) return next()
   seen.add(req)
+  const hub = hubPath.test(rawPath)
   const cli = cliPath.test(path)
   const lookup = path === '/admin/staff/audit-logs'
   if (lookup) res.setHeader('Cache-Control','private, no-store')
@@ -113,18 +143,21 @@ export function staffAudit(req: MedusaRequest, res: MedusaResponse, next: () => 
       done = true
       try {
         const status = closed && !res.writableFinished ? 499 : res.statusCode
-        const errorCode = status === 403 ? transitionAuditCode(req) : undefined
+        if (hub && status<400) return
+        const resource = hub ? hubTarget(req,rawPath) : target(req,rawPath)
+        const errorCode = !hub && status === 403 ? transitionAuditCode(req) : undefined
         const version = cli && req.get('x-d4u-cli-version')
         const cmd = cli && req.get('x-d4u-cli-command')
         const valid = isCatalogCliVersion(version) && version.length <= 32 ? version : null
         auditQueue.add({
           id:randomUUID(), request_id:randomUUID(), occurred_at:new Date().toISOString(),
-          ...identity(req,cli), ...target(req,rawPath), http_method:req.method,
+          ...identity(req,cli), ...resource, http_method:req.method,
           cli_version:valid, cli_command:cmd && cmd.length <= 64 && command.test(cmd) ? cmd : null,
           ip_hash:null, user_agent:valid && req.get('user-agent') === 'd4u-cli/'+valid ? 'd4u-cli/'+valid : null,
           duration_ms:Math.round(performance.now()-start), status_code:status,
           outcome:status === 401 || status === 403 || status === 426 ? 'denied' : status >= 400 ? 'error' : 'success',
-          safe_summary_json:{ body_keys:keys(req.body), query_keys:keys(req.query),
+          safe_summary_json:{ body_keys:hub ? [] : keys(req.body), query_keys:hub ? [] : keys(req.query),
+            ...(hub && hubFailure(req,resource.route_template,resource.resource_id)),
             ...(status < 400 && nativeProductChanges.get(req)),
             ...(status >= 400 && {error_code:errorCode ?? (status === 426 ? 'CLI_UPGRADE_REQUIRED' : 'HTTP_'+status)}) },
         })
