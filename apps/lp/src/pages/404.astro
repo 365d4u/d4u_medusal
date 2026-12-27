@@ -1,0 +1,41 @@
+---
+import LpBaseLayout from '../kit/LpBaseLayout.astro'
+---
+
+<LpBaseLayout
+  slug="404"
+  title="Page Not Found"
+  description="The requested 365D4U fine jewelry showcase page could not be found."
+  noindex={true}
+>
+  <section class="w-full bg-[#FFFFFF] py-20 sm:py-28">
+    <div class="mx-auto max-w-[720px] px-4 sm:px-6 text-center space-y-6">
+      <p class="m-0 text-[12px] font-semibold uppercase tracking-[0.16em] text-[#737373] tabular-nums">
+        404 · Page Not Found
+      </p>
+      <h1 class="m-0 text-[34px] sm:text-[44px] font-semibold leading-tight text-[#0B0B0B]">
+        This Edition Is No Longer Available
+      </h1>
+      <p class="m-0 text-[15px] leading-relaxed text-[#595959] max-w-lg mx-auto">
+        The campaign page you followed may have moved or concluded. Explore our current high-custom atelier showcases or return to the main collection.
+      </p>
+      <div class="pt-2 flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-3">
+        <a
+          href="/product-category/high-custom"
+          data-d4u-cta="lp_404_custom"
+          data-d4u-event="view_item"
+          data-d4u-placement="pdp_custom_cta"
+          class="w-full sm:w-auto inline-flex items-center justify-center rounded-full bg-[#0B0B0B] px-7 py-3.5 text-[14px] font-medium text-white hover:bg-[#262626] transition-colors no-underline"
+        >
+          Explore Custom Studio
+        </a>
+        <a
+          href="/shop"
+          class="w-full sm:w-auto inline-flex items-center justify-center rounded-full border border-[#0B0B0B] bg-[#FFFFFF] px-7 py-3.5 text-[14px] font-medium text-[#0B0B0B] hover:bg-[#F6F6F6] transition-colors no-underline"
+        >
+          Visit 365D4U Shop
+        </a>
+      </div>
+    </div>
+  </section>
+</LpBaseLayout>

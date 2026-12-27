@@ -140,7 +140,7 @@ test('d4u lp preview --dry-run outputs zero-tracking preview URL and draft branc
   assert.equal(preview.ok, true)
   assert.equal(preview.dry_run, true)
   assert.equal(preview.branch, 'lp-preview/ig-gold-cuban')
-  assert.equal(preview.preview_url, 'https://lp-preview-ig-gold-cuban.d4u-lp.pages.dev/lp/ig-gold-cuban?preview=1')
+  assert.equal(preview.preview_url, 'https://lp-preview-ig-gold-cuban-d4u-lp.team-gpt.workers.dev/lp/ig-gold-cuban?preview=1')
   assert.equal(preview.zero_tracking_enforced, true)
 })
 
@@ -153,7 +153,7 @@ test('d4u lp publish and rollback enforce AI_PUBLISH_FORBIDDEN and human --confi
   const aiRun = makeRunner(lpDir, { D4U_ACTOR_MODE: 'ai' })
   const aiPub = await aiRun(['lp', 'publish', 'ig-pendant-drop', '--confirm', '--static-only'], { expectCode: 1 })
   assert.equal(aiPub.code, 'AI_PUBLISH_FORBIDDEN')
-  assert.equal(aiPub.preview_url, 'https://lp-preview-ig-pendant-drop.d4u-lp.pages.dev/lp/ig-pendant-drop?preview=1')
+  assert.equal(aiPub.preview_url, 'https://lp-preview-ig-pendant-drop-d4u-lp.team-gpt.workers.dev/lp/ig-pendant-drop?preview=1')
   assert.equal(aiPub.human_command, 'd4u lp publish ig-pendant-drop --confirm')
 
   const aiPubHuman = await aiRun(['lp', 'publish', 'ig-pendant-drop', '--confirm', '--static-only'], { expectCode: 1, json: false })

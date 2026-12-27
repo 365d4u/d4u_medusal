@@ -4,8 +4,8 @@
  * Locked contract alignment (Wave 1A):
  * - Same-domain first-party cookies: `_d4u_aid` (400d) & `_d4u_attr` (90d)
  * - Preview zero-tracking hard gate: 0 third-party scripts & 0 external requests
- *   on `*.pages.dev`, `localhost`, `127.0.0.1`, `?preview=1`, `?__no_track=1`,
- *   or any host outside the production allowlist.
+ *   on `*.workers.dev`, `*.pages.dev`, `localhost`, `127.0.0.1`, `?preview=1`,
+ *   `?__no_track=1`, or any host outside the production allowlist.
  * - Runtime dynamic pixel loader consuming `StoreTrackingPublicConfig` from
  *   `/api/store/tracking/config` (overridable via `PUBLIC_TRACKING_CONFIG_URL`).
  * - Standardized deterministic `trackLpEvent` API for `[data-d4u-cta]` and forms.
@@ -534,12 +534,21 @@ export function evaluateTrackingGate(
   if (host.endsWith('.pages.dev')) {
     return { previewBlocked: true, reason: 'cloudflare_pages_preview_host' }
   }
+  if (host.endsWith('.workers.dev')) {
+    return { previewBlocked: true, reason: 'cloudflare_workers_preview_host' }
+  }
 
   const allowedHosts = new Set(DEFAULT_ALLOWED_PROD_HOSTS)
   if (extraAllowedHosts) {
     for (const item of extraAllowedHosts.split(',')) {
       const normalized = item.trim().toLowerCase()
-      if (normalized && !normalized.endsWith('.pages.dev') && normalized !== 'localhost' && normalized !== '127.0.0.1') {
+      if (
+        normalized &&
+        !normalized.endsWith('.pages.dev') &&
+        !normalized.endsWith('.workers.dev') &&
+        normalized !== 'localhost' &&
+        normalized !== '127.0.0.1'
+      ) {
         allowedHosts.add(normalized)
       }
     }

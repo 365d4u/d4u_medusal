@@ -1,5 +1,4 @@
 import { defineConfig } from 'astro/config'
-import cloudflare from '@astrojs/cloudflare'
 import react from '@astrojs/react'
 import tailwindcss from '@tailwindcss/vite'
 
@@ -8,9 +7,7 @@ export default defineConfig({
   base: '/lp',
   trailingSlash: 'ignore',
   output: 'static',
-  adapter: cloudflare({
-    imageService: 'passthrough',
-  }),
+  outDir: './dist/lp',
   integrations: [react()],
   vite: {
     plugins: [tailwindcss()],

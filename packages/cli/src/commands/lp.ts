@@ -37,7 +37,7 @@ const RESERVED = new Set(['index', '404', '500', 'api', 'assets', 'fonts', 'imag
 const TEMPLATES = new Set(['custom-jewelry', 'pinterest-lookbook'])
 const REF_RE = /^[a-zA-Z0-9._/@~^][a-zA-Z0-9._/@~^-]{0,127}$/
 const SITE = 'https://www.365d4u.com'
-const PAGES_HOST = 'd4u-lp.pages.dev'
+const PREVIEW_HOST = process.env.D4U_LP_PREVIEW_HOST?.trim() || 'd4u-lp.team-gpt.workers.dev'
 
 function resolveLpDir(): string {
   const envDir = process.env.D4U_LP_DIR?.trim()
@@ -65,7 +65,12 @@ function validateSlug(raw?: string): string {
 }
 
 const previewBranch = (slug: string) => `lp-preview/${slug}`
-const previewUrl = (slug: string) => `https://${`lp-preview-${slug}`.slice(0, 63).replace(/-+$/, '')}.${PAGES_HOST}/lp/${slug}?preview=1`
+const previewUrl = (slug: string) => {
+  const alias = `lp-preview-${slug}`.slice(0, 48).replace(/-+$/, '')
+  return PREVIEW_HOST.endsWith('.workers.dev')
+    ? `https://${alias}-${PREVIEW_HOST}/lp/${slug}?preview=1`
+    : `https://${alias}.${PREVIEW_HOST}/lp/${slug}?preview=1`
+}
 const extractProp = (src: string, prop: string) =>
   src.match(new RegExp(`<LpBaseLayout[\\s\\S]*?\\b${prop}=["']([^"']*)["']`))?.[1]?.trim() ?? ''
 
@@ -85,7 +90,7 @@ function listPages(lpDir: string) {
   return walk(pagesDir, ['.astro'])
     .map((file) => {
       const slug = relative(pagesDir, file).replaceAll('\\', '/').replace(/\.astro$/, '')
-      if (slug === 'index' || slug.startsWith('_')) return null
+      if (slug === 'index' || slug === '404' || slug.startsWith('_')) return null
       const src = readFileSync(file, 'utf8')
       return {
         slug,
