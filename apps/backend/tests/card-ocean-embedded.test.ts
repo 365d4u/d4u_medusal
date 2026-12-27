@@ -77,9 +77,10 @@ test('omitted, explicit hosted and missing-key modes preserve the signed hosted 
     if (mode==='embedded') config.ocean.public_key = ' '
     const i = await start(String(mode),{ocean_card_mode:mode,terms_accepted:mode==='embedded'?true:undefined})
     const fields = oceanHostedSessionFields({account:'acct',terminal:'card',code:'card-secret'},{id:i.intent_no,method:'Credit Card',
-      amount:'75.00',currency_code:'usd',email:contact.email,ip,address:billing,storefront,shipping,
-      items:[{type:'1',sku:i.session!.fields.productSku,title:i.session!.fields.productSku}],
+      amount:'75.00',currency_code:'usd',email:contact.email,ip,address:billing,storefront,
       backUrl:storefront+'/pay/return?ref='+i.return_ref,noticeUrl:backend+'/webhooks/oceanpayment'})
+    assert.deepEqual(Object.keys(fields).filter(k=>k.startsWith('ship_')),[])
+    assert.equal(fields.productName,'365D4U Jewelry')
     assert.deepEqual(i.session,{mode:'hosted',action_url:'https://test-secure.oceanpayment.com/gateway/service/pay',fields,sandbox:true,method:'Credit Card'})
   }
   const wallet = {payment_provider:'ocean_applepay',ocean_card_mode:undefined}

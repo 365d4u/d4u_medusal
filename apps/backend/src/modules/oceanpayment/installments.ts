@@ -2,7 +2,7 @@ import { StartRejected, type StartTrace } from '../payment-shared/start-trace'
 import { gatewayFetch, gatewayRead } from '../payment-shared/gateway-budget'
 import { oceanXml } from './protocol'
 import { decimal, equal, sha256 } from '../payment-shared/security'
-import { oceanHostedSessionFields, oceanShippingFields } from './session'
+import { oceanHostedSessionFields } from './session'
 
 export const plans = [
   { id:'pp_oceanpayment-klarna_oceanpayment', method:'Klarna', label:'Klarna', woo:'oceanpayment_klarana', prefix:'WOO_KLARNA' },
@@ -86,11 +86,13 @@ export function installmentLines(items:Item[], total:string, method:Plan['method
       if (!count) continue
       const groupTax = price===unit ? Math.round(tax*count/quantity) : remaining
       remaining -= groupTax
-      rows.push({type,title:Array.from(title).slice(0,255).join(''),sku:Array.from(sku).slice(0,100).join(''),quantity:String(count),price:amount(price),total_amount:amount(price*count),
+      const cleanTitle = Array.from(title.replace(/[\x00-\x1f\x7f"<>]/g,' ').replace(/\s+/g,' ').trim()).slice(0,255).join('').trim() || 'Jewelry order'
+      const cleanSku = Array.from(sku.replace(/[\x00-\x1f\x7f"<>]/g,' ').replace(/\s+/g,' ').trim()).slice(0,100).join('').trim() || 'bundle'
+      rows.push({type,title:cleanTitle,sku:cleanSku,quantity:String(count),price:amount(price),total_amount:amount(price*count),
         taxRate:rate,taxPrice:amount(groupTax),
         ...(method==='Klarna' ? {image_url:'',product_url:'',remark:''} : {})})
-      if (type==='1') products.push([title.replace(/[\x00-\x1f\x7f,]/g,' ').trim() || 'Jewelry order',
-        sku.replace(/[\x00-\x1f\x7f,]/g,' ').trim() || 'bundle',String(count),amount(price)])
+      if (type==='1') products.push([cleanTitle.replace(/,/g,' ').trim() || 'Jewelry order',
+        cleanSku.replace(/,/g,' ').trim() || 'bundle',String(count),amount(price)])
     }
   }
   if (!products.length || sum!==target) throw new Error('Invalid installment items')
@@ -105,18 +107,17 @@ export function installmentLines(items:Item[], total:string, method:Plan['method
 }
 
 export function installmentRequest(credentials:Credentials, input:Parameters<typeof oceanHostedSessionFields>[1],
-  method:Plan['method'], shipping:Record<string,string>, items:Item[]) {
+  method:Plan['method'], _shipping:Record<string,string>, items:Item[]) {
   // Signed fields must be normalized before the hosted signature is calculated.
   const clean=(value:unknown)=>String(value??'').replace(/["'<>]/g,'').trim()
   const email=String(input.email??'').trim()
   if (!email || /[\u0000-\u001f\u007f"<>]/.test(email) || Array.from(email).length>100)
     throw new Error('Invalid installment email')
   const address={...input.address,first_name:clean(input.address.first_name),last_name:clean(input.address.last_name)}
-  const base = oceanHostedSessionFields(credentials, {...input,address,email,method,shipping:undefined})
+  const base = oceanHostedSessionFields(credentials, {...input,address,email,method})
   if (base.billing_country!=='US' || base.order_currency!=='USD') throw new Error('Unsupported installment market')
-  const s = shipping?.country_code ? shipping : input.address
   return {...base,...installmentLines(items,base.order_amount,method),pay_website:new URL(input.storefront).origin+'/',
-    pages:'0',...oceanShippingFields(s,base.billing_email,base.billing_phone)}
+    pages:'0'}
 }
 
 const redirectKeys = ['account','terminal','order_number','order_currency','order_amount','order_notes','payment_id','pay_url','pay_results','pay_details']

@@ -120,23 +120,24 @@ test('complete-cart compensation logs the refusal after capture without a refund
   assert.equal(fetch.mock.callCount(),0)
 })
 
-// Literal vectors frozen against origin/main 90959a08. The second digest
-// covers the entire serialized form, including field order and escaping.
+// Literal vectors frozen against origin/main 90959a08 (Credit Card & ApplePay match
+// byte-for-byte; Klarna & Afterpay match origin/main minus removed ship_* fields).
 for(const [method,terminal,signature,wire,signValue] of [
   ['Credit Card','card','f4e65859cb840d9055ca0fa6e7a69e5ead406ab93fac69b033ee80aa5689e8cf',
     '9c4792427d3f0fb65fc32733c3272e2ebd91be2a8eee8472be5379c77be33689','5bbdaad38a21a0db4a42ef391e0c0082a77f2c2b40909818553aaa8041c801cd'],
   ['ApplePay','apple','b470b990ddaa035729f601b3120cff5146cb1737f16703b50f4864789f02ef34',
     '6e23c66d3491fc0f1a3d31a0682693c692cacf31faac49d284068aa83610e8dd','61f2fb6194239e2a2b92b9519789423322106de6ccf3dcd4cb40f56961ab932d'],
   ['Klarna','klarna','d81c44f91f7b4dd443e09a643e5923931d9ab18ef6a3d81d12a7c47d911b92b9',
-    '89c4b00c66c15334023445d1271e91c7220fdd328d052e6152eccf9531c635da','7da44302b8a116bbfb528ad3ea7077950bafc7029770a96d260b238432e3f2fe'],
+    'f72799a4fa906e2c0c9a005e597aa24659e0cea0f1eb031bea70b7e6ea1ba56e','7da44302b8a116bbfb528ad3ea7077950bafc7029770a96d260b238432e3f2fe'],
   ['Afterpay','afterpay','2a1f9b547e9be893d9a59f2f53e5a3051e624288db5dba9197e5a3558fb286b0',
-    '86e224ace0a3a831ec345eca337b258dcaf44676ce83e48660ef653db7ac1e66','4a8131200b3afa228f76b9e057a213fda41606b79f5f302257dee123a90c5d1a'],
+    'e192bec13a6339e175f341df46f5b998bbc8d248a624464d1dcec172ebfad0f3','4a8131200b3afa228f76b9e057a213fda41606b79f5f302257dee123a90c5d1a'],
 ] as const) test(method+' request and signed callback bytes',()=>{
   const credentials={account:'acct',terminal,code:secret}
   const input={...session,method,publicKey:'public-709'}
   const fields=method==='Credit Card' ? oceanSessionFields(credentials,input) :
     method==='ApplePay' ? oceanHostedSessionFields(credentials,input) :
     installmentRequest(credentials,input,method,address,[{type:'1',title:'Ring',sku:'R-709',quantity:1,cents:1234,tax:0}])
+  assert.deepEqual(Object.keys(fields).filter(k=>k.startsWith('ship_')),[])
   const notification={account:'acct',terminal,methods:method,order_number:session.id,order_currency:'USD',
     order_amount:'12.34',order_notes:'note',card_number:'****7090',payment_id:'sale-709',payment_authType:method==='Klarna'?'1':'0',
     payment_status:method==='Klarna'?'-1':'1',payment_details:method==='Klarna'?'80000:approved':'ok',payment_risk:'low',
@@ -303,21 +304,20 @@ test('PayPal duplicate invoice is distinguishable on create and capture',async()
     await assert.rejects(client.request({environment:'sandbox',client_id:'fixture',client_secret:secret},path,'POST',{}),PayPalDuplicateInvoice)
 })
 
-test('Ocean hosted and embedded checkout use a single bounded shipping address and product summary',()=>{
+test('Ocean hosted and embedded checkout omit ship_* fields, use fixed product summary, and clean billing names',()=>{
   const credentials={account:'acct',terminal:'card',code:secret}
   for (const method of ['ApplePay','Credit Card']) {
     const build=method==='ApplePay'?oceanHostedSessionFields:oceanSessionFields
-    const fields:Record<string,string>=build(credentials,{...session,method,shipping:{...address,first_name:'é'.repeat(51),
-      address_1:'Road,\n'+'a'.repeat(550),city:'',province:' '.repeat(3),postal_code:'9'.repeat(51)},
-      items:[{type:'1',title:'A,\n'+'B'.repeat(520),sku:' ,\t'}]})
-    assert.ok(!('ship_address' in fields))
-    assert.equal(fields.ship_addr.length,500)
-    assert.equal(fields.ship_firstName.length,50)
-    assert.equal(fields.ship_zip.length,50)
-    assert.ok(!('ship_city' in fields || 'ship_state' in fields))
-    assert.doesNotMatch(fields.ship_addr+fields.productName,/[,\n]/)
-    assert.equal(fields.productName.length,500)
+    const fields:Record<string,string>=build(credentials,{...session,method,
+      address:{...address,first_name:" O'Brien<\"1\"> ",last_name:' "Smith"<x> '}})
+    assert.deepEqual(Object.keys(fields).filter(k=>k.startsWith('ship_')),[])
+    assert.equal(fields.productName,'365D4U Jewelry')
+    assert.equal(fields.productNum,'1')
     assert.equal(fields.productSku,session.id)
-    assert.equal(fields.signValue,build(credentials,{...session,method}).signValue)
+    assert.equal(fields.productPrice,session.amount)
+    assert.equal(fields.billing_firstName,"O'Brien1")
+    assert.equal(fields.billing_lastName,'Smithx')
+    assert.equal(fields.signValue,build(credentials,{...session,method,
+      address:{...address,first_name:"O'Brien1",last_name:'Smithx'}}).signValue)
   }
 })

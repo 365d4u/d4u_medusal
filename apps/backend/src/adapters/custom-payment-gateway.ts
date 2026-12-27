@@ -347,7 +347,7 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
       const backend = httpOrigin(options.backend ?? process.env.PUBLIC_BACKEND_URL)
       if (!backend) throw new CustomizationError(503, 'PAYMENT_CONFIG_UNAVAILABLE', 'Public backend URL is unavailable')
       const credentials = oceanCredentials(c, i.payment_provider)
-      const input = { id: i.intent_no, amount, shipping, items, currency_code: i.currency_code,
+      const input = { id: i.intent_no, amount, currency_code: i.currency_code,
         email: i.payment_card_id ? billing.email : i.customer_email, address: billing, ip, method: paymentMethod, storefront, backUrl: returnUrl.href,
         noticeUrl: backend + '/webhooks/oceanpayment' }
       if (plan) {

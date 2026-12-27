@@ -69,7 +69,6 @@ export default class OceanPaymentProvider extends AbstractPaymentProvider<OceanO
     const fields = buildFields(this.credentials(options), { id: orderNumber, address, method: this.method, amount: decimal(input.amount),
       currency_code: input.currency_code, email: input.data?.email || customer?.email, ip: input.data?.ip_address,
       storefront: this.options.storefront_url, backUrl: profile?.success ?? paymentReturnUrl(this.options.storefront_url,input.data?.back_path,"/checkout/"),
-      shipping:input.data?.shipping_address as Record<string,unknown>,items:input.data?.installment_items as any,
       noticeUrl: this.options.backend_url + "/webhooks/oceanpayment", publicKey: options.public_key })
     const binding = { session_id: id, ...reference, ...(profile && {attempt_ref:profile.ref}), amount: fields.order_amount, currency: fields.order_currency, method: this.method, ...(options.config_revision !== undefined ? { config_revision: options.config_revision } : {}) }
     if (profile) await saveStorefrontAction(this.options.database_url,this.options.session_secret,profile.ref,id,{

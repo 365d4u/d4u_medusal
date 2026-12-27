@@ -2,37 +2,10 @@ import { hasOceanAddressText } from '../../shared/contracts/card-payment-contact
 import { publicIp } from '../../lib/client-ip'
 import { signOceanHostedRequest, signRequest } from './protocol'
 
-const clean = (value: unknown) => String(value || '').trim()
-
-type Delivery = {shipping?: Record<string,unknown>; items?: {title:string;sku:string;type:string}[]}
-const trim = (value:unknown,n:number)=>Array.from(clean(value).replace(/[\x00-\x1f\x7f,]/g,' ')).slice(0,n).join('').trim()
-
-// Oceanpayment payment/parameter uses ship_addr for every checkout method.
-export function oceanShippingFields(s?:Record<string,unknown>,email?:string,phone?:string) {
-  const country=clean(s?.country_code).toUpperCase()
-  if (!s || !/^[A-Z]{2}$/.test(country) || !trim(s.address_1,500)) return {}
-  const fields={
-    ship_firstName:trim(s.first_name,50),ship_lastName:trim(s.last_name,50),
-    ship_email:email && Array.from(email).length<=50 ? email : '',
-    ship_phone:trim(s.phone,50) || trim(phone,50),ship_country:country,ship_state:trim(s.province,100),
-    ship_city:trim(s.city,500),ship_zip:trim(s.postal_code,50),
-    ship_addr:trim([s.address_1,s.address_2].filter(Boolean).join(' '),500),
-  }
-  return Object.fromEntries(Object.entries(fields).filter(([,value])=>value))
-}
-
-function deliveryFields(input: Delivery & {id:string;amount:string}) {
-  const products=Array.isArray(input.items) ? input.items.filter(row=>row?.type==='1') : []
-  const summary=(field:'title'|'sku')=>trim(products.map(row=>trim(row[field],500)).filter(Boolean).join(' / '),500)
-  return {
-    productName:summary('title') || '365D4U Jewelry',productNum:'1',productSku:summary('sku') || trim(input.id,500) || 'bundle',
-    productPrice:input.amount,
-    ...oceanShippingFields(input.shipping),
-  }
-}
+const clean = (value: unknown) => String(value || '').replace(/["<>]/g, '').trim()
 
 function hasRequiredBillingText(address: Record<string, unknown>) {
-  return [address.first_name, address.last_name, address.address_1, address.phone].every(hasOceanAddressText)
+  return [clean(address.first_name), clean(address.last_name), address.address_1, address.phone].every(hasOceanAddressText)
 }
 
 export function oceanHostedBillingFields(address: Record<string, string>, email: unknown, ip: unknown) {
@@ -53,7 +26,7 @@ export function oceanHostedBillingFields(address: Record<string, string>, email:
   return fields
 }
 
-export function oceanHostedSessionFields(credentials: { account: string; terminal: string; code: string }, input: Delivery & {
+export function oceanHostedSessionFields(credentials: { account: string; terminal: string; code: string }, input: {
   id: string; method: string; amount: string; currency_code: string; email: unknown; ip: unknown; address: Record<string, string>
   storefront: string; backUrl: string; noticeUrl: string
 }) {
@@ -64,13 +37,13 @@ export function oceanHostedSessionFields(credentials: { account: string; termina
     account: credentials.account, terminal: credentials.terminal, methods: input.method,
     backUrl: input.backUrl, noticeUrl: input.noticeUrl, order_number: input.id, order_currency: input.currency_code.toUpperCase(),
     order_amount: input.amount, order_notes: '', ...billing, pay_website: new URL(input.storefront).hostname,
-    ...deliveryFields(input),
+    productName: '365D4U Jewelry', productNum: '1', productSku: input.id, productPrice: input.amount,
     cart_info: 'Medusa|365D4U', cart_api: 'V1.0',
   }
   return { ...fields, signValue: signOceanHostedRequest(fields, credentials.code) }
 }
 
-export function oceanSessionFields(credentials: { account: string; terminal: string; code: string }, input: Delivery & {
+export function oceanSessionFields(credentials: { account: string; terminal: string; code: string }, input: {
   id: string; method: string; amount: string; currency_code: string; email: unknown; ip: unknown; address: Record<string, any>
   storefront: string; backUrl: string; noticeUrl: string; publicKey?: string
 }) {
@@ -85,7 +58,7 @@ export function oceanSessionFields(credentials: { account: string; terminal: str
     billing_firstName: clean(address.first_name), billing_lastName: clean(address.last_name), billing_email: email, billing_ip: ip,
     billing_phone: String(address.phone), billing_country: String(address.country_code).toUpperCase(), billing_state: String(address.province || ""), billing_city: String(address.city || ""), billing_address: `${address.address_1} ${address.address_2 || ""}`.trim(), billing_zip: String(address.postal_code || ""),
     backUrl: input.backUrl, noticeUrl: input.noticeUrl,
-    pay_website: new URL(input.storefront).hostname, ...deliveryFields(input), cart_info: "Medusa|365D4U", cart_api: "V1.0",
+    pay_website: new URL(input.storefront).hostname, productName: "365D4U Jewelry", productNum: "1", productSku: id, productPrice: input.amount, cart_info: "Medusa|365D4U", cart_api: "V1.0",
   }
   if(input.method==="Credit Card"&&input.publicKey)fields.key=input.publicKey
   fields.signValue = signRequest(fields, credentials.code)

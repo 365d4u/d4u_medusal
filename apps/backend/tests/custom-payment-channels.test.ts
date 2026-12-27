@@ -109,10 +109,12 @@ for (const plan of plans) test(plan.method + ' card checkout binds the trade, te
   assert.equal((await pg.query<Row>('SELECT failure_code FROM d4u_custom_payment_intent WHERE payment_card_id=$1',[issued.id])).rows[0].failure_code,'SESSION_LOCAL_FAILED')
   const v1=await separate()
   const outbound = trades.get(v1.intent_no)!
-  assert.deepEqual([outbound.billing_firstName,outbound.billing_email,outbound.billing_country,outbound.billing_address,
-    outbound.ship_firstName,outbound.ship_country,outbound.ship_addr,outbound.ship_city,outbound.ship_phone,outbound.ship_zip],
-    ['Ada',email,'US',address.address_1,'Recipient','CA',recipient.address_1,'Toronto',recipient.phone,recipient.postal_code])
-  assert.equal((await pg.query<Row>('SELECT provider_id FROM d4u_payment_contact WHERE session_id=$1',[v1.intent_no])).rows[0].provider_id,provider)
+  assert.deepEqual([outbound.billing_firstName,outbound.billing_email,outbound.billing_country,outbound.billing_address],
+    ['Ada',email,'US',address.address_1])
+  assert.deepEqual(Object.keys(outbound).filter(k=>k.startsWith('ship_')),[])
+  const savedContact = (await pg.query<Row>('SELECT provider_id, contact_json FROM d4u_payment_contact WHERE session_id=$1',[v1.intent_no])).rows[0]
+  assert.equal(savedContact.provider_id,provider)
+  assert.equal(savedContact.contact_json.shipping_address.address_1,recipient.address_1)
   assert.equal((await confirm(v1.return_ref,true)).safe_to_retry,true)
   routes.length=0
   invalidRedirect = true
@@ -193,9 +195,10 @@ for (const plan of plans) test(plan.method + ' card checkout binds the trade, te
   assert.deepEqual(await start('new'), intent)
   assert.equal(routes.length, issuedCount)
   const order = trades.get(intent.intent_no)!
-  assert.deepEqual([order.methods, order.order_currency, order.order_amount, order.billing_country, order.billing_email, order.ship_email,
-    order.ship_phone, order.ship_country, order.pay_website, order.pages, order.productName, order.productPrice],
-    [plan.method, 'USD', '5.01', 'US', billing.email, billing.email, billing.phone, 'US', storefront + '/', '0', 'Ring deposit', '5.01'])
+  assert.deepEqual([order.methods, order.order_currency, order.order_amount, order.billing_country, order.billing_email,
+    order.pay_website, order.pages, order.productName, order.productPrice],
+    [plan.method, 'USD', '5.01', 'US', billing.email, storefront + '/', '0', 'Ring deposit', '5.01'])
+  assert.deepEqual(Object.keys(order).filter(k => k.startsWith('ship_')), [])
   assert.equal(JSON.parse(order.itemList)[0].total_amount, '5.01')
   assert.equal(order.backUrl, storefront + '/pay/callback?target=card&ref=' + intent.return_ref)
   assert.equal(order.noticeUrl, backend + '/webhooks/oceanpayment')
