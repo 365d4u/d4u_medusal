@@ -304,20 +304,32 @@ test('PayPal duplicate invoice is distinguishable on create and capture',async()
     await assert.rejects(client.request({environment:'sandbox',client_id:'fixture',client_secret:secret},path,'POST',{}),PayPalDuplicateInvoice)
 })
 
-test('Ocean hosted and embedded checkout omit ship_* fields, use fixed product summary, and clean billing names',()=>{
+test('Ocean hosted and embedded checkout omit ship_* fields, use fixed product summary, trim-only valid names, and reject invalid input',()=>{
   const credentials={account:'acct',terminal:'card',code:secret}
   for (const method of ['ApplePay','Credit Card']) {
     const build=method==='ApplePay'?oceanHostedSessionFields:oceanSessionFields
     const fields:Record<string,string>=build(credentials,{...session,method,
-      address:{...address,first_name:" O'Brien<\"1\"> ",last_name:' "Smith"<x> '}})
+      address:{...address,first_name:" O'Brien ",last_name:' Jean-Luc '}})
     assert.deepEqual(Object.keys(fields).filter(k=>k.startsWith('ship_')),[])
     assert.equal(fields.productName,'365D4U Jewelry')
     assert.equal(fields.productNum,'1')
     assert.equal(fields.productSku,session.id)
     assert.equal(fields.productPrice,session.amount)
-    assert.equal(fields.billing_firstName,"O'Brien1")
-    assert.equal(fields.billing_lastName,'Smithx')
+    assert.equal(fields.billing_firstName,"O'Brien")
+    assert.equal(fields.billing_lastName,'Jean-Luc')
     assert.equal(fields.signValue,build(credentials,{...session,method,
-      address:{...address,first_name:"O'Brien1",last_name:'Smithx'}}).signValue)
+      address:{...address,first_name:"O'Brien",last_name:'Jean-Luc'}}).signValue)
+    for (const bad of [
+      {first_name:"O'Brien<\"1\">"},
+      {first_name:'John123'},
+      {last_name:'Smith 💍'},
+      {city:'C'.repeat(101)},
+      {province:''},
+      {postal_code:''},
+      {phone:'123'},
+      {address_1:'1 Main <tag>'},
+    ]) {
+      assert.throws(()=>build(credentials,{...session,method,address:{...address,...bad}}))
+    }
   }
 })

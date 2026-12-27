@@ -3,10 +3,12 @@
 import type { ReactNode } from 'react'
 import { Alert } from '@/components/ui/Alert'
 import type { StorefrontCartAddress } from '@/lib/cart-api'
-import type {
-  CheckoutAddressErrors,
-  CheckoutAddressFieldKey,
-  PostalRequiredMode,
+import {
+  PAYMENT_ADDRESS_MAX_LENGTHS,
+  PAYMENT_CONTACT_LIMITS,
+  type CheckoutAddressErrors,
+  type CheckoutAddressFieldKey,
+  type PostalRequiredMode,
 } from '@/lib/checkout-validation'
 import type {
   InvoiceAddressErrors,
@@ -117,6 +119,7 @@ export function UnifiedContactAddressForm(props: UnifiedContactAddressFormProps)
             label="Email address *"
             type="email"
             required
+            maxLength={PAYMENT_CONTACT_LIMITS.email}
             autoComplete="email"
             error={emailError}
             errorId="checkout-email-error"
@@ -182,8 +185,8 @@ export function UnifiedContactAddressForm(props: UnifiedContactAddressFormProps)
     onBillingBlur,
     disabled = false,
     postalRequiredMode = 'us_ca',
-    emailMaxLength = 254,
-    fieldMaxLengths,
+    emailMaxLength = PAYMENT_CONTACT_LIMITS.email,
+    fieldMaxLengths = PAYMENT_ADDRESS_MAX_LENGTHS,
     afterBillingSlot,
   } = props
 

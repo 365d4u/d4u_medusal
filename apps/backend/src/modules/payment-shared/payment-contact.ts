@@ -6,7 +6,7 @@ import type { Connection, Row } from '../customization/store'
 import { businessEnvironment } from './environment'
 import { decimal } from './money-amount'
 import { sha256 } from './security'
-import { assertCardPaymentContact, formatCentsToMajorString, type CardOceanMode, type CardPaymentChannel, type CardPaymentContactV1 } from '../../shared/contracts'
+import { assertStoredCardPaymentContact, formatCentsToMajorString, type CardOceanMode, type CardPaymentChannel, type CardPaymentContactV1 } from '../../shared/contracts'
 
 const email = (value:unknown) => String(value ?? '').trim().toLowerCase()
 function address(input: Row) {
@@ -75,7 +75,7 @@ export async function readCardPaymentContact(db:Connection, i:CardBinding) {
       c.amount!==formatCentsToMajorString(Number(i.amount_cents)) || c.currency_code!==i.currency_code ||
       typeof c.same_address!=='boolean' || !c.billing_address)
     throw new Quarantine('SESSION_BINDING_CONFLICT')
-  const contact = assertCardPaymentContact({...c,contact_version:1},i.payment_provider)
+  const contact = assertStoredCardPaymentContact({...c,contact_version:1},i.payment_provider)
   if (!contact || cardContactFingerprint(i.payment_card_id,i.payment_provider,i.payment_mode,i.selected_order_ids_json,
     i.currency_code,i.return_path,contact,c.ocean_mode)!==i.request_fingerprint) throw new Quarantine('SESSION_CONTACT_CONFLICT')
   return contact

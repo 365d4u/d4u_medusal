@@ -53,19 +53,31 @@ describe('Item 430 Unit: Shared validation core & 4-beat interaction cadence', (
     assert.match(validateCheckoutEmail('a'.repeat(90) + '@example.co', { ocean: true }) ?? '', /100 characters/)
   })
 
-  it('validates phone numbers strictly between 7 and 15 digits with international punctuation', () => {
+  it('validates phone numbers strictly between 7 and 20 digits with international punctuation and optional extensions', () => {
     for (const good of [
       '5550100',
       '123456789012345',
+      '12345678901234567890',
       '+1 (212) 555-0194',
-      '+44 20 7946 0958',
+      '+1 (212) 555-0194 ext. 204',
+      '+44 20 7946 0958 x12',
       '+86 138 0013 8000',
       '206.555.0123',
     ]) {
       assert.equal(validateCheckoutPhone(good), null, `Expected valid phone: ${good}`)
     }
     assert.equal(validateCheckoutPhone('   '), 'Enter your phone number.')
-    for (const bad of ['abc', '123', '555-12', '123456', '1234567890123456', 'abc1234567', '+1 212 CALLNOW']) {
+    for (const bad of [
+      'abc',
+      '123',
+      '---',
+      '555-12',
+      '123456',
+      '123456789012345678901',
+      'abc1234567',
+      '+1 212 CALLNOW',
+      '2125550194 💍',
+    ]) {
       assert.ok(validateCheckoutPhone(bad), `Expected invalid phone: ${bad}`)
     }
     assert.ok(validateCheckoutPhone('+1 ' + '-'.repeat(45) + '2125550194', { ocean: true }))
@@ -105,7 +117,18 @@ describe('Item 430 Unit: Shared validation core & 4-beat interaction cadence', (
     }
     assert.deepEqual(validateCheckoutAddress(baseUS), {})
     assert.deepEqual(validateCheckoutAddress({ ...baseUS, first_name: '陈', last_name: "O'Brien" }, { ocean: true }), {})
+    assert.deepEqual(validateCheckoutAddress({ ...baseUS, first_name: 'Jean-Luc', last_name: 'José Jr.' }), {})
     assert.equal(validateCheckoutEmail("o'brien@example.test", { ocean: true }), null)
+    for (const badName of ['John123', '12345', 'Alex 💍', '<script>', 'https://evil.test', 'www.spam.com', "'''", '—+♥', 'A'.repeat(51)]) {
+      assert.ok(validateCheckoutAddress({ ...baseUS, first_name: badName }).first_name, badName)
+      assert.ok(validateCheckoutAddress({ ...baseUS, last_name: badName }).last_name, badName)
+    }
+    for (const badCity of ['12345', '---', 'NYC 🗽', '<tag>', 'C'.repeat(101)]) {
+      assert.ok(validateCheckoutAddress({ ...baseUS, city: badCity }).city, badCity)
+    }
+    for (const badAddr of ['1 Main\nApt 2', '1 Main <tag>', '1 Main "q"', '1 Main 💍', '---', 'A'.repeat(251)]) {
+      assert.ok(validateCheckoutAddress({ ...baseUS, address_1: badAddr }).address_1, badAddr)
+    }
     for (const value of ["'''", '—+♥']) {
       for (const key of ['first_name', 'last_name', 'address_1', 'phone'] as const) {
         assert.ok(validateCheckoutAddress({ ...baseUS, [key]: value }, { ocean: true })[key])
@@ -113,6 +136,14 @@ describe('Item 430 Unit: Shared validation core & 4-beat interaction cadence', (
     }
     assert.ok(validateCheckoutAddress({ ...baseUS, first_name: "'" }, { ocean: true }).first_name)
     assert.ok(validateCheckoutAddress({ ...baseUS, address_1: '""' }, { ocean: true }).address_1)
+    assert.deepEqual(
+      validateCheckoutAddress({ ...baseUS, country_code: 'HK', province: '', postal_code: '' }),
+      {}
+    )
+    assert.deepEqual(
+      validateCheckoutAddress({ ...baseUS, country_code: 'AE', province: '', postal_code: '' }),
+      {}
+    )
     assert.ok(
       validateCheckoutAddress(baseUS, {
         allowedCountries: [{ iso_2: 'CA' }],
@@ -247,6 +278,15 @@ describe('Item 430 Unit: Shared validation core & 4-beat interaction cadence', (
       assert.doesNotMatch(src, /256-Bit|PCI Encrypted/i, `Unexpected payment badge in ${rel}`)
     }
     assert.equal(typeof createUseCheckoutValidation, 'function')
+
+    // All three payment pages enforce unified maxLength limits sourced from @d4u/contracts
+    const checkoutFormSrc = readFileSync(join(WEB_ROOT, 'src/components/checkout/CheckoutForm.tsx'), 'utf8')
+    assert.ok(checkoutFormSrc.includes('maxLength={PAYMENT_ADDRESS_MAX_LENGTHS[key]}'))
+    const unifiedFormSrc = readFileSync(join(WEB_ROOT, 'src/components/checkout/unified/UnifiedContactAddressForm.tsx'), 'utf8')
+    assert.ok(unifiedFormSrc.includes('maxLength={PAYMENT_CONTACT_LIMITS.email}'))
+    const paymentFormSrc = readFileSync(join(WEB_ROOT, 'src/components/checkout/PaymentContactAddressForm.tsx'), 'utf8')
+    assert.ok(paymentFormSrc.includes('PAYMENT_ADDRESS_MAX_LENGTHS[key]'))
+    assert.ok(paymentFormSrc.includes('PAYMENT_CONTACT_LIMITS.email'))
   })
 })
 

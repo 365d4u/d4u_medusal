@@ -1,4 +1,4 @@
-import { validInvoiceEmail } from '../../lib/invoice-note'
+import { validatePaymentAddress, validatePaymentEmail } from '../../shared/contracts'
 import { CheckoutError } from './database'
 
 type Address = Record<string, unknown>
@@ -14,18 +14,14 @@ function present(value: unknown): value is string {
 }
 
 function complete(address?: Address | null) {
-  if (!address || !['first_name', 'last_name', 'address_1', 'city', 'phone'].every(key => present(address[key])))
-    return false
-  const country = typeof address.country_code === 'string' ? address.country_code.trim().toLowerCase() : ''
-  return /^[a-z]{2}$/.test(country) && (!['us', 'ca'].includes(country) ||
-    (present(address.province) && present(address.postal_code)))
+  if (!address || typeof address !== 'object' || Array.isArray(address)) return false
+  return Object.keys(validatePaymentAddress(address, { postalRequiredMode: 'us_ca' })).length === 0
 }
 
 // Both storefronts persist a copy of shipping when billing is the same.
-// Validate the locked cart, never provider data supplied by the browser.
+// Validate the locked cart against the shared payment contact contract.
 export function requirePaymentDetails(cart?: PaymentCart) {
-  const email = typeof cart?.email === 'string' ? cart.email.trim() : ''
-  if (!validInvoiceEmail(email) || /^\.|\.\.|\.@/.test(email) ||
+  if (validatePaymentEmail(cart?.email) !== null ||
       !complete(cart?.shipping_address) || !complete(cart?.billing_address) ||
       !cart?.shipping_methods?.some(method => present(method?.shipping_option_id)))
     throw new CheckoutError(400, 'CART_INCOMPLETE')

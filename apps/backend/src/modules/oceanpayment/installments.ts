@@ -1,5 +1,6 @@
 import { StartRejected, type StartTrace } from '../payment-shared/start-trace'
 import { gatewayFetch, gatewayRead } from '../payment-shared/gateway-budget'
+import { validatePaymentEmail } from '../../shared/contracts/card-payment-contact'
 import { oceanXml } from './protocol'
 import { decimal, equal, sha256 } from '../payment-shared/security'
 import { oceanHostedSessionFields } from './session'
@@ -86,35 +87,40 @@ export function installmentLines(items:Item[], total:string, method:Plan['method
       if (!count) continue
       const groupTax = price===unit ? Math.round(tax*count/quantity) : remaining
       remaining -= groupTax
-      const cleanTitle = Array.from(title.replace(/[\x00-\x1f\x7f"<>]/g,' ').replace(/\s+/g,' ').trim()).slice(0,255).join('').trim() || 'Jewelry order'
-      const cleanSku = Array.from(sku.replace(/[\x00-\x1f\x7f"<>]/g,' ').replace(/\s+/g,' ').trim()).slice(0,100).join('').trim() || 'bundle'
+      const cleanMerchantText = (value: string, max: number, fallback: string) =>
+        Array.from(
+          value
+            .replace(/[\uD800-\uDFFF]/g, ' ')
+            .replace(/\p{Extended_Pictographic}|[\u2600-\u27BF\uFE0F\u200D]/gu, ' ')
+            .replace(/[\x00-\x1f\x7f"'<>\\&;|%]/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim()
+        ).slice(0, max).join('').trim() || fallback
+      const cleanTitle = cleanMerchantText(title, 255, '365D4U Jewelry')
+      const cleanSku = cleanMerchantText(sku, 100, 'bundle')
       rows.push({type,title:cleanTitle,sku:cleanSku,quantity:String(count),price:amount(price),total_amount:amount(price*count),
         taxRate:rate,taxPrice:amount(groupTax),
         ...(method==='Klarna' ? {image_url:'',product_url:'',remark:''} : {})})
-      if (type==='1') products.push([cleanTitle.replace(/,/g,' ').trim() || 'Jewelry order',
-        cleanSku.replace(/,/g,' ').trim() || 'bundle',String(count),amount(price)])
+      if (type==='1') products.push([cleanTitle.replace(/,/g,' ').replace(/\s+/g,' ').trim() || '365D4U Jewelry',
+        cleanSku.replace(/,/g,' ').replace(/\s+/g,' ').trim() || 'bundle',String(count),amount(price)])
     }
   }
   if (!products.length || sum!==target) throw new Error('Invalid installment items')
-  if (rows.length>100) return installmentLines([{type:'1',title:'Jewelry order',sku:'bundle',quantity:1,cents:target,tax:0}],total,method)
+  if (rows.length>100) return installmentLines([{type:'1',title:'365D4U Jewelry',sku:'bundle',quantity:1,cents:target,tax:0}],total,method)
   const fields:Record<string,string> & {itemList:string} = {itemList:JSON.stringify({...rows})}
   for (const [i,key] of ['productName','productSku','productNum','productPrice'].entries()) {
     fields[key] = products.map(p=>p[i]).join(',')
     if (Array.from(fields[key]).length > (i===2 ? 50 : 500))
-      return {...fields,productName:'Jewelry order',productSku:'bundle',productNum:'1',productPrice:total}
+      return {...fields,productName:'365D4U Jewelry',productSku:'bundle',productNum:'1',productPrice:total}
   }
   return fields
 }
 
 export function installmentRequest(credentials:Credentials, input:Parameters<typeof oceanHostedSessionFields>[1],
   method:Plan['method'], _shipping:Record<string,string>, items:Item[]) {
-  // Signed fields must be normalized before the hosted signature is calculated.
-  const clean=(value:unknown)=>String(value??'').replace(/["'<>]/g,'').trim()
-  const email=String(input.email??'').trim()
-  if (!email || /[\u0000-\u001f\u007f"<>]/.test(email) || Array.from(email).length>100)
-    throw new Error('Invalid installment email')
-  const address={...input.address,first_name:clean(input.address.first_name),last_name:clean(input.address.last_name)}
-  const base = oceanHostedSessionFields(credentials, {...input,address,email,method})
+  if (validatePaymentEmail(input.email) !== null) throw new Error('Invalid installment email')
+  const email = String(input.email).trim()
+  const base = oceanHostedSessionFields(credentials, {...input,email,method})
   if (base.billing_country!=='US' || base.order_currency!=='USD') throw new Error('Unsupported installment market')
   return {...base,...installmentLines(items,base.order_amount,method),pay_website:new URL(input.storefront).origin+'/',
     pages:'0'}

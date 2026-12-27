@@ -3,6 +3,7 @@ import { useState, type InputHTMLAttributes } from 'react'
 import type { StorefrontCartAddress } from '@/lib/cart-api'
 import {
   CA_PROVINCES,
+  PAYMENT_ADDRESS_MAX_LENGTHS,
   type CheckoutAddressErrors,
   type CheckoutAddressFieldKey,
 } from '@/lib/checkout-validation'
@@ -115,6 +116,7 @@ export function CheckoutAddress({
         id={id}
         label={required ? label + ' *' : label}
         type={key === 'phone' ? 'tel' : 'text'}
+        maxLength={PAYMENT_ADDRESS_MAX_LENGTHS[key]}
         error={err}
         errorId={`${id}-error`}
         {...fallbackInvalid}

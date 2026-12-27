@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { orderProgressFocusStages, progressMilestoneLabels } from './studio-order'
 import { isUnifiedInvoiceToken } from './invoice-token'
+import { validatePaymentAddress, validatePaymentEmail } from './card-payment-contact'
 
 export const unifiedPaymentChannelSchema = z.enum(['paypal','ocean_card','applepay_hosted','klarna','afterpay'])
 export const unifiedTargetTypeSchema = z.enum(['cart','payment_card','custom_order','invoice'])
@@ -37,17 +38,36 @@ export const unifiedTargetLocatorSchema = z.discriminatedUnion('kind',[
     }).optional(),existing_card_token:card.optional(),deposit_ref:z.string().regex(/^[\w-]{32,100}$/)}),
 ])
 export type UnifiedTargetLocator = z.infer<typeof unifiedTargetLocatorSchema>
-const countryCode = z.string().regex(/^[a-z]{2}$/i).toLowerCase()
+const countryCode = z.string().trim().regex(/^[a-z]{2}$/i).toLowerCase()
 const address = z.strictObject({
-  first_name:z.string().trim().min(1).max(200),last_name:z.string().trim().min(1).max(200),
+  first_name:z.string().max(1000),last_name:z.string().max(1000),
   company:z.string().max(200).optional(),
-  address_1:z.string().trim().min(1).max(500),address_2:z.string().max(250).optional(),
-  city:z.string().trim().min(1).max(500),province:z.string().max(200).optional(),
-  postal_code:z.string().max(200).optional(),country_code:countryCode,
-  phone:z.string().trim().min(1).max(200),
-}).transform(({company:_company,...rest})=>rest)
+  address_1:z.string().max(1000),address_2:z.string().max(1000).optional(),
+  city:z.string().max(1000),province:z.string().max(1000).optional(),
+  postal_code:z.string().max(1000).optional(),country_code:countryCode,
+  phone:z.string().max(1000),
+}).superRefine((val, ctx) => {
+  const errs = validatePaymentAddress(val, { postalRequiredMode: 'us_ca' })
+  for (const [key, message] of Object.entries(errs)) {
+    if (message) ctx.addIssue({ code: z.ZodIssueCode.custom, path: [key], message })
+  }
+}).transform(({company:_company, first_name, last_name, address_1, address_2, city, province, postal_code, country_code, phone})=>({
+  first_name: first_name.trim(),
+  last_name: last_name.trim(),
+  address_1: address_1.trim(),
+  ...(address_2 !== undefined ? { address_2: address_2.trim() } : {}),
+  city: city.trim(),
+  ...(province !== undefined ? { province: province.trim() } : {}),
+  ...(postal_code !== undefined ? { postal_code: postal_code.trim() } : {}),
+  country_code,
+  phone: phone.trim(),
+}))
 export const unifiedContactSchema = z.strictObject({
-  email:z.string().trim().email().max(254).toLowerCase(),shipping_address:address,billing_address:address.optional(),
+  email:z.string().superRefine((val, ctx) => {
+    const err = validatePaymentEmail(val)
+    if (err) ctx.addIssue({ code: z.ZodIssueCode.custom, message: err })
+  }).transform(val => val.trim().toLowerCase()),
+  shipping_address:address,billing_address:address.optional(),
 })
 const platform = z.enum(['web','ios','android'])
 export const unifiedResolveSchema = z.strictObject({

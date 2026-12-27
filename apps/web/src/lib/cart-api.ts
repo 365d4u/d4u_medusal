@@ -71,16 +71,6 @@ export function checkoutAddressErrors(
   return validateCheckoutAddress(address, {
     postalRequiredMode: 'us_ca',
     allowedCountries: countries,
-    limits: {
-      first_name: 100,
-      last_name: 100,
-      address_1: 300,
-      address_2: 200,
-      city: 120,
-      province: 100,
-      postal_code: 50,
-      phone: 50,
-    },
     ...options,
   })
 }

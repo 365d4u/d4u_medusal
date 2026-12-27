@@ -61,19 +61,24 @@ test('card preview strips staff, capability and allocation data and accepts only
   assert.equal(card.currency_code,'usd')
 })
 
-test('unified contact accepts PayPal 200-char names/phones, strips optional company, and allows international postal punctuation',()=>{
+test('unified contact enforces shared limits, strips optional company, accepts international names/postal, and rejects junk inputs',()=>{
   const base={version:1,amount_cents:500,target:{kind:'invoice',token:'inv_1.'+'a'.repeat(24)},
     currency_code:'usd',target_revision:'1'.repeat(64),channel:'paypal'}
   const parsed=unifiedCreateSchema.parse({...base,contact:{
     email:"o'neil@example.test",
-    shipping_address:{first_name:'A'.repeat(120),last_name:'B'.repeat(120),company:'Acme Jewelry LLC',
-      address_1:'10 High St',city:'Zurich',postal_code:'S-111.22/3',country_code:'CH',phone:'1'.repeat(80)},
+    shipping_address:{first_name:"O'Brien",last_name:'Jean-Luc',company:'Acme Jewelry LLC',
+      address_1:'10 High St',city:'Zürich',postal_code:'CH-8001',country_code:'CH',phone:'+41 44 555 01 23'},
   }})
-  assert.equal(parsed.contact?.shipping_address.first_name.length,120)
-  assert.equal(parsed.contact?.shipping_address.postal_code,'S-111.22/3')
+  assert.equal(parsed.contact?.shipping_address.first_name,"O'Brien")
+  assert.equal(parsed.contact?.shipping_address.postal_code,'CH-8001')
   assert.equal('company' in (parsed.contact?.shipping_address ?? {}),false)
-  assert.equal(unifiedCreateSchema.safeParse({...base,contact:{
-    email:'a@example.test',
-    shipping_address:{first_name:'A',last_name:'B',address_1:'1 Rd',city:'NY',country_code:'US',phone:'1234567',ip:'1.2.3.4'},
-  }}).success,false)
+  for (const badShipping of [
+    {first_name:'A'.repeat(51),last_name:'B',address_1:'1 Rd',city:'NY',province:'NY',postal_code:'10001',country_code:'US',phone:'2125550194'},
+    {first_name:'John123',last_name:'B',address_1:'1 Rd',city:'NY',province:'NY',postal_code:'10001',country_code:'US',phone:'2125550194'},
+    {first_name:'A',last_name:'B',address_1:'1 Rd',city:'C'.repeat(101),province:'NY',postal_code:'10001',country_code:'US',phone:'2125550194'},
+    {first_name:'A',last_name:'B',address_1:'1 Rd',city:'NY',province:'NY',postal_code:'10001',country_code:'US',phone:'123'},
+    {first_name:'A',last_name:'B',address_1:'1 Rd',city:'NY',province:'NY',postal_code:'10001',country_code:'US',phone:'2125550194',ip:'1.2.3.4'},
+  ]) {
+    assert.equal(unifiedCreateSchema.safeParse({...base,contact:{email:'a@example.test',shipping_address:badShipping}}).success,false)
+  }
 })

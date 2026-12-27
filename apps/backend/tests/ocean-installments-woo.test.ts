@@ -37,7 +37,7 @@ const input = {
   id: 'cart_fixture', method: '', amount: '12.01', currency_code: 'usd',
   email: 'customer@example.test', ip: '127.0.0.1', storefront: 'https://store.invalid',
   backUrl: 'https://store.invalid/return', noticeUrl: 'https://api.invalid/notice',
-  address: { first_name: 'A', last_name: 'B', address_1: '1 Main', country_code: 'us', province: 'NY', phone: '12345' },
+  address: { first_name: 'A', last_name: 'B', address_1: '1 Main', city: 'New York', country_code: 'us', province: 'NY', postal_code: '10001', phone: '2125550194' },
 }
 for (const plan of plans) {
   const gateway = plan.method.toLowerCase()

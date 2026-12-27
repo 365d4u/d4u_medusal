@@ -4,6 +4,8 @@ import { useState } from 'react'
 import { OTHER_COUNTRIES, PRIMARY_COUNTRIES } from '@/lib/countries'
 import {
   CA_PROVINCES,
+  PAYMENT_ADDRESS_MAX_LENGTHS,
+  PAYMENT_CONTACT_LIMITS,
   scrollAndFocusField,
   type PostalRequiredMode,
 } from '@/lib/checkout-validation'
@@ -77,7 +79,7 @@ export function PaymentAddressFields({
   shippingDescription,
   billingDescription,
   postalRequiredMode = 'us_ca',
-  emailMaxLength = 254,
+  emailMaxLength = PAYMENT_CONTACT_LIMITS.email,
   fieldMaxLengths,
 }: PaymentAddressFieldsProps) {
   const [showApartment, setShowApartment] = useState(false)
@@ -118,7 +120,7 @@ export function PaymentAddressFields({
       '-' +
       (key === 'country_code' ? 'country' : key.replaceAll('_', '-'))
     const value = address[key]
-    const maxLength = fieldMaxLengths?.[key] ?? 200
+    const maxLength = fieldMaxLengths?.[key] ?? PAYMENT_ADDRESS_MAX_LENGTHS[key]
     const err = errors[key]
     const errorId = id + '-error'
     const sharedProps = {
@@ -340,7 +342,7 @@ export function PaymentContactAddressForm({
   shippingDescription,
   billingDescription,
   postalRequiredMode = 'us_ca',
-  emailMaxLength = 254,
+  emailMaxLength = PAYMENT_CONTACT_LIMITS.email,
   fieldMaxLengths,
 }: PaymentContactAddressFormProps) {
   return (

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { randomBytes } from 'node:crypto'
 import { saleCart,checkoutFixture } from './storefront-fixture'
+import { requirePaymentDetails } from '../src/modules/storefront-checkout/payment-details'
 import { confirmStorefrontReturn,readAttempt,readPreparedAttempt,createAttempt,completeAttempt,cancelInstallmentAttempt } from '../src/modules/storefront-checkout/attempts'
 import { cartRevision, checkoutNative } from '../src/modules/storefront-checkout/cart'
 import { checkStandardItem } from '../src/modules/storefront-checkout/holds'
@@ -58,7 +59,7 @@ test('standard checkout prepares and initiates card and Apple Pay at and above t
   }) }) }
   const native = checkoutNative(scope as any)
   const cart = saleCart()
-  const billing = { ...cart.shipping_address, phone: '123', province: 'CA', postal_code: '10000' }
+  const billing = { ...cart.shipping_address, phone: '2125550194', province: 'CA', postal_code: '10000' }
   const secret = 'checkout-fixture'
   for (const [id, Provider] of [
     ['pp_oceanpayment_oceanpayment', OceanPaymentProvider],
@@ -332,4 +333,29 @@ test('durable checkout idempotency, capability, read-only status, signed profile
   assert.deepEqual(res.body.order,order)
   await pg.exec('ALTER TABLE d4u_content_record ADD updated_at timestamptz DEFAULT now()')
   await expire({} as any)
+})
+
+test('requirePaymentDetails enforces unified contact contract on cart shipping and billing addresses', () => {
+  const valid = saleCart()
+  requirePaymentDetails(valid)
+  requirePaymentDetails({
+    ...valid,
+    shipping_address: { ...valid.shipping_address, first_name: "O'Brien", last_name: 'Jean-Luc', country_code: 'HK', province: '', postal_code: '' },
+    billing_address: { ...valid.billing_address, first_name: 'José', last_name: 'St. Claire Jr.' },
+  })
+  for (const patch of [
+    { email: 'a'.repeat(90) + '@example.test' },
+    { shipping_address: { ...valid.shipping_address, first_name: 'John123' } },
+    { shipping_address: { ...valid.shipping_address, last_name: 'Smith 💍' } },
+    { shipping_address: { ...valid.shipping_address, first_name: '<script>' } },
+    { shipping_address: { ...valid.shipping_address, last_name: 'https://spam.test' } },
+    { shipping_address: { ...valid.shipping_address, phone: '123' } },
+    { shipping_address: { ...valid.shipping_address, city: 'C'.repeat(101) } },
+    { shipping_address: { ...valid.shipping_address, city: '12345' } },
+    { billing_address: { ...valid.billing_address, address_1: '1 Main\nApt 2' } },
+    { billing_address: { ...valid.billing_address, province: '' } },
+    { billing_address: { ...valid.billing_address, postal_code: '9000' } },
+  ]) {
+    assert.throws(() => requirePaymentDetails({ ...valid, ...patch }), { status: 400, code: 'CART_INCOMPLETE' })
+  }
 })
