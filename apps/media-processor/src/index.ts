@@ -1,4 +1,4 @@
-import { Slot, dispatch } from './slot.ts'
+import { Slot, dispatch, randomSlot } from './slot.ts'
 import { Container, getContainer } from '@cloudflare/containers'
 import { sign } from '../container/policy.mjs'
 import { route, type Settings } from './router.ts'
@@ -32,7 +32,7 @@ export class MediaProcessorContainer extends Container<Env> {
 export default {
   fetch(request, env) {
     const get = (n:number)=>getContainer(env.MEDIA_PROCESSOR_CONTAINER,'instance-'+n)
-    return route(request,env,req=>get(Math.floor(Math.random()*3)).fetch(req),
+    return route(request,env,(req,pool)=>get(randomSlot(pool)).fetch(req),
       (...args)=>dispatch(get,...args))
   }
 } satisfies ExportedHandler<Env>

@@ -81,8 +81,9 @@ function allowedPrefix(env:Settings, prefix:string) {
     && env.ALLOWED_KEY_PREFIXES.split(',').includes(prefix)
 }
 
+export type PoolName = 'live' | 'backfill'
 type Jobs = (slot: number | null, id: string, job?: (Target & {filename:string;download_url:string}) | ChatSource,
-  receipt?: unknown, channel?: 'chat-video') => Promise<Response>
+  receipt?: unknown, channel?: 'chat-video' | 'jobs', pool?: PoolName) => Promise<Response>
 
 async function submitChat(bucket: R2Bucket, jobs: Jobs, source_r2_key: string) {
   let source
@@ -128,7 +129,7 @@ async function pollChat(bucket: R2Bucket, jobs: Jobs, slot: number, id: string) 
   }
 }
 
-export async function route(request: Request, env: Settings, send: (req: Request) => Promise<Response>,
+export async function route(request: Request, env: Settings, send: (req: Request, pool: PoolName) => Promise<Response>,
   jobs?: Jobs) {
   const start = Date.now()
   const path = new URL(request.url).pathname
@@ -136,7 +137,7 @@ export async function route(request: Request, env: Settings, send: (req: Request
     return Response.json({ ok: true, service: 'd4u-media-processor' })
   const chatPost = request.method === 'POST' && path === '/chat-video/jobs'
   const chatPoll = request.method === 'GET' && /^\/chat-video\/jobs\/([0-2])\/([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/.exec(path)
-  const poll = chatPoll || (request.method === 'GET' && /^\/jobs\/([0-2])\/([a-f0-9-]{36})$/.exec(path))
+  const poll = chatPoll || (request.method === 'GET' && /^\/jobs\/([0-9]|1[0-5])\/([a-f0-9-]{36})$/.exec(path))
   if (!poll && !chatPost && (request.method !== 'POST' || !['/jobs','/process', '/poc/cleanup'].includes(path))) return error(404, 'not_found')
   const secret = env.MEDIA_PROCESSOR_HMAC_SECRET
   if (!secret) return error(503, 'secret_missing')
@@ -195,13 +196,14 @@ export async function route(request: Request, env: Settings, send: (req: Request
       await env.MEDIA_BUCKET.delete(key)
       return Response.json({ ok: true, r2_key: key })
     }
-    const { stage, key_prefix, media_kind, filename, download_url } = data
+    const { stage, key_prefix, media_kind, filename, download_url, pool = 'live' } = data
+    if (pool !== 'live' && pool !== 'backfill') return error(400, 'invalid_request')
     const max_bytes = data.max_bytes === undefined ? (media_kind === 'image' ? limits.image : limits.video) : data.max_bytes
     const job = { download_url, media_kind, filename, max_bytes }
     if (!stages.includes(stage) || !allowedPrefix(env,key_prefix)
       || !validJob(job) || !allowedUrl(download_url, env.ALLOWED_DOWNLOAD_HOSTS)) return error(400, 'invalid_request')
 
-    if (path === '/jobs') return await jobs!(null, crypto.randomUUID(), {...job,stage,key_prefix})
+    if (path === '/jobs') return await jobs!(null, crypto.randomUUID(), {...job,stage,key_prefix},undefined,'jobs',pool)
     const body = JSON.stringify(job)
     const nonce = crypto.randomUUID()
     const timestamp = String(Math.floor(Date.now() / 1000))
@@ -209,7 +211,7 @@ export async function route(request: Request, env: Settings, send: (req: Request
     const sent = Date.now()
     response = await send(new Request('http://container/transcode', { method: 'POST', body,
       headers: { 'Content-Type': 'application/json', 'X-Nonce': nonce, 'X-Timestamp': timestamp,
-        'X-Signature': await sign(internal, [timestamp, nonce, body].join('\n')) } }))
+        'X-Signature': await sign(internal, [timestamp, nonce, body].join('\n')) } }), pool)
     return await storeArtifact(env, response, {stage,key_prefix,media_kind,max_bytes}, start, sent)
   } catch { return error(502, failure) }
 }

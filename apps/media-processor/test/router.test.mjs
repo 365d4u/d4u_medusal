@@ -320,3 +320,35 @@ test('slot deadlines release pending on stalled status, artifact and delete', as
   assert.equal(slot.pending,false)
   assert.deepEqual(deadlines,[20000,20000,45000,20000])
 })
+
+test('signed PDS requests stay in their pool even on saturation', async () => {
+  const {dispatch, randomSlot} = await import('../src/slot.ts')
+  for (const pool of [undefined,'live','backfill']) {
+    const seen = new Set()
+    const get = n => ({fetch: async () => {seen.add(n); return new Response(null,{status:429})}})
+    const expected = pool==='backfill' ? Array.from({length:13},(_,i)=>i+3) : [0,1,2]
+    const res = await route(signed({...job,pool},'/jobs'),settings,assert.fail,(...args)=>dispatch(get,...args))
+    assert.equal(res.status,429)
+    assert.deepEqual(seen,new Set(expected))
+    let selected
+    await route(signed({...job,pool}),settings,async (_,p)=>{selected=p;return new Response(null,{status:429})})
+    assert.equal(selected,pool ?? 'live')
+    assert.ok(seen.has(randomSlot(selected)))
+  }
+  for (const path of ['/process','/jobs']) for (const pool of [null,'other',0,{}])
+    assert.equal((await route(signed({...job,pool},path),settings,assert.fail,assert.fail)).status,400)
+})
+
+test('PDS polls preserve the exact signed slot', async () => {
+  const {dispatch} = await import('../src/slot.ts')
+  for (const n of [...Array(16).keys(),16,-1,'01','1.5','1e1']) {
+    const path = '/jobs/'+n+'/'+randomUUID()
+    const ts = String(Math.floor(Date.now()/1000))
+    const req = new Request('https://worker.example'+path,{headers:{
+      'X-Timestamp':ts,'X-Signature':mac(secret,[ts,'GET',path,''].join('\n'))}})
+    const res = await route(req,settings,assert.fail,(...args)=>dispatch(slot=>({
+      fetch:async()=>Response.json({slot})}),...args))
+    if (Number.isInteger(n) && n>=0 && n<=15) assert.deepEqual(await res.json(),{slot:n})
+    else assert.equal(res.status,404)
+  }
+})

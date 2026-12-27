@@ -11,7 +11,7 @@ export function setting(name:string, fallback:number, max=10080) {
 }
 export const prefix = ()=>process.env.MEDIA_PROCESSOR_KEY_PREFIX || 'c365/order-media'
 const id = z.string().regex(/^[\w-]{1,128}$/)
-const fileSchema = z.object({file_id:id, parent_file_id:id, name:z.string().min(1).max(512),
+export const fileSchema = z.object({file_id:id, parent_file_id:id, name:z.string().min(1).max(512),
   content_hash:z.string().regex(/^[0-9a-f]{40}$/i).toLowerCase(), revision_id:id.nullish(),
   created_at:z.iso.datetime({offset:true}), updated_at:z.iso.datetime({offset:true})})
 async function json(base:string, path:string, headers:Record<string,string>, body?:string) {
@@ -21,7 +21,7 @@ async function json(base:string, path:string, headers:Record<string,string>, bod
     headers:{...headers,'Content-Type':'application/json'}})
   if (!res.ok) {
     await res.body?.cancel()
-    throw Error('Remote failure')
+    throw Object.assign(Error('Remote failure'), {status:res.status})
   }
   return res.json()
 }

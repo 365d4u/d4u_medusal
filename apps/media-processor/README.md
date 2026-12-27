@@ -1,6 +1,6 @@
 # d4u-media-processor
 
-由调度端提供短时 PDS 下载链接。Worker 验签后向三个固定实例之一发起请求，容器只在临时目录转码。R2 绑定只交给 Worker。当前 `wrangler.jsonc` 设置 `POC_ONLY="false"`，允许写入白名单中的正式和 POC 前缀。该变量缺失或不为字符串 `false` 时，只允许写入 `c365/order-media-poc/`。清理接口永远只删 POC 单个规范键。
+由调度端提供短时 PDS 下载链接。Worker 验签后向16 个固定实例之一发起请求，容器只在临时目录转码。R2 绑定只交给 Worker。当前 `wrangler.jsonc` 设置 `POC_ONLY="false"`，允许写入白名单中的正式和 POC 前缀。该变量缺失或不为字符串 `false` 时，只允许写入 `c365/order-media-poc/`。清理接口永远只删 POC 单个规范键。
 
 ## 本地验证
 
@@ -54,7 +54,7 @@ Workers Builds 的 POC 配置请将 Production branch 设为 `365d4u/media-proce
 
 `POST /chat-video/jobs` 只收单字段 JSON，例如 `{"source_r2_key":"live-chat-private/user_1/12345678-1234-1234-1234-123456789abc.mov"}`。签名沿用上述规则。调用服务需先核实客户对源文件的权限。owner 仅限 1 至 128 个英文字母、数字、下划线或连字符，UUID 使用小写十六进制，扩展名仅限 mp4、mov、webm。文件需为 1 字节至 50 MiB。源对象缺失返回 404，大小超限返回 413，读取时版本已变化返回 409。
 
-与 PDS 共用三个槽位，满载返回 429 和 `Retry-After: 5`。空闲槽位通过 `CHAT_MEDIA_BUCKET` 读取源对象并流式送入容器，容器收完后返回 202。使用响应中的 slot 和 job_id 轮询 `GET /chat-video/jobs/{slot}/{job_id}`，签名输入的实际路径后保留一个 LF。建议每 5 秒重新签名查询。处理中返回 running、slot 和 job_id，失败返回 failed、error 和 retryable。首次就绪查询触发写入，成功后返回 ready、object_key、mime_type、size_bytes、width、height 和 duration_ms。输出固定为 `live-chat-private/transcoded/{owner}/{uuid}.mp4`，缓存策略为 `private, no-store`。请为同一客户的不同上传分配不同 UUID。
+与 PDS live 共用三个槽位，满载返回 429 和 `Retry-After: 5`。空闲槽位通过 `CHAT_MEDIA_BUCKET` 读取源对象并流式送入容器，容器收完后返回 202。使用响应中的 slot 和 job_id 轮询 `GET /chat-video/jobs/{slot}/{job_id}`，签名输入的实际路径后保留一个 LF。建议每 5 秒重新签名查询。处理中返回 running、slot 和 job_id，失败返回 failed、error 和 retryable。首次就绪查询触发写入，成功后返回 ready、object_key、mime_type、size_bytes、width、height 和 duration_ms。输出固定为 `live-chat-private/transcoded/{owner}/{uuid}.mp4`，缓存策略为 `private, no-store`。请为同一客户的不同上传分配不同 UUID。
 
 **上线前核对访问控制。** 默认 `CHAT_MEDIA_BUCKET` 与 PDS 的 `MEDIA_BUCKET` 指向同一物理桶。缓存指令无法防止匿名读取。须确认全部公开入口均已阻止访问 `live-chat-private/`，或将 `CHAT_MEDIA_BUCKET` 的 `bucket_name` 改为存放聊天源文件的独立私桶。
 
@@ -62,4 +62,6 @@ Workers Builds 的 POC 配置请将 Production branch 设为 `365d4u/media-proce
 
 沿用上面的环境变量，执行 `node poc.mjs async-process video finished`。脚本每 5 秒查询一次，完成后用 `result.r2_key` 执行原清理命令。对比 `result.timings.download_ms` 与 `transcode_ms`，异步总时长另含冷启动和轮询间隔。
 
-`POST /jobs` 使用与同步请求相同的正文和签名规则，按轮询顺序尝试 3 个槽位，全部占用时返回 429。容器确认收单后才返回 202 和匹配的 job_id、slot，冷启动会增加提交耗时。容器返回 429 时自动尝试下一槽，其他启动失败返回 502 和脱敏的 start_* 诊断码。轮询 `GET /jobs/{slot}/{job_id}` 的签名使用 GET、实际路径和空正文（路径后保留一个 LF）。每次查询重新签名，保持间隔小于 5 分钟。running 包含 phase 和 elapsed_ms，failed 包含脱敏 code，completed 包含 result。就绪后首次轮询会执行 R2 查重及写入。终态回执存入 Durable Object 后删除容器产物，重复查询复用回执；超过一天的回执在后续提交时分批清理。无人取走的产物在就绪 10 分钟后清理，容器休眠或重启也可能提前丢失临时文件，此时需重新提交。
+`POST /process` 和 `POST /jobs` 的签名正文可带 `pool`。省略或传 `"live"` 只使用 0..2，传 `"backfill"` 只使用 3..15，其他值返回 400。两池不会互相借用槽位。PDS 轮询槽号为 0..15 的规范十进制整数。
+
+`POST /jobs` 使用与同步请求相同的正文和签名规则，按轮询顺序尝试池内槽位，全部占用时返回 429。容器确认收单后才返回 202 和匹配的 job_id、slot，冷启动会增加提交耗时。容器返回 429 时自动尝试下一槽，其他启动失败返回 502 和脱敏的 start_* 诊断码。轮询 `GET /jobs/{slot}/{job_id}` 的签名使用 GET、实际路径和空正文（路径后保留一个 LF）。每次查询重新签名，保持间隔小于 5 分钟。running 包含 phase 和 elapsed_ms，failed 包含脱敏 code，completed 包含 result。就绪后首次轮询会执行 R2 查重及写入。终态回执存入 Durable Object 后删除容器产物，重复查询复用回执；超过一天的回执在后续提交时分批清理。无人取走的产物在就绪 10 分钟后清理，容器休眠或重启也可能提前丢失临时文件，此时需重新提交。

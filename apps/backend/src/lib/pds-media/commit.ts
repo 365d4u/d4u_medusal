@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto'
-import type { Pool } from 'pg'
+import type { Pool, PoolClient } from 'pg'
 import { z } from 'zod'
 import { orderStageMediaMaxBytes, orderStageMediaOrigin, ORDER_STAGE_MEDIA_BUCKETS, orderStageMediaKey } from '../../shared/contracts'
 import { decide, loadStages, planRequest, protection, type StageState } from '../../modules/customer-account/pds-order-media-plan'
@@ -44,7 +44,14 @@ export async function commitStage(db:Pool, payload:unknown) {
     verified.add(row.generation)
   }
   if (!verified.size) return
-  await websiteTransaction(db,async tx=>{
+  await websiteTransaction(db,tx=>commitVerified(tx,{order_no,stage_bucket:stage},verified,'live'))
+}
+
+// Caller owns the transaction. Backfill receipts are verified from the signed job's
+// completed response and must never advance the live scanner's counters.
+export async function commitVerified(tx:PoolClient, ref:z.infer<typeof stageRef>, verified:Set<string>, mode:'live'|'backfill') {
+    const {order_no,stage_bucket:stage} = ref
+    const args = [order_no,stage]
     await tx.query('SELECT id FROM d4u_order WHERE upper(btrim(order_no))=$1 ORDER BY id FOR UPDATE',[order_no])
     const {rows:all} = await tx.query(rowsSql+' FOR UPDATE',args)
     const files = all.filter(ready)
@@ -116,14 +123,17 @@ export async function commitStage(db:Pool, payload:unknown) {
       const {rows:receipts} = await tx.query(`SELECT id,extract(epoch FROM updated_at)::text stamp FROM d4u_order_stage_media
         WHERE order_id=$1 AND gallery_kind=$2 AND media_url=$3 AND source_system='pds_order_media' AND is_visible`,[order,stage,url])
       const receipt = receipts[0]
-      if (receipts.length!==1 || (await tx.query('SELECT 1 FROM d4u_pds_media_file WHERE stage_media_id=$1 AND generation<>$2',
-        [receipt.id,f.generation])).rowCount) {
+      // Only one source may own in-place overwrites. Preserve a duplicate's URL
+      // and timestamp for idempotency without assigning the unique FK twice.
+      const shared = receipts.length===1 && (await tx.query(
+        'SELECT 1 FROM d4u_pds_media_file WHERE stage_media_id=$1 AND generation<>$2',
+        [receipt.id,f.generation])).rowCount
+      if (receipts.length!==1 || (shared && (mode==='live' || f.stage_media_id))) {
         await tx.query("UPDATE d4u_pds_media_file SET status='needs_review',last_error='shared_content' WHERE generation=$1",[f.generation])
         continue
       }
       await tx.query(`UPDATE d4u_pds_media_file SET status='committed',stage_media_id=$2,committed_url=$3,
-        committed_stamp=$4,updated_at=now(),last_error=null WHERE generation=$1`,[f.generation,receipt.id,url,receipt.stamp])
-      await tx.query('UPDATE d4u_pds_sync_state SET committed_count=committed_count+1 WHERE drive_id=$1',[f.drive_id])
+        committed_stamp=$4,updated_at=now(),last_error=null WHERE generation=$1`,[f.generation,shared?null:receipt.id,url,receipt.stamp])
+      if (mode==='live') await tx.query('UPDATE d4u_pds_sync_state SET committed_count=committed_count+1 WHERE drive_id=$1',[f.drive_id])
     }
-  })
 }

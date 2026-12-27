@@ -1,6 +1,6 @@
 import { chatVideoLimit, sign } from '../container/policy.mjs'
 import { chatFailed, outputKey, type ChatSource } from './chat-video.ts'
-import type { Settings, Target } from './router.ts'
+import type { PoolName, Settings, Target } from './router.ts'
 
 type Active = (Target | ChatSource) & { id:string; start:number; touched:number }
 const busy = () => Response.json({ok:false,code:'slots_busy'}, {status:429})
@@ -189,12 +189,20 @@ export class Slot {
   }
 }
 
-let cursor = 0
+const pools = {
+  live: {start:0, size:3, cursor:0},
+  backfill: {start:3, size:13, cursor:0}
+}
+export function randomSlot(pool:PoolName) {
+  const {start,size} = pools[pool]
+  return start + Math.floor(Math.random()*size)
+}
 export async function dispatch(get:(slot:number)=>{fetch:(r:Request)=>Promise<Response>},
-  slot:number|null,id:string,job?:unknown,receipt?:unknown,channel='jobs') {
-  const first = slot ?? cursor++ % 3
-  for (let i=0;i<(slot===null?3:1);i++) {
-    const n = (first+i)%3
+  slot:number|null,id:string,job?:unknown,receipt?:unknown,channel='jobs',pool:PoolName='live') {
+  const range = pools[pool]
+  const first = slot === null ? range.cursor++ : 0
+  for (let i=0;i<(slot===null?range.size:1);i++) {
+    const n = slot ?? range.start + (first+i)%range.size
     const path = 'http://slot/'+channel+'/'+n+'/'+id+(receipt ? '/complete' : '')
     const res = await get(n).fetch(new Request(path,
       job || receipt ? {method:'POST',body:JSON.stringify(receipt ?? job)} : {}))
