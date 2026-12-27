@@ -10,7 +10,9 @@ Because `365d4u.com` DNS currently resides on Aliyun and points `www` / `testmed
 
 1. Deploy `apps/lp` via **Cloudflare Workers Builds (From Git repository)** with:
    - **Project name**: `d4u-lp`
-   - **Root directory**: `apps/lp`
+   - **Production branch**: `feat/wave1b-astro-lp` (switch to `main` once merged)
+   - **Root directory**: `/apps/lp`
+   - **Include paths (watch filter)**: `apps/lp/**`
    - **Build command**: `npm run build`
    - **Deploy command**: `npx wrangler deploy`
    - **Non-production branch deploy command (Preview)**: `npx wrangler versions upload`
@@ -28,7 +30,7 @@ Because `365d4u.com` DNS currently resides on Aliyun and points `www` / `testmed
    sudo nginx -t && sudo systemctl reload nginx
    ```
 5. Verify:
-   - `curl -I https://www.365d4u.com/lp/custom-pendant` returns `200` and `X-D4U-LP-Proxy: nginx-cf-pages`.
+   - `curl -I https://www.365d4u.com/lp/custom-pendant` returns `200` and `X-D4U-LP-Proxy: nginx-cf-workers-assets`.
    - `curl -I https://www.365d4u.com/shop` and `/api/store/tracking/config` continue hitting the Next.js / Medusa origin unchanged.
 
 ### Rollback (Nginx)
