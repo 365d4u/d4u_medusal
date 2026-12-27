@@ -1730,7 +1730,7 @@ export function CustomProductCommunityClient({
                   aria-busy={Boolean(depositAction?.busy)}
                   data-testid="how-to-start-deposit-cta"
                   onClick={(event) =>
-                    depositAction?.onStartDeposit(event.currentTarget)
+                    depositAction?.onStartDeposit(event.currentTarget, 'how_to_start')
                   }
                   className="inline-flex h-11 sm:h-10 w-full sm:w-auto items-center justify-center gap-1.5 rounded-full border-0 bg-[#111111] px-5 text-[13px] font-semibold text-white hover:bg-[#262626] disabled:opacity-65 disabled:cursor-wait focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 transition-colors cursor-pointer whitespace-nowrap tabular-nums"
                 >

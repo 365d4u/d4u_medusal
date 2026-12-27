@@ -199,7 +199,7 @@ test('invoice and custom submissions use a fresh document UUID only in the first
   for (const [kind,pathname] of [['invoice','/pay/inv_private'],['invoice','/payit/1/private'],['custom','/pay/private']] as const) {
     const component = kind==='invoice' ? 'InvoiceCheckoutClient' : 'CardCheckoutClient'
     const source = readFileSync(new URL('../src/components/'+component+'.tsx',import.meta.url),'utf8')
-    assert.match(source,new RegExp("trackAddPaymentInfo\\?\\.\\(\\{\\s*kind: '"+kind+"'"))
+    assert.match(source,new RegExp("(?:trackAddPaymentInfo|safeTrackPaymentSubmit)\\?\\.\\(\\{\\s*kind: '"+kind+"'"))
     location.pathname=pathname
     const frame = {sandbox:{add(value:string){assert.equal(value,'allow-scripts')}},isConnected:true,
       contentWindow:{postMessage(message:unknown){frames.push(message)}},src:'',referrerPolicy:'',onload:()=>{}}

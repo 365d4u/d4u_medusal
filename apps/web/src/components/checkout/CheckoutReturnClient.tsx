@@ -27,8 +27,9 @@ import {
   type PublicCheckoutAttemptView,
 } from '@/lib/cart-api'
 import { checkoutProviderToken, checkoutReturnToken } from '@/lib/checkout-return'
-import { formatMajorDecimalCurrency } from '@/lib/format'
+import { formatMajorDecimalCurrency, parseMajorToCents } from '@/lib/format'
 import { StoreApiError } from '@/lib/store-api'
+import { safeTrackPaymentAttemptFailed } from '@/lib/tracking'
 import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
 
 const MAX_AUTO_POLLS = 10
@@ -111,8 +112,36 @@ export function CheckoutReturnClient() {
   const initialTriggeredRef = useRef(false)
   const inFlightRef = useRef(false)
   const redirectedRef = useRef(false)
+  const reportedFailureRef = useRef<string | null>(null)
   const autoCompletedCapturedRef = useRef<string | null>(null)
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const reportReturnFailureOnce = useCallback(
+    (
+      dedupKey: string,
+      params: {
+        provider?: unknown
+        failureStage: 'gateway_declined' | 'gateway_cancelled' | 'returned_unpaid'
+        failureCode: 'declined' | 'expired' | 'cancelled' | 'returned_unpaid'
+        amount?: string | null
+        currency?: string | null
+        cartId?: string | null
+      }
+    ) => {
+      if (reportedFailureRef.current === dedupKey) return
+      reportedFailureRef.current = dedupKey
+      safeTrackPaymentAttemptFailed?.({
+        orderSource: 'standard',
+        provider: params.provider,
+        failureStage: params.failureStage,
+        failureCode: params.failureCode,
+        amountCents: params.amount ? parseMajorToCents(params.amount, { allowZero: true }) : null,
+        currency: params.currency,
+        attemptScopeKey: params.cartId ? `cart:${params.cartId}` : undefined,
+      })
+    },
+    []
+  )
 
   const resolvedReturnRef =
     validRefParam ??
@@ -160,16 +189,41 @@ export function CheckoutReturnClient() {
       }
       if (isExplicitRetryableFailure(view)) {
         if (view.state === 'cancelled') {
+          reportReturnFailureOnce(view.attempt_ref || validRefParam || 'cancelled', {
+            provider: view.provider_id ?? (cancelled ? 'pp_paypal_paypal' : undefined),
+            failureStage: 'gateway_cancelled',
+            failureCode: 'cancelled',
+            amount: view.amount,
+            currency: view.currency_code,
+            cartId: view.cart_id,
+          })
           redirectOnce('/checkout')
+        } else {
+          reportReturnFailureOnce(view.attempt_ref || validRefParam || view.state, {
+            provider: view.provider_id,
+            failureStage: 'gateway_declined',
+            failureCode: view.state === 'expired' ? 'expired' : 'declined',
+            amount: view.amount,
+            currency: view.currency_code,
+            cartId: view.cart_id,
+          })
         }
         return
       }
       const nextRef = isValidCheckoutReturnRef(view.attempt_ref)
         ? view.attempt_ref
         : validRefParam
+      reportReturnFailureOnce(nextRef || 'returned_unpaid', {
+        provider: view.provider_id ?? (cancelled ? 'pp_paypal_paypal' : undefined),
+        failureStage: cancelled ? 'gateway_cancelled' : 'returned_unpaid',
+        failureCode: cancelled ? 'cancelled' : 'returned_unpaid',
+        amount: view.amount,
+        currency: view.currency_code,
+        cartId: view.cart_id,
+      })
       redirectOnce(buildReturnToCheckoutHref(nextRef))
     },
-    [attempt, clearCartLocal, clearPollTimer, redirectOnce, validRefParam]
+    [attempt, cancelled, clearCartLocal, clearPollTimer, redirectOnce, reportReturnFailureOnce, validRefParam]
   )
 
   const run = useCallback(async (complete: boolean) => {
@@ -191,10 +245,33 @@ export function CheckoutReturnClient() {
       setMissingSession(false)
       setAttempt(result)
       if (result.state === 'cancelled' && result.safe_to_retry) {
+        reportReturnFailureOnce(validRefParam || 'stateless_cancelled', {
+          provider: cancelled ? 'pp_paypal_paypal' : undefined,
+          failureStage: 'gateway_cancelled',
+          failureCode: 'cancelled',
+          amount: result.amount,
+          currency: result.currency_code,
+        })
         redirectOnce('/checkout')
         return
       }
-      if (!isConfirmedPaidReturnView(result) && !isExplicitRetryableFailure(result)) {
+      if (isExplicitRetryableFailure(result)) {
+        reportReturnFailureOnce(validRefParam || `stateless_${result.state}`, {
+          failureStage: 'gateway_declined',
+          failureCode: result.state === 'expired' ? 'expired' : 'declined',
+          amount: result.amount,
+          currency: result.currency_code,
+        })
+        return
+      }
+      if (!isConfirmedPaidReturnView(result)) {
+        reportReturnFailureOnce(validRefParam || 'stateless_returned_unpaid', {
+          provider: cancelled ? 'pp_paypal_paypal' : undefined,
+          failureStage: cancelled ? 'gateway_cancelled' : 'returned_unpaid',
+          failureCode: cancelled ? 'cancelled' : 'returned_unpaid',
+          amount: result.amount,
+          currency: result.currency_code,
+        })
         redirectOnce(buildReturnToCheckoutHref(validRefParam))
       }
     }
@@ -261,7 +338,7 @@ export function CheckoutReturnClient() {
       inFlightRef.current = false
       setBusy(false)
     }
-  }, [attempt, clearPollTimer, handleViewResult, missingSession, redirectOnce, validRefParam, rt, providerToken, cancelled])
+  }, [attempt, clearPollTimer, handleViewResult, missingSession, redirectOnce, reportReturnFailureOnce, validRefParam, rt, providerToken, cancelled])
 
   const runStatusCheck = useCallback(() => run(false), [run])
   const runComplete = useCallback(() => run(true), [run])

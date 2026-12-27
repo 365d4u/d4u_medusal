@@ -6,6 +6,14 @@ import {
   GA4_ONLY_EVENTS, CONTACT_PLACEMENTS, getRuntimeTrackingConfig, isGaClientId, isGaSessionId,
   isChatHistoryAuthProperties, isContactWidgetMetadata,
   metaProductContentId, resolveRuntimeChannelState,
+  sanitizeCustomDepositPlacement,
+  sanitizePaymentAttemptBucket,
+  sanitizePaymentAuthState,
+  sanitizePaymentCardViewState,
+  sanitizePaymentFailureCode,
+  sanitizePaymentFailureStage,
+  sanitizePaymentOrderSource,
+  sanitizePaymentType,
   type DispatchedWebEvent,
   type Ga4AdapterConfig,
   type WebTrackingAdapter,
@@ -892,9 +900,84 @@ export function mapWebEventToGa4(
         },
       }
     }
-    case 'add_payment_info':
-      return { name: 'add_payment_info', params: { ...baseParams, currency,
-        ...(eventValue !== undefined && { value: eventValue }) } }
+    case 'add_payment_info': {
+      const orderSource = sanitizePaymentOrderSource(event.properties.order_source)
+      const paymentType = sanitizePaymentType(event.properties.payment_type)
+      const attemptBucket = sanitizePaymentAttemptBucket(event.properties.attempt_bucket)
+      const authState = sanitizePaymentAuthState(event.properties.auth_state)
+      return {
+        name: 'add_payment_info',
+        params: {
+          ...baseParams,
+          currency,
+          ...(eventValue !== undefined && { value: eventValue }),
+          ...(orderSource && { order_source: orderSource }),
+          ...(paymentType && { payment_type: paymentType }),
+          ...(attemptBucket && { attempt_bucket: attemptBucket }),
+          ...(authState && { auth_state: authState }),
+        },
+      }
+    }
+    case 'custom_deposit_start': {
+      const { items } = mapItemsToGa4(event, { includeItemNames: true })
+      const placement = sanitizeCustomDepositPlacement(event.properties.placement)
+      const authState = sanitizePaymentAuthState(event.properties.auth_state)
+      const pricingMode =
+        event.properties.pricing_mode === 'standard' ||
+        event.properties.pricing_mode === 'custom_quote'
+          ? event.properties.pricing_mode
+          : 'custom_quote'
+      return {
+        name: 'custom_deposit_start',
+        params: {
+          ...baseParams,
+          order_source: 'custom_deposit',
+          ...(placement ? { placement } : {}),
+          pricing_mode: pricingMode,
+          currency,
+          ...(eventValue !== undefined ? { value: eventValue } : {}),
+          ...(items.length > 0 ? { items } : {}),
+          ...(authState ? { auth_state: authState } : {}),
+        },
+      }
+    }
+    case 'payment_method_selected': {
+      const orderSource = sanitizePaymentOrderSource(event.properties.order_source)
+      const paymentType = sanitizePaymentType(event.properties.payment_type)
+      const previousPaymentType = sanitizePaymentType(event.properties.previous_payment_type)
+      if (!paymentType) return null
+      return {
+        name: 'payment_method_selected',
+        params: {
+          ...baseParams,
+          ...(orderSource ? { order_source: orderSource } : {}),
+          payment_type: paymentType,
+          ...(previousPaymentType ? { previous_payment_type: previousPaymentType } : {}),
+        },
+      }
+    }
+    case 'payment_attempt_failed': {
+      const orderSource = sanitizePaymentOrderSource(event.properties.order_source)
+      const paymentType = sanitizePaymentType(event.properties.payment_type)
+      const failureStage = sanitizePaymentFailureStage(event.properties.failure_stage)
+      const failureCode = sanitizePaymentFailureCode(event.properties.failure_code)
+      const attemptBucket = sanitizePaymentAttemptBucket(event.properties.attempt_bucket)
+      const authState = sanitizePaymentAuthState(event.properties.auth_state)
+      if (!failureStage || !failureCode) return null
+      return {
+        name: 'payment_attempt_failed',
+        params: {
+          ...baseParams,
+          ...(orderSource ? { order_source: orderSource } : {}),
+          ...(paymentType ? { payment_type: paymentType } : {}),
+          failure_stage: failureStage,
+          failure_code: failureCode,
+          ...(attemptBucket ? { attempt_bucket: attemptBucket } : {}),
+          ...(authState ? { auth_state: authState } : {}),
+          ...(eventValue !== undefined ? { currency, value: eventValue } : {}),
+        },
+      }
+    }
     case 'get_price_click':
     case 'watch_video_click':
     case 'pdp_tab_switch':
@@ -982,6 +1065,9 @@ export function mapWebEventToGa4(
         event.properties.card_kind === 'custom' || event.properties.card_kind === 'invoice'
           ? event.properties.card_kind
           : undefined
+      const orderSource = sanitizePaymentOrderSource(event.properties.order_source)
+      const cardViewState = sanitizePaymentCardViewState(event.properties.card_view_state)
+      const authState = sanitizePaymentAuthState(event.properties.auth_state)
       // P2-A10: Reject opaque/secret tokens and secret prefixes; omit item_variant (SKU)
       // on payment card views and screen item IDs for opaque tokens too.
       const safeCardRef = sanitizeSafePaymentCardRef(event.metadata.payment_card_id)
@@ -997,6 +1083,9 @@ export function mapWebEventToGa4(
           currency,
           ...(eventValue !== undefined ? { value: eventValue } : {}),
           ...(cardKind ? { card_kind: cardKind } : {}),
+          ...(orderSource ? { order_source: orderSource } : {}),
+          ...(cardViewState ? { card_view_state: cardViewState } : {}),
+          ...(authState ? { auth_state: authState } : {}),
           ...(safeCardRef ? { payment_card_id: safeCardRef } : {}),
           ...(items.length > 0 ? { items } : {}),
         },

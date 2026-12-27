@@ -6,7 +6,10 @@ export interface CustomDepositActionContextValue {
   eligible: boolean
   depositAmountLabel: string | null
   busy: boolean
-  onStartDeposit: (triggerEl?: HTMLElement | null) => void
+  onStartDeposit: (
+    triggerEl?: HTMLElement | null,
+    placement?: 'hero' | 'how_to_start'
+  ) => void
 }
 
 const CustomDepositActionContext =
