@@ -334,6 +334,7 @@ function PrivateChatVideoItem({
   const [decodeFailed, setDecodeFailed] = useState(false)
   const [nearView, setNearView] = useState(Boolean(initialVideoUrl))
   const refreshedOnErrorRef = useRef(false)
+  const prevMediaStateRef = useRef(attachment.mediaState)
   const containerRef = useRef<HTMLDivElement | null>(null)
 
   const fixedBoxStyle = {
@@ -410,6 +411,26 @@ function PrivateChatVideoItem({
     },
     [attachment.mediaState, attachment.uploadId, resolveVideoPlaybackUrl]
   )
+
+  // When a transcoded video transitions `pending -> ready` (same `uploadId`, even if mime/size unchanged):
+  // force-clear cached URL + reset decode/fetch error/retry flags + immediately fetch fresh `/url`.
+  useEffect(() => {
+    const prevState = prevMediaStateRef.current
+    prevMediaStateRef.current = attachment.mediaState
+    const becamePlayable =
+      prevState === 'pending' &&
+      attachment.mediaState !== 'pending' &&
+      attachment.mediaState !== 'unavailable'
+    if (!becamePlayable) return
+
+    invalidateCachedChatPlaybackUrl(attachment.uploadId)
+    refreshedOnErrorRef.current = false
+    setDecodeFailed(false)
+    setFetchFailed(false)
+    setVideoUrl(null)
+    setNearView(true)
+    void loadVideoUrl(true)
+  }, [attachment.mediaState, attachment.uploadId, loadVideoUrl])
 
   useEffect(() => {
     if (

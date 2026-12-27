@@ -46,6 +46,7 @@ import {
   extractCustomerMonogram,
   fetchChatBootstrap,
   fetchChatMediaPlaybackUrl,
+  findVideoTransitionsToReady,
   formatChannelFilterLabel,
   formatChannelHeaderTag,
   formatChatFileSize,
@@ -3103,6 +3104,179 @@ describe('Item 826 Live Chat: Bidirectional Video Playback & Direct R2 Video Upl
     assert.equal(/backdrop-blur|backdrop-filter/i.test(omniSrc), false)
 
     clearChatPlaybackUrlCache()
+  })
+
+  it('Track 2 video transcode lifecycle: keeps pending video off /url, force-refreshes cache/state on pending->ready even with unchanged mime/size, guards against ready->pending regression, and recovers on SSE reconnect', () => {
+    // 1. findVideoTransitionsToReady detects same-uploadId pending -> ready even with identical mimeType & sizeBytes
+    const pendingCustomerVideo = makeMessage({
+      id: 'msg_t2_vid_1',
+      channel: 'live_chat',
+      direction: 'inbound',
+      senderRole: 'customer',
+      text: null,
+      attachments: [
+        {
+          uploadId: 'up_t2_same_id',
+          type: 'video',
+          mediaState: 'pending',
+          mimeType: 'video/mp4',
+          sizeBytes: 2_400_000,
+        },
+      ],
+      sequenceId: '200',
+    })
+    const readySameMetaVideo = makeMessage({
+      ...pendingCustomerVideo,
+      attachments: [
+        {
+          uploadId: 'up_t2_same_id',
+          type: 'video',
+          mediaState: 'ready',
+          mimeType: 'video/mp4',
+          sizeBytes: 2_400_000,
+        },
+      ],
+    })
+    const unavailableVideo = makeMessage({
+      ...pendingCustomerVideo,
+      attachments: [
+        {
+          uploadId: 'up_t2_same_id',
+          type: 'video',
+          mediaState: 'unavailable',
+          mimeType: 'video/mp4',
+          sizeBytes: 2_400_000,
+        },
+      ],
+    })
+
+    assert.deepEqual(
+      findVideoTransitionsToReady([pendingCustomerVideo], [readySameMetaVideo]),
+      ['up_t2_same_id']
+    )
+    assert.deepEqual(
+      findVideoTransitionsToReady([readySameMetaVideo], [readySameMetaVideo]),
+      []
+    )
+    assert.deepEqual(
+      findVideoTransitionsToReady([pendingCustomerVideo], [unavailableVideo]),
+      []
+    )
+
+    // 2. Optimistic customer video cleanly reconciles to server `pending` transcode state
+    const optimisticCustomerVideo: ClientChatMessage = {
+      ...makeMessage({
+        id: 'local-t2-1',
+        channel: 'live_chat',
+        direction: 'inbound',
+        senderRole: 'customer',
+        text: null,
+        attachments: [
+          {
+            uploadId: 'up_t2_same_id',
+            type: 'video',
+            mediaState: 'ready',
+            mimeType: 'video/quicktime',
+            sizeBytes: 2_400_000,
+          },
+        ],
+        sequenceId: '0',
+      }),
+      clientMessageId: 'cli_t2_1',
+      localStatus: 'sending',
+      localPreviews: [
+        { uploadId: 'up_t2_same_id', objectUrl: 'blob:https://www.365d4u.com/t2-raw' },
+      ],
+    }
+    const reconciledPending = resolveOptimisticMessage(
+      [optimisticCustomerVideo],
+      'cli_t2_1',
+      pendingCustomerVideo
+    )
+    assert.equal(reconciledPending.length, 1)
+    assert.equal(reconciledPending[0]?.id, 'msg_t2_vid_1')
+    assert.equal(reconciledPending[0]?.localStatus, undefined)
+    assert.equal(reconciledPending[0]?.attachments[0]?.mediaState, 'pending')
+
+    // 3. SSE message.upserted transitions server-confirmed pending -> ready
+    let streamState = applyStreamEvent(
+      { messages: reconciledPending, unreadCount: 0, needsResync: false },
+      { type: 'message.upserted', message: readySameMetaVideo },
+      'all'
+    )
+    assert.equal(streamState.messages[0]?.attachments[0]?.mediaState, 'ready')
+
+    // 4. Monotonic anti-regression: late stale `pending` echo MUST NOT regress a confirmed `ready` attachment
+    streamState = applyStreamEvent(
+      streamState,
+      { type: 'message.upserted', message: pendingCustomerVideo },
+      'all'
+    )
+    assert.equal(streamState.messages[0]?.attachments[0]?.mediaState, 'ready')
+
+    const mergedAfterStaleRefresh = mergeMessages(
+      streamState.messages,
+      [pendingCustomerVideo]
+    )
+    assert.equal(mergedAfterStaleRefresh[0]?.attachments[0]?.mediaState, 'ready')
+
+    // 5. Recalled video message (`isDeleted: true`) strictly ignores late active echo
+    const recalledState = applyStreamEvent(
+      streamState,
+      {
+        type: 'message.deleted',
+        id: 'msg_t2_vid_1',
+        isDeleted: true,
+        recalledAt: '2026-12-27T05:00:00.000Z',
+      },
+      'all'
+    )
+    const afterLateVideoEcho = applyStreamEvent(
+      recalledState,
+      { type: 'message.upserted', message: readySameMetaVideo },
+      'all'
+    )
+    assert.equal(afterLateVideoEcho.messages[0]?.isDeleted, true)
+    assert.equal(afterLateVideoEcho.messages[0]?.attachments.length, 0)
+
+    // 6. Client playback URL cache force-clear on transition works reliably
+    clearChatPlaybackUrlCache()
+    setCachedChatPlaybackUrl('up_t2_same_id', {
+      url: '/chat-api/v1/chat/media/up_t2_same_id/play?ticket=stale.1',
+      mimeType: 'video/mp4',
+      expiresAtMs: Date.now() + 300_000,
+    })
+    assert.ok(getCachedChatPlaybackUrl('up_t2_same_id'))
+    invalidateCachedChatPlaybackUrl('up_t2_same_id')
+    assert.equal(getCachedChatPlaybackUrl('up_t2_same_id'), null)
+
+    // 7. Source contract verification across OmniLiveChat.tsx & useOmniChat.ts:
+    // - Pending video never fetches /url
+    // - pending -> ready resets decodeFailed, fetchFailed, refreshedOnErrorRef, clears cache, and calls loadVideoUrl(true)
+    // - useOmniChat invalidates caches + revokes local previews on loadInitial / syncIncremental / SSE message.upserted
+    // - SSE reconnect calls loadInitial(channelRef.current, true) and merges against prev (preserving monotonic guards)
+    const omniSrc = readFileSync(
+      path.join(WEB_SRC, 'components/live-chat/OmniLiveChat.tsx'),
+      'utf8'
+    )
+    const hookSrc = readFileSync(
+      path.join(WEB_SRC, 'hooks/useOmniChat.ts'),
+      'utf8'
+    )
+
+    assert.ok(omniSrc.includes("prevState === 'pending'"))
+    assert.ok(omniSrc.includes('refreshedOnErrorRef.current = false'))
+    assert.ok(omniSrc.includes('setDecodeFailed(false)'))
+    assert.ok(omniSrc.includes('setFetchFailed(false)'))
+    assert.ok(omniSrc.includes('setVideoUrl(null)'))
+    assert.ok(omniSrc.includes('void loadVideoUrl(true)'))
+    assert.equal(/backdrop-blur|backdrop-filter/i.test(omniSrc), false)
+
+    assert.ok(hookSrc.includes('findVideoTransitionsToReady(prevMessages, incoming)'))
+    assert.ok(hookSrc.includes('invalidateTransitionedVideoCaches(prev, page.messages)'))
+    assert.ok(hookSrc.includes('invalidateTransitionedVideoCaches(prev, [event.message])'))
+    assert.ok(hookSrc.includes('const base = silent ? prev : prev.filter((m) => Boolean(m.localStatus))'))
+    assert.ok(hookSrc.includes('void loadInitial(channelRef.current, true)'))
   })
 })
 
