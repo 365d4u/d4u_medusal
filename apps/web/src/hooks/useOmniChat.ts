@@ -36,6 +36,8 @@ import {
   getCachedChatMediaUrl,
   getCachedChatPlaybackUrl,
   getFriendlyMutationError,
+  getLiveChatWarmSnapshot,
+  getWarmChannelSnapshot,
   invalidateCachedChatPlaybackUrl,
   isIncomingSupportMessage,
   markChatRead,
@@ -53,6 +55,8 @@ import {
   sendChatMessage,
   setCachedChatMediaUrl,
   setCachedChatPlaybackUrl,
+  setWarmBootstrapSnapshot,
+  setWarmChannelSnapshot,
   updateChatMessageReaction,
   uploadBlobToPresignedUrl,
   upsertOptimisticMessage,
@@ -170,14 +174,27 @@ export function useOmniChat({
   onKnownMessagesLoaded,
   onMessageDeleted,
 }: UseOmniChatOptions): UseOmniChatResult {
+  const initialWarmSnap = enabled ? getLiveChatWarmSnapshot(tokenManager) : null
+  const initialChannelSnap = enabled
+    ? getWarmChannelSnapshot(tokenManager, initialChannel)
+    : null
+
   const [channel, setChannelState] = useState<LiveChatChannelFilter>(initialChannel)
-  const [messages, setMessages] = useState<ClientChatMessage[]>([])
-  const [availableChannels, setAvailableChannels] = useState<readonly LiveChatChannel[]>(
-    ALL_LIVE_CHAT_CHANNELS
+  const [messages, setMessages] = useState<ClientChatMessage[]>(
+    () => initialChannelSnap?.messages ?? []
   )
-  const [unreadCount, setUnreadCount] = useState(0)
-  const [hasMore, setHasMore] = useState(false)
-  const [loading, setLoading] = useState(enabled)
+  const [availableChannels, setAvailableChannels] = useState<readonly LiveChatChannel[]>(() =>
+    initialWarmSnap?.bootstrap?.channels && initialWarmSnap.bootstrap.channels.length > 0
+      ? initialWarmSnap.bootstrap.channels
+      : ALL_LIVE_CHAT_CHANNELS
+  )
+  const [unreadCount, setUnreadCount] = useState(
+    () => initialWarmSnap?.bootstrap?.unreadCount ?? 0
+  )
+  const [hasMore, setHasMore] = useState(() => initialChannelSnap?.hasMore ?? false)
+  const [loading, setLoading] = useState(
+    () => enabled && initialChannelSnap === null
+  )
   const [loadingOlder, setLoadingOlder] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [connectionState, setConnectionState] =
@@ -185,15 +202,18 @@ export function useOmniChat({
   const [pendingUploads, setPendingUploads] = useState<LiveChatPendingUpload[]>([])
   const [uploadError, setUploadError] = useState<string | null>(null)
   const [reactionError, setReactionError] = useState<string | null>(null)
-  const [uploadLimits, setUploadLimits] = useState<ChatBootstrap['uploads']>({
-    mimeTypes: [...liveChatMime.options],
-    maxBytes: liveChatMaxBytes,
-    maxAttachments: 5,
-    maxVideoBytes: liveChatMaxVideoBytes,
-    maxVideos: 1,
-  })
+  const [uploadLimits, setUploadLimits] = useState<ChatBootstrap['uploads']>(
+    () =>
+      initialWarmSnap?.bootstrap?.uploads ?? {
+        mimeTypes: [...liveChatMime.options],
+        maxBytes: liveChatMaxBytes,
+        maxAttachments: 5,
+        maxVideoBytes: liveChatMaxVideoBytes,
+        maxVideos: 1,
+      }
+  )
   const [editRecall, setEditRecall] = useState<LiveChatEditRecallConfig>(
-    DEFAULT_EDIT_RECALL_CONFIG
+    () => initialWarmSnap?.bootstrap?.editRecall ?? DEFAULT_EDIT_RECALL_CONFIG
   )
 
   const mountedRef = useRef(true)
@@ -203,8 +223,8 @@ export function useOmniChat({
   messagesRef.current = messages
   const pendingUploadsRef = useRef<LiveChatPendingUpload[]>(pendingUploads)
   pendingUploadsRef.current = pendingUploads
-  const maxSeqRef = useRef<string>('0')
-  const lastEventIdRef = useRef<string | undefined>(undefined)
+  const maxSeqRef = useRef<string>(initialWarmSnap?.maxSeq ?? '0')
+  const lastEventIdRef = useRef<string | undefined>(initialWarmSnap?.lastEventId)
   const lastMarkedReadSeqRef = useRef<string>('0')
   const lastSeenLiveChatSeqRef = useRef<string>('0')
   const unreadTrackerRef = useRef(createMonotonicUnreadTracker())
@@ -335,6 +355,7 @@ export function useOmniChat({
         setError(null)
       }
       try {
+        const reqGen = tokenManager.currentGeneration
         const [boot, page] = await Promise.all([
           fetchChatBootstrap(tokenManager),
           fetchChatMessages(tokenManager, {
@@ -343,6 +364,7 @@ export function useOmniChat({
           }),
         ])
         if (!mountedRef.current || reqId !== loadSeqRef.current) return
+        setWarmBootstrapSnapshot(tokenManager, boot, reqGen)
         setAvailableChannels(
           boot.channels.length > 0 ? boot.channels : ALL_LIVE_CHAT_CHANNELS
         )
@@ -358,6 +380,16 @@ export function useOmniChat({
           const base = silent ? prev : prev.filter((m) => Boolean(m.localStatus))
           const merged = mergeMessages(base, page.messages)
           syncMaxSeq(merged)
+          setWarmChannelSnapshot(
+            tokenManager,
+            targetChannel,
+            {
+              messages: merged,
+              hasMore: page.hasMore,
+              lastEventId: lastEventIdRef.current,
+            },
+            reqGen
+          )
           return merged
         })
         setError(null)
@@ -415,22 +447,51 @@ export function useOmniChat({
     }
   }, [enabled, invalidateTransitionedVideoCaches, syncMaxSeq, tokenManager, updateUnread])
 
-  const setChannel = useCallback((next: LiveChatChannelFilter) => {
-    if (next === channelRef.current) return
-    setChannelState(next)
-    setMessages([])
-    setHasMore(false)
-    setReactionError(null)
-  }, [])
+  const setChannel = useCallback(
+    (next: LiveChatChannelFilter) => {
+      if (next === channelRef.current) return
+      setChannelState(next)
+      const cached = getWarmChannelSnapshot(tokenManager, next)
+      if (cached) {
+        setMessages(cached.messages)
+        setHasMore(cached.hasMore)
+        setLoading(false)
+      } else {
+        setMessages([])
+        setHasMore(false)
+      }
+      setReactionError(null)
+    },
+    [tokenManager]
+  )
 
-  // Load initial page whenever enabled or channel changes
+  // Persist active channel messages into the session-scoped warm cache so closing &
+  // reopening the drawer renders history instantaneously (0ms) with zero skeleton flash.
+  useEffect(() => {
+    if (!enabled) return
+    if (loading && messages.length === 0) return
+    setWarmChannelSnapshot(tokenManager, channel, {
+      messages,
+      hasMore,
+      lastEventId: lastEventIdRef.current,
+    })
+  }, [channel, enabled, hasMore, loading, messages, tokenManager])
+
+  // Load initial page whenever enabled or channel changes.
+  // When warm cache already holds messages for this channel, paint immediately and sync silently.
   useEffect(() => {
     if (!enabled) {
       setLoading(false)
       return
     }
+    const cached = getWarmChannelSnapshot(tokenManager, channel)
+    if (cached) {
+      setLoading(false)
+      void loadInitial(channel, true)
+      return
+    }
     void loadInitial(channel, false)
-  }, [enabled, channel, loadInitial])
+  }, [enabled, channel, loadInitial, tokenManager])
 
   // Real-time `chat` SSE stream + 3-state Presence (`online` / `away` / `offline`)
   // with exponential backoff reconnect + 5s polling fallback when disconnected.

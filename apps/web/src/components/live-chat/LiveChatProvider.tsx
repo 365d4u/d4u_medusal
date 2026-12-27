@@ -9,6 +9,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ComponentType,
   type ReactNode,
 } from 'react'
 import { usePathname, useRouter } from 'next/navigation'
@@ -18,15 +19,19 @@ import {
 } from '@/lib/floating-contact-bus'
 import {
   LiveChatTokenManager,
+  applyStreamEvent,
   buildMessagesUrlWithContext,
+  clearLiveChatWarmCache,
   consumeChatEventStream,
   createMonotonicUnreadTracker,
   createNotificationDeduper,
   createPresenceReporter,
   evaluateLiveChatAutoProbe,
   fetchChatBootstrap,
+  fetchChatMessages,
   formatUnreadDocumentTitle,
   getDesktopNotificationUiState,
+  getWarmChannelSnapshot,
   isAccountProtectedLiveChatPath,
   isIncomingSupportMessage,
   isLiveChatPaymentRoute,
@@ -40,6 +45,8 @@ import {
   readMessageSoundEnabled,
   rememberProductContextMeta,
   sanitizeProductContext,
+  setWarmBootstrapSnapshot,
+  setWarmChannelSnapshot,
   stripUnreadTitlePrefix,
   writeDesktopNotificationsEnabled,
   writeMessageSoundEnabled,
@@ -51,12 +58,52 @@ import {
 } from '@/lib/live-chat'
 import { subscribeSessionChanges } from '@/lib/store-api'
 import { navigateRespectingPrivacyBoundary } from '@/lib/tracking'
+import { LiveChatMessageSkeleton } from './LiveChatMessageSkeleton'
 import { LiveChatToast } from './LiveChatToast'
 
+let drawerChunkLoader: Promise<typeof import('./LiveChatDesktopDrawer')> | null = null
+let resolvedDrawerComponent: ComponentType | null = null
+
+export function preloadLiveChatDrawerChunk(): Promise<typeof import('./LiveChatDesktopDrawer')> {
+  if (!drawerChunkLoader) {
+    drawerChunkLoader = import('./LiveChatDesktopDrawer').then((mod) => {
+      resolvedDrawerComponent = mod.LiveChatDesktopDrawer
+      return mod
+    })
+  }
+  return drawerChunkLoader
+}
+
+function LiveChatDrawerLoadingShell() {
+  return (
+    <aside
+      role="dialog"
+      aria-label="365D4U Support Live Chat"
+      data-testid="live-chat-desktop-drawer"
+      className="fixed inset-0 z-[55] flex h-[100dvh] w-full flex-col overflow-hidden bg-white md:inset-auto md:right-6 md:bottom-6 md:z-[45] md:h-[min(680px,calc(100dvh-100px))] md:w-[412px] md:max-w-[calc(100vw-32px)] md:rounded-[18px] md:border md:border-[#dfd9cf] md:shadow-[0_20px_54px_rgba(11,11,11,0.14)]"
+    >
+      <div className="shrink-0 border-b border-[#ebe6de] bg-white px-4 pb-3 pt-[max(0.75rem,env(safe-area-inset-top,0px))]">
+        <div className="flex items-center gap-2.5">
+          <span className="inline-flex h-9 w-9 shrink-0 rounded-full bg-[#0b0b0b]" />
+          <div className="min-w-0 flex-1 space-y-1.5">
+            <div className="d4u-chat-shimmer h-3.5 w-32 rounded-full" />
+            <div className="d4u-chat-shimmer h-2.5 w-24 rounded-full opacity-75" />
+          </div>
+        </div>
+      </div>
+      <div className="min-h-0 flex-1 overflow-hidden bg-white px-4 py-4">
+        <LiveChatMessageSkeleton variant="initial" />
+      </div>
+    </aside>
+  )
+}
+
 const LiveChatDesktopDrawer = dynamic(
-  () =>
-    import('./LiveChatDesktopDrawer').then((mod) => mod.LiveChatDesktopDrawer),
-  { ssr: false }
+  () => preloadLiveChatDrawerChunk().then((mod) => mod.LiveChatDesktopDrawer),
+  {
+    ssr: false,
+    loading: () => <LiveChatDrawerLoadingShell />,
+  }
 )
 
 export interface LiveChatContextValue {
@@ -72,6 +119,7 @@ export interface LiveChatContextValue {
   openLiveChat: (productContext?: LiveChatProductContext | null) => void
   closeLiveChat: () => void
   toggleLiveChatDrawer: () => void
+  preloadLiveChat: () => void
   clearPendingProductContext: () => void
   setUnreadCount: (count: number, version?: string | null) => void
   refreshAvailability: (options?: { force?: boolean }) => Promise<LiveChatAvailability>
@@ -135,6 +183,7 @@ export function LiveChatProvider({ children }: { children: ReactNode }) {
   const sitePresenceReporterRef = useRef<PresenceReporter | null>(null)
   const notificationDeduperRef = useRef(createNotificationDeduper(200))
   const unreadTrackerRef = useRef(createMonotonicUnreadTracker())
+  const warmPrefetchInflightRef = useRef<number | null>(null)
 
   useEffect(() => {
     mountedRef.current = true
@@ -216,8 +265,10 @@ export function LiveChatProvider({ children }: { children: ReactNode }) {
 
   const markSessionExpired = useCallback(() => {
     probeEpochRef.current += 1
+    warmPrefetchInflightRef.current = null
     sitePresenceReporterRef.current?.reportLeaving('site')
     notificationDeduperRef.current.clear()
+    clearLiveChatWarmCache(tokenManager)
     tokenManager.clear()
     setAvailabilitySync('guest')
     resetUnreadCount()
@@ -229,7 +280,9 @@ export function LiveChatProvider({ children }: { children: ReactNode }) {
     async (options?: { force?: boolean }): Promise<LiveChatAvailability> => {
       const epoch = ++probeEpochRef.current
       if (options?.force) {
+        warmPrefetchInflightRef.current = null
         unreadTrackerRef.current.reset()
+        clearLiveChatWarmCache(tokenManager)
         tokenManager.clear()
       }
       if (availabilityRef.current !== 'enabled' || options?.force) {
@@ -241,10 +294,12 @@ export function LiveChatProvider({ children }: { children: ReactNode }) {
           return 'idle'
         }
         if (result.status === 'enabled') {
+          const gen = tokenManager.currentGeneration
           setAvailabilitySync('enabled')
           try {
             const boot = await fetchChatBootstrap(tokenManager)
             if (mountedRef.current && epoch === probeEpochRef.current) {
+              setWarmBootstrapSnapshot(tokenManager, boot, gen)
               setUnreadCount(boot.unreadCount, boot.version)
             }
           } catch {
@@ -314,8 +369,10 @@ export function LiveChatProvider({ children }: { children: ReactNode }) {
       if (!mountedRef.current) return
       const hasAuthHintAfterEvent = readLiveChatAuthHint()
       probeEpochRef.current += 1
+      warmPrefetchInflightRef.current = null
       sitePresenceReporterRef.current?.reportLeaving('site')
       notificationDeduperRef.current.clear()
+      clearLiveChatWarmCache(tokenManager)
       tokenManager.clear()
       lastAutoProbedKeyRef.current = null
       setDrawerOpen(false)
@@ -342,6 +399,83 @@ export function LiveChatProvider({ children }: { children: ReactNode }) {
       setDrawerOpen(false)
     })
   }, [])
+
+  const preloadLiveChat = useCallback(() => {
+    if (availabilityRef.current !== 'enabled') return
+    if (onPaymentRouteRef.current) return
+    void preloadLiveChatDrawerChunk()
+
+    const gen = tokenManager.currentGeneration
+    if (
+      getWarmChannelSnapshot(tokenManager, 'all') !== null ||
+      warmPrefetchInflightRef.current === gen
+    ) {
+      return
+    }
+    warmPrefetchInflightRef.current = gen
+    void fetchChatMessages(tokenManager, { channel: 'all', limit: 30 })
+      .then((page) => {
+        if (!mountedRef.current || tokenManager.currentGeneration !== gen) return
+        if (page.messages.length > 0) {
+          notificationDeduperRef.current.seed(page.messages.map((m) => m.id))
+        }
+        setWarmChannelSnapshot(
+          tokenManager,
+          'all',
+          {
+            messages: page.messages,
+            hasMore: page.hasMore,
+          },
+          gen
+        )
+      })
+      .catch(() => {
+        // Non-fatal idle warmup failure; drawer will fetch cleanly on open.
+      })
+      .finally(() => {
+        if (warmPrefetchInflightRef.current === gen) {
+          warmPrefetchInflightRef.current = null
+        }
+      })
+  }, [tokenManager])
+
+  // Low-priority idle preload for authenticated Live Chat users (never blocks initial storefront LCP):
+  // pre-downloads the drawer JS chunk and warms the first page of messages so first click opens in <16ms.
+  useEffect(() => {
+    if (
+      availability !== 'enabled' ||
+      onPaymentRoute ||
+      onIsolatedNoProbeRoute ||
+      typeof window === 'undefined'
+    ) {
+      return
+    }
+    let cancelled = false
+    let idleId: number | null = null
+    let timerId: ReturnType<typeof setTimeout> | null = null
+    const run = () => {
+      if (cancelled) return
+      preloadLiveChat()
+    }
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number
+      cancelIdleCallback?: (id: number) => void
+    }
+    if (typeof win.requestIdleCallback === 'function') {
+      idleId = win.requestIdleCallback(run, { timeout: 600 })
+    } else {
+      timerId = setTimeout(run, 600)
+    }
+    return () => {
+      cancelled = true
+      if (idleId !== null && typeof win.cancelIdleCallback === 'function') {
+        win.cancelIdleCallback(idleId)
+      }
+      if (timerId !== null) {
+        clearTimeout(timerId)
+      }
+    }
+  }, [availability, onIsolatedNoProbeRoute, onPaymentRoute, preloadLiveChat])
 
   const openLiveChat = useCallback(
     (productContext?: LiveChatProductContext | null) => {
@@ -485,17 +619,43 @@ export function LiveChatProvider({ children }: { children: ReactNode }) {
             if (event.type === 'unread.updated') {
               setUnreadCount(event.unreadCount, event.version)
             } else if (
-              event.type === 'message.upserted' &&
-              isIncomingSupportMessage(event.message) &&
-              !event.message.isDeleted &&
-              !event.message.isEdited
+              event.type === 'message.upserted' ||
+              event.type === 'message.status' ||
+              event.type === 'message.deleted'
             ) {
-              notifyIncomingSupportMessage(event.message)
-              void fetchChatBootstrap(tokenManager)
-                .then((boot) => {
-                  if (!disposed) setUnreadCount(boot.unreadCount, boot.version)
+              const existingWarm = getWarmChannelSnapshot(tokenManager, 'all')
+              if (existingWarm) {
+                const reduced = applyStreamEvent(
+                  {
+                    messages: existingWarm.messages,
+                    unreadCount: unreadCountRef.current,
+                    needsResync: false,
+                  },
+                  event,
+                  'all'
+                )
+                setWarmChannelSnapshot(tokenManager, 'all', {
+                  messages: reduced.messages,
+                  hasMore: existingWarm.hasMore,
                 })
-                .catch(() => {})
+              }
+              if (
+                event.type === 'message.upserted' &&
+                isIncomingSupportMessage(event.message) &&
+                !event.message.isDeleted &&
+                !event.message.isEdited
+              ) {
+                notifyIncomingSupportMessage(event.message)
+                const gen = tokenManager.currentGeneration
+                void fetchChatBootstrap(tokenManager)
+                  .then((boot) => {
+                    if (!disposed) {
+                      setWarmBootstrapSnapshot(tokenManager, boot, gen)
+                      setUnreadCount(boot.unreadCount, boot.version)
+                    }
+                  })
+                  .catch(() => {})
+              }
             }
           },
         })
@@ -771,6 +931,7 @@ export function LiveChatProvider({ children }: { children: ReactNode }) {
       openLiveChat,
       closeLiveChat,
       toggleLiveChatDrawer,
+      preloadLiveChat,
       clearPendingProductContext,
       setUnreadCount,
       refreshAvailability,
@@ -791,6 +952,7 @@ export function LiveChatProvider({ children }: { children: ReactNode }) {
       openLiveChat,
       closeLiveChat,
       toggleLiveChatDrawer,
+      preloadLiveChat,
       clearPendingProductContext,
       setUnreadCount,
       refreshAvailability,
@@ -820,7 +982,10 @@ export function LiveChatProvider({ children }: { children: ReactNode }) {
         />
       ) : null}
       {drawerOpen && availability === 'enabled' && !onPaymentRoute && !onFullScreenMessagesRoute ? (
-        <LiveChatDesktopDrawer />
+        (() => {
+          const DrawerComponent = resolvedDrawerComponent ?? LiveChatDesktopDrawer
+          return <DrawerComponent />
+        })()
       ) : null}
     </LiveChatContext.Provider>
   )

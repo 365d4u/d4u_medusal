@@ -68,10 +68,13 @@ import {
   CHAT_VIDEO_BOX_HEIGHT,
   CHAT_VIDEO_BOX_WIDTH,
   DEFAULT_EDIT_RECALL_CONFIG,
+  DEFAULT_VIRTUAL_OVERSCAN,
+  DEFAULT_VIRTUAL_VIEWPORT_HEIGHT,
   LIVE_CHAT_FILE_INPUT_ACCEPT,
   LiveChatTokenManager,
   QUICK_REACTION_EMOJIS,
   aggregateMessageReactions,
+  buildChatRowLayoutMetas,
   buildReplyToPreview,
   canEditChatMessage,
   canReactToMessage,
@@ -79,6 +82,9 @@ import {
   clearChatMediaUrlCache,
   clearChatPlaybackUrlCache,
   computeChatImageBox,
+  computeScrollTopForIndex,
+  computeVirtualWindow,
+  estimateChatRowHeight,
   extractCustomerMonogram,
   formatChannelFilterLabel,
   formatChannelHeaderTag,
@@ -90,19 +96,19 @@ import {
   getCachedChatMediaUrl,
   getCachedChatPlaybackUrl,
   getCustomerReactionEmoji,
-  getDateKey,
   invalidateCachedChatPlaybackUrl,
   lookupCachedProductContext,
   readCustomerIdentityFromChatToken,
   sanitizeLiveChatUrl,
   sanitizeProductContext,
-  shouldGroupChatMessages,
   type ChatReplyTo,
   type ClientChatMessage,
   type DesktopNotificationUiState,
   type LiveChatAttachment,
   type LiveChatChannel,
   type LiveChatChannelFilter,
+  type LiveChatEditRecallConfig,
+  type LiveChatPendingUpload,
   type LiveChatProductContext,
 } from '@/lib/live-chat'
 import { SITE_BRAND_ASSETS } from '@/lib/site-assets'
@@ -374,7 +380,7 @@ function PrivateChatVideoItem({
           observer.disconnect()
         }
       },
-      { root: node.closest('[role="log"]'), rootMargin: '160px 0px' }
+      { root: node.closest('[role="log"]'), rootMargin: '120px 0px' }
     )
     observer.observe(node)
     return () => observer.disconnect()
@@ -635,7 +641,7 @@ function PrivateChatMediaItem({
           observer.disconnect()
         }
       },
-      { root: node.closest('[role="log"]'), rootMargin: '160px 0px' }
+      { root: node.closest('[role="log"]'), rootMargin: '120px 0px' }
     )
     observer.observe(node)
     return () => observer.disconnect()
@@ -1000,6 +1006,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
   isGroupStart,
   customerMonogram,
   isHighlighted,
+  isCapsuleMounted,
   isActionBarOpen,
   isReactionPickerExpanded,
   isMoreMenuOpen,
@@ -1008,6 +1015,8 @@ const ChatMessageRow = memo(function ChatMessageRow({
   canEdit,
   canRecall,
   reactionPlacement,
+  onHoverStart,
+  onHoverEnd,
   onToggleActionBar,
   onOpenExtendedReactionPicker,
   onToggleMoreMenu,
@@ -1022,12 +1031,14 @@ const ChatMessageRow = memo(function ChatMessageRow({
   onRetry,
   resolveMediaUrl,
   resolveVideoPlaybackUrl,
+  registerReadNode,
 }: {
   message: ClientChatMessage
   referencedReplyMessage?: ClientChatMessage | null
   isGroupStart: boolean
   customerMonogram: string | null
   isHighlighted: boolean
+  isCapsuleMounted: boolean
   isActionBarOpen: boolean
   isReactionPickerExpanded: boolean
   isMoreMenuOpen: boolean
@@ -1036,6 +1047,8 @@ const ChatMessageRow = memo(function ChatMessageRow({
   canEdit: boolean
   canRecall: boolean
   reactionPlacement: 'top' | 'bottom'
+  onHoverStart: (messageId: string, anchorEl: HTMLElement | null) => void
+  onHoverEnd: (messageId: string) => void
   onToggleActionBar: (messageId: string, anchorEl: HTMLElement | null) => void
   onOpenExtendedReactionPicker: (messageId: string, anchorEl: HTMLElement | null) => void
   onToggleMoreMenu: (messageId: string, anchorEl: HTMLElement | null) => void
@@ -1053,6 +1066,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
     uploadId: string,
     options?: { forceRefresh?: boolean }
   ) => Promise<{ url: string; mimeType: string }>
+  registerReadNode: (messageId: string, el: HTMLElement | null) => void
 }) {
   const mine = message.senderRole === 'customer'
   const isDeleted = Boolean(message.isDeleted)
@@ -1198,15 +1212,23 @@ const ChatMessageRow = memo(function ChatMessageRow({
     [canReact, canReply, hasMutationActions, message.id, onToggleActionBar]
   )
 
+  // On-demand single-instance mounting: floating action capsule mounts ONLY for the
+  // currently hovered / focused / active / unsend-confirming message (zero hidden buttons at rest).
   const showFloatingCapsule =
-    !isDeleted && (canReply || canReact || hasMutationActions || isConfirmingRecall)
+    !isDeleted &&
+    isCapsuleMounted &&
+    (canReply || canReact || hasMutationActions || isConfirmingRecall)
   const flipFloatingBelow =
     reactionPlacement === 'bottom' &&
-    (isActionBarOpen || isMoreMenuOpen || isConfirmingRecall)
-  const capsuleVisibleClass =
-    isConfirmingRecall || isActionBarOpen || isReactionPickerExpanded || isMoreMenuOpen
-      ? 'opacity-100 pointer-events-auto'
-      : 'opacity-0 pointer-events-none md:group-hover:opacity-100 md:group-hover:pointer-events-auto md:group-focus-within:opacity-100 md:group-focus-within:pointer-events-auto'
+    (isCapsuleMounted || isActionBarOpen || isMoreMenuOpen || isConfirmingRecall)
+  const capsuleVisibleClass = 'opacity-100 pointer-events-auto'
+
+  const setRowRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      registerReadNode(message.id, node)
+    },
+    [message.id, registerReadNode]
+  )
 
   const resolvedCustomerMonogram = useMemo(() => {
     if (!mine) return null
@@ -1257,12 +1279,34 @@ const ChatMessageRow = memo(function ChatMessageRow({
 
   return (
     <div
+      ref={setRowRef}
       data-testid="live-chat-message"
       data-message-id={message.id}
       data-side={mine ? 'customer' : 'support'}
       data-channel={message.channel}
       data-group-start={isGroupStart ? 'true' : 'false'}
       data-highlighted={isHighlighted ? 'true' : undefined}
+      onPointerEnter={(e) => {
+        if (e.pointerType !== 'touch' && !isDeleted) {
+          onHoverStart(message.id, e.currentTarget)
+        }
+      }}
+      onPointerLeave={(e) => {
+        if (e.pointerType !== 'touch') {
+          onHoverEnd(message.id)
+        }
+      }}
+      onFocusCapture={(e) => {
+        if (!isDeleted) {
+          onHoverStart(message.id, e.currentTarget)
+        }
+      }}
+      onBlurCapture={(e) => {
+        const next = e.relatedTarget as Node | null
+        if (!next || !e.currentTarget.contains(next)) {
+          onHoverEnd(message.id)
+        }
+      }}
       className={`group flex flex-col rounded-[16px] transition-colors duration-300 ${
         mine ? 'items-end' : 'items-start'
       } ${
@@ -1638,62 +1682,68 @@ const ChatMessageRow = memo(function ChatMessageRow({
         {mine ? avatarSlot : null}
       </div>
 
-      {/* Overlapping Reaction Pills Along Bubble Bottom Edge (aligned with bubble column) */}
+      {/* Overlapping Reaction Pills Along Bubble Bottom Edge — crisp solid white 2px outer isolation shell prevents dark-edge subpixel bleeding */}
       {reactionPills.length > 0 ? (
         <div
           data-testid="live-chat-reaction-pills"
-          className={`relative z-10 -mt-1.5 mb-1 flex max-w-[85%] flex-wrap items-center gap-1 ${
+          className={`relative z-10 -mt-2 mb-1 flex max-w-[85%] flex-wrap items-center gap-1 ${
             mine ? 'justify-end pr-10' : 'justify-start pl-10'
           }`}
         >
           {reactionPills.map((pill) => {
-            const pillClasses = pill.reactedByCustomer
-              ? 'border-[#0b0b0b] bg-white text-[#0b0b0b]'
-              : 'border-[#dfd9cf] bg-white text-[#4e4942]'
+            const interactiveClasses = pill.reactedByCustomer
+              ? 'border-[#c8a96e] bg-[#fdfaf2] text-[#0b0b0b] hover:border-[#9c7b43]'
+              : 'border-[#e3dcd2] bg-white text-[#4e4942] hover:border-[#0b0b0b]'
+            const readOnlyClasses = pill.reactedByCustomer
+              ? 'border-[#c8a96e] bg-[#fdfaf2] text-[#0b0b0b]'
+              : 'border-[#e3dcd2] bg-white text-[#4e4942]'
             const label =
               pill.count > 1 ? `${pill.emoji} ${pill.count}` : pill.emoji
-            if (canReact) {
-              return (
-                <button
-                  key={pill.emoji}
-                  type="button"
-                  data-testid="live-chat-reaction-pill"
-                  data-emoji={pill.emoji}
-                  data-mine={pill.reactedByCustomer ? 'true' : 'false'}
-                  aria-pressed={pill.reactedByCustomer}
-                  aria-label={
-                    pill.reactedByCustomer
-                      ? `Remove ${pill.emoji} reaction`
-                      : `React with ${pill.emoji}`
-                  }
-                  onClick={() => onToggleReaction(message.id, pill.emoji)}
-                  className={`inline-flex h-[22px] items-center gap-1 rounded-full border px-1.5 text-[12px] leading-none shadow-[0_2px_6px_rgba(11,11,11,0.06)] transition-colors hover:border-[#0b0b0b] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b] cursor-pointer ${pillClasses}`}
-                >
-                  <span aria-hidden="true">{pill.emoji}</span>
-                  {pill.count > 1 ? (
-                    <span className="text-[10.5px] font-medium tabular-nums">
-                      {pill.count}
-                    </span>
-                  ) : null}
-                </button>
-              )
-            }
             return (
               <span
                 key={pill.emoji}
-                data-testid="live-chat-reaction-pill"
-                data-emoji={pill.emoji}
-                data-mine={pill.reactedByCustomer ? 'true' : 'false'}
-                data-readonly="true"
-                aria-label={`Reaction ${label}`}
-                className={`inline-flex h-[22px] items-center gap-1 rounded-full border px-1.5 text-[12px] leading-none shadow-[0_2px_6px_rgba(11,11,11,0.06)] select-none ${pillClasses}`}
+                data-testid="live-chat-reaction-pill-shell"
+                className="inline-flex rounded-full bg-white p-[2px] shadow-[0_1px_3px_rgba(11,11,11,0.08)]"
               >
-                <span aria-hidden="true">{pill.emoji}</span>
-                {pill.count > 1 ? (
-                  <span className="text-[10.5px] font-medium tabular-nums">
-                    {pill.count}
+                {canReact ? (
+                  <button
+                    type="button"
+                    data-testid="live-chat-reaction-pill"
+                    data-emoji={pill.emoji}
+                    data-mine={pill.reactedByCustomer ? 'true' : 'false'}
+                    aria-pressed={pill.reactedByCustomer}
+                    aria-label={
+                      pill.reactedByCustomer
+                        ? `Remove ${pill.emoji} reaction`
+                        : `React with ${pill.emoji}`
+                    }
+                    onClick={() => onToggleReaction(message.id, pill.emoji)}
+                    className={`inline-flex h-6 items-center gap-1 rounded-full border px-2 text-[12px] leading-none antialiased transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b] focus-visible:ring-offset-1 cursor-pointer ${interactiveClasses}`}
+                  >
+                    <span aria-hidden="true">{pill.emoji}</span>
+                    {pill.count > 1 ? (
+                      <span className="text-[10.5px] font-medium tabular-nums">
+                        {pill.count}
+                      </span>
+                    ) : null}
+                  </button>
+                ) : (
+                  <span
+                    data-testid="live-chat-reaction-pill"
+                    data-emoji={pill.emoji}
+                    data-mine={pill.reactedByCustomer ? 'true' : 'false'}
+                    data-readonly="true"
+                    aria-label={`Reaction ${label}`}
+                    className={`inline-flex h-6 items-center gap-1 rounded-full border px-2 text-[12px] leading-none antialiased select-none ${readOnlyClasses}`}
+                  >
+                    <span aria-hidden="true">{pill.emoji}</span>
+                    {pill.count > 1 ? (
+                      <span className="text-[10.5px] font-medium tabular-nums">
+                        {pill.count}
+                      </span>
+                    ) : null}
                   </span>
-                ) : null}
+                )}
               </span>
             )
           })}
@@ -1716,6 +1766,722 @@ const ChatMessageRow = memo(function ChatMessageRow({
   )
 })
 
+interface LiveChatComposerHandle {
+  closeEmoji: () => void
+  focus: () => void
+  clearDraft: () => void
+}
+
+const VirtualRowMeasureWrapper = memo(function VirtualRowMeasureWrapper({
+  rowKey,
+  className,
+  registerMeasureNode,
+  children,
+}: {
+  rowKey: string
+  className: string
+  registerMeasureNode: (rowKey: string, el: HTMLDivElement | null) => void
+  children: React.ReactNode
+}) {
+  const setRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      registerMeasureNode(rowKey, node)
+    },
+    [registerMeasureNode, rowKey]
+  )
+  return (
+    <div ref={setRef} data-virtual-row-key={rowKey} className={className}>
+      {children}
+    </div>
+  )
+})
+
+const LiveChatComposer = memo(function LiveChatComposer({
+  controlRef,
+  isDrawer,
+  editingMessage,
+  replyingTo,
+  replyReferencedMessage,
+  attachedProduct,
+  pendingUploads,
+  maxAttachments,
+  editRecallConfig,
+  uploadError,
+  reactionError,
+  mutationError,
+  isMutating,
+  onClearUploadError,
+  onClearReactionError,
+  onClearMutationError,
+  onSetMutationError,
+  onCancelEdit,
+  onCancelReply,
+  onRemoveProduct,
+  onAddUploadFiles,
+  onRetryPendingUpload,
+  onRemovePendingUpload,
+  onCloseOtherMenus,
+  onSendMessage,
+  onSaveEdit,
+}: {
+  controlRef: RefObject<LiveChatComposerHandle | null>
+  isDrawer: boolean
+  editingMessage: ClientChatMessage | null
+  replyingTo: ChatReplyTo | null
+  replyReferencedMessage: ClientChatMessage | null
+  attachedProduct: LiveChatProductContext | null
+  pendingUploads: LiveChatPendingUpload[]
+  maxAttachments: number
+  editRecallConfig: LiveChatEditRecallConfig
+  uploadError: string | null
+  reactionError: string | null
+  mutationError: string | null
+  isMutating: boolean
+  onClearUploadError: () => void
+  onClearReactionError: () => void
+  onClearMutationError: () => void
+  onSetMutationError: (msg: string | null) => void
+  onCancelEdit: () => void
+  onCancelReply: () => void
+  onRemoveProduct: () => void
+  onAddUploadFiles: (files: FileList) => void
+  onRetryPendingUpload: (localId: string) => void
+  onRemovePendingUpload: (localId: string) => void
+  onCloseOtherMenus: () => void
+  onSendMessage: (text: string) => Promise<void>
+  onSaveEdit: (messageId: string, trimmedText: string) => Promise<boolean>
+}) {
+  const [draft, setDraft] = useState('')
+  const [composerEmojiOpen, setComposerEmojiOpen] = useState(false)
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null)
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const composerEmojiPopoverRef = useRef<HTMLDivElement | null>(null)
+  const composerEmojiTriggerRef = useRef<HTMLButtonElement | null>(null)
+  const prevEditingIdRef = useRef<string | null>(null)
+
+  // Expose imperative helpers so parent never owns typing state (`draft` / `composerEmojiOpen`).
+  useEffect(() => {
+    controlRef.current = {
+      closeEmoji: () => setComposerEmojiOpen(false),
+      focus: () => {
+        if (typeof window === 'undefined') return
+        window.requestAnimationFrame(() => {
+          textareaRef.current?.focus({ preventScroll: true })
+        })
+      },
+      clearDraft: () => setDraft(''),
+    }
+    return () => {
+      controlRef.current = null
+    }
+  }, [controlRef])
+
+  // Sync draft when entering or exiting edit mode.
+  useEffect(() => {
+    const nextId = editingMessage?.id ?? null
+    if (nextId !== prevEditingIdRef.current) {
+      prevEditingIdRef.current = nextId
+      if (editingMessage) {
+        setDraft(editingMessage.text ?? '')
+        if (typeof window !== 'undefined') {
+          window.requestAnimationFrame(() => {
+            const input = textareaRef.current
+            if (!input) return
+            input.focus({ preventScroll: true })
+            try {
+              const end = input.value.length
+              input.setSelectionRange(end, end)
+            } catch {
+              // Ignore selection errors.
+            }
+          })
+        }
+      } else {
+        setDraft('')
+      }
+    }
+  }, [editingMessage])
+
+  // Auto-resize composer textarea smoothly up to 5 rows while anchored cleanly to bottom icons.
+  useEffect(() => {
+    const el = textareaRef.current
+    if (!el) return
+    el.style.height = '0px'
+    el.style.height = `${Math.min(120, Math.max(32, el.scrollHeight))}px`
+  }, [draft])
+
+  // Close composer emoji popover on outside click or Escape.
+  useEffect(() => {
+    if (!composerEmojiOpen || typeof document === 'undefined') return
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null
+      if (!target) return
+      const inPopover = composerEmojiPopoverRef.current?.contains(target) ?? false
+      const inTrigger = composerEmojiTriggerRef.current?.contains(target) ?? false
+      if (!inPopover && !inTrigger) {
+        setComposerEmojiOpen(false)
+      }
+    }
+    const handleEscape = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.defaultPrevented) {
+        event.preventDefault()
+        event.stopPropagation()
+        setComposerEmojiOpen(false)
+      }
+    }
+    document.addEventListener('pointerdown', handlePointerDown)
+    window.addEventListener('keydown', handleEscape, true)
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown)
+      window.removeEventListener('keydown', handleEscape, true)
+    }
+  }, [composerEmojiOpen])
+
+  const hasPendingVideo = pendingUploads.some(
+    (u) => u.mediaType === 'video' && u.status !== 'error'
+  )
+  const isUploading = pendingUploads.some(
+    (u) => u.status === 'preparing' || u.status === 'uploading' || u.status === 'completing'
+  )
+  const isEditOverLimit =
+    Boolean(editingMessage) && draft.trim().length > editRecallConfig.maxEditChars
+  const canSend = editingMessage
+    ? draft.trim().length > 0 && !isEditOverLimit && !isMutating
+    : (draft.trim().length > 0 ||
+        pendingUploads.some((u) => u.status === 'ready') ||
+        Boolean(attachedProduct)) &&
+      !isUploading
+
+  const handleInsertComposerEmoji = useCallback((emoji: string) => {
+    const el = textareaRef.current
+    if (!el) {
+      setDraft((prev) => `${prev}${emoji}`)
+      return
+    }
+    const start = el.selectionStart ?? el.value.length
+    const end = el.selectionEnd ?? el.value.length
+    setDraft((prev) => {
+      const safeStart = Math.min(start, prev.length)
+      const safeEnd = Math.min(end, prev.length)
+      return `${prev.slice(0, safeStart)}${emoji}${prev.slice(safeEnd)}`
+    })
+    const nextPos = start + emoji.length
+    if (typeof window !== 'undefined') {
+      window.requestAnimationFrame(() => {
+        const input = textareaRef.current
+        if (!input) return
+        input.focus({ preventScroll: true })
+        try {
+          input.setSelectionRange(nextPos, nextPos)
+        } catch {
+          // Ignore selection errors in unsupported environments.
+        }
+      })
+    }
+  }, [])
+
+  const handleSend = useCallback(async () => {
+    if (editingMessage) {
+      if (isMutating) return
+      const trimmed = draft.trim()
+      if (!trimmed) return
+      if (trimmed.length > editRecallConfig.maxEditChars) {
+        onSetMutationError(
+          `Messages can be up to ${editRecallConfig.maxEditChars} characters.`
+        )
+        return
+      }
+      if (trimmed === (editingMessage.text ?? '').trim()) {
+        onCancelEdit()
+        setDraft('')
+        return
+      }
+      const ok = await onSaveEdit(editingMessage.id, trimmed)
+      if (ok) {
+        setDraft('')
+        setComposerEmojiOpen(false)
+      }
+      return
+    }
+
+    if (isUploading) return
+    const hasReadyUploads = pendingUploads.some((u) => u.status === 'ready')
+    if (!draft.trim() && !hasReadyUploads && !attachedProduct) return
+
+    const textToSend = draft
+    setDraft('')
+    setComposerEmojiOpen(false)
+    await onSendMessage(textToSend)
+  }, [
+    attachedProduct,
+    draft,
+    editRecallConfig.maxEditChars,
+    editingMessage,
+    isMutating,
+    isUploading,
+    onCancelEdit,
+    onSaveEdit,
+    onSendMessage,
+    onSetMutationError,
+    pendingUploads,
+  ])
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === 'Escape' && editingMessage) {
+      event.preventDefault()
+      event.stopPropagation()
+      setDraft('')
+      onCancelEdit()
+      return
+    }
+    if (event.key === 'Escape' && replyingTo) {
+      event.preventDefault()
+      event.stopPropagation()
+      onCancelReply()
+      return
+    }
+    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+      const isTouch =
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(max-width: 767px)').matches
+      if (!isTouch) {
+        event.preventDefault()
+        void handleSend()
+      }
+    }
+  }
+
+  const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
+    if (event.target.files && event.target.files.length > 0) {
+      onAddUploadFiles(event.target.files)
+    }
+    event.target.value = ''
+  }
+
+  return (
+    <div className="relative shrink-0 border-t border-[#ebe6de] bg-white px-3.5 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))]">
+      {/* Solid Upward Composer Emoji Picker */}
+      {composerEmojiOpen ? (
+        <div
+          ref={composerEmojiPopoverRef}
+          className="absolute bottom-full left-3.5 z-30 mb-2 w-[min(324px,calc(100%-28px))]"
+        >
+          <ChatEmojiPicker
+            mode="composer"
+            onSelect={handleInsertComposerEmoji}
+          />
+        </div>
+      ) : null}
+
+      {/* Gentle Reaction Error Notice */}
+      {reactionError ? (
+        <div
+          role="status"
+          data-testid="live-chat-reaction-error"
+          className="mb-2 flex items-center justify-between gap-2 rounded-[10px] border border-[#ebe6de] bg-[#faf9f6] px-3 py-1.5 text-[11.5px] text-[#5c564e]"
+        >
+          <span>{reactionError}</span>
+          <button
+            type="button"
+            aria-label="Dismiss notice"
+            onClick={onClearReactionError}
+            className="shrink-0 text-[#7c756b] transition-colors hover:text-[#0b0b0b] cursor-pointer"
+          >
+            <CloseIcon className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      ) : null}
+
+      {/* Gentle Mutation Error Notice */}
+      {mutationError ? (
+        <div
+          role="alert"
+          data-testid="live-chat-mutation-error"
+          className="mb-2 flex items-center justify-between gap-2 rounded-[10px] border border-[#efc8c4] bg-[#fff5f4] px-3 py-1.5 text-[11.5px] text-[#b42318]"
+        >
+          <span>{mutationError}</span>
+          <button
+            type="button"
+            aria-label="Dismiss message notice"
+            onClick={onClearMutationError}
+            className="shrink-0 text-[#b42318] cursor-pointer"
+          >
+            <CloseIcon className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      ) : null}
+
+      {/* Editing Message Strip (2px Warm Gold Left Bar) */}
+      {editingMessage ? (
+        <div
+          data-testid="live-chat-edit-strip"
+          className="mb-2 flex items-center gap-2.5 rounded-[10px] border border-[#ebe6de] border-l-2 border-l-[#b89b67] bg-[#faf9f6] px-3 py-1.5"
+        >
+          <EditPencilIcon className="h-3.5 w-3.5 shrink-0 text-[#9c7b43]" />
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center justify-between gap-2 text-[11px] leading-tight">
+              <span className="font-medium text-[#0b0b0b]">
+                Editing message
+              </span>
+              {draft.trim().length > editRecallConfig.maxEditChars - 200 ? (
+                <span
+                  className={`tabular-nums text-[10.5px] ${
+                    isEditOverLimit ? 'font-medium text-[#b42318]' : 'text-[#8a8278]'
+                  }`}
+                >
+                  {draft.trim().length}/{editRecallConfig.maxEditChars}
+                </span>
+              ) : null}
+            </div>
+            <p className="m-0 mt-0.5 truncate text-[12px] text-[#5c564e]">
+              {editingMessage.text}
+            </p>
+          </div>
+          <button
+            type="button"
+            aria-label="Cancel edit"
+            data-testid="live-chat-cancel-edit"
+            onClick={() => {
+              setDraft('')
+              onCancelEdit()
+            }}
+            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[#7c756b] transition-colors hover:bg-[#f4f2ee] hover:text-[#0b0b0b] cursor-pointer"
+          >
+            <CloseIcon className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      ) : null}
+
+      {/* Replying-To Preview Strip (2px Warm Gold Left Bar) */}
+      {!editingMessage && replyingTo ? (
+        <div
+          data-testid="live-chat-reply-preview"
+          className="mb-2 flex items-center gap-2.5 rounded-[10px] border border-[#ebe6de] border-l-2 border-l-[#b89b67] bg-[#faf9f6] px-3 py-1.5"
+        >
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5 text-[11px] leading-tight">
+              <span className="font-medium text-[#0b0b0b]">
+                Replying to {formatReplySenderLabel(replyingTo)}
+              </span>
+              {formatChannelHeaderTag(replyingTo.channel) ? (
+                <span className="text-[9px] font-medium uppercase tracking-[0.09em] text-[#8a8278]">
+                  {formatChannelHeaderTag(replyingTo.channel)}
+                </span>
+              ) : null}
+            </div>
+            <p className="m-0 mt-0.5 truncate text-[12px] text-[#5c564e]">
+              {formatReplyPreviewText(replyingTo, replyReferencedMessage).text}
+            </p>
+          </div>
+          <button
+            type="button"
+            aria-label="Cancel reply"
+            data-testid="live-chat-cancel-reply"
+            onClick={onCancelReply}
+            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[#7c756b] transition-colors hover:bg-[#f4f2ee] hover:text-[#0b0b0b] cursor-pointer"
+          >
+            <CloseIcon className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      ) : null}
+
+      {/* Attached Product Context Preview Strip */}
+      {!editingMessage && attachedProduct ? (
+        <div
+          data-testid="live-chat-attached-product"
+          className="mb-2 flex items-center gap-2.5 rounded-[12px] border border-[#ebe6de] bg-[#faf9f6] px-2.5 py-2"
+        >
+          {sanitizeLiveChatUrl(attachedProduct.imageUrl) ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={sanitizeLiveChatUrl(attachedProduct.imageUrl)!}
+              alt={attachedProduct.title || 'Selected product'}
+              width={38}
+              height={38}
+              referrerPolicy="no-referrer"
+              className="h-[38px] w-[38px] shrink-0 rounded-[8px] object-cover bg-[#efeae1]"
+            />
+          ) : (
+            <span className="inline-flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-[8px] bg-[#efeae1] text-[#0b0b0b]">
+              <BagIcon className="h-4 w-4" />
+            </span>
+          )}
+          <div className="min-w-0 flex-1">
+            <p className="m-0 truncate text-[12.5px] font-medium text-[#0b0b0b]">
+              {attachedProduct.title || 'Selected piece'}
+            </p>
+            {attachedProduct.priceLabel ? (
+              <p className="m-0 truncate text-[11px] text-[#7c756b]">
+                {attachedProduct.priceLabel}
+              </p>
+            ) : (
+              <p className="m-0 truncate text-[11px] text-[#7c756b]">
+                Ready to include with your message
+              </p>
+            )}
+          </div>
+          <button
+            type="button"
+            aria-label="Remove product attachment"
+            data-testid="live-chat-remove-product"
+            onClick={onRemoveProduct}
+            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[#7c756b] transition-colors hover:bg-[#f4f2ee] hover:text-[#0b0b0b] cursor-pointer"
+          >
+            <CloseIcon className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      ) : null}
+
+      {/* Upload Error Notice */}
+      {uploadError ? (
+        <div
+          role="alert"
+          className="mb-2 flex items-center justify-between gap-2 rounded-[10px] border border-[#fecaca] bg-[#fef2f2] px-3 py-1.5 text-[11.5px] text-[#b91c1c]"
+        >
+          <span>{uploadError}</span>
+          <button
+            type="button"
+            aria-label="Dismiss upload error"
+            onClick={onClearUploadError}
+            className="shrink-0 text-[#b91c1c] cursor-pointer"
+          >
+            <CloseIcon className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      ) : null}
+
+      {/* Pending Photo & Video Upload Previews */}
+      {!editingMessage && pendingUploads.length > 0 ? (
+        <div
+          data-testid="live-chat-pending-uploads"
+          className="mb-2 flex items-center gap-2 overflow-x-auto pb-0.5"
+        >
+          {pendingUploads.map((item) =>
+            item.mediaType === 'video' ? (
+              <div
+                key={item.localId}
+                data-testid="live-chat-pending-video"
+                className="flex min-w-[220px] max-w-full flex-1 items-center gap-2.5 rounded-[10px] border border-[#dfd9cf] bg-[#faf9f6] px-2.5 py-2"
+              >
+                <div className="relative flex h-10 w-12 shrink-0 items-center justify-center overflow-hidden rounded-[7px] bg-[#141312] text-white">
+                  {item.previewUrl ? (
+                    <video
+                      src={item.previewUrl}
+                      muted
+                      playsInline
+                      preload="metadata"
+                      className={`h-full w-full object-cover ${
+                        item.status === 'ready' ? 'opacity-90' : 'opacity-50'
+                      }`}
+                    />
+                  ) : null}
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 flex items-center justify-center text-white"
+                  >
+                    <VideoIcon className="h-4 w-4" />
+                  </span>
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="m-0 truncate text-[12px] font-medium text-[#0b0b0b]">
+                    {item.fileName}
+                  </p>
+                  <div className="mt-0.5 flex items-center gap-1.5 text-[10.5px] text-[#7c756b]">
+                    {formatChatFileSize(item.sizeBytes) ? (
+                      <span>{formatChatFileSize(item.sizeBytes)}</span>
+                    ) : null}
+                    {item.status === 'preparing' ? (
+                      <span>· Preparing…</span>
+                    ) : item.status === 'uploading' ? (
+                      <span>· Uploading {item.progress}%</span>
+                    ) : item.status === 'completing' ? (
+                      <span>· Finalizing…</span>
+                    ) : item.status === 'ready' ? (
+                      <span className="text-[#4e4942]">· Ready</span>
+                    ) : (
+                      <span className="text-[#b42318]">· Failed</span>
+                    )}
+                  </div>
+                  {item.status !== 'ready' && item.status !== 'error' ? (
+                    <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-[#e6e0d6]">
+                      <div
+                        style={{ width: `${item.progress}%` }}
+                        className="h-full bg-[#0b0b0b] transition-[width] duration-150"
+                      />
+                    </div>
+                  ) : null}
+                </div>
+                {item.status === 'error' ? (
+                  <button
+                    type="button"
+                    data-testid="live-chat-retry-upload-btn"
+                    onClick={() => onRetryPendingUpload(item.localId)}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[#efc8c4] bg-[#fff5f4] px-2 py-0.5 text-[10.5px] font-medium text-[#b42318] transition-colors hover:bg-[#feeceb] cursor-pointer"
+                  >
+                    <RetryIcon className="h-3 w-3" />
+                    <span>Retry</span>
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  aria-label={`Remove ${item.fileName}`}
+                  onClick={() => onRemovePendingUpload(item.localId)}
+                  className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[#7c756b] transition-colors hover:bg-[#ebe6de] hover:text-[#0b0b0b] cursor-pointer"
+                >
+                  <CloseIcon className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ) : (
+              <div
+                key={item.localId}
+                className="relative h-14 w-14 shrink-0 overflow-hidden rounded-[10px] border border-[#dfd9cf] bg-[#faf9f6]"
+              >
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={item.previewUrl}
+                  alt={item.fileName}
+                  className={`h-full w-full object-cover ${
+                    item.status === 'ready' ? '' : 'opacity-60'
+                  }`}
+                />
+                {item.status !== 'ready' && item.status !== 'error' ? (
+                  <div className="absolute inset-x-1 bottom-1 h-1 overflow-hidden rounded-full bg-black/20">
+                    <div
+                      style={{ width: `${item.progress}%` }}
+                      className="h-full bg-[#0b0b0b] transition-[width] duration-150"
+                    />
+                  </div>
+                ) : null}
+                {item.status === 'error' ? (
+                  <button
+                    type="button"
+                    data-testid="live-chat-retry-upload-btn"
+                    onClick={() => onRetryPendingUpload(item.localId)}
+                    className="absolute inset-x-0 bottom-0 bg-[#b91c1c] py-0.5 text-center text-[9.5px] font-medium text-white cursor-pointer"
+                  >
+                    Retry
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  aria-label={`Remove ${item.fileName}`}
+                  onClick={() => onRemovePendingUpload(item.localId)}
+                  className="absolute right-1 top-1 inline-flex h-[18px] w-[18px] items-center justify-center rounded-full bg-[#0b0b0b] text-white cursor-pointer"
+                >
+                  <CloseIcon className="h-2.5 w-2.5" />
+                </button>
+              </div>
+            )
+          )}
+        </div>
+      ) : null}
+
+      {/* Precision Single-Box Composer */}
+      <div
+        data-testid="live-chat-composer-box"
+        className="flex items-end gap-1 rounded-[14px] border border-[#dfd9cf] bg-white pl-2 pr-1.5 py-1.5 transition-colors duration-150 focus-within:border-[#0b0b0b]"
+      >
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept={LIVE_CHAT_FILE_INPUT_ACCEPT}
+          multiple
+          onChange={handleFileChange}
+          className="hidden"
+          data-testid="live-chat-file-input"
+        />
+
+        {/* Refined Left Icon Cluster (bottom-aligned) */}
+        <div className="flex shrink-0 items-center gap-0.5">
+          {!editingMessage ? (
+            <button
+              type="button"
+              aria-label="Attach photo or video"
+              title="Attach photo or video"
+              data-testid="live-chat-attach-btn"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={hasPendingVideo || pendingUploads.length >= maxAttachments}
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#7c756b] transition-colors duration-150 hover:bg-[#f4f2ee] hover:text-[#0b0b0b] disabled:opacity-40 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b]"
+            >
+              {isUploading ? (
+                <SpinnerIcon className="h-[17px] w-[17px] animate-spin text-[#0b0b0b]" />
+              ) : (
+                <PhotoIcon className="h-[18px] w-[18px]" />
+              )}
+            </button>
+          ) : null}
+
+          <button
+            ref={composerEmojiTriggerRef}
+            type="button"
+            aria-label="Add emoji"
+            aria-expanded={composerEmojiOpen}
+            aria-haspopup="dialog"
+            data-testid="live-chat-emoji-btn"
+            onClick={() => {
+              onCloseOtherMenus()
+              setComposerEmojiOpen((open) => !open)
+            }}
+            className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b] ${
+              composerEmojiOpen
+                ? 'bg-[#f4f2ee] text-[#0b0b0b]'
+                : 'text-[#7c756b] hover:bg-[#f4f2ee] hover:text-[#0b0b0b]'
+            }`}
+          >
+            <EmojiIcon className="h-[18px] w-[18px]" />
+          </button>
+        </div>
+
+        <textarea
+          ref={textareaRef}
+          rows={1}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={handleKeyDown}
+          placeholder={editingMessage ? 'Edit your message…' : 'Write a message…'}
+          aria-label={editingMessage ? 'Edit message' : 'Message'}
+          data-testid="live-chat-input"
+          className="max-h-[120px] min-h-[32px] flex-1 resize-none border-0 bg-transparent px-1.5 py-[5px] text-[13.5px] leading-[1.48] text-[#0b0b0b] placeholder:text-[#9a9389] focus:outline-none"
+        />
+
+        {/* Precision Circular Send / Save Button (32x32px, warm stone idle -> obsidian active) */}
+        <button
+          type="button"
+          aria-label={editingMessage ? 'Save edited message' : 'Send message'}
+          data-testid={editingMessage ? 'live-chat-save-edit-btn' : 'live-chat-send-btn'}
+          disabled={!canSend}
+          onClick={() => void handleSend()}
+          className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-[background-color,color,transform] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b] ${
+            canSend
+              ? 'bg-[#0b0b0b] text-white hover:bg-[#1f1f1f] active:scale-[0.94] cursor-pointer'
+              : 'bg-[#eae6df] text-[#9a9389] cursor-default'
+          }`}
+        >
+          {editingMessage ? (
+            isMutating ? (
+              <SpinnerIcon className="h-[15px] w-[15px] animate-spin" />
+            ) : (
+              <CheckIcon className="h-[15px] w-[15px]" />
+            )
+          ) : (
+            <SendArrowIcon className="h-[15px] w-[15px]" />
+          )}
+        </button>
+      </div>
+
+      {/* Keep subtle privacy-safe link for desktop page visitors */}
+      {!isDrawer ? (
+        <div className="sr-only">
+          <Link href="/contact" prefetch={false}>
+            Contact support
+          </Link>
+        </div>
+      ) : null}
+    </div>
+  )
+})
+
 export function OmniLiveChat({
   variant,
   tokenManager,
@@ -1733,7 +2499,6 @@ export function OmniLiveChat({
   const isLegacyChatHistoryRoute = pathname === '/account/chat-history'
   const liveChatCtx = useOptionalLiveChat()
 
-  const [draft, setDraft] = useState('')
   const [attachedProduct, setAttachedProduct] =
     useState<LiveChatProductContext | null>(() =>
       sanitizeProductContext(initialProductContext)
@@ -1742,11 +2507,11 @@ export function OmniLiveChat({
   const [editingMessage, setEditingMessage] = useState<ClientChatMessage | null>(null)
   const [confirmRecallMessageId, setConfirmRecallMessageId] = useState<string | null>(null)
   const [moreMenuMessageId, setMoreMenuMessageId] = useState<string | null>(null)
+  const [hoveredMessageId, setHoveredMessageId] = useState<string | null>(null)
   const [mutationError, setMutationError] = useState<string | null>(null)
   const [isMutating, setIsMutating] = useState(false)
   const [nowMs, setNowMs] = useState<number>(() => Date.now())
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null)
-  const [composerEmojiOpen, setComposerEmojiOpen] = useState(false)
   const [activeActionMessageId, setActiveActionMessageId] = useState<string | null>(null)
   const [reactionPickerExpanded, setReactionPickerExpanded] = useState(false)
   const [reactionPlacement, setReactionPlacement] = useState<'top' | 'bottom'>('top')
@@ -1754,18 +2519,24 @@ export function OmniLiveChat({
   const [channelMenuOpen, setChannelMenuOpen] = useState(false)
   const [isAtBottom, setIsAtBottom] = useState(true)
   const [unseenBelowCount, setUnseenBelowCount] = useState(0)
+  const [virtualScrollTop, setVirtualScrollTop] = useState(0)
+  const [viewportHeight, setViewportHeight] = useState(DEFAULT_VIRTUAL_VIEWPORT_HEIGHT)
+  const [measureVersion, setMeasureVersion] = useState(0)
+
+  const composerControlRef = useRef<LiveChatComposerHandle | null>(null)
 
   const handleMessageDeletedCleanup = useCallback((deletedId: string) => {
     setReplyingTo((curr) => (curr?.id === deletedId ? null : curr))
     setEditingMessage((curr) => {
       if (curr?.id === deletedId) {
-        setDraft('')
+        composerControlRef.current?.clearDraft()
         return null
       }
       return curr
     })
     setConfirmRecallMessageId((curr) => (curr === deletedId ? null : curr))
     setMoreMenuMessageId((curr) => (curr === deletedId ? null : curr))
+    setHoveredMessageId((curr) => (curr === deletedId ? null : curr))
     setActiveActionMessageId((curr) => {
       if (curr === deletedId) {
         setReactionPickerExpanded(false)
@@ -1796,32 +2567,61 @@ export function OmniLiveChat({
   }, [activeToken, customerDisplayName, customerEmail])
 
   const scrollerRef = useRef<HTMLDivElement | null>(null)
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null)
-  const fileInputRef = useRef<HTMLInputElement | null>(null)
-  const composerEmojiPopoverRef = useRef<HTMLDivElement | null>(null)
-  const composerEmojiTriggerRef = useRef<HTMLButtonElement | null>(null)
   const channelMenuPopoverRef = useRef<HTMLDivElement | null>(null)
   const channelMenuTriggerRef = useRef<HTMLButtonElement | null>(null)
   const externalChannelsPopoverRef = useRef<HTMLDivElement | null>(null)
   const externalChannelsTriggerRef = useRef<HTMLButtonElement | null>(null)
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const hoverLeaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const readDwellTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const scrollRafRef = useRef<number | null>(null)
+  const measureRafRef = useRef<number | null>(null)
+  const jumpRafRef = useRef<number | null>(null)
   const visibleMessageIdsRef = useRef<Set<string>>(new Set())
+  const observedReadNodesRef = useRef<Map<string, HTMLElement>>(new Map())
+  const readObserverRef = useRef<IntersectionObserver | null>(null)
+  const measuredHeightsRef = useRef<Map<string, number>>(new Map())
+  const measureNodesRef = useRef<Map<string, HTMLDivElement>>(new Map())
+  const measureNodeKeyMapRef = useRef<WeakMap<Element, string>>(new WeakMap())
+  const rowResizeObserverRef = useRef<ResizeObserver | null>(null)
   const messagesListRef = useRef<ClientChatMessage[]>(chat.messages)
   messagesListRef.current = chat.messages
-  const prevScrollHeightRef = useRef<number | null>(null)
+  const prependAnchorRef = useRef<{
+    firstKey: string | null
+    prevScrollTop: number
+  } | null>(null)
   const prevMessageCountRef = useRef(0)
+  const anchorBottomRef = useRef(true)
   const isAtBottomRef = useRef(true)
   isAtBottomRef.current = isAtBottom
+  const isMutatingRef = useRef(isMutating)
+  isMutatingRef.current = isMutating
+  const recallMessageRef = useRef(chat.recallMessage)
+  recallMessageRef.current = chat.recallMessage
+  const retryMessageRef = useRef(chat.retryMessage)
+  retryMessageRef.current = chat.retryMessage
+  const toggleReactionRef = useRef(chat.toggleReaction)
+  toggleReactionRef.current = chat.toggleReaction
+  const markVisibleReadRef = useRef(chat.markVisibleRead)
+  markVisibleReadRef.current = chat.markVisibleRead
+  const activeActionMessageIdRef = useRef(activeActionMessageId)
+  activeActionMessageIdRef.current = activeActionMessageId
+  const reactionPickerExpandedRef = useRef(reactionPickerExpanded)
+  reactionPickerExpandedRef.current = reactionPickerExpanded
 
-  // Periodically refresh edit/recall time-window state so options hide cleanly 5s before expiry.
+  // Run lightweight edit/recall window tick ONLY while an action capsule/menu is active
+  // so idle/scrolling message lists suffer zero periodic full-list re-renders.
+  const hasActiveCapsuleForTimer =
+    hoveredMessageId !== null ||
+    activeActionMessageId !== null ||
+    moreMenuMessageId !== null
   useEffect(() => {
-    if (!enabled || !editRecallConfig.enabled) return
+    if (!enabled || !editRecallConfig.enabled || !hasActiveCapsuleForTimer) return
     const timer = setInterval(() => {
       setNowMs(Date.now())
-    }, 10_000)
+    }, 5_000)
     return () => clearInterval(timer)
-  }, [editRecallConfig.enabled, enabled])
+  }, [editRecallConfig.enabled, enabled, hasActiveCapsuleForTimer])
 
   useEffect(() => {
     const safe = sanitizeProductContext(initialProductContext)
@@ -1837,8 +2637,9 @@ export function OmniLiveChat({
       setEditingMessage(null)
       setConfirmRecallMessageId(null)
       setMoreMenuMessageId(null)
+      setHoveredMessageId(null)
       setMutationError(null)
-      setComposerEmojiOpen(false)
+      composerControlRef.current?.closeEmoji()
       setActiveActionMessageId(null)
       setReactionPickerExpanded(false)
       setChannelMenuOpen(false)
@@ -1850,12 +2651,15 @@ export function OmniLiveChat({
     return subscribeSessionChanges(() => {
       clearChatMediaUrlCache()
       clearChatPlaybackUrlCache()
+      measuredHeightsRef.current.clear()
       setReplyingTo(null)
       setEditingMessage(null)
       setConfirmRecallMessageId(null)
       setMoreMenuMessageId(null)
+      setHoveredMessageId(null)
       setMutationError(null)
-      setComposerEmojiOpen(false)
+      composerControlRef.current?.closeEmoji()
+      composerControlRef.current?.clearDraft()
       setActiveActionMessageId(null)
       setReactionPickerExpanded(false)
       setChannelMenuOpen(false)
@@ -1868,7 +2672,6 @@ export function OmniLiveChat({
     const hasOpenOverlay =
       showExternalChannels ||
       channelMenuOpen ||
-      composerEmojiOpen ||
       moreMenuMessageId !== null ||
       confirmRecallMessageId !== null ||
       activeActionMessageId !== null ||
@@ -1883,8 +2686,6 @@ export function OmniLiveChat({
         setShowExternalChannels(false)
       } else if (channelMenuOpen) {
         setChannelMenuOpen(false)
-      } else if (composerEmojiOpen) {
-        setComposerEmojiOpen(false)
       } else if (moreMenuMessageId !== null) {
         setMoreMenuMessageId(null)
       } else if (confirmRecallMessageId !== null) {
@@ -1894,7 +2695,7 @@ export function OmniLiveChat({
         setReactionPickerExpanded(false)
       } else if (editingMessage) {
         setEditingMessage(null)
-        setDraft('')
+        composerControlRef.current?.clearDraft()
         setMutationError(null)
       } else if (replyingTo) {
         setReplyingTo(null)
@@ -1905,7 +2706,6 @@ export function OmniLiveChat({
   }, [
     activeActionMessageId,
     channelMenuOpen,
-    composerEmojiOpen,
     confirmRecallMessageId,
     editingMessage,
     moreMenuMessageId,
@@ -1918,7 +2718,6 @@ export function OmniLiveChat({
     if (
       (!showExternalChannels &&
         !channelMenuOpen &&
-        !composerEmojiOpen &&
         moreMenuMessageId === null &&
         confirmRecallMessageId === null &&
         activeActionMessageId === null) ||
@@ -1943,13 +2742,6 @@ export function OmniLiveChat({
           setChannelMenuOpen(false)
         }
       }
-      if (composerEmojiOpen) {
-        const inPopover = composerEmojiPopoverRef.current?.contains(target) ?? false
-        const inTrigger = composerEmojiTriggerRef.current?.contains(target) ?? false
-        if (!inPopover && !inTrigger) {
-          setComposerEmojiOpen(false)
-        }
-      }
       if (
         activeActionMessageId !== null ||
         moreMenuMessageId !== null ||
@@ -1969,7 +2761,6 @@ export function OmniLiveChat({
   }, [
     activeActionMessageId,
     channelMenuOpen,
-    composerEmojiOpen,
     confirmRecallMessageId,
     moreMenuMessageId,
     showExternalChannels,
@@ -1990,10 +2781,37 @@ export function OmniLiveChat({
     []
   )
 
+  const handleHoverStart = useCallback(
+    (messageId: string, anchorEl: HTMLElement | null) => {
+      if (hoverLeaveTimerRef.current !== null) {
+        clearTimeout(hoverLeaveTimerRef.current)
+        hoverLeaveTimerRef.current = null
+      }
+      setNowMs(Date.now())
+      setReactionPlacement((prev) =>
+        activeActionMessageIdRef.current !== null
+          ? prev
+          : computePlacementForAnchor(anchorEl, 72)
+      )
+      setHoveredMessageId((curr) => (curr === messageId ? curr : messageId))
+    },
+    [computePlacementForAnchor]
+  )
+
+  const handleHoverEnd = useCallback((messageId: string) => {
+    if (hoverLeaveTimerRef.current !== null) {
+      clearTimeout(hoverLeaveTimerRef.current)
+    }
+    hoverLeaveTimerRef.current = setTimeout(() => {
+      hoverLeaveTimerRef.current = null
+      setHoveredMessageId((curr) => (curr === messageId ? null : curr))
+    }, 120)
+  }, [])
+
   const handleToggleActionBar = useCallback(
     (messageId: string, anchorEl: HTMLElement | null) => {
       setNowMs(Date.now())
-      setComposerEmojiOpen(false)
+      composerControlRef.current?.closeEmoji()
       setChannelMenuOpen(false)
       setMoreMenuMessageId(null)
       setConfirmRecallMessageId((curr) => (curr === messageId ? curr : null))
@@ -2012,12 +2830,15 @@ export function OmniLiveChat({
 
   const handleOpenExtendedReactionPicker = useCallback(
     (messageId: string, anchorEl: HTMLElement | null) => {
-      setComposerEmojiOpen(false)
+      composerControlRef.current?.closeEmoji()
       setChannelMenuOpen(false)
       setMoreMenuMessageId(null)
       setConfirmRecallMessageId(null)
       setReactionPlacement(computePlacementForAnchor(anchorEl, 230))
-      if (activeActionMessageId === messageId && reactionPickerExpanded) {
+      if (
+        activeActionMessageIdRef.current === messageId &&
+        reactionPickerExpandedRef.current
+      ) {
         setReactionPickerExpanded(false)
         setActiveActionMessageId(null)
       } else {
@@ -2025,13 +2846,13 @@ export function OmniLiveChat({
         setReactionPickerExpanded(true)
       }
     },
-    [activeActionMessageId, computePlacementForAnchor, reactionPickerExpanded]
+    [computePlacementForAnchor]
   )
 
   const handleToggleMoreMenu = useCallback(
     (messageId: string, anchorEl: HTMLElement | null) => {
       setNowMs(Date.now())
-      setComposerEmojiOpen(false)
+      composerControlRef.current?.closeEmoji()
       setChannelMenuOpen(false)
       setReactionPickerExpanded(false)
       setConfirmRecallMessageId(null)
@@ -2051,6 +2872,7 @@ export function OmniLiveChat({
     setActiveActionMessageId(null)
     setReactionPickerExpanded(false)
     setMoreMenuMessageId(null)
+    setHoveredMessageId(null)
   }, [])
 
   const handleStartEdit = useCallback((target: ClientChatMessage) => {
@@ -2059,25 +2881,10 @@ export function OmniLiveChat({
     setConfirmRecallMessageId(null)
     setMutationError(null)
     setEditingMessage(target)
-    setDraft(target.text ?? '')
-    if (typeof window !== 'undefined') {
-      window.requestAnimationFrame(() => {
-        const input = textareaRef.current
-        if (!input) return
-        input.focus({ preventScroll: true })
-        try {
-          const end = input.value.length
-          input.setSelectionRange(end, end)
-        } catch {
-          // Ignore selection errors.
-        }
-      })
-    }
   }, [])
 
   const handleCancelEdit = useCallback(() => {
     setEditingMessage(null)
-    setDraft('')
     setMutationError(null)
   }, [])
 
@@ -2098,63 +2905,52 @@ export function OmniLiveChat({
     setConfirmRecallMessageId(null)
   }, [])
 
-  const handleConfirmRecall = useCallback(
-    async (messageId: string) => {
-      if (isMutating) return
-      setIsMutating(true)
-      setMutationError(null)
-      try {
-        const res = await chat.recallMessage(messageId)
-        if (!res.ok && res.error) {
-          setMutationError(res.error)
-        }
-      } finally {
-        setIsMutating(false)
-        setConfirmRecallMessageId(null)
+  const handleConfirmRecall = useCallback(async (messageId: string) => {
+    if (isMutatingRef.current) return
+    setIsMutating(true)
+    setMutationError(null)
+    try {
+      const res = await recallMessageRef.current(messageId)
+      if (!res.ok && res.error) {
+        setMutationError(res.error)
       }
+    } finally {
+      setIsMutating(false)
+      setConfirmRecallMessageId(null)
+    }
+  }, [])
+
+  const handleConfirmRecallStable = useCallback(
+    (msgId: string) => {
+      void handleConfirmRecall(msgId)
     },
-    [chat, isMutating]
+    [handleConfirmRecall]
   )
 
-  const handleToggleMessageReaction = useCallback(
-    (messageId: string, emoji: string) => {
-      void chat.toggleReaction(messageId, emoji)
-    },
-    [chat]
-  )
+  const handleRetryStable = useCallback((clientId: string) => {
+    void retryMessageRef.current(clientId)
+  }, [])
 
-  const handleInsertComposerEmoji = useCallback((emoji: string) => {
-    const el = textareaRef.current
-    if (!el) {
-      setDraft((prev) => `${prev}${emoji}`)
-      return
-    }
-    const start = el.selectionStart ?? el.value.length
-    const end = el.selectionEnd ?? el.value.length
-    setDraft((prev) => {
-      const safeStart = Math.min(start, prev.length)
-      const safeEnd = Math.min(end, prev.length)
-      return `${prev.slice(0, safeStart)}${emoji}${prev.slice(safeEnd)}`
-    })
-    const nextPos = start + emoji.length
-    if (typeof window !== 'undefined') {
-      window.requestAnimationFrame(() => {
-        const input = textareaRef.current
-        if (!input) return
-        input.focus({ preventScroll: true })
-        try {
-          input.setSelectionRange(nextPos, nextPos)
-        } catch {
-          // Ignore selection errors in unsupported environments.
-        }
-      })
-    }
+  const handleToggleMessageReaction = useCallback((messageId: string, emoji: string) => {
+    void toggleReactionRef.current(messageId, emoji)
   }, [])
 
   useEffect(() => {
     return () => {
       if (highlightTimerRef.current !== null) {
         clearTimeout(highlightTimerRef.current)
+      }
+      if (hoverLeaveTimerRef.current !== null) {
+        clearTimeout(hoverLeaveTimerRef.current)
+      }
+      if (scrollRafRef.current !== null) {
+        cancelAnimationFrame(scrollRafRef.current)
+      }
+      if (measureRafRef.current !== null) {
+        cancelAnimationFrame(measureRafRef.current)
+      }
+      if (jumpRafRef.current !== null) {
+        cancelAnimationFrame(jumpRafRef.current)
       }
     }
   }, [])
@@ -2165,25 +2961,135 @@ export function OmniLiveChat({
     setEditingMessage(null)
     setMutationError(null)
     setReplyingTo(preview)
-    if (typeof window !== 'undefined') {
-      window.requestAnimationFrame(() => {
-        textareaRef.current?.focus({ preventScroll: true })
-      })
+    composerControlRef.current?.focus()
+  }, [])
+
+  const rowMetas = useMemo(
+    () => buildChatRowLayoutMetas(chat.messages),
+    [chat.messages]
+  )
+  const rowMetasRef = useRef(rowMetas)
+  rowMetasRef.current = rowMetas
+
+  const virtualWindow = useMemo(() => {
+    void measureVersion
+    const measured = measuredHeightsRef.current
+    return computeVirtualWindow({
+      count: chat.messages.length,
+      getItemHeight: (idx) => {
+        const meta = rowMetas[idx]
+        const cachedHeight = measured.get(meta.key)
+        if (cachedHeight !== undefined) return cachedHeight
+        return estimateChatRowHeight(chat.messages[idx], meta)
+      },
+      scrollTop: virtualScrollTop,
+      viewportHeight,
+      overscan: DEFAULT_VIRTUAL_OVERSCAN,
+      anchorBottom: anchorBottomRef.current,
+    })
+  }, [chat.messages, measureVersion, rowMetas, viewportHeight, virtualScrollTop])
+
+  const virtualWindowRef = useRef(virtualWindow)
+  virtualWindowRef.current = virtualWindow
+
+  // Single shared ResizeObserver tracking scroller height & mounted virtual row heights.
+  useEffect(() => {
+    const box = scrollerRef.current
+    if (!box || typeof ResizeObserver === 'undefined') return
+    const syncViewport = () => {
+      const h = box.clientHeight
+      if (h > 0) {
+        setViewportHeight((prev) => (Math.abs(prev - h) >= 2 ? h : prev))
+      }
+    }
+    syncViewport()
+
+    const scrollerObserver = new ResizeObserver(syncViewport)
+    scrollerObserver.observe(box)
+
+    const rowObserver = new ResizeObserver((entries) => {
+      let changed = false
+      let scrollDeltaAboveViewport = 0
+      const scroller = scrollerRef.current
+      const scrollerTop = scroller ? scroller.getBoundingClientRect().top : 0
+
+      for (const entry of entries) {
+        const key = measureNodeKeyMapRef.current.get(entry.target)
+        if (!key) continue
+        const el = entry.target as HTMLElement
+        const nextHeight = Math.round(el.offsetHeight)
+        if (nextHeight <= 0) continue
+        const prevHeight = measuredHeightsRef.current.get(key)
+        if (prevHeight === undefined || Math.abs(nextHeight - prevHeight) >= 1) {
+          if (
+            !anchorBottomRef.current &&
+            scroller &&
+            prevHeight !== undefined &&
+            el.getBoundingClientRect().bottom < scrollerTop + 4
+          ) {
+            scrollDeltaAboveViewport += nextHeight - prevHeight
+          }
+          measuredHeightsRef.current.set(key, nextHeight)
+          changed = true
+        }
+      }
+
+      if (scrollDeltaAboveViewport !== 0 && scroller) {
+        scroller.scrollTop += scrollDeltaAboveViewport
+      }
+
+      if (changed && measureRafRef.current === null) {
+        measureRafRef.current = window.requestAnimationFrame(() => {
+          measureRafRef.current = null
+          setMeasureVersion((v) => v + 1)
+        })
+      }
+    })
+    rowResizeObserverRef.current = rowObserver
+    for (const [, el] of measureNodesRef.current) {
+      rowObserver.observe(el)
+    }
+
+    return () => {
+      scrollerObserver.disconnect()
+      rowObserver.disconnect()
+      if (rowResizeObserverRef.current === rowObserver) {
+        rowResizeObserverRef.current = null
+      }
     }
   }, [])
 
-  const handleJumpToMessage = useCallback((targetId: string) => {
-    const box = scrollerRef.current
-    if (!box) return
-    const safeSelectorId =
-      typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
-        ? CSS.escape(targetId)
-        : targetId.replace(/[^A-Za-z0-9_-]/g, '\\$&')
-    const targetEl = box.querySelector<HTMLElement>(
-      `[data-message-id="${safeSelectorId}"]`
-    )
-    if (!targetEl) return
-    targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  const registerMeasureNode = useCallback(
+    (rowKey: string, el: HTMLDivElement | null) => {
+      const prevEl = measureNodesRef.current.get(rowKey)
+      if (prevEl && prevEl !== el) {
+        rowResizeObserverRef.current?.unobserve(prevEl)
+        measureNodeKeyMapRef.current.delete(prevEl)
+        measureNodesRef.current.delete(rowKey)
+      }
+      if (el) {
+        measureNodesRef.current.set(rowKey, el)
+        measureNodeKeyMapRef.current.set(el, rowKey)
+        rowResizeObserverRef.current?.observe(el)
+        const measured = Math.round(el.offsetHeight)
+        if (measured > 0) {
+          const prevHeight = measuredHeightsRef.current.get(rowKey)
+          if (prevHeight === undefined || Math.abs(measured - prevHeight) >= 1) {
+            measuredHeightsRef.current.set(rowKey, measured)
+            if (typeof window !== 'undefined' && measureRafRef.current === null) {
+              measureRafRef.current = window.requestAnimationFrame(() => {
+                measureRafRef.current = null
+                setMeasureVersion((v) => v + 1)
+              })
+            }
+          }
+        }
+      }
+    },
+    []
+  )
+
+  const triggerHighlight = useCallback((targetId: string) => {
     setHighlightedMessageId(targetId)
     if (highlightTimerRef.current !== null) {
       clearTimeout(highlightTimerRef.current)
@@ -2194,36 +3100,88 @@ export function OmniLiveChat({
     }, 1200)
   }, [])
 
-  // Auto-resize composer textarea smoothly up to 5 rows while anchored cleanly to bottom icons.
-  useEffect(() => {
-    const el = textareaRef.current
-    if (!el) return
-    el.style.height = '0px'
-    el.style.height = `${Math.min(120, Math.max(32, el.scrollHeight))}px`
-  }, [draft])
+  const handleJumpToMessage = useCallback(
+    (targetId: string) => {
+      const box = scrollerRef.current
+      if (!box) return
+      const safeSelectorId =
+        typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+          ? CSS.escape(targetId)
+          : targetId.replace(/[^A-Za-z0-9_-]/g, '\\$&')
+      const existingEl = box.querySelector<HTMLElement>(
+        `[data-message-id="${safeSelectorId}"]`
+      )
+      if (existingEl) {
+        anchorBottomRef.current = false
+        existingEl.scrollIntoView({ behavior: 'smooth', block: 'center' })
+        triggerHighlight(targetId)
+        return
+      }
+
+      // Target message is currently outside the virtual viewport: scroll by virtual index first,
+      // then center & highlight once mounted on the next animation frame.
+      const targetIndex = messagesListRef.current.findIndex((m) => m.id === targetId)
+      if (targetIndex < 0) return
+      const nextTop = computeScrollTopForIndex(
+        virtualWindowRef.current,
+        targetIndex,
+        box.clientHeight || DEFAULT_VIRTUAL_VIEWPORT_HEIGHT
+      )
+      anchorBottomRef.current = false
+      setIsAtBottom(false)
+      box.scrollTop = nextTop
+      setVirtualScrollTop(nextTop)
+      triggerHighlight(targetId)
+      if (jumpRafRef.current !== null) {
+        cancelAnimationFrame(jumpRafRef.current)
+      }
+      if (typeof window !== 'undefined') {
+        jumpRafRef.current = window.requestAnimationFrame(() => {
+          jumpRafRef.current = null
+          const mountedEl = scrollerRef.current?.querySelector<HTMLElement>(
+            `[data-message-id="${safeSelectorId}"]`
+          )
+          if (mountedEl) {
+            mountedEl.scrollIntoView({ behavior: 'auto', block: 'center' })
+          }
+        })
+      }
+    },
+    [triggerHighlight]
+  )
 
   const scrollToBottom = useCallback((smooth = false) => {
     const box = scrollerRef.current
     if (!box) return
+    anchorBottomRef.current = true
+    const maxTop = Math.max(0, box.scrollHeight - box.clientHeight)
     box.scrollTo({
       top: box.scrollHeight,
       behavior: smooth ? 'smooth' : 'auto',
     })
+    setVirtualScrollTop(maxTop)
     setIsAtBottom(true)
     setUnseenBelowCount(0)
   }, [])
 
-  // Preserve scroll position when older history is prepended; otherwise follow bottom when user is near bottom.
+  // Preserve reading anchor (0px jump) when older history is prepended; otherwise follow bottom when pinned.
   useLayoutEffect(() => {
     const box = scrollerRef.current
     if (!box) return
 
-    if (prevScrollHeightRef.current !== null) {
-      const delta = box.scrollHeight - prevScrollHeightRef.current
-      if (delta > 0) {
-        box.scrollTop += delta
+    if (prependAnchorRef.current) {
+      const { firstKey, prevScrollTop } = prependAnchorRef.current
+      prependAnchorRef.current = null
+      if (firstKey) {
+        const anchorIndex = rowMetas.findIndex((m) => m.key === firstKey)
+        if (anchorIndex > 0 && anchorIndex < virtualWindow.offsets.length) {
+          const addedHeight = virtualWindow.offsets[anchorIndex]
+          const nextTop = prevScrollTop + addedHeight
+          anchorBottomRef.current = false
+          box.scrollTop = nextTop
+          setVirtualScrollTop(nextTop)
+        }
       }
-      prevScrollHeightRef.current = null
       prevMessageCountRef.current = chat.messages.length
       return
     }
@@ -2233,7 +3191,9 @@ export function OmniLiveChat({
     prevMessageCountRef.current = nextCount
 
     if (prevCount === 0 && nextCount > 0) {
+      anchorBottomRef.current = true
       box.scrollTop = box.scrollHeight
+      setVirtualScrollTop(Math.max(0, box.scrollHeight - box.clientHeight))
       setIsAtBottom(true)
       setUnseenBelowCount(0)
       return
@@ -2242,16 +3202,29 @@ export function OmniLiveChat({
     if (nextCount > prevCount) {
       const newest = chat.messages[nextCount - 1]
       if (isAtBottomRef.current || newest?.senderRole === 'customer') {
+        anchorBottomRef.current = true
         box.scrollTop = box.scrollHeight
+        setVirtualScrollTop(Math.max(0, box.scrollHeight - box.clientHeight))
         setIsAtBottom(true)
         setUnseenBelowCount(0)
       } else {
         setUnseenBelowCount((c) => c + (nextCount - prevCount))
       }
     }
-  }, [chat.messages])
+  }, [chat.messages, rowMetas, virtualWindow.offsets])
 
-  // Item 839 True-Read Visibility Gate:
+  // Keep pinned to bottom when newly measured heights expand while user is at the bottom.
+  useLayoutEffect(() => {
+    if (!anchorBottomRef.current) return
+    const box = scrollerRef.current
+    if (!box || chat.messages.length === 0) return
+    const gap = box.scrollHeight - box.clientHeight - box.scrollTop
+    if (gap > 2) {
+      box.scrollTop = box.scrollHeight
+    }
+  }, [chat.messages.length, measureVersion])
+
+  // Item 839 True-Read Visibility Gate (single persistent IntersectionObserver over mounted virtual rows):
   // Only submit POST /v1/chat/read after rendered messages are genuinely intersecting the
   // foreground viewport for ~300ms (never in background, drawer closed, legacy /account/chat-history,
   // during customer self-send, or while smooth scrolling has not settled).
@@ -2282,16 +3255,18 @@ export function OmniLiveChat({
         visibleIds.has(m.id)
       )
       if (visibleMessages.length > 0) {
-        void chat.markVisibleRead(visibleMessages)
+        void markVisibleReadRef.current(visibleMessages)
       }
     }, 300)
-  }, [cancelPendingReadDwell, chat, enabled, isLegacyChatHistoryRoute])
+  }, [cancelPendingReadDwell, enabled, isLegacyChatHistoryRoute])
 
   useEffect(() => {
     const box = scrollerRef.current
     if (!enabled || isLegacyChatHistoryRoute || !box) {
       cancelPendingReadDwell()
       visibleMessageIdsRef.current.clear()
+      readObserverRef.current?.disconnect()
+      readObserverRef.current = null
       return
     }
 
@@ -2318,9 +3293,10 @@ export function OmniLiveChat({
         },
         { root: box, threshold: [0, 0.5] }
       )
-
-      const nodes = box.querySelectorAll<HTMLElement>('[data-message-id]')
-      nodes.forEach((node) => observer.observe(node))
+      readObserverRef.current = observer
+      for (const [, el] of observedReadNodesRef.current) {
+        observer.observe(el)
+      }
 
       const handleVisibility = () => {
         if (document.visibilityState === 'visible') {
@@ -2335,6 +3311,9 @@ export function OmniLiveChat({
 
       return () => {
         observer.disconnect()
+        if (readObserverRef.current === observer) {
+          readObserverRef.current = null
+        }
         cancelPendingReadDwell()
         visibleIds.clear()
         if (typeof document !== 'undefined') {
@@ -2349,36 +3328,63 @@ export function OmniLiveChat({
     }
   }, [
     cancelPendingReadDwell,
-    chat.messages,
     enabled,
     isLegacyChatHistoryRoute,
     scheduleVisibleReadFlush,
   ])
 
+  const registerReadNode = useCallback(
+    (messageId: string, el: HTMLElement | null) => {
+      const prevEl = observedReadNodesRef.current.get(messageId)
+      if (prevEl && prevEl !== el) {
+        readObserverRef.current?.unobserve(prevEl)
+        observedReadNodesRef.current.delete(messageId)
+        visibleMessageIdsRef.current.delete(messageId)
+      }
+      if (el) {
+        observedReadNodesRef.current.set(messageId, el)
+        readObserverRef.current?.observe(el)
+      }
+    },
+    []
+  )
+
   const handleLoadOlder = useCallback(async () => {
     const box = scrollerRef.current
     if (box) {
-      prevScrollHeightRef.current = box.scrollHeight
+      prependAnchorRef.current = {
+        firstKey: rowMetasRef.current[0]?.key ?? null,
+        prevScrollTop: box.scrollTop,
+      }
     }
     const added = await chat.loadOlder()
     if (added === 0) {
-      prevScrollHeightRef.current = null
+      prependAnchorRef.current = null
     }
   }, [chat])
 
   const handleScroll = useCallback(() => {
     const box = scrollerRef.current
     if (!box) return
-    const distanceFromBottom = box.scrollHeight - box.clientHeight - box.scrollTop
+    const nextScrollTop = box.scrollTop
+    const distanceFromBottom = box.scrollHeight - box.clientHeight - nextScrollTop
     const nearBottom = distanceFromBottom <= 96
-    setIsAtBottom(nearBottom)
+    anchorBottomRef.current = nearBottom
+    setIsAtBottom((prev) => (prev === nearBottom ? prev : nearBottom))
     if (nearBottom) {
-      setUnseenBelowCount(0)
+      setUnseenBelowCount((prev) => (prev === 0 ? prev : 0))
     }
-    if (box.scrollTop <= 120 && chat.hasMore && !chat.loadingOlder && !chat.loading) {
+    if (scrollRafRef.current === null && typeof window !== 'undefined') {
+      scrollRafRef.current = window.requestAnimationFrame(() => {
+        scrollRafRef.current = null
+        const liveTop = scrollerRef.current?.scrollTop ?? nextScrollTop
+        setVirtualScrollTop((prev) => (Math.abs(prev - liveTop) >= 1 ? liveTop : prev))
+      })
+    }
+    if (nextScrollTop <= 120 && chat.hasMore && !chat.loadingOlder && !chat.loading) {
       void handleLoadOlder()
     }
-  }, [chat, handleLoadOlder])
+  }, [chat.hasMore, chat.loading, chat.loadingOlder, handleLoadOlder])
 
   const messageById = useMemo(() => {
     const map = new Map<string, ClientChatMessage>()
@@ -2388,112 +3394,78 @@ export function OmniLiveChat({
     return map
   }, [chat.messages])
 
-  const hasPendingVideo = chat.pendingUploads.some(
-    (u) => u.mediaType === 'video' && u.status !== 'error'
+  const handleComposerSendMessage = useCallback(
+    async (textToSend: string) => {
+      const productToSend = attachedProduct
+      const replyToSend = replyingTo
+      setAttachedProduct(null)
+      setReplyingTo(null)
+      onProductContextConsumed?.()
+
+      await chat.sendMessage({
+        text: textToSend,
+        productContext: productToSend,
+        replyTo: replyToSend,
+        replyToMessageId: replyToSend?.id,
+      })
+    },
+    [attachedProduct, chat, onProductContextConsumed, replyingTo]
   )
 
-  const isUploading = chat.pendingUploads.some(
-    (u) => u.status === 'preparing' || u.status === 'uploading' || u.status === 'completing'
-  )
-
-  const handleSend = useCallback(async () => {
-    if (editingMessage) {
-      if (isMutating) return
-      const trimmed = draft.trim()
-      if (!trimmed) return
-      if (trimmed.length > editRecallConfig.maxEditChars) {
-        setMutationError(
-          `Messages can be up to ${editRecallConfig.maxEditChars} characters.`
-        )
-        return
-      }
-      // Exit silently if text is unchanged.
-      if (trimmed === (editingMessage.text ?? '').trim()) {
-        setEditingMessage(null)
-        setDraft('')
-        setMutationError(null)
-        return
-      }
+  const handleComposerSaveEdit = useCallback(
+    async (messageId: string, trimmed: string): Promise<boolean> => {
       setIsMutating(true)
       setMutationError(null)
       try {
-        const res = await chat.editMessage(editingMessage.id, trimmed)
+        const res = await chat.editMessage(messageId, trimmed)
         if (res.ok) {
           setEditingMessage(null)
-          setDraft('')
-          setComposerEmojiOpen(false)
-        } else if (res.error) {
+          return true
+        }
+        if (res.error) {
           setMutationError(res.error)
         }
+        return false
       } finally {
         setIsMutating(false)
       }
-      return
-    }
+    },
+    [chat]
+  )
 
-    if (isUploading) return
+  const handleComposerCloseOtherMenus = useCallback(() => {
+    setChannelMenuOpen(false)
+    setActiveActionMessageId(null)
+    setReactionPickerExpanded(false)
+    setMoreMenuMessageId(null)
+  }, [])
 
-    const hasReadyUploads = chat.pendingUploads.some((u) => u.status === 'ready')
-    if (!draft.trim() && !hasReadyUploads && !attachedProduct) return
+  const handleComposerClearMutationError = useCallback(() => {
+    setMutationError(null)
+  }, [])
 
-    const textToSend = draft
-    const productToSend = attachedProduct
-    const replyToSend = replyingTo
-    setDraft('')
-    setAttachedProduct(null)
+  const handleComposerCancelReply = useCallback(() => {
     setReplyingTo(null)
-    setComposerEmojiOpen(false)
+  }, [])
+
+  const handleComposerRemoveProduct = useCallback(() => {
+    setAttachedProduct(null)
     onProductContextConsumed?.()
+  }, [onProductContextConsumed])
 
-    await chat.sendMessage({
-      text: textToSend,
-      productContext: productToSend,
-      replyTo: replyToSend,
-      replyToMessageId: replyToSend?.id,
-    })
-  }, [
-    attachedProduct,
-    chat,
-    draft,
-    editRecallConfig.maxEditChars,
-    editingMessage,
-    isMutating,
-    isUploading,
-    onProductContextConsumed,
-    replyingTo,
-  ])
+  const handleComposerAddUploadFiles = useCallback(
+    (files: FileList) => {
+      void chat.addUploadFiles(files)
+    },
+    [chat]
+  )
 
-  const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === 'Escape' && editingMessage) {
-      event.preventDefault()
-      event.stopPropagation()
-      handleCancelEdit()
-      return
-    }
-    if (event.key === 'Escape' && replyingTo) {
-      event.preventDefault()
-      event.stopPropagation()
-      setReplyingTo(null)
-      return
-    }
-    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-      const isTouch =
-        typeof window !== 'undefined' &&
-        typeof window.matchMedia === 'function' &&
-        window.matchMedia('(max-width: 767px)').matches
-      if (!isTouch) {
-        event.preventDefault()
-        void handleSend()
-      }
-    }
-  }
-
-  const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
-    if (event.target.files && event.target.files.length > 0) {
-      void chat.addUploadFiles(event.target.files)
-    }
-    event.target.value = ''
-  }
+  const handleComposerRetryPendingUpload = useCallback(
+    (localId: string) => {
+      void chat.retryPendingUpload(localId)
+    },
+    [chat]
+  )
 
   const filterOptions = useMemo<LiveChatChannelFilter[]>(() => {
     const ordered: LiveChatChannel[] = [
@@ -2511,15 +3483,6 @@ export function OmniLiveChat({
 
   const activeFilterLabel =
     chat.channel === 'all' ? 'All Channels' : formatChannelFilterLabel(chat.channel)
-
-  const isEditOverLimit =
-    Boolean(editingMessage) && draft.trim().length > editRecallConfig.maxEditChars
-  const canSend = editingMessage
-    ? draft.trim().length > 0 && !isEditOverLimit && !isMutating
-    : (draft.trim().length > 0 ||
-        chat.pendingUploads.some((u) => u.status === 'ready') ||
-        Boolean(attachedProduct)) &&
-      !isUploading
 
   const isDrawer = variant === 'drawer'
 
@@ -2583,7 +3546,7 @@ export function OmniLiveChat({
               type="button"
               onClick={() => {
                 setChannelMenuOpen(false)
-                setComposerEmojiOpen(false)
+                composerControlRef.current?.closeEmoji()
                 setActiveActionMessageId(null)
                 setReactionPickerExpanded(false)
                 setShowExternalChannels((v) => !v)
@@ -2679,7 +3642,7 @@ export function OmniLiveChat({
               data-testid="live-chat-channel-filter-trigger"
               onClick={() => {
                 setShowExternalChannels(false)
-                setComposerEmojiOpen(false)
+                composerControlRef.current?.closeEmoji()
                 setActiveActionMessageId(null)
                 setReactionPickerExpanded(false)
                 setChannelMenuOpen((open) => !open)
@@ -2803,71 +3766,130 @@ export function OmniLiveChat({
               </p>
             </div>
           ) : (
-            chat.messages.map((msg, index) => {
-              const prevMsg = index > 0 ? chat.messages[index - 1] : null
-              const showDateDivider =
-                !prevMsg || getDateKey(prevMsg.occurredAt) !== getDateKey(msg.occurredAt)
-              const isGroupStart =
-                showDateDivider || !shouldGroupChatMessages(prevMsg, msg)
-              const rowSpacingClass =
-                index === 0
-                  ? ''
-                  : showDateDivider
-                    ? 'mt-4'
-                    : isGroupStart
-                      ? 'mt-[18px]'
-                      : 'mt-1'
+            <div
+              data-testid="live-chat-virtual-list"
+              data-total-count={chat.messages.length}
+              data-rendered-count={
+                virtualWindow.endIndex >= virtualWindow.startIndex
+                  ? virtualWindow.endIndex - virtualWindow.startIndex + 1
+                  : 0
+              }
+            >
+              {virtualWindow.topSpacerHeight > 0 ? (
+                <div
+                  aria-hidden="true"
+                  data-testid="live-chat-virtual-top-spacer"
+                  style={{ height: `${virtualWindow.topSpacerHeight}px` }}
+                />
+              ) : null}
+              {virtualWindow.endIndex >= virtualWindow.startIndex
+                ? chat.messages
+                    .slice(virtualWindow.startIndex, virtualWindow.endIndex + 1)
+                    .map((msg, sliceIdx) => {
+                      const index = virtualWindow.startIndex + sliceIdx
+                      const meta = rowMetas[index]
+                      const { showDateDivider, isGroupStart } = meta
+                      const rowSpacingClass =
+                        index === 0
+                          ? ''
+                          : showDateDivider
+                            ? 'pt-4'
+                            : isGroupStart
+                              ? 'pt-[18px]'
+                              : 'pt-1'
+                      const isCapsuleMounted =
+                        hoveredMessageId === msg.id ||
+                        activeActionMessageId === msg.id ||
+                        moreMenuMessageId === msg.id ||
+                        confirmRecallMessageId === msg.id
 
-              return (
-                <div key={msg.clientMessageId ?? msg.id} className={rowSpacingClass}>
-                  {showDateDivider ? (
-                    <div
-                      data-testid="live-chat-date-divider"
-                      className="mb-3.5 flex items-center gap-3 py-1"
-                    >
-                      <span className="h-px flex-1 bg-[#ece8e1]" aria-hidden="true" />
-                      <span className="shrink-0 text-[10px] font-medium uppercase tracking-[0.14em] text-[#8a8278]">
-                        {formatDateDivider(msg.occurredAt)}
-                      </span>
-                      <span className="h-px flex-1 bg-[#ece8e1]" aria-hidden="true" />
-                    </div>
-                  ) : null}
-                  <ChatMessageRow
-                    message={msg}
-                    referencedReplyMessage={
-                      msg.replyTo ? messageById.get(msg.replyTo.id) ?? null : null
-                    }
-                    isGroupStart={isGroupStart}
-                    customerMonogram={customerMonogram}
-                    isHighlighted={highlightedMessageId === msg.id}
-                    isActionBarOpen={activeActionMessageId === msg.id}
-                    isReactionPickerExpanded={
-                      activeActionMessageId === msg.id && reactionPickerExpanded
-                    }
-                    isMoreMenuOpen={moreMenuMessageId === msg.id}
-                    isConfirmingRecall={confirmRecallMessageId === msg.id}
-                    isRecalling={isMutating && confirmRecallMessageId === msg.id}
-                    canEdit={canEditChatMessage(msg, editRecallConfig, nowMs)}
-                    canRecall={canRecallChatMessage(msg, editRecallConfig, nowMs)}
-                    reactionPlacement={reactionPlacement}
-                    onToggleActionBar={handleToggleActionBar}
-                    onOpenExtendedReactionPicker={handleOpenExtendedReactionPicker}
-                    onToggleMoreMenu={handleToggleMoreMenu}
-                    onCloseActionBar={handleCloseActionBar}
-                    onToggleReaction={handleToggleMessageReaction}
-                    onReply={handleSelectReply}
-                    onStartEdit={handleStartEdit}
-                    onRequestRecallConfirm={handleRequestRecallConfirm}
-                    onCancelRecallConfirm={handleCancelRecallConfirm}
-                    onConfirmRecall={(msgId) => void handleConfirmRecall(msgId)}
-                    onJumpToMessage={handleJumpToMessage}
-                    onRetry={(clientId) => void chat.retryMessage(clientId)}
-                    resolveMediaUrl={chat.resolveMediaUrl}
-                    resolveVideoPlaybackUrl={chat.resolveVideoPlaybackUrl}
-                  />
-                </div>
-              )
-            })
+                      return (
+                        <VirtualRowMeasureWrapper
+                          key={meta.key}
+                          rowKey={meta.key}
+                          className={rowSpacingClass}
+                          registerMeasureNode={registerMeasureNode}
+                        >
+                          {showDateDivider ? (
+                            <div
+                              data-testid="live-chat-date-divider"
+                              className="mb-3.5 flex items-center gap-3 py-1"
+                            >
+                              <span
+                                className="h-px flex-1 bg-[#ece8e1]"
+                                aria-hidden="true"
+                              />
+                              <span className="shrink-0 text-[10px] font-medium uppercase tracking-[0.14em] text-[#8a8278]">
+                                {formatDateDivider(msg.occurredAt)}
+                              </span>
+                              <span
+                                className="h-px flex-1 bg-[#ece8e1]"
+                                aria-hidden="true"
+                              />
+                            </div>
+                          ) : null}
+                          <ChatMessageRow
+                            message={msg}
+                            referencedReplyMessage={
+                              msg.replyTo
+                                ? messageById.get(msg.replyTo.id) ?? null
+                                : null
+                            }
+                            isGroupStart={isGroupStart}
+                            customerMonogram={customerMonogram}
+                            isHighlighted={highlightedMessageId === msg.id}
+                            isCapsuleMounted={isCapsuleMounted}
+                            isActionBarOpen={activeActionMessageId === msg.id}
+                            isReactionPickerExpanded={
+                              activeActionMessageId === msg.id &&
+                              reactionPickerExpanded
+                            }
+                            isMoreMenuOpen={moreMenuMessageId === msg.id}
+                            isConfirmingRecall={confirmRecallMessageId === msg.id}
+                            isRecalling={
+                              isMutating && confirmRecallMessageId === msg.id
+                            }
+                            canEdit={
+                              isCapsuleMounted &&
+                              canEditChatMessage(msg, editRecallConfig, nowMs)
+                            }
+                            canRecall={
+                              isCapsuleMounted &&
+                              canRecallChatMessage(msg, editRecallConfig, nowMs)
+                            }
+                            reactionPlacement={reactionPlacement}
+                            onHoverStart={handleHoverStart}
+                            onHoverEnd={handleHoverEnd}
+                            onToggleActionBar={handleToggleActionBar}
+                            onOpenExtendedReactionPicker={
+                              handleOpenExtendedReactionPicker
+                            }
+                            onToggleMoreMenu={handleToggleMoreMenu}
+                            onCloseActionBar={handleCloseActionBar}
+                            onToggleReaction={handleToggleMessageReaction}
+                            onReply={handleSelectReply}
+                            onStartEdit={handleStartEdit}
+                            onRequestRecallConfirm={handleRequestRecallConfirm}
+                            onCancelRecallConfirm={handleCancelRecallConfirm}
+                            onConfirmRecall={handleConfirmRecallStable}
+                            onJumpToMessage={handleJumpToMessage}
+                            onRetry={handleRetryStable}
+                            resolveMediaUrl={chat.resolveMediaUrl}
+                            resolveVideoPlaybackUrl={chat.resolveVideoPlaybackUrl}
+                            registerReadNode={registerReadNode}
+                          />
+                        </VirtualRowMeasureWrapper>
+                      )
+                    })
+                : null}
+              {virtualWindow.bottomSpacerHeight > 0 ? (
+                <div
+                  aria-hidden="true"
+                  data-testid="live-chat-virtual-bottom-spacer"
+                  style={{ height: `${virtualWindow.bottomSpacerHeight}px` }}
+                />
+              ) : null}
+            </div>
           )}
         </div>
 
@@ -2891,432 +3913,37 @@ export function OmniLiveChat({
         ) : null}
       </div>
 
-      {/* Unified Precision Bottom Composer */}
-      <div className="relative shrink-0 border-t border-[#ebe6de] bg-white px-3.5 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))]">
-        {/* Solid Upward Composer Emoji Picker */}
-        {composerEmojiOpen ? (
-          <div
-            ref={composerEmojiPopoverRef}
-            className="absolute bottom-full left-3.5 z-30 mb-2 w-[min(324px,calc(100%-28px))]"
-          >
-            <ChatEmojiPicker
-              mode="composer"
-              onSelect={handleInsertComposerEmoji}
-            />
-          </div>
-        ) : null}
-
-        {/* Gentle Reaction Error Notice */}
-        {chat.reactionError ? (
-          <div
-            role="status"
-            data-testid="live-chat-reaction-error"
-            className="mb-2 flex items-center justify-between gap-2 rounded-[10px] border border-[#ebe6de] bg-[#faf9f6] px-3 py-1.5 text-[11.5px] text-[#5c564e]"
-          >
-            <span>{chat.reactionError}</span>
-            <button
-              type="button"
-              aria-label="Dismiss notice"
-              onClick={chat.clearReactionError}
-              className="shrink-0 text-[#7c756b] transition-colors hover:text-[#0b0b0b] cursor-pointer"
-            >
-              <CloseIcon className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        ) : null}
-
-        {/* Gentle Mutation Error Notice */}
-        {mutationError ? (
-          <div
-            role="alert"
-            data-testid="live-chat-mutation-error"
-            className="mb-2 flex items-center justify-between gap-2 rounded-[10px] border border-[#efc8c4] bg-[#fff5f4] px-3 py-1.5 text-[11.5px] text-[#b42318]"
-          >
-            <span>{mutationError}</span>
-            <button
-              type="button"
-              aria-label="Dismiss message notice"
-              onClick={() => setMutationError(null)}
-              className="shrink-0 text-[#b42318] cursor-pointer"
-            >
-              <CloseIcon className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        ) : null}
-
-        {/* Editing Message Strip (2px Warm Gold Left Bar) */}
-        {editingMessage ? (
-          <div
-            data-testid="live-chat-edit-strip"
-            className="mb-2 flex items-center gap-2.5 rounded-[10px] border border-[#ebe6de] border-l-2 border-l-[#b89b67] bg-[#faf9f6] px-3 py-1.5"
-          >
-            <EditPencilIcon className="h-3.5 w-3.5 shrink-0 text-[#9c7b43]" />
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center justify-between gap-2 text-[11px] leading-tight">
-                <span className="font-medium text-[#0b0b0b]">
-                  Editing message
-                </span>
-                {draft.trim().length > editRecallConfig.maxEditChars - 200 ? (
-                  <span
-                    className={`tabular-nums text-[10.5px] ${
-                      isEditOverLimit ? 'font-medium text-[#b42318]' : 'text-[#8a8278]'
-                    }`}
-                  >
-                    {draft.trim().length}/{editRecallConfig.maxEditChars}
-                  </span>
-                ) : null}
-              </div>
-              <p className="m-0 mt-0.5 truncate text-[12px] text-[#5c564e]">
-                {editingMessage.text}
-              </p>
-            </div>
-            <button
-              type="button"
-              aria-label="Cancel edit"
-              data-testid="live-chat-cancel-edit"
-              onClick={handleCancelEdit}
-              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[#7c756b] transition-colors hover:bg-[#f4f2ee] hover:text-[#0b0b0b] cursor-pointer"
-            >
-              <CloseIcon className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        ) : null}
-
-        {/* Replying-To Preview Strip (2px Warm Gold Left Bar) */}
-        {!editingMessage && replyingTo ? (
-          <div
-            data-testid="live-chat-reply-preview"
-            className="mb-2 flex items-center gap-2.5 rounded-[10px] border border-[#ebe6de] border-l-2 border-l-[#b89b67] bg-[#faf9f6] px-3 py-1.5"
-          >
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1.5 text-[11px] leading-tight">
-                <span className="font-medium text-[#0b0b0b]">
-                  Replying to {formatReplySenderLabel(replyingTo)}
-                </span>
-                {formatChannelHeaderTag(replyingTo.channel) ? (
-                  <span className="text-[9px] font-medium uppercase tracking-[0.09em] text-[#8a8278]">
-                    {formatChannelHeaderTag(replyingTo.channel)}
-                  </span>
-                ) : null}
-              </div>
-              <p className="m-0 mt-0.5 truncate text-[12px] text-[#5c564e]">
-                {formatReplyPreviewText(
-                  replyingTo,
-                  messageById.get(replyingTo.id) ?? null
-                ).text}
-              </p>
-            </div>
-            <button
-              type="button"
-              aria-label="Cancel reply"
-              data-testid="live-chat-cancel-reply"
-              onClick={() => setReplyingTo(null)}
-              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[#7c756b] transition-colors hover:bg-[#f4f2ee] hover:text-[#0b0b0b] cursor-pointer"
-            >
-              <CloseIcon className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        ) : null}
-
-        {/* Attached Product Context Preview Strip */}
-        {!editingMessage && attachedProduct ? (
-          <div
-            data-testid="live-chat-attached-product"
-            className="mb-2 flex items-center gap-2.5 rounded-[12px] border border-[#ebe6de] bg-[#faf9f6] px-2.5 py-2"
-          >
-            {sanitizeLiveChatUrl(attachedProduct.imageUrl) ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={sanitizeLiveChatUrl(attachedProduct.imageUrl)!}
-                alt={attachedProduct.title || 'Selected product'}
-                width={38}
-                height={38}
-                referrerPolicy="no-referrer"
-                className="h-[38px] w-[38px] shrink-0 rounded-[8px] object-cover bg-[#efeae1]"
-              />
-            ) : (
-              <span className="inline-flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-[8px] bg-[#efeae1] text-[#0b0b0b]">
-                <BagIcon className="h-4 w-4" />
-              </span>
-            )}
-            <div className="min-w-0 flex-1">
-              <p className="m-0 truncate text-[12.5px] font-medium text-[#0b0b0b]">
-                {attachedProduct.title || 'Selected piece'}
-              </p>
-              {attachedProduct.priceLabel ? (
-                <p className="m-0 truncate text-[11px] text-[#7c756b]">
-                  {attachedProduct.priceLabel}
-                </p>
-              ) : (
-                <p className="m-0 truncate text-[11px] text-[#7c756b]">
-                  Ready to include with your message
-                </p>
-              )}
-            </div>
-            <button
-              type="button"
-              aria-label="Remove product attachment"
-              data-testid="live-chat-remove-product"
-              onClick={() => {
-                setAttachedProduct(null)
-                onProductContextConsumed?.()
-              }}
-              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[#7c756b] transition-colors hover:bg-[#f4f2ee] hover:text-[#0b0b0b] cursor-pointer"
-            >
-              <CloseIcon className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        ) : null}
-
-        {/* Upload Error Notice */}
-        {chat.uploadError ? (
-          <div
-            role="alert"
-            className="mb-2 flex items-center justify-between gap-2 rounded-[10px] border border-[#fecaca] bg-[#fef2f2] px-3 py-1.5 text-[11.5px] text-[#b91c1c]"
-          >
-            <span>{chat.uploadError}</span>
-            <button
-              type="button"
-              aria-label="Dismiss upload error"
-              onClick={chat.clearUploadError}
-              className="shrink-0 text-[#b91c1c] cursor-pointer"
-            >
-              <CloseIcon className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        ) : null}
-
-        {/* Pending Photo & Video Upload Previews */}
-        {!editingMessage && chat.pendingUploads.length > 0 ? (
-          <div
-            data-testid="live-chat-pending-uploads"
-            className="mb-2 flex items-center gap-2 overflow-x-auto pb-0.5"
-          >
-            {chat.pendingUploads.map((item) =>
-              item.mediaType === 'video' ? (
-                <div
-                  key={item.localId}
-                  data-testid="live-chat-pending-video"
-                  className="flex min-w-[220px] max-w-full flex-1 items-center gap-2.5 rounded-[10px] border border-[#dfd9cf] bg-[#faf9f6] px-2.5 py-2"
-                >
-                  <div className="relative flex h-10 w-12 shrink-0 items-center justify-center overflow-hidden rounded-[7px] bg-[#141312] text-white">
-                    {item.previewUrl ? (
-                      <video
-                        src={item.previewUrl}
-                        muted
-                        playsInline
-                        preload="metadata"
-                        className={`h-full w-full object-cover ${
-                          item.status === 'ready' ? 'opacity-90' : 'opacity-50'
-                        }`}
-                      />
-                    ) : null}
-                    <span
-                      aria-hidden="true"
-                      className="pointer-events-none absolute inset-0 flex items-center justify-center text-white"
-                    >
-                      <VideoIcon className="h-4 w-4" />
-                    </span>
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <p className="m-0 truncate text-[12px] font-medium text-[#0b0b0b]">
-                      {item.fileName}
-                    </p>
-                    <div className="mt-0.5 flex items-center gap-1.5 text-[10.5px] text-[#7c756b]">
-                      {formatChatFileSize(item.sizeBytes) ? (
-                        <span>{formatChatFileSize(item.sizeBytes)}</span>
-                      ) : null}
-                      {item.status === 'preparing' ? (
-                        <span>· Preparing…</span>
-                      ) : item.status === 'uploading' ? (
-                        <span>· Uploading {item.progress}%</span>
-                      ) : item.status === 'completing' ? (
-                        <span>· Finalizing…</span>
-                      ) : item.status === 'ready' ? (
-                        <span className="text-[#4e4942]">· Ready</span>
-                      ) : (
-                        <span className="text-[#b42318]">· Failed</span>
-                      )}
-                    </div>
-                    {item.status !== 'ready' && item.status !== 'error' ? (
-                      <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-[#e6e0d6]">
-                        <div
-                          style={{ width: `${item.progress}%` }}
-                          className="h-full bg-[#0b0b0b] transition-[width] duration-150"
-                        />
-                      </div>
-                    ) : null}
-                  </div>
-                  {item.status === 'error' ? (
-                    <button
-                      type="button"
-                      data-testid="live-chat-retry-upload-btn"
-                      onClick={() => void chat.retryPendingUpload(item.localId)}
-                      className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[#efc8c4] bg-[#fff5f4] px-2 py-0.5 text-[10.5px] font-medium text-[#b42318] transition-colors hover:bg-[#feeceb] cursor-pointer"
-                    >
-                      <RetryIcon className="h-3 w-3" />
-                      <span>Retry</span>
-                    </button>
-                  ) : null}
-                  <button
-                    type="button"
-                    aria-label={`Remove ${item.fileName}`}
-                    onClick={() => chat.removePendingUpload(item.localId)}
-                    className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[#7c756b] transition-colors hover:bg-[#ebe6de] hover:text-[#0b0b0b] cursor-pointer"
-                  >
-                    <CloseIcon className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              ) : (
-                <div
-                  key={item.localId}
-                  className="relative h-14 w-14 shrink-0 overflow-hidden rounded-[10px] border border-[#dfd9cf] bg-[#faf9f6]"
-                >
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    src={item.previewUrl}
-                    alt={item.fileName}
-                    className={`h-full w-full object-cover ${
-                      item.status === 'ready' ? '' : 'opacity-60'
-                    }`}
-                  />
-                  {item.status !== 'ready' && item.status !== 'error' ? (
-                    <div className="absolute inset-x-1 bottom-1 h-1 overflow-hidden rounded-full bg-black/20">
-                      <div
-                        style={{ width: `${item.progress}%` }}
-                        className="h-full bg-[#0b0b0b] transition-[width] duration-150"
-                      />
-                    </div>
-                  ) : null}
-                  {item.status === 'error' ? (
-                    <button
-                      type="button"
-                      data-testid="live-chat-retry-upload-btn"
-                      onClick={() => void chat.retryPendingUpload(item.localId)}
-                      className="absolute inset-x-0 bottom-0 bg-[#b91c1c] py-0.5 text-center text-[9.5px] font-medium text-white cursor-pointer"
-                    >
-                      Retry
-                    </button>
-                  ) : null}
-                  <button
-                    type="button"
-                    aria-label={`Remove ${item.fileName}`}
-                    onClick={() => chat.removePendingUpload(item.localId)}
-                    className="absolute right-1 top-1 inline-flex h-[18px] w-[18px] items-center justify-center rounded-full bg-[#0b0b0b] text-white cursor-pointer"
-                  >
-                    <CloseIcon className="h-2.5 w-2.5" />
-                  </button>
-                </div>
-              )
-            )}
-          </div>
-        ) : null}
-
-        {/* Precision Single-Box Composer */}
-        <div
-          data-testid="live-chat-composer-box"
-          className="flex items-end gap-1 rounded-[14px] border border-[#dfd9cf] bg-white pl-2 pr-1.5 py-1.5 transition-colors duration-150 focus-within:border-[#0b0b0b]"
-        >
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept={LIVE_CHAT_FILE_INPUT_ACCEPT}
-            multiple
-            onChange={handleFileChange}
-            className="hidden"
-            data-testid="live-chat-file-input"
-          />
-
-          {/* Refined Left Icon Cluster (bottom-aligned) */}
-          <div className="flex shrink-0 items-center gap-0.5">
-            {!editingMessage ? (
-              <button
-                type="button"
-                aria-label="Attach photo or video"
-                title="Attach photo or video"
-                data-testid="live-chat-attach-btn"
-                onClick={() => fileInputRef.current?.click()}
-                disabled={hasPendingVideo || chat.pendingUploads.length >= chat.maxAttachments}
-                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#7c756b] transition-colors duration-150 hover:bg-[#f4f2ee] hover:text-[#0b0b0b] disabled:opacity-40 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b]"
-              >
-                {isUploading ? (
-                  <SpinnerIcon className="h-[17px] w-[17px] animate-spin text-[#0b0b0b]" />
-                ) : (
-                  <PhotoIcon className="h-[18px] w-[18px]" />
-                )}
-              </button>
-            ) : null}
-
-            <button
-              ref={composerEmojiTriggerRef}
-              type="button"
-              aria-label="Add emoji"
-              aria-expanded={composerEmojiOpen}
-              aria-haspopup="dialog"
-              data-testid="live-chat-emoji-btn"
-              onClick={() => {
-                setChannelMenuOpen(false)
-                setActiveActionMessageId(null)
-                setReactionPickerExpanded(false)
-                setMoreMenuMessageId(null)
-                setComposerEmojiOpen((open) => !open)
-              }}
-              className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b] ${
-                composerEmojiOpen
-                  ? 'bg-[#f4f2ee] text-[#0b0b0b]'
-                  : 'text-[#7c756b] hover:bg-[#f4f2ee] hover:text-[#0b0b0b]'
-              }`}
-            >
-              <EmojiIcon className="h-[18px] w-[18px]" />
-            </button>
-          </div>
-
-          <textarea
-            ref={textareaRef}
-            rows={1}
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={handleKeyDown}
-            placeholder={editingMessage ? 'Edit your message…' : 'Write a message…'}
-            aria-label={editingMessage ? 'Edit message' : 'Message'}
-            data-testid="live-chat-input"
-            className="max-h-[120px] min-h-[32px] flex-1 resize-none border-0 bg-transparent px-1.5 py-[5px] text-[13.5px] leading-[1.48] text-[#0b0b0b] placeholder:text-[#9a9389] focus:outline-none"
-          />
-
-          {/* Precision Circular Send / Save Button (32x32px, warm stone idle -> obsidian active) */}
-          <button
-            type="button"
-            aria-label={editingMessage ? 'Save edited message' : 'Send message'}
-            data-testid={editingMessage ? 'live-chat-save-edit-btn' : 'live-chat-send-btn'}
-            disabled={!canSend}
-            onClick={() => void handleSend()}
-            className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-[background-color,color,transform] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b] ${
-              canSend
-                ? 'bg-[#0b0b0b] text-white hover:bg-[#1f1f1f] active:scale-[0.94] cursor-pointer'
-                : 'bg-[#eae6df] text-[#9a9389] cursor-default'
-            }`}
-          >
-            {editingMessage ? (
-              isMutating ? (
-                <SpinnerIcon className="h-[15px] w-[15px] animate-spin" />
-              ) : (
-                <CheckIcon className="h-[15px] w-[15px]" />
-              )
-            ) : (
-              <SendArrowIcon className="h-[15px] w-[15px]" />
-            )}
-          </button>
-        </div>
-
-        {/* Keep subtle privacy-safe link for desktop page visitors */}
-        {!isDrawer ? (
-          <div className="sr-only">
-            <Link href="/contact" prefetch={false}>
-              Contact support
-            </Link>
-          </div>
-        ) : null}
-      </div>
+      {/* Isolated Precision Bottom Composer (typing re-renders ONLY this subtree, 0 list re-renders) */}
+      <LiveChatComposer
+        controlRef={composerControlRef}
+        isDrawer={isDrawer}
+        editingMessage={editingMessage}
+        replyingTo={replyingTo}
+        replyReferencedMessage={
+          replyingTo ? messageById.get(replyingTo.id) ?? null : null
+        }
+        attachedProduct={attachedProduct}
+        pendingUploads={chat.pendingUploads}
+        maxAttachments={chat.maxAttachments}
+        editRecallConfig={editRecallConfig}
+        uploadError={chat.uploadError}
+        reactionError={chat.reactionError}
+        mutationError={mutationError}
+        isMutating={isMutating}
+        onClearUploadError={chat.clearUploadError}
+        onClearReactionError={chat.clearReactionError}
+        onClearMutationError={handleComposerClearMutationError}
+        onSetMutationError={setMutationError}
+        onCancelEdit={handleCancelEdit}
+        onCancelReply={handleComposerCancelReply}
+        onRemoveProduct={handleComposerRemoveProduct}
+        onAddUploadFiles={handleComposerAddUploadFiles}
+        onRetryPendingUpload={handleComposerRetryPendingUpload}
+        onRemovePendingUpload={chat.removePendingUpload}
+        onCloseOtherMenus={handleComposerCloseOtherMenus}
+        onSendMessage={handleComposerSendMessage}
+        onSaveEdit={handleComposerSaveEdit}
+      />
     </div>
   )
 }

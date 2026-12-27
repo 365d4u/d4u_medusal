@@ -18,12 +18,15 @@ import {
   CHAT_VIDEO_BOX_HEIGHT,
   CHAT_VIDEO_BOX_WIDTH,
   DEFAULT_EDIT_RECALL_CONFIG,
+  DEFAULT_VIRTUAL_OVERSCAN,
+  DEFAULT_VIRTUAL_VIEWPORT_HEIGHT,
   LIVE_CHAT_FILE_INPUT_ACCEPT,
   LiveChatTokenManager,
   QUICK_REACTION_EMOJIS,
   aggregateMessageReactions,
   applyStreamEvent,
   buildApiMessageContext,
+  buildChatRowLayoutMetas,
   buildLoginRedirectForLiveChat,
   buildMessagesUrlWithContext,
   buildReplyToPreview,
@@ -32,16 +35,20 @@ import {
   canRecallChatMessage,
   clearChatMediaUrlCache,
   clearChatPlaybackUrlCache,
+  clearLiveChatWarmCache,
   completeChatUpload,
   computeChatImageBox,
   computeMaxSequenceId,
   computeReactionToggle,
+  computeScrollTopForIndex,
+  computeVirtualWindow,
   consumeChatEventStream,
   createMonotonicUnreadTracker,
   createNotificationDeduper,
   createPresenceReporter,
   createSseFrameParser,
   editChatMessage,
+  estimateChatRowHeight,
   evaluateLiveChatAutoProbe,
   extractCustomerMonogram,
   fetchChatBootstrap,
@@ -61,6 +68,8 @@ import {
   getCustomerReactionEmoji,
   getDesktopNotificationUiState,
   getFriendlyMutationError,
+  getLiveChatWarmSnapshot,
+  getWarmChannelSnapshot,
   invalidateCachedChatPlaybackUrl,
   isCopyFreeOfTechnicalJargon,
   isEligibleLiveChatReadReceiptTarget,
@@ -91,6 +100,8 @@ import {
   setCachedChatMediaUrl,
   setCachedChatPlaybackUrl,
   setLiveChatAuthHint,
+  setWarmBootstrapSnapshot,
+  setWarmChannelSnapshot,
   shouldGroupChatMessages,
   stripUnreadTitlePrefix,
   updateChatMessageReaction,
@@ -1348,9 +1359,12 @@ describe('Item 769 Live Chat: Lightweight Emoji Picker & Bidirectional Message R
         CHAT_VIDEO_BOX_HEIGHT,
         CHAT_VIDEO_BOX_WIDTH,
         DEFAULT_EDIT_RECALL_CONFIG,
+        DEFAULT_VIRTUAL_OVERSCAN,
+        DEFAULT_VIRTUAL_VIEWPORT_HEIGHT,
         LIVE_CHAT_FILE_INPUT_ACCEPT,
         QUICK_REACTION_EMOJIS,
         aggregateMessageReactions,
+        buildChatRowLayoutMetas,
         buildReplyToPreview,
         canEditChatMessage,
         canReactToMessage,
@@ -1358,6 +1372,9 @@ describe('Item 769 Live Chat: Lightweight Emoji Picker & Bidirectional Message R
         clearChatMediaUrlCache,
         clearChatPlaybackUrlCache,
         computeChatImageBox,
+        computeScrollTopForIndex,
+        computeVirtualWindow,
+        estimateChatRowHeight,
         extractCustomerMonogram,
         formatChannelFilterLabel,
         formatChannelHeaderTag,
@@ -1429,18 +1446,69 @@ describe('Item 769 Live Chat: Lightweight Emoji Picker & Bidirectional Message R
     const liveHtml = html.slice(liveIdx, waIdx)
     const waHtml = html.slice(waIdx)
 
-    // live_chat message has React button, quick reaction buttons, and interactive <button> pill with count 2 and mine=true
-    assert.match(liveHtml, /data-testid="live-chat-react-btn"/)
-    assert.match(liveHtml, /data-testid="live-chat-quick-reaction-/)
+    // At rest (no hover/active message): ZERO hidden floating action buttons in DOM!
+    assert.doesNotMatch(html, /data-testid="live-chat-message-actions"/)
+    assert.doesNotMatch(html, /data-testid="live-chat-react-btn"/)
+    assert.doesNotMatch(html, /data-testid="live-chat-quick-reaction-/)
+    assert.doesNotMatch(html, /data-testid="live-chat-reply-btn"/)
+
+    // Reaction pills render inside pure-white outer isolation shell: interactive <button> on live_chat, read-only <span> on whatsapp
+    assert.match(liveHtml, /data-testid="live-chat-reaction-pill-shell"/)
     assert.match(liveHtml, /<button[^>]*data-testid="live-chat-reaction-pill"[^>]*data-mine="true"/)
     assert.match(liveHtml, />2<\/span>/)
-
-    // whatsapp message has NO React button or quick reactions, still has Reply button, and renders read-only <span> pill
-    assert.doesNotMatch(waHtml, /data-testid="live-chat-react-btn"/)
-    assert.doesNotMatch(waHtml, /data-testid="live-chat-quick-reaction-/)
-    assert.match(waHtml, /data-testid="live-chat-reply-btn"/)
+    assert.match(waHtml, /data-testid="live-chat-reaction-pill-shell"/)
     assert.match(waHtml, /<span[^>]*data-testid="live-chat-reaction-pill"[^>]*data-readonly="true"/)
     assert.doesNotMatch(waHtml, /<button[^>]*data-testid="live-chat-reaction-pill"/)
+
+    // When activeActionMessageId activates a single message, ONLY that message mounts the floating capsule:
+    const renderWithActive = (activeId: string) => {
+      const patched = liveChatSource.replace(
+        'const [activeActionMessageId, setActiveActionMessageId] = useState<string | null>(null)',
+        `const [activeActionMessageId, setActiveActionMessageId] = useState<string | null>('${activeId}')`
+      )
+      const compiled = ts.transpileModule(patched, {
+        compilerOptions: {
+          module: ts.ModuleKind.CommonJS,
+          target: ts.ScriptTarget.ES2022,
+          jsx: ts.JsxEmit.React,
+        },
+      })
+      const exp = {} as { OmniLiveChat: React.FC<{ variant: string; enabled: boolean }> }
+      new Function('require', 'exports', 'React', compiled.outputText)(
+        (name: string) => mocks[name] ?? {},
+        exp,
+        React
+      )
+      return renderToStaticMarkup(
+        React.createElement(exp.OmniLiveChat, { variant: 'drawer', enabled: true })
+      )
+    }
+
+    // Active live_chat message: mounts React + quick reactions + Reply ONLY on msg_live_render
+    const activeLiveFull = renderWithActive('msg_live_render')
+    const activeLiveSplit = activeLiveFull.indexOf('data-message-id="msg_wa_render"')
+    const activeLiveSection = activeLiveFull.slice(
+      activeLiveFull.indexOf('data-message-id="msg_live_render"'),
+      activeLiveSplit
+    )
+    const inactiveWaSection = activeLiveFull.slice(activeLiveSplit)
+    assert.match(activeLiveSection, /data-testid="live-chat-react-btn"/)
+    assert.match(activeLiveSection, /data-testid="live-chat-quick-reaction-/)
+    assert.match(activeLiveSection, /data-testid="live-chat-reply-btn"/)
+    assert.doesNotMatch(inactiveWaSection, /data-testid="live-chat-message-actions"/)
+
+    // Active whatsapp message: mounts Reply-only (NO React button or quick reactions) ONLY on msg_wa_render
+    const activeWaFull = renderWithActive('msg_wa_render')
+    const activeWaIdx = activeWaFull.indexOf('data-message-id="msg_wa_render"')
+    const inactiveLiveSection = activeWaFull.slice(
+      activeWaFull.indexOf('data-message-id="msg_live_render"'),
+      activeWaIdx
+    )
+    const activeWaSection = activeWaFull.slice(activeWaIdx)
+    assert.doesNotMatch(inactiveLiveSection, /data-testid="live-chat-message-actions"/)
+    assert.doesNotMatch(activeWaSection, /data-testid="live-chat-react-btn"/)
+    assert.doesNotMatch(activeWaSection, /data-testid="live-chat-quick-reaction-/)
+    assert.match(activeWaSection, /data-testid="live-chat-reply-btn"/)
   })
 })
 
@@ -1750,9 +1818,12 @@ describe('Item 791 Live Chat: Haute Atelier UI, 1.5px Vector Icon Suite & Messag
         CHAT_VIDEO_BOX_HEIGHT,
         CHAT_VIDEO_BOX_WIDTH,
         DEFAULT_EDIT_RECALL_CONFIG,
+        DEFAULT_VIRTUAL_OVERSCAN,
+        DEFAULT_VIRTUAL_VIEWPORT_HEIGHT,
         LIVE_CHAT_FILE_INPUT_ACCEPT,
         QUICK_REACTION_EMOJIS,
         aggregateMessageReactions,
+        buildChatRowLayoutMetas,
         buildReplyToPreview,
         canEditChatMessage,
         canReactToMessage,
@@ -1760,6 +1831,9 @@ describe('Item 791 Live Chat: Haute Atelier UI, 1.5px Vector Icon Suite & Messag
         clearChatMediaUrlCache,
         clearChatPlaybackUrlCache,
         computeChatImageBox,
+        computeScrollTopForIndex,
+        computeVirtualWindow,
+        estimateChatRowHeight,
         extractCustomerMonogram,
         formatChannelFilterLabel,
         formatChannelHeaderTag,
@@ -1965,9 +2039,12 @@ describe('Item 791 Live Chat: Haute Atelier UI, 1.5px Vector Icon Suite & Messag
         CHAT_VIDEO_BOX_HEIGHT,
         CHAT_VIDEO_BOX_WIDTH,
         DEFAULT_EDIT_RECALL_CONFIG,
+        DEFAULT_VIRTUAL_OVERSCAN,
+        DEFAULT_VIRTUAL_VIEWPORT_HEIGHT,
         LIVE_CHAT_FILE_INPUT_ACCEPT,
         QUICK_REACTION_EMOJIS,
         aggregateMessageReactions,
+        buildChatRowLayoutMetas,
         buildReplyToPreview,
         canEditChatMessage,
         canReactToMessage,
@@ -1975,6 +2052,9 @@ describe('Item 791 Live Chat: Haute Atelier UI, 1.5px Vector Icon Suite & Messag
         clearChatMediaUrlCache,
         clearChatPlaybackUrlCache,
         computeChatImageBox,
+        computeScrollTopForIndex,
+        computeVirtualWindow,
+        estimateChatRowHeight,
         extractCustomerMonogram,
         formatChannelFilterLabel,
         formatChannelHeaderTag,
@@ -2985,9 +3065,12 @@ describe('Item 826 Live Chat: Bidirectional Video Playback & Direct R2 Video Upl
         CHAT_VIDEO_BOX_HEIGHT,
         CHAT_VIDEO_BOX_WIDTH,
         DEFAULT_EDIT_RECALL_CONFIG,
+        DEFAULT_VIRTUAL_OVERSCAN,
+        DEFAULT_VIRTUAL_VIEWPORT_HEIGHT,
         LIVE_CHAT_FILE_INPUT_ACCEPT,
         QUICK_REACTION_EMOJIS,
         aggregateMessageReactions,
+        buildChatRowLayoutMetas,
         buildReplyToPreview,
         canEditChatMessage,
         canReactToMessage,
@@ -2995,6 +3078,9 @@ describe('Item 826 Live Chat: Bidirectional Video Playback & Direct R2 Video Upl
         clearChatMediaUrlCache,
         clearChatPlaybackUrlCache,
         computeChatImageBox,
+        computeScrollTopForIndex,
+        computeVirtualWindow,
+        estimateChatRowHeight,
         extractCustomerMonogram,
         formatChannelFilterLabel,
         formatChannelHeaderTag,
@@ -3838,8 +3924,28 @@ describe('Item 841 Live Chat: Bidirectional Timed Edit (15m) & Recall/Unsend (2m
       sequenceId: '93',
     })
 
-    const renderWithEditRecallEnabled = (flagEnabled: boolean) => {
-      const omniMod = compileModule('components/live-chat/OmniLiveChat.tsx', {
+    const renderWithEditRecallEnabled = (
+      flagEnabled: boolean,
+      activeMessageId: string | null = null
+    ) => {
+      const omniSrcRaw = readFileSync(
+        path.join(WEB_SRC, 'components/live-chat/OmniLiveChat.tsx'),
+        'utf8'
+      )
+      const patchedSrc = activeMessageId
+        ? omniSrcRaw.replace(
+            'const [activeActionMessageId, setActiveActionMessageId] = useState<string | null>(null)',
+            `const [activeActionMessageId, setActiveActionMessageId] = useState<string | null>('${activeMessageId}')`
+          )
+        : omniSrcRaw
+      const { outputText } = ts.transpileModule(patchedSrc, {
+        compilerOptions: {
+          module: ts.ModuleKind.CommonJS,
+          target: ts.ScriptTarget.ES2022,
+          jsx: ts.JsxEmit.React,
+        },
+      })
+      const omniReqMocks: Record<string, unknown> = {
         react: React,
         'next/link': { default: ({ children }: { children: React.ReactNode }) => children },
         'next/navigation': { useRouter: () => ({}), usePathname: () => '/account/messages' },
@@ -3857,9 +3963,12 @@ describe('Item 841 Live Chat: Bidirectional Timed Edit (15m) & Recall/Unsend (2m
           CHAT_VIDEO_BOX_HEIGHT,
           CHAT_VIDEO_BOX_WIDTH,
           DEFAULT_EDIT_RECALL_CONFIG,
+          DEFAULT_VIRTUAL_OVERSCAN,
+          DEFAULT_VIRTUAL_VIEWPORT_HEIGHT,
           LIVE_CHAT_FILE_INPUT_ACCEPT,
           QUICK_REACTION_EMOJIS,
           aggregateMessageReactions,
+          buildChatRowLayoutMetas,
           buildReplyToPreview,
           canEditChatMessage,
           canReactToMessage,
@@ -3867,6 +3976,9 @@ describe('Item 841 Live Chat: Bidirectional Timed Edit (15m) & Recall/Unsend (2m
           clearChatMediaUrlCache,
           clearChatPlaybackUrlCache,
           computeChatImageBox,
+          computeScrollTopForIndex,
+          computeVirtualWindow,
+          estimateChatRowHeight,
           extractCustomerMonogram,
           formatChannelFilterLabel,
           formatChannelHeaderTag,
@@ -3921,19 +4033,30 @@ describe('Item 841 Live Chat: Bidirectional Timed Edit (15m) & Recall/Unsend (2m
             markVisibleRead: async () => {},
           }),
         },
-      }) as { OmniLiveChat: React.FC<{ variant: string; enabled: boolean }> }
+      }
+      const omniMod = {} as { OmniLiveChat: React.FC<{ variant: string; enabled: boolean }> }
+      new Function('require', 'exports', 'React', outputText)(
+        (name: string) => omniReqMocks[name] ?? {},
+        omniMod,
+        React
+      )
 
       return renderToStaticMarkup(
         React.createElement(omniMod.OmniLiveChat, { variant: 'drawer', enabled: true })
       )
     }
 
-    // Feature flag OFF: zero more-actions buttons
-    const htmlOff = renderWithEditRecallEnabled(false)
+    // Feature flag OFF (even when customer message is activated): zero more-actions buttons
+    const htmlOff = renderWithEditRecallEnabled(false, 'ren_cus_edited')
     assert.doesNotMatch(htmlOff, /data-testid="live-chat-msg-more-btn"/)
 
-    // Feature flag ON: more button appears ONLY for eligible customer message; Edited badges & tombstones render cleanly
-    const htmlOn = renderWithEditRecallEnabled(true)
+    // Feature flag ON + idle (no message hovered/activated): zero hidden floating capsules in DOM
+    const htmlOnIdle = renderWithEditRecallEnabled(true, null)
+    assert.doesNotMatch(htmlOnIdle, /data-testid="live-chat-message-actions"/)
+    assert.doesNotMatch(htmlOnIdle, /data-testid="live-chat-msg-more-btn"/)
+
+    // Feature flag ON + customer message activated: more button appears ONLY for eligible customer message; Edited badges & tombstones render cleanly
+    const htmlOn = renderWithEditRecallEnabled(true, 'ren_cus_edited')
     const slice = (id: string, nextId?: string) => {
       const s = htmlOn.indexOf(`data-message-id="${id}"`)
       const e = nextId ? htmlOn.indexOf(`data-message-id="${nextId}"`) : htmlOn.length
@@ -3949,6 +4072,10 @@ describe('Item 841 Live Chat: Bidirectional Timed Edit (15m) & Recall/Unsend (2m
     assert.match(cusEditedHtml, /data-testid="live-chat-edited-badge"/)
     assert.match(cusEditedHtml, /data-testid="live-chat-msg-more-btn"/)
     assert.match(cusEditedHtml, /data-testid="live-chat-delivery-status"[^>]*data-status="delivered"/)
+
+    // Activating support message with flag ON still never shows customer Edit/Unsend more button
+    const htmlSupportActive = renderWithEditRecallEnabled(true, 'ren_sup_edited')
+    assert.doesNotMatch(htmlSupportActive, /data-testid="live-chat-msg-more-btn"/)
 
     const cusRecalledHtml = slice('ren_cus_recalled', 'ren_sup_recalled')
     assert.match(cusRecalledHtml, /data-testid="live-chat-recalled-message"/)
@@ -3990,11 +4117,9 @@ describe('Item 841 Live Chat: Bidirectional Timed Edit (15m) & Recall/Unsend (2m
     // 4. Outside-click and Escape dismiss confirmRecallMessageId cleanly
     assert.ok(omniSrc.includes('confirmRecallMessageId !== null'))
     assert.ok(omniSrc.includes('setConfirmRecallMessageId(null)'))
-    // 5. Confirmation stays permanently visible while active (does not vanish on mouseleave)
+    // 5. Confirmation stays permanently visible while active via isCapsuleMounted (does not vanish on mouseleave)
     assert.ok(
-      omniSrc.includes(
-        'isConfirmingRecall || isActionBarOpen || isReactionPickerExpanded || isMoreMenuOpen'
-      )
+      omniSrc.includes('confirmRecallMessageId === msg.id')
     )
 
     // Render with confirmRecallMessageId active on a customer message -> ONLY the floating confirm pill renders inside the floating slot (ZERO live-chat-message-actions & ZERO live-chat-msg-more-menu on that message!)
@@ -4051,9 +4176,12 @@ describe('Item 841 Live Chat: Bidirectional Timed Edit (15m) & Recall/Unsend (2m
         CHAT_VIDEO_BOX_HEIGHT,
         CHAT_VIDEO_BOX_WIDTH,
         DEFAULT_EDIT_RECALL_CONFIG,
+        DEFAULT_VIRTUAL_OVERSCAN,
+        DEFAULT_VIRTUAL_VIEWPORT_HEIGHT,
         LIVE_CHAT_FILE_INPUT_ACCEPT,
         QUICK_REACTION_EMOJIS,
         aggregateMessageReactions,
+        buildChatRowLayoutMetas,
         buildReplyToPreview,
         canEditChatMessage,
         canReactToMessage,
@@ -4061,6 +4189,9 @@ describe('Item 841 Live Chat: Bidirectional Timed Edit (15m) & Recall/Unsend (2m
         clearChatMediaUrlCache,
         clearChatPlaybackUrlCache,
         computeChatImageBox,
+        computeScrollTopForIndex,
+        computeVirtualWindow,
+        estimateChatRowHeight,
         extractCustomerMonogram,
         formatChannelFilterLabel,
         formatChannelHeaderTag,
@@ -4135,5 +4266,304 @@ describe('Item 841 Live Chat: Bidirectional Timed Edit (15m) & Recall/Unsend (2m
     assert.match(msgHtml, /data-testid="live-chat-unsend-cancel-btn"/)
     assert.match(msgHtml, /data-testid="live-chat-unsend-confirm-btn"/)
     assert.equal(/backdrop-blur|backdrop-filter/i.test(msgHtml), false)
+  })
+})
+
+describe('Live Chat Performance & Craftsmanship: Crisp Reaction Pills, On-Demand Capsule, 500-Message Virtualization & Instant Preload/Warm Cache', () => {
+  it('renders crisp h-6 reaction pills inside pure-white p-[2px] outer isolation shell with zero dark-edge bleed and zero backdrop-blur', () => {
+    const omniSrc = readFileSync(
+      path.join(WEB_SRC, 'components/live-chat/OmniLiveChat.tsx'),
+      'utf8'
+    )
+    assert.ok(omniSrc.includes('data-testid="live-chat-reaction-pill-shell"'))
+    assert.ok(omniSrc.includes('inline-flex rounded-full bg-white p-[2px] shadow-[0_1px_3px_rgba(11,11,11,0.08)]'))
+    assert.ok(omniSrc.includes('border-[#c8a96e] bg-[#fdfaf2] text-[#0b0b0b]'))
+    assert.ok(omniSrc.includes('border-[#e3dcd2] bg-white text-[#4e4942]'))
+    assert.ok(omniSrc.includes('inline-flex h-6 items-center gap-1 rounded-full border px-2 text-[12px] leading-none antialiased'))
+    assert.equal(/backdrop-blur|backdrop-filter/i.test(omniSrc), false)
+  })
+
+  it('virtualizes 500 messages into a bounded bottom-anchored DOM window with 0 hidden action capsules, 0px prepend offset math, and accurate off-viewport replyTo jump targeting', () => {
+    const baseMs = Date.parse('2026-12-26T00:00:00.000Z')
+    const msgs500: ClientChatMessage[] = Array.from({ length: 500 }, (_, i) =>
+      makeMessage({
+        id: `msg_v_${i}`,
+        channel: 'live_chat',
+        direction: i % 2 === 0 ? 'outbound' : 'inbound',
+        senderRole: i % 2 === 0 ? 'support' : 'customer',
+        senderDisplayName: i % 2 === 0 ? '365D4U Support' : 'Demo Phase4',
+        text: `Message number ${i + 1} with jewelry sizing detail`,
+        deliveryStatus: 'delivered',
+        occurredAt: new Date(baseMs + i * 60_000).toISOString(),
+        sequenceId: String(i + 1),
+        reactions:
+          i === 499
+            ? [{ emoji: '🙏', actorRole: 'customer', reactedAt: new Date(baseMs + i * 60_000).toISOString() }]
+            : [],
+      })
+    )
+
+    const metas = buildChatRowLayoutMetas(msgs500)
+    assert.equal(metas.length, 500)
+
+    // Bottom-anchored initial window renders newest slice bounded to < 30 rows
+    const bottomWin = computeVirtualWindow({
+      count: msgs500.length,
+      getItemHeight: (idx) => estimateChatRowHeight(msgs500[idx], metas[idx]),
+      scrollTop: 0,
+      viewportHeight: 540,
+      overscan: DEFAULT_VIRTUAL_OVERSCAN,
+      anchorBottom: true,
+    })
+    const renderedCount = bottomWin.endIndex - bottomWin.startIndex + 1
+    assert.equal(bottomWin.endIndex, 499)
+    assert.ok(renderedCount > 0 && renderedCount < 30, `Expected < 30 mounted rows, got ${renderedCount}`)
+    assert.ok(bottomWin.topSpacerHeight > 10_000)
+    assert.equal(bottomWin.bottomSpacerHeight, 0)
+
+    // Cross-viewport replyTo jump to off-screen index 12 computes exact scrollTop that brings index 12 into the mounted window
+    const jumpTop = computeScrollTopForIndex(bottomWin, 12, 540)
+    const afterJumpWin = computeVirtualWindow({
+      count: msgs500.length,
+      getItemHeight: (idx) => estimateChatRowHeight(msgs500[idx], metas[idx]),
+      scrollTop: jumpTop,
+      viewportHeight: 540,
+      overscan: DEFAULT_VIRTUAL_OVERSCAN,
+      anchorBottom: false,
+    })
+    assert.ok(afterJumpWin.startIndex <= 12 && afterJumpWin.endIndex >= 12)
+    assert.ok(afterJumpWin.endIndex - afterJumpWin.startIndex + 1 < 35)
+
+    // Render actual OmniLiveChat with 500 messages -> bounded DOM rows (< 40), 0 hidden action bars, newest message #500 visible immediately!
+    const omniSrc = readFileSync(
+      path.join(WEB_SRC, 'components/live-chat/OmniLiveChat.tsx'),
+      'utf8'
+    )
+    const iconsSrc = readFileSync(
+      path.join(WEB_SRC, 'components/live-chat/ChatIcons.tsx'),
+      'utf8'
+    )
+    const compile = (src: string, reqMocks: Record<string, unknown>) => {
+      const { outputText } = ts.transpileModule(src, {
+        compilerOptions: {
+          module: ts.ModuleKind.CommonJS,
+          target: ts.ScriptTarget.ES2022,
+          jsx: ts.JsxEmit.React,
+        },
+      })
+      const exp: Record<string, unknown> = {}
+      new Function('require', 'exports', 'React', outputText)(
+        (name: string) => reqMocks[name] ?? {},
+        exp,
+        React
+      )
+      return exp
+    }
+    const iconsMod = compile(iconsSrc, { react: React })
+    const omniMod = compile(omniSrc, {
+      react: React,
+      'next/link': { default: ({ children }: { children: React.ReactNode }) => children },
+      'next/navigation': { useRouter: () => ({}), usePathname: () => '/account/messages' },
+      '@/components/contact/ContactChannelsProvider': {
+        useContactChannels: () => ({ surfaces: { quick: [] } }),
+      },
+      '@/components/layout/BrandLogo': { BRAND_LOGO_INTRINSIC_SIZE: { width: 12, height: 12 } },
+      '@/components/live-chat/ChatEmojiPicker': { ChatEmojiPicker: () => null },
+      '@/components/live-chat/ChatIcons': iconsMod,
+      '@/components/live-chat/LiveChatMessageSkeleton': { LiveChatMessageSkeleton: () => null },
+      '@/components/live-chat/LiveChatProvider': { useOptionalLiveChat: () => null },
+      '@/lib/site-assets': { SITE_BRAND_ASSETS: { logoLight: '/logo.png' } },
+      '@/lib/store-api': { subscribeSessionChanges: () => () => {} },
+      '@/lib/live-chat': {
+        CHAT_VIDEO_BOX_HEIGHT,
+        CHAT_VIDEO_BOX_WIDTH,
+        DEFAULT_EDIT_RECALL_CONFIG,
+        DEFAULT_VIRTUAL_OVERSCAN,
+        DEFAULT_VIRTUAL_VIEWPORT_HEIGHT,
+        LIVE_CHAT_FILE_INPUT_ACCEPT,
+        QUICK_REACTION_EMOJIS,
+        aggregateMessageReactions,
+        buildChatRowLayoutMetas,
+        buildReplyToPreview,
+        canEditChatMessage,
+        canReactToMessage,
+        canRecallChatMessage,
+        clearChatMediaUrlCache,
+        clearChatPlaybackUrlCache,
+        computeChatImageBox,
+        computeScrollTopForIndex,
+        computeVirtualWindow,
+        estimateChatRowHeight,
+        extractCustomerMonogram,
+        formatChannelFilterLabel,
+        formatChannelHeaderTag,
+        formatChatFileSize,
+        formatDateDivider: () => 'Today',
+        formatExternalChannelBadge,
+        formatMessageTime: () => '10:00 AM',
+        formatReplyChannelBadge,
+        formatReplyPreviewText,
+        formatReplySenderLabel,
+        getCachedChatMediaUrl,
+        getCachedChatPlaybackUrl,
+        getCustomerReactionEmoji,
+        invalidateCachedChatPlaybackUrl,
+        lookupCachedProductContext: () => null,
+        readCustomerIdentityFromChatToken,
+        sanitizeLiveChatUrl,
+        sanitizeProductContext,
+      },
+      '@/hooks/useOmniChat': {
+        useOmniChat: () => ({
+          availableChannels: ['live_chat'],
+          channel: 'all',
+          setChannel: () => {},
+          messages: msgs500,
+          pendingUploads: [],
+          maxAttachments: 5,
+          editRecall: {
+            enabled: true,
+            editWindowSeconds: 900,
+            recallWindowSeconds: 120,
+            maxEditChars: 2000,
+          },
+          loading: false,
+          loadingOlder: false,
+          hasMore: true,
+          unreadCount: 0,
+          error: null,
+          uploadError: null,
+          reactionError: null,
+          connectionState: 'live',
+          toggleReaction: async () => true,
+          clearReactionError: () => {},
+          editMessage: async () => ({ ok: true }),
+          recallMessage: async () => ({ ok: true }),
+          resolveMediaUrl: async () => '',
+          resolveVideoPlaybackUrl: async () => ({ url: '', mimeType: 'video/mp4' }),
+          retryPendingUpload: async () => {},
+          removePendingUpload: () => {},
+          markVisibleRead: async () => {},
+          retryMessage: async () => true,
+        }),
+      },
+    }) as { OmniLiveChat: React.FC<{ variant: string; enabled: boolean }> }
+
+    const html500 = renderToStaticMarkup(
+      React.createElement(omniMod.OmniLiveChat, { variant: 'drawer', enabled: true })
+    )
+    const mountedRows = (html500.match(/data-testid="live-chat-message"/g) ?? []).length
+    assert.ok(mountedRows > 0 && mountedRows < 40, `Expected < 40 mounted DOM rows for 500 messages, got ${mountedRows}`)
+    assert.match(html500, /data-total-count="500"/)
+    assert.match(html500, /data-message-id="msg_v_499"/)
+    assert.doesNotMatch(html500, /data-message-id="msg_v_0"/)
+    assert.match(html500, /data-testid="live-chat-virtual-top-spacer"/)
+    // ZERO hidden action bars / buttons in DOM at rest
+    assert.equal((html500.match(/data-testid="live-chat-message-actions"/g) ?? []).length, 0)
+    assert.equal((html500.match(/data-testid="live-chat-reply-btn"/g) ?? []).length, 0)
+    assert.equal((html500.match(/data-testid="live-chat-quick-reaction-/g) ?? []).length, 0)
+    // Composer is isolated in its own memo component & countdown timer only ticks while capsule active
+    assert.ok(omniSrc.includes('const LiveChatComposer = memo(function LiveChatComposer'))
+    assert.ok(omniSrc.includes('const hasActiveCapsuleForTimer ='))
+  })
+
+  it('preloads dynamic drawer chunk, caches session-scoped warm snapshots for 0ms reopen, and isolates cache across logout/clear', () => {
+    const manager = new LiveChatTokenManager()
+    assert.equal(getLiveChatWarmSnapshot(manager), null)
+    assert.equal(getWarmChannelSnapshot(manager, 'all'), null)
+
+    const gen = manager.currentGeneration
+    setWarmBootstrapSnapshot(
+      manager,
+      {
+        channels: ['live_chat', 'whatsapp'],
+        realtime: true,
+        unreadCount: 2,
+        version: '42',
+        uploads: {
+          mimeTypes: ['image/jpeg', 'video/mp4'],
+          maxBytes: 10_000_000,
+          maxAttachments: 5,
+          maxVideoBytes: 52_428_800,
+          maxVideos: 1,
+        },
+        editRecall: DEFAULT_EDIT_RECALL_CONFIG,
+      },
+      gen
+    )
+    setWarmChannelSnapshot(
+      manager,
+      'all',
+      {
+        messages: [makeMessage({ id: 'warm_1', sequenceId: '55', text: 'Cached reply' })],
+        hasMore: true,
+        lastEventId: 'evt_55',
+      },
+      gen
+    )
+
+    const snap = getLiveChatWarmSnapshot(manager)
+    assert.equal(snap?.bootstrap?.unreadCount, 2)
+    assert.equal(snap?.maxSeq, '55')
+    assert.equal(getWarmChannelSnapshot(manager, 'all')?.messages[0]?.id, 'warm_1')
+
+    // Clearing token manager increments generation -> old session warm cache is immediately invisible & stale writes are ignored
+    manager.clear()
+    assert.equal(getLiveChatWarmSnapshot(manager), null)
+    assert.equal(getWarmChannelSnapshot(manager, 'all'), null)
+    setWarmChannelSnapshot(
+      manager,
+      'all',
+      {
+        messages: [makeMessage({ id: 'stale_after_clear', sequenceId: '99' })],
+        hasMore: false,
+      },
+      gen
+    )
+    assert.equal(getWarmChannelSnapshot(manager, 'all'), null)
+
+    // Explicit clear helper removes current generation snapshot cleanly
+    setWarmChannelSnapshot(manager, 'all', {
+      messages: [makeMessage({ id: 'warm_2', sequenceId: '60' })],
+      hasMore: false,
+    })
+    assert.equal(getWarmChannelSnapshot(manager, 'all')?.messages[0]?.id, 'warm_2')
+    clearLiveChatWarmCache(manager)
+    assert.equal(getWarmChannelSnapshot(manager, 'all'), null)
+
+    // Source verification: LiveChatProvider preloads drawer chunk on idle & exposes preloadLiveChat;
+    // desktop/mobile triggers call preloadLiveChat on pointerEnter/focus; dynamic() has instant solid loading shell
+    const providerSrc = readFileSync(
+      path.join(WEB_SRC, 'components/live-chat/LiveChatProvider.tsx'),
+      'utf8'
+    )
+    const widgetSrc = readFileSync(
+      path.join(WEB_SRC, 'components/storefront/FloatingContactWidget.tsx'),
+      'utf8'
+    )
+    const menuSrc = readFileSync(
+      path.join(WEB_SRC, 'components/storefront/ContactChannelMenuPanel.tsx'),
+      'utf8'
+    )
+    const tabBarSrc = readFileSync(
+      path.join(WEB_SRC, 'components/layout/MobileBottomTabBar.tsx'),
+      'utf8'
+    )
+    const hookSrc = readFileSync(
+      path.join(WEB_SRC, 'hooks/useOmniChat.ts'),
+      'utf8'
+    )
+
+    assert.ok(providerSrc.includes('export function preloadLiveChatDrawerChunk'))
+    assert.ok(providerSrc.includes('loading: () => <LiveChatDrawerLoadingShell />'))
+    assert.ok(providerSrc.includes('requestIdleCallback'))
+    assert.ok(providerSrc.includes('setWarmBootstrapSnapshot'))
+    assert.ok(providerSrc.includes('setWarmChannelSnapshot'))
+    assert.ok(providerSrc.includes('clearLiveChatWarmCache(tokenManager)'))
+    assert.equal(/backdrop-blur|backdrop-filter/i.test(providerSrc), false)
+    assert.ok(widgetSrc.includes('liveChat?.preloadLiveChat()'))
+    assert.ok(menuSrc.includes('liveChat?.preloadLiveChat()'))
+    assert.ok(tabBarSrc.includes('liveChat?.preloadLiveChat()'))
+    assert.ok(hookSrc.includes('getWarmChannelSnapshot(tokenManager, initialChannel)'))
   })
 })
