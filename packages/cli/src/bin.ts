@@ -10,7 +10,7 @@ import { readCommand, readFilters } from './commands/read'
 import { content } from './commands/content'
 import { compress } from './commands/compress'
 import { catalog } from './commands/catalog'
-import { skillSync } from './commands/skill'
+import { skillList, skillSync } from './commands/skill'
 import { enforceCachedMinimum, notifyUpdate, scheduleUpdateCheck, upgrade } from './commands/upgrade'
 import { UpgradeRequired, version } from './version'
 import { landingCommand, landingFlags, landingError } from './commands/landing'
@@ -58,6 +58,7 @@ const usage = [
   'd4u lp rollback --to <ref> --confirm',
   'd4u version | --version | -v',
   'd4u upgrade [--check] [--force] [--url <manifest_url>]',
+  'd4u skill list',
   'd4u skill sync [--target <dir>]',
   'd4u login [--url <api_url>] [--no-open]',
   'd4u logout',
@@ -154,7 +155,7 @@ async function main() {
   if (!command || values.help) return output({ usage }, () => console.log(usage.join('\n')))
   const pushFlags = ['dry-run','concurrency','force-compress','require-prebuilt']
   const allowed: Record<string, string[]> = {
-    ...trackingFlags, ...pinsFlags, ...storiesFlags, ...categoryFlags, ...landingFlags, ...lpFlags, version: [], upgrade: ['url', 'check', 'force'], 'skill sync': ['target'],
+    ...trackingFlags, ...pinsFlags, ...storiesFlags, ...categoryFlags, ...landingFlags, ...lpFlags, version: [], upgrade: ['url', 'check', 'force'], 'skill list': [], 'skill sync': ['target'],
     'config set': ['url'], 'config show': [], whoami: [], login: ['url','no-open'], logout: [],
     'media compress': ['profile','slot','out','recursive','manifest','force','dry-run'],
     'reviews policy': ['from', 'yes'],
@@ -208,7 +209,7 @@ async function main() {
   if (command === 'category') return categoryCommand(key,args.slice(key.split(' ').length-1),values)
   if (command === 'lp') return lpCommand(args[0], args.slice(1), values)
   if (landingMode) return landingCommand(key, args.slice(1), values)
-  if (command === 'skill') return skillSync(values.target)
+  if (command === 'skill') return args[0] === 'list' ? skillList() : skillSync(values.target)
   if (command === 'daily' || command === 'reviews') return content(command, args, values)
   if (command === 'catalog') return catalog(args, values)
   if (command === 'login') return login(values.url, values['no-open'])

@@ -47,6 +47,17 @@ export function printSkills(skills: SyncedSkill[]) {
   for (const { name, path } of skills) console.log('已同步 ' + name + ' → ' + path)
 }
 
+export function skillList() {
+  const source = realpathSync(join(__dirname, '../skills'))
+  const skills: SyncedSkill[] = readdirSync(source, { withFileTypes: true })
+    .filter(entry => entry.isDirectory() && entry.name.startsWith('d4u-'))
+    .map(entry => ({ name: entry.name, path: join(source, entry.name) }))
+    .sort((a, b) => a.name.localeCompare(b.name))
+  output({ skills }, () => {
+    for (const { name } of skills) console.log(name)
+  })
+}
+
 export function skillSync(target?: string) {
   const skills = syncSkills(target)
   output({ skills }, () => printSkills(skills))
