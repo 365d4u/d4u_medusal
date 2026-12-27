@@ -569,7 +569,7 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
           }
           disabled={fieldsDisabled}
           postalRequiredMode="us_ca"
-          emailMaxLength={254}
+          emailMaxLength={100}
         />
 
         {deposit && quote?.card?.unissued && <DepositOptionalBrief open={briefOpen} onToggle={setBriefOpen}

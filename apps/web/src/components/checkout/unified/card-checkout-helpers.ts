@@ -5,6 +5,7 @@ import {
   type PaymentCardPolicy,
   type PublicPaymentCard,
 } from '@/lib/store-api'
+import { PAYMENT_ADDRESS_MAX_LENGTHS } from '@/lib/checkout-validation'
 import type { PaymentAddressFieldMaxLengths } from '../PaymentContactAddressForm'
 
 export interface DepositCheckoutProduct {
@@ -22,14 +23,7 @@ export interface DepositCheckoutProduct {
 export const PENDING_DEPOSIT_ITEM_ID = '__pending_deposit__'
 
 export const CARD_ADDRESS_MAX_LENGTHS: PaymentAddressFieldMaxLengths = {
-  first_name: 200,
-  last_name: 200,
-  address_1: 500,
-  address_2: 250,
-  city: 500,
-  province: 200,
-  postal_code: 200,
-  phone: 200,
+  ...PAYMENT_ADDRESS_MAX_LENGTHS,
 }
 
 export interface ActiveEmbeddedIntent {

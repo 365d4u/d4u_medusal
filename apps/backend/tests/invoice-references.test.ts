@@ -14,7 +14,7 @@ import { PayPalCaptureDeclined } from '../src/modules/paypal/client'
 import PayPal from '../src/modules/paypal/service'
 
 const secret='invoice-test', number='200033', card='pp_oceanpayment_oceanpayment'
-const address={first_name:'Test',last_name:'Buyer',address_1:'Main St',phone:'123',country_code:'us',province:'NY'}
+const address={first_name:'Test',last_name:'Buyer',address_1:'Main St',city:'New York',postal_code:'10001',phone:'2125550194',country_code:'us',province:'NY'}
 const input=(id:string,n=number)=>({amount:10,currency_code:'usd',data:{session_id:id,invoice_number:Number(n),
   invoice_payment_version:0,email:'buyer@example.test',billing_address:address,ip_address:'127.0.0.1',
   installment_items:[{type:'1',title:'Ring',sku:'sku',quantity:1,cents:1000,tax:0}]}})

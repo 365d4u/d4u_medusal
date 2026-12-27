@@ -2738,7 +2738,7 @@ function LegacyCardCheckoutClient({
           }
           disabled={formBusy}
           postalRequiredMode="us_ca"
-          emailMaxLength={254}
+          emailMaxLength={100}
           fieldMaxLengths={CARD_ADDRESS_MAX_LENGTHS}
         />
 

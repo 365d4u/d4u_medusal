@@ -64,7 +64,7 @@ export async function checkoutFixture() {
   return {pg,work}
 }
 export function saleCart(id='cart') {
-  const address = {first_name:'Test',last_name:'Buyer',city:'Town',address_1:'Road',country_code:'us',phone:'123',province:'CA',postal_code:'90001'}
+  const address = {first_name:'Test',last_name:'Buyer',city:'Town',address_1:'Road',country_code:'us',phone:'2125550194',province:'CA',postal_code:'90001'}
   return {id,region_id:'r',sales_channel_id:'channel',currency_code:'usd',email:'customer@example.test',total:10,
     shipping_address:address,billing_address:{...address},shipping_methods:[{amount:0,shipping_option_id:'ship'}],
     payment_collection:undefined as any,

@@ -1,8 +1,9 @@
 import { paymentFetch } from './payment-fetch.ts'
 import {
   assertCardPaymentAddress,
-  hasOceanAddressText,
   assertCardPaymentContact,
+  validatePaymentAddress,
+  validatePaymentEmail,
   type CardPaymentAddress,
   type CardPaymentChannel,
   type CardPaymentContactInput,
@@ -1350,81 +1351,31 @@ export function validateBillingAddressFields(
   options: { requireEmail?: boolean; requireCityAndPostal?: boolean } = {}
 ): BillingValidationErrors {
   const { requireEmail = false, requireCityAndPostal = false } = options
-  const clean = sanitizeBillingAddress(input, { includeEmail: true })
   const errors: BillingValidationErrors = {}
-
-  const firstName = cleanHostedText(clean.first_name)
-  const lastName = cleanHostedText(clean.last_name)
-  const email = (clean.email ?? '').trim()
-  const address1 = cleanHostedText(clean.address_1)
-  const phone = cleanHostedText(clean.phone)
-  const combinedAddress = [clean.address_1, clean.address_2]
-    .filter(Boolean)
-    .join(' ')
-
-  if (!hasOceanAddressText(firstName)) {
-    errors.first_name = 'Enter the cardholder first name.'
-  } else if (codePointLength(firstName) > 50) {
-    errors.first_name = 'First name must be 50 characters or fewer.'
+  const addressErrors = validatePaymentAddress(
+    {
+      first_name: input.first_name ?? '',
+      last_name: input.last_name ?? '',
+      address_1: input.address_1 ?? '',
+      address_2: input.address_2 ?? '',
+      city: input.city ?? '',
+      province: input.province ?? '',
+      postal_code: input.postal_code ?? '',
+      country_code: input.country_code ?? '',
+      phone: input.phone ?? '',
+    },
+    { postalRequiredMode: 'us_ca', kind: 'billing' }
+  )
+  for (const [key, msg] of Object.entries(addressErrors)) {
+    if (!msg) continue
+    if (key === 'city' && !requireCityAndPostal && !(input.city ?? '').trim()) continue
+    errors[key as keyof BillingValidationErrors] = msg
   }
-
-  if (!hasOceanAddressText(lastName)) {
-    errors.last_name = 'Enter the cardholder last name.'
-  } else if (codePointLength(lastName) > 50) {
-    errors.last_name = 'Last name must be 50 characters or fewer.'
+  const rawEmail = input.email ?? ''
+  if (requireEmail || rawEmail.trim()) {
+    const emailErr = validatePaymentEmail(rawEmail, { context: 'payer' })
+    if (emailErr) errors.email = emailErr
   }
-
-  if (requireEmail && !email) {
-    errors.email = 'Enter the payer email address for card verification.'
-  } else if (email) {
-    if (codePointLength(email) > 100) {
-      errors.email = 'Billing email must be 100 characters or fewer.'
-    } else if (!isSimpleEmailAddress(email)) {
-      errors.email = 'Enter a valid billing email address.'
-    }
-  }
-
-  if (!hasOceanAddressText(phone)) {
-    errors.phone = 'Enter a contact phone number for verification.'
-  } else if (codePointLength(clean.phone) > 50) {
-    errors.phone = 'Phone number must be 50 characters or fewer.'
-  }
-
-  if (!/^[A-Z]{2}$/.test(clean.country_code)) {
-    errors.country_code = 'Select a valid 2-letter billing country.'
-  }
-
-  if (!hasOceanAddressText(address1)) {
-    errors.address_1 = 'Enter your billing street address.'
-  } else if (codePointLength(combinedAddress) > 500) {
-    errors.address_1 =
-      'Combined street address lines must be 500 characters or fewer.'
-  }
-
-  if (
-    (clean.country_code === 'US' || clean.country_code === 'CA') &&
-    !(clean.province ?? '').trim()
-  ) {
-    errors.province =
-      clean.country_code === 'US'
-        ? 'State is required for United States billing addresses.'
-        : 'Province is required for Canada billing addresses.'
-  } else if (clean.province && codePointLength(clean.province) > 100) {
-    errors.province = 'State / Province must be 100 characters or fewer.'
-  }
-
-  if (requireCityAndPostal && !(clean.city ?? '').trim()) {
-    errors.city = 'Enter your billing city.'
-  } else if (clean.city && codePointLength(clean.city) > 500) {
-    errors.city = 'City must be 500 characters or fewer.'
-  }
-
-  if (['US', 'CA'].includes(clean.country_code) && !(clean.postal_code ?? '').trim()) {
-    errors.postal_code = 'Enter your ZIP / postal code.'
-  } else if (clean.postal_code && codePointLength(clean.postal_code) > 50) {
-    errors.postal_code = 'ZIP / Postal code must be 50 characters or fewer.'
-  }
-
   return errors
 }
 

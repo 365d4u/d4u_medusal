@@ -91,7 +91,7 @@ export function InvoiceAddressFields({
       onChange={onChange}
       onBlur={onBlur}
       postalRequiredMode="us_ca"
-      emailMaxLength={254}
+      emailMaxLength={100}
     />
   )
 }

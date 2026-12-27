@@ -1529,13 +1529,13 @@ export default async function run(args:ExecArgs) {
 
       const ppInv=await invoice()
       const ppQ=await core.resolve({version:1,target:ppInv})
-      const longContact={email:'long@example.test',shipping_address:{first_name:'A'.repeat(120),last_name:'B'.repeat(120),
-        company:'Luxury Atelier',address_1:'10 High St',city:'Zurich',postal_code:'S-111.22/3',country_code:'ch',phone:'1'.repeat(80)}}
-      const longPp=await core.create({version:1,target:ppInv,contact:longContact as any,target_revision:ppQ.target_revision,
+      const intlPpContact={email:'intl@example.test',shipping_address:{first_name:'Jürgen',last_name:"O'Brien",
+        company:'Luxury Atelier',address_1:'10 High St',city:'Zürich',postal_code:'CH-8001',country_code:'ch',phone:'+41 44 555 01 23'}}
+      const longPp=await core.create({version:1,target:ppInv,contact:intlPpContact as any,target_revision:ppQ.target_revision,
         amount_cents:ppQ.amount_cents,currency_code:ppQ.currency_code,channel:'paypal',platform:'web'},randomUUID())
       assert.equal(longPp.status,'awaiting_customer')
       await core.cancel(longPp.ref,longPp.capability_token!)
-      console.info('PASS OD-04 US-billing intl-shipping Klarna and OD-08 PayPal invoice 200-char/company/intl-postal')
+      console.info('PASS OD-04 US-billing intl-shipping Klarna and OD-08 PayPal invoice unified contact/company/intl-postal')
     }
 
     // OD-10: member cart merge retires leftover canceled/error native sessions on destination cart instead of skipping merge.

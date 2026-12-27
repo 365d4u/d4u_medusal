@@ -127,7 +127,7 @@ test('Medusa invoice routes resolve both link formats without consulting custome
   await t.test('Both routes use server amounts, version fencing, provider paths, payer IP and payment-link audits', async () => {
     const paypal = 'pp_paypal_paypal', ocean = 'pp_oceanpayment_oceanpayment'
     const payment = { provider_id:paypal, payment_version:0, email:'buyer@example.test', ip_address:'192.0.2.33',terms_accepted:true,
-      shipping_address:{first_name:'Ada',last_name:'Test',address_1:'Main',city:'LA',country_code:'US',province:'CA',postal_code:'90001',phone:'123456'},
+      shipping_address:{first_name:'Ada',last_name:'Test',address_1:'Main',city:'LA',country_code:'US',province:'CA',postal_code:'90001',phone:'2125550194'},
       customer_id:'unrelated',amount:1 }
     for (const missing of [
       {email:''}, {email:'a@b@c.test'}, {email:['buyer@example.test']}, {shipping_address:{}},

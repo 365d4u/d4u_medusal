@@ -272,16 +272,6 @@ export function validateInvoiceAddressFields(
 ): InvoiceAddressErrors {
   return validateCheckoutAddress(input, {
     postalRequiredMode: 'us_ca',
-    limits: {
-      first_name: 200,
-      last_name: 200,
-      address_1: 200,
-      address_2: 200,
-      city: 200,
-      province: 200,
-      postal_code: 200,
-      phone: 200,
-    },
     ...options,
   })
 }

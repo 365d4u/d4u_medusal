@@ -1384,7 +1384,7 @@ export function InvoiceCheckoutClient({
           }
           disabled={fieldsDisabled}
           postalRequiredMode="us_ca"
-          emailMaxLength={254}
+          emailMaxLength={100}
         />
 
         <UnifiedPaymentMethodSection

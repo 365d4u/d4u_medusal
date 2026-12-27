@@ -1,3 +1,12 @@
+import {
+  codePointLength,
+  validatePaymentAddress,
+  validatePaymentCity,
+  validatePaymentCountryCode,
+  validatePaymentEmail,
+  validatePaymentPostalCode,
+  validatePaymentProvince,
+} from '../../../../packages/contracts/src/card-payment-contact.ts'
 import { checkoutProviderToken, checkoutReturnToken } from './checkout-return.ts'
 import { purchaseSignals, type PurchaseSignal } from './tracking/types.ts'
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
@@ -2983,56 +2992,70 @@ function validateCheckoutAddressInput(
       return { ok: false, message: `Unsupported ${label} field: ${key}` }
     }
   }
-  const str = (key: (typeof ADDRESS_ALLOWED_KEYS)[number], max = 200) => {
-    const val = rec[key]
-    if (val === undefined || val === null) return ''
-    if (typeof val !== 'string') return ''
-    return val.replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, max)
-  }
-
-  const first_name = str('first_name', 100)
-  const last_name = str('last_name', 100)
-  const company = str('company', 120)
-  const address_1 = str('address_1', 300)
-  const address_2 = str('address_2', 200)
-  const city = str('city', 120)
-  const province = str('province', 100)
-  const postal_code = str('postal_code', 50)
-  const country_code = str('country_code', 10).toLowerCase()
-  const phone = str('phone', 50)
-
-  if (!shippingOnly && (!first_name || !last_name)) {
-    return { ok: false, message: `Please enter first and last name for ${label}.` }
-  }
-  if (!shippingOnly && !address_1) {
-    return { ok: false, message: `Please enter a street address for ${label}.` }
-  }
-  if (!city) {
-    return { ok: false, message: `Please enter a city for ${label}.` }
-  }
-  if (!shippingOnly && !phone) {
-    return { ok: false, message: `Please enter a phone number for ${label}.` }
-  }
-  if (!/^[a-z]{2}$/.test(country_code)) {
-    return { ok: false, message: `Please select a valid country for ${label}.` }
-  }
-  if (allowedCountries.size > 0 && !allowedCountries.has(country_code)) {
-    return {
-      ok: false,
-      message: `Selected country (${country_code.toUpperCase()}) is not currently supported in this shipping region.`,
-    }
-  }
-  if ((country_code === 'us' || country_code === 'ca') && (!province || !postal_code)) {
-    return {
-      ok: false,
-      message: `Please enter a state or province and postal code for ${label}.`,
+  const allowedList = [...allowedCountries].map((iso_2) => ({ iso_2 }))
+  if (rec.company !== undefined && rec.company !== null && rec.company !== '') {
+    if (
+      typeof rec.company !== 'string' ||
+      /[\u0000-\u001f\u007f]/.test(rec.company) ||
+      codePointLength(rec.company.trim()) > 200
+    ) {
+      return { ok: false, message: 'Enter a valid company name.' }
     }
   }
 
-  const destination = { city, province, postal_code, country_code }
-  return { ok: true, value: shippingOnly ? destination : {
-    ...destination, first_name, last_name, company, address_1, address_2, phone,
-  } }
+  const trimStr = (key: (typeof ADDRESS_ALLOWED_KEYS)[number]) =>
+    typeof rec[key] === 'string' ? rec[key].trim() : ''
+
+  if (shippingOnly) {
+    const countryErr = validatePaymentCountryCode(rec.country_code, {
+      allowedCountries: allowedList,
+    })
+    if (countryErr) return { ok: false, message: countryErr }
+    const country_code = trimStr('country_code').toLowerCase()
+    const cityErr = validatePaymentCity(rec.city)
+    if (cityErr) return { ok: false, message: cityErr }
+    const provinceErr = validatePaymentProvince(rec.province, country_code)
+    if (provinceErr) return { ok: false, message: provinceErr }
+    const usOrCa = country_code === 'us' || country_code === 'ca'
+    const postalErr = validatePaymentPostalCode(rec.postal_code, country_code, {
+      required: usOrCa,
+    })
+    if (postalErr) return { ok: false, message: postalErr }
+    return {
+      ok: true,
+      value: {
+        city: trimStr('city'),
+        province: trimStr('province'),
+        postal_code: trimStr('postal_code'),
+        country_code,
+      },
+    }
+  }
+
+  const errors = validatePaymentAddress(rec, {
+    postalRequiredMode: 'us_ca',
+    allowedCountries: allowedList,
+  })
+  const firstError = Object.values(errors).find(Boolean)
+  if (firstError) {
+    return { ok: false, message: firstError }
+  }
+
+  return {
+    ok: true,
+    value: {
+      city: trimStr('city'),
+      province: trimStr('province'),
+      postal_code: trimStr('postal_code'),
+      country_code: trimStr('country_code').toLowerCase(),
+      first_name: trimStr('first_name'),
+      last_name: trimStr('last_name'),
+      company: trimStr('company'),
+      address_1: trimStr('address_1'),
+      address_2: trimStr('address_2'),
+      phone: trimStr('phone'),
+    },
+  }
 }
 
 export const handleCheckoutAddress = cartEndpoint(async (request, options) => {
@@ -3063,16 +3086,19 @@ export const handleCheckoutAddress = cartEndpoint(async (request, options) => {
       Object.keys(bodyResult.body).some(key => key !== 'shipping_only' && key !== 'shipping_address'))) {
     return jsonBffResponse({ code: 'INVALID_INPUT', message: 'Invalid delivery request.' }, { status: 400 })
   }
+  if (!shippingOnly) {
+    const emailErr = validatePaymentEmail(bodyResult.body.email)
+    if (emailErr) {
+      return jsonBffResponse(
+        { code: 'INVALID_INPUT', message: emailErr },
+        { status: 400 }
+      )
+    }
+  }
   const rawEmail =
     typeof bodyResult.body.email === 'string'
       ? bodyResult.body.email.trim().toLowerCase()
       : ''
-  if (!shippingOnly && (!rawEmail || rawEmail.length > 254 || !SIMPLE_EMAIL_PATTERN.test(rawEmail))) {
-    return jsonBffResponse(
-      { code: 'INVALID_INPUT', message: 'Please enter a valid email address.' },
-      { status: 400 }
-    )
-  }
 
   const sameAsShipping =
     bodyResult.body.same_as_shipping === undefined
