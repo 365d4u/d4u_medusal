@@ -15,6 +15,6 @@ export const trackingChannelSchema = [
     CONSTRAINT chk_tracking_mode CHECK (mode IN ('disabled','dry_run','test','production'))
   )`,
   'ALTER TABLE d4u_attribution_record '+attributes.map(key=>'ADD COLUMN IF NOT EXISTS '+key+' text').join(', '),
-  ...attributes.map(key=>'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_attribution_record_'+key+
+  ...attributes.map(key=>'CREATE INDEX IF NOT EXISTS idx_attribution_record_'+key+
     ' ON d4u_attribution_record ('+key+')'),
 ]

@@ -4,8 +4,11 @@ const {test,before,after} = require('node:test')
 const assert = require('node:assert/strict')
 const {execFileSync,spawn} = require('node:child_process')
 const {mkdtempSync,rmSync} = require('node:fs')
+const {join} = require('node:path')
 const {once} = require('node:events')
 const {setTimeout:wait} = require('node:timers/promises')
+const {ModulesSdkUtils} = require('@medusajs/framework/utils')
+const {Client} = require('pg')
 const {run} = require('graphile-worker')
 const {Migration20261227090000} = require('../.medusa/server/src/modules/tracking/migrations/Migration20261227090000')
 const {Migration20261215100000} = require('../.medusa/server/src/modules/tracking/migrations/Migration20261215100000')
@@ -37,7 +40,7 @@ before(async ()=>{
   for (const sql of migration.getQueries()) await db.query(String(sql))
   for (let pass=0;pass<2;pass++) {
     const upgrade = new Migration20261227090000(null,null)
-    assert.equal(upgrade.isTransactional(),false)
+    assert.equal(upgrade.isTransactional(),true)
     await upgrade.up()
     for (const sql of upgrade.getQueries()) await db.query(String(sql))
   }
@@ -68,6 +71,29 @@ async function running(dispatcher,work) {
   const runner = await run({...options,preset:runnerPreset(),taskList:websiteTasks(db,dispatcher),noHandleSignals:true,pollInterval:50})
   try { await work() } finally { await runner.stop() }
 }
+
+test('Medusa migrates tracking from an empty PG17 database in one batch and skips a second run',async ()=>{
+  // Keep the worker fixtures above out of the migration runner's database.
+  await db.query('CREATE DATABASE tracking_migrations')
+  const database = {clientUrl:'postgresql://postgres@localhost/tracking_migrations',
+    driverOptions:{connection:{host:root,ssl:false}}}
+  const migrate = ModulesSdkUtils.buildMigrationScript({moduleName:'tracking',
+    pathToMigrations:join(__dirname,'../.medusa/server/src/modules/tracking/migrations')})
+  const applied = await migrate({options:{database}})
+  assert.deepEqual(applied.map(m=>m.name),['Migration20261215100000','Migration20261227090000'])
+  assert.deepEqual(await migrate({options:{database}}),[])
+
+  const client = new Client({host:root,user:'postgres',database:'tracking_migrations'})
+  await client.connect()
+  try {
+    await client.query('SELECT channel FROM d4u_tracking_channel_config LIMIT 0')
+    await client.query('SELECT epik,platform,ad_account_id,ad_id FROM d4u_attribution_record LIMIT 0')
+    const indexes = ['epik','platform','ad_account_id','ad_id'].map(key=>'idx_attribution_record_'+key)
+    const {rowCount} = await client.query(`SELECT 1 FROM pg_indexes WHERE schemaname='public'
+      AND tablename='d4u_attribution_record' AND indexname=ANY($1)`,[indexes])
+    assert.equal(rowCount,indexes.length)
+  } finally { await client.end() }
+})
 
 test('default legacy enqueue, dispatch and replay work without Graphile; opt-in fails atomically before migration',async ()=>{
   assert.equal(options.concurrency,5)
