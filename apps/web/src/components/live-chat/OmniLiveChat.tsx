@@ -1022,7 +1022,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
   onToggleReaction: (messageId: string, emoji: string) => void
   onReply: (message: ClientChatMessage) => void
   onStartEdit: (message: ClientChatMessage) => void
-  onRequestRecallConfirm: (messageId: string) => void
+  onRequestRecallConfirm: (messageId: string, anchorEl: HTMLElement | null) => void
   onCancelRecallConfirm: () => void
   onConfirmRecall: (messageId: string) => void
   onJumpToMessage: (messageId: string) => void
@@ -1177,9 +1177,13 @@ const ChatMessageRow = memo(function ChatMessageRow({
     [canReact, canReply, hasMutationActions, message.id, onToggleActionBar]
   )
 
-  const showFloatingCapsule = !isDeleted && (canReply || canReact || hasMutationActions)
+  const showFloatingCapsule =
+    !isDeleted && (canReply || canReact || hasMutationActions || isConfirmingRecall)
+  const flipFloatingBelow =
+    reactionPlacement === 'bottom' &&
+    (isActionBarOpen || isMoreMenuOpen || isConfirmingRecall)
   const capsuleVisibleClass =
-    isActionBarOpen || isReactionPickerExpanded || isMoreMenuOpen
+    isConfirmingRecall || isActionBarOpen || isReactionPickerExpanded || isMoreMenuOpen
       ? 'opacity-100 pointer-events-auto'
       : 'opacity-0 pointer-events-none md:group-hover:opacity-100 md:group-hover:pointer-events-auto md:group-focus-within:opacity-100 md:group-focus-within:pointer-events-auto'
 
@@ -1291,167 +1295,232 @@ const ChatMessageRow = memo(function ChatMessageRow({
           {showFloatingCapsule ? (
             <div
               data-reaction-popover-root="true"
-              className={`absolute z-20 flex max-w-[calc(100vw-32px)] flex-col transition-opacity duration-150 ${
+              className={`absolute z-30 flex max-w-[calc(100vw-32px)] flex-col transition-opacity duration-150 ${
                 mine ? 'right-0 items-end' : 'left-0 items-start'
-              } ${
-                reactionPlacement === 'bottom' && isActionBarOpen
-                  ? 'top-full pt-1'
-                  : 'bottom-full pb-1'
-              } ${capsuleVisibleClass}`}
+              } ${flipFloatingBelow ? 'top-full pt-1.5' : 'bottom-full pb-1.5'} ${capsuleVisibleClass}`}
             >
-              {canReact && isReactionPickerExpanded && reactionPlacement !== 'bottom' ? (
-                <div className="mb-1.5">
-                  <ChatEmojiPicker
-                    mode="reaction"
-                    selectedEmoji={customerReaction}
-                    onSelect={handleSelectReaction}
-                  />
-                </div>
-              ) : null}
-
-              <div
-                role="toolbar"
-                aria-label="Message actions"
-                data-testid="live-chat-message-actions"
-                className="inline-flex items-center gap-0.5 rounded-full border border-[#dfd9cf] bg-white px-1.5 py-0.5 shadow-[0_8px_22px_rgba(11,11,11,0.09)]"
-              >
-                {canReact ? (
-                  <>
-                    {QUICK_REACTION_EMOJIS.map((emoji) => {
-                      const selected = customerReaction === emoji
-                      return (
-                        <button
-                          key={emoji}
-                          type="button"
-                          aria-pressed={selected}
-                          aria-label={
-                            selected
-                              ? `Remove ${emoji} reaction`
-                              : `React with ${emoji}`
-                          }
-                          data-testid={`live-chat-quick-reaction-${emoji}`}
-                          data-selected={selected ? 'true' : 'false'}
-                          onClick={() => handleSelectReaction(emoji)}
-                          className={`inline-flex h-6 w-6 items-center justify-center rounded-full text-[14px] leading-none transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b] cursor-pointer ${
-                            selected
-                              ? 'bg-[#faf6ee] ring-1 ring-[#0b0b0b]'
-                              : 'hover:bg-[#f4f2ee]'
-                          }`}
-                        >
-                          <span aria-hidden="true">{emoji}</span>
-                        </button>
-                      )
-                    })}
-                    <button
-                      type="button"
-                      aria-label="More reactions"
-                      aria-expanded={isReactionPickerExpanded}
-                      aria-haspopup="dialog"
-                      data-testid="live-chat-react-btn"
-                      onClick={(e) => onOpenExtendedReactionPicker(message.id, e.currentTarget)}
-                      className={`inline-flex h-6 w-6 items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b] cursor-pointer ${
-                        isReactionPickerExpanded
-                          ? 'bg-[#0b0b0b] text-white'
-                          : 'text-[#7c756b] hover:bg-[#f4f2ee] hover:text-[#0b0b0b]'
-                      }`}
-                    >
-                      <PlusIcon className="h-3.5 w-3.5" />
-                    </button>
-                    {canReply ? (
-                      <span className="mx-0.5 h-3.5 w-px bg-[#ebe6de]" aria-hidden="true" />
-                    ) : null}
-                  </>
-                ) : null}
-
-                {canReply ? (
+              {isConfirmingRecall ? (
+                <div
+                  role="alertdialog"
+                  aria-label="Confirm unsend message"
+                  data-testid="live-chat-unsend-confirm"
+                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border border-[#e6e0d6] bg-white px-2.5 py-1 text-[11.5px] shadow-[0_8px_22px_rgba(11,11,11,0.11)]"
+                >
+                  <span className="font-medium text-[#4e4942]">Unsend?</span>
                   <button
                     type="button"
-                    aria-label="Reply to message"
-                    data-testid="live-chat-reply-btn"
-                    onClick={() => {
-                      onCloseActionBar()
-                      onReply(message)
-                    }}
-                    className="inline-flex h-6 items-center gap-1 rounded-full px-2 text-[11px] font-medium text-[#4e4942] transition-colors hover:bg-[#f4f2ee] hover:text-[#0b0b0b] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b] cursor-pointer"
+                    data-testid="live-chat-unsend-cancel-btn"
+                    disabled={isRecalling}
+                    onClick={onCancelRecallConfirm}
+                    className="rounded-full border border-[#dfd9cf] bg-white px-2.5 py-0.5 text-[11px] font-medium text-[#4e4942] transition-colors hover:bg-[#f4f2ee] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b] cursor-pointer"
                   >
-                    <ReplyIcon className="h-3.5 w-3.5" />
-                    <span>Reply</span>
+                    Cancel
                   </button>
-                ) : null}
+                  <button
+                    type="button"
+                    data-testid="live-chat-unsend-confirm-btn"
+                    disabled={isRecalling}
+                    onClick={() => onConfirmRecall(message.id)}
+                    className="rounded-full bg-[#b42318] px-2.5 py-0.5 text-[11px] font-medium text-white transition-colors hover:bg-[#991b1b] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#b42318] cursor-pointer"
+                  >
+                    {isRecalling ? 'Unsending…' : 'Unsend'}
+                  </button>
+                </div>
+              ) : (
+                <>
+                  {canReact && isReactionPickerExpanded && !flipFloatingBelow ? (
+                    <div className="mb-1.5">
+                      <ChatEmojiPicker
+                        mode="reaction"
+                        selectedEmoji={customerReaction}
+                        onSelect={handleSelectReaction}
+                      />
+                    </div>
+                  ) : null}
 
-                {hasMutationActions ? (
-                  <>
-                    {canReact || canReply ? (
-                      <span className="mx-0.5 h-3.5 w-px bg-[#ebe6de]" aria-hidden="true" />
+                  {hasMutationActions && isMoreMenuOpen && !flipFloatingBelow ? (
+                    <div
+                      role="menu"
+                      aria-label="Message options"
+                      data-testid="live-chat-msg-more-menu"
+                      className="mb-1.5 min-w-[132px] rounded-[12px] border border-[#e6e0d6] bg-white p-1 shadow-[0_10px_28px_rgba(11,11,11,0.12)]"
+                    >
+                      {canEdit ? (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          data-testid="live-chat-msg-edit-btn"
+                          onClick={() => {
+                            onCloseActionBar()
+                            onStartEdit(message)
+                          }}
+                          className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12px] font-medium text-[#0b0b0b] transition-colors hover:bg-[#f4f2ee] cursor-pointer"
+                        >
+                          <EditPencilIcon className="h-3.5 w-3.5 shrink-0 text-[#5c564e]" />
+                          <span>Edit</span>
+                        </button>
+                      ) : null}
+                      {canRecall ? (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          data-testid="live-chat-msg-unsend-btn"
+                          onClick={(e) => {
+                            onRequestRecallConfirm(message.id, e.currentTarget)
+                          }}
+                          className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12px] font-medium text-[#b42318] transition-colors hover:bg-[#fff5f4] cursor-pointer"
+                        >
+                          <UnsendIcon className="h-3.5 w-3.5 shrink-0" />
+                          <span>Unsend</span>
+                        </button>
+                      ) : null}
+                    </div>
+                  ) : null}
+
+                  <div
+                    role="toolbar"
+                    aria-label="Message actions"
+                    data-testid="live-chat-message-actions"
+                    className="inline-flex items-center gap-0.5 rounded-full border border-[#dfd9cf] bg-white px-1.5 py-0.5 shadow-[0_8px_22px_rgba(11,11,11,0.09)]"
+                  >
+                    {canReact ? (
+                      <>
+                        {QUICK_REACTION_EMOJIS.map((emoji) => {
+                          const selected = customerReaction === emoji
+                          return (
+                            <button
+                              key={emoji}
+                              type="button"
+                              aria-pressed={selected}
+                              aria-label={
+                                selected
+                                  ? `Remove ${emoji} reaction`
+                                  : `React with ${emoji}`
+                              }
+                              data-testid={`live-chat-quick-reaction-${emoji}`}
+                              data-selected={selected ? 'true' : 'false'}
+                              onClick={() => handleSelectReaction(emoji)}
+                              className={`inline-flex h-6 w-6 items-center justify-center rounded-full text-[14px] leading-none transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b] cursor-pointer ${
+                                selected
+                                  ? 'bg-[#faf6ee] ring-1 ring-[#0b0b0b]'
+                                  : 'hover:bg-[#f4f2ee]'
+                              }`}
+                            >
+                              <span aria-hidden="true">{emoji}</span>
+                            </button>
+                          )
+                        })}
+                        <button
+                          type="button"
+                          aria-label="More reactions"
+                          aria-expanded={isReactionPickerExpanded}
+                          aria-haspopup="dialog"
+                          data-testid="live-chat-react-btn"
+                          onClick={(e) => onOpenExtendedReactionPicker(message.id, e.currentTarget)}
+                          className={`inline-flex h-6 w-6 items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b] cursor-pointer ${
+                            isReactionPickerExpanded
+                              ? 'bg-[#0b0b0b] text-white'
+                              : 'text-[#7c756b] hover:bg-[#f4f2ee] hover:text-[#0b0b0b]'
+                          }`}
+                        >
+                          <PlusIcon className="h-3.5 w-3.5" />
+                        </button>
+                        {canReply ? (
+                          <span className="mx-0.5 h-3.5 w-px bg-[#ebe6de]" aria-hidden="true" />
+                        ) : null}
+                      </>
                     ) : null}
-                    <button
-                      type="button"
-                      aria-label="More message actions"
-                      aria-expanded={isMoreMenuOpen}
-                      aria-haspopup="menu"
-                      data-testid="live-chat-msg-more-btn"
-                      onClick={(e) => onToggleMoreMenu(message.id, e.currentTarget)}
-                      className={`inline-flex h-6 w-6 items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b] cursor-pointer ${
-                        isMoreMenuOpen
-                          ? 'bg-[#0b0b0b] text-white'
-                          : 'text-[#7c756b] hover:bg-[#f4f2ee] hover:text-[#0b0b0b]'
-                      }`}
-                    >
-                      <MoreHorizontalIcon className="h-3.5 w-3.5" />
-                    </button>
-                  </>
-                ) : null}
-              </div>
 
-              {hasMutationActions && isMoreMenuOpen ? (
-                <div
-                  role="menu"
-                  aria-label="Message options"
-                  data-testid="live-chat-msg-more-menu"
-                  className="mt-1.5 min-w-[132px] rounded-[12px] border border-[#dfd9cf] bg-white p-1 shadow-[0_10px_28px_rgba(11,11,11,0.12)]"
-                >
-                  {canEdit ? (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      data-testid="live-chat-msg-edit-btn"
-                      onClick={() => {
-                        onCloseActionBar()
-                        onStartEdit(message)
-                      }}
-                      className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12px] font-medium text-[#0b0b0b] transition-colors hover:bg-[#f4f2ee] cursor-pointer"
-                    >
-                      <EditPencilIcon className="h-3.5 w-3.5 shrink-0 text-[#5c564e]" />
-                      <span>Edit</span>
-                    </button>
-                  ) : null}
-                  {canRecall ? (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      data-testid="live-chat-msg-unsend-btn"
-                      onClick={() => {
-                        onCloseActionBar()
-                        onRequestRecallConfirm(message.id)
-                      }}
-                      className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12px] font-medium text-[#b42318] transition-colors hover:bg-[#fff5f4] cursor-pointer"
-                    >
-                      <UnsendIcon className="h-3.5 w-3.5 shrink-0" />
-                      <span>Unsend</span>
-                    </button>
-                  ) : null}
-                </div>
-              ) : null}
+                    {canReply ? (
+                      <button
+                        type="button"
+                        aria-label="Reply to message"
+                        data-testid="live-chat-reply-btn"
+                        onClick={() => {
+                          onCloseActionBar()
+                          onReply(message)
+                        }}
+                        className="inline-flex h-6 items-center gap-1 rounded-full px-2 text-[11px] font-medium text-[#4e4942] transition-colors hover:bg-[#f4f2ee] hover:text-[#0b0b0b] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b] cursor-pointer"
+                      >
+                        <ReplyIcon className="h-3.5 w-3.5" />
+                        <span>Reply</span>
+                      </button>
+                    ) : null}
 
-              {canReact && isReactionPickerExpanded && reactionPlacement === 'bottom' ? (
-                <div className="mt-1.5">
-                  <ChatEmojiPicker
-                    mode="reaction"
-                    selectedEmoji={customerReaction}
-                    onSelect={handleSelectReaction}
-                  />
-                </div>
-              ) : null}
+                    {hasMutationActions ? (
+                      <>
+                        {canReact || canReply ? (
+                          <span className="mx-0.5 h-3.5 w-px bg-[#ebe6de]" aria-hidden="true" />
+                        ) : null}
+                        <button
+                          type="button"
+                          aria-label="More message actions"
+                          aria-expanded={isMoreMenuOpen}
+                          aria-haspopup="menu"
+                          data-testid="live-chat-msg-more-btn"
+                          onClick={(e) => onToggleMoreMenu(message.id, e.currentTarget)}
+                          className={`inline-flex h-6 w-6 items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b] cursor-pointer ${
+                            isMoreMenuOpen
+                              ? 'bg-[#0b0b0b] text-white'
+                              : 'text-[#7c756b] hover:bg-[#f4f2ee] hover:text-[#0b0b0b]'
+                          }`}
+                        >
+                          <MoreHorizontalIcon className="h-3.5 w-3.5" />
+                        </button>
+                      </>
+                    ) : null}
+                  </div>
+
+                  {hasMutationActions && isMoreMenuOpen && flipFloatingBelow ? (
+                    <div
+                      role="menu"
+                      aria-label="Message options"
+                      data-testid="live-chat-msg-more-menu"
+                      className="mt-1.5 min-w-[132px] rounded-[12px] border border-[#e6e0d6] bg-white p-1 shadow-[0_10px_28px_rgba(11,11,11,0.12)]"
+                    >
+                      {canEdit ? (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          data-testid="live-chat-msg-edit-btn"
+                          onClick={() => {
+                            onCloseActionBar()
+                            onStartEdit(message)
+                          }}
+                          className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12px] font-medium text-[#0b0b0b] transition-colors hover:bg-[#f4f2ee] cursor-pointer"
+                        >
+                          <EditPencilIcon className="h-3.5 w-3.5 shrink-0 text-[#5c564e]" />
+                          <span>Edit</span>
+                        </button>
+                      ) : null}
+                      {canRecall ? (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          data-testid="live-chat-msg-unsend-btn"
+                          onClick={(e) => {
+                            onRequestRecallConfirm(message.id, e.currentTarget)
+                          }}
+                          className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12px] font-medium text-[#b42318] transition-colors hover:bg-[#fff5f4] cursor-pointer"
+                        >
+                          <UnsendIcon className="h-3.5 w-3.5 shrink-0" />
+                          <span>Unsend</span>
+                        </button>
+                      ) : null}
+                    </div>
+                  ) : null}
+
+                  {canReact && isReactionPickerExpanded && flipFloatingBelow ? (
+                    <div className="mt-1.5">
+                      <ChatEmojiPicker
+                        mode="reaction"
+                        selectedEmoji={customerReaction}
+                        onSelect={handleSelectReaction}
+                      />
+                    </div>
+                  ) : null}
+                </>
+              )}
             </div>
           ) : null}
 
@@ -1621,38 +1690,6 @@ const ChatMessageRow = memo(function ChatMessageRow({
         >
           Edited
         </span>
-      ) : null}
-
-      {/* Inline Solid Unsend Confirmation Strip (placed below bubble/pills so reactions stay anchored to bubble edge) */}
-      {isConfirmingRecall && !isDeleted ? (
-        <div
-          role="alertdialog"
-          aria-label="Confirm unsend message"
-          data-testid="live-chat-unsend-confirm"
-          className={`mt-1.5 flex items-center gap-2 rounded-[10px] border border-[#dfd9cf] bg-white px-2.5 py-1.5 text-[11.5px] shadow-[0_6px_18px_rgba(11,11,11,0.08)] ${
-            mine ? 'mr-9' : 'ml-9'
-          }`}
-        >
-          <span className="text-[#4e4942]">Unsend this message?</span>
-          <button
-            type="button"
-            data-testid="live-chat-unsend-cancel-btn"
-            disabled={isRecalling}
-            onClick={onCancelRecallConfirm}
-            className="rounded-full border border-[#dfd9cf] bg-white px-2.5 py-0.5 text-[11px] font-medium text-[#4e4942] transition-colors hover:bg-[#f4f2ee] disabled:opacity-50 cursor-pointer"
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            data-testid="live-chat-unsend-confirm-btn"
-            disabled={isRecalling}
-            onClick={() => onConfirmRecall(message.id)}
-            className="rounded-full bg-[#b42318] px-2.5 py-0.5 text-[11px] font-medium text-white transition-colors hover:bg-[#991b1b] disabled:opacity-50 cursor-pointer"
-          >
-            {isRecalling ? 'Unsending…' : 'Unsend'}
-          </button>
-        </div>
       ) : null}
     </div>
   )
@@ -1862,6 +1899,7 @@ export function OmniLiveChat({
         !channelMenuOpen &&
         !composerEmojiOpen &&
         moreMenuMessageId === null &&
+        confirmRecallMessageId === null &&
         activeActionMessageId === null) ||
       typeof document === 'undefined'
     ) {
@@ -1891,12 +1929,17 @@ export function OmniLiveChat({
           setComposerEmojiOpen(false)
         }
       }
-      if (activeActionMessageId !== null || moreMenuMessageId !== null) {
+      if (
+        activeActionMessageId !== null ||
+        moreMenuMessageId !== null ||
+        confirmRecallMessageId !== null
+      ) {
         const el = target instanceof Element ? target : target.parentElement
         if (!el?.closest('[data-reaction-popover-root="true"]')) {
           setActiveActionMessageId(null)
           setReactionPickerExpanded(false)
           setMoreMenuMessageId(null)
+          setConfirmRecallMessageId(null)
         }
       }
     }
@@ -1906,21 +1949,25 @@ export function OmniLiveChat({
     activeActionMessageId,
     channelMenuOpen,
     composerEmojiOpen,
+    confirmRecallMessageId,
     moreMenuMessageId,
     showExternalChannels,
   ])
 
-  const computePlacementForAnchor = useCallback((anchorEl: HTMLElement | null) => {
-    const scroller = scrollerRef.current
-    if (scroller && anchorEl) {
-      const scrollerRect = scroller.getBoundingClientRect()
-      const anchorRect = anchorEl.getBoundingClientRect()
-      const spaceAbove = anchorRect.top - scrollerRect.top
-      const spaceBelow = scrollerRect.bottom - anchorRect.bottom
-      return spaceAbove >= 230 || spaceAbove >= spaceBelow ? 'top' : 'bottom'
-    }
-    return 'top'
-  }, [])
+  const computePlacementForAnchor = useCallback(
+    (anchorEl: HTMLElement | null, requiredTopPx = 230) => {
+      const scroller = scrollerRef.current
+      if (scroller && anchorEl) {
+        const scrollerRect = scroller.getBoundingClientRect()
+        const anchorRect = anchorEl.getBoundingClientRect()
+        const spaceAbove = anchorRect.top - scrollerRect.top
+        const spaceBelow = scrollerRect.bottom - anchorRect.bottom
+        return spaceAbove >= requiredTopPx || spaceAbove >= spaceBelow ? 'top' : 'bottom'
+      }
+      return 'top'
+    },
+    []
+  )
 
   const handleToggleActionBar = useCallback(
     (messageId: string, anchorEl: HTMLElement | null) => {
@@ -1928,13 +1975,14 @@ export function OmniLiveChat({
       setComposerEmojiOpen(false)
       setChannelMenuOpen(false)
       setMoreMenuMessageId(null)
+      setConfirmRecallMessageId((curr) => (curr === messageId ? curr : null))
       setActiveActionMessageId((current) => {
         if (current === messageId) {
           setReactionPickerExpanded(false)
           return null
         }
         setReactionPickerExpanded(false)
-        setReactionPlacement(computePlacementForAnchor(anchorEl))
+        setReactionPlacement(computePlacementForAnchor(anchorEl, 72))
         return messageId
       })
     },
@@ -1946,7 +1994,8 @@ export function OmniLiveChat({
       setComposerEmojiOpen(false)
       setChannelMenuOpen(false)
       setMoreMenuMessageId(null)
-      setReactionPlacement(computePlacementForAnchor(anchorEl))
+      setConfirmRecallMessageId(null)
+      setReactionPlacement(computePlacementForAnchor(anchorEl, 230))
       if (activeActionMessageId === messageId && reactionPickerExpanded) {
         setReactionPickerExpanded(false)
         setActiveActionMessageId(null)
@@ -1964,7 +2013,8 @@ export function OmniLiveChat({
       setComposerEmojiOpen(false)
       setChannelMenuOpen(false)
       setReactionPickerExpanded(false)
-      setReactionPlacement(computePlacementForAnchor(anchorEl))
+      setConfirmRecallMessageId(null)
+      setReactionPlacement(computePlacementForAnchor(anchorEl, 112))
       setMoreMenuMessageId((current) => {
         if (current === messageId) {
           return null
@@ -2010,11 +2060,18 @@ export function OmniLiveChat({
     setMutationError(null)
   }, [])
 
-  const handleRequestRecallConfirm = useCallback((messageId: string) => {
-    setNowMs(Date.now())
-    setMutationError(null)
-    setConfirmRecallMessageId(messageId)
-  }, [])
+  const handleRequestRecallConfirm = useCallback(
+    (messageId: string, anchorEl: HTMLElement | null) => {
+      setNowMs(Date.now())
+      setMutationError(null)
+      setActiveActionMessageId(null)
+      setReactionPickerExpanded(false)
+      setMoreMenuMessageId(null)
+      setReactionPlacement(computePlacementForAnchor(anchorEl, 64))
+      setConfirmRecallMessageId(messageId)
+    },
+    [computePlacementForAnchor]
+  )
 
   const handleCancelRecallConfirm = useCallback(() => {
     setConfirmRecallMessageId(null)
