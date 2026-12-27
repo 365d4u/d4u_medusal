@@ -45,7 +45,7 @@ export function ChatEmojiPicker({
       data-testid={
         isReaction ? 'live-chat-reaction-emoji-picker' : 'live-chat-composer-emoji-picker'
       }
-      className={`overflow-hidden rounded-[14px] border border-[#dfd9cf] bg-white text-[#0b0b0b] shadow-[0_14px_34px_rgba(11,11,11,0.10)] ${
+      className={`overflow-hidden rounded-[14px] border border-[#e3dcd2] bg-white text-[#0b0b0b] shadow-[0_14px_34px_rgba(11,11,11,0.10)] ${
         isReaction ? 'w-[min(284px,calc(100vw-40px))]' : 'w-full'
       } ${className}`}
     >
@@ -98,7 +98,7 @@ export function ChatEmojiPicker({
               onClick={() => onSelect(emoji)}
               className={`inline-flex h-8 w-full items-center justify-center rounded-[8px] text-[18px] leading-none transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b] cursor-pointer ${
                 isSelected
-                  ? 'border border-[#0b0b0b] bg-[#faf9f6]'
+                  ? 'border border-[#c8a96e] bg-[#fdfaf2]'
                   : 'border border-transparent hover:bg-[#f4f2ee]'
               }`}
             >

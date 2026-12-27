@@ -4270,17 +4270,34 @@ describe('Item 841 Live Chat: Bidirectional Timed Edit (15m) & Recall/Unsend (2m
 })
 
 describe('Live Chat Performance & Craftsmanship: Crisp Reaction Pills, On-Demand Capsule, 500-Message Virtualization & Instant Preload/Warm Cache', () => {
-  it('renders crisp h-6 reaction pills inside pure-white p-[2px] outer isolation shell with zero dark-edge bleed and zero backdrop-blur', () => {
+  it('renders crisp h-6 reaction pills inside pure-white p-[2px] outer isolation shell and aligns Message actions selected border/fill with champagne gold (#c8a96e / #fdfaf2) and zero backdrop-blur', () => {
     const omniSrc = readFileSync(
       path.join(WEB_SRC, 'components/live-chat/OmniLiveChat.tsx'),
       'utf8'
     )
+    const pickerSrc = readFileSync(
+      path.join(WEB_SRC, 'components/live-chat/ChatEmojiPicker.tsx'),
+      'utf8'
+    )
+    // Reaction pills under bubble
     assert.ok(omniSrc.includes('data-testid="live-chat-reaction-pill-shell"'))
     assert.ok(omniSrc.includes('inline-flex rounded-full bg-white p-[2px] shadow-[0_1px_3px_rgba(11,11,11,0.08)]'))
     assert.ok(omniSrc.includes('border-[#c8a96e] bg-[#fdfaf2] text-[#0b0b0b]'))
     assert.ok(omniSrc.includes('border-[#e3dcd2] bg-white text-[#4e4942]'))
     assert.ok(omniSrc.includes('inline-flex h-6 items-center gap-1 rounded-full border px-2 text-[12px] leading-none antialiased'))
+
+    // Floating Message actions toolbar aligns outer warm-stone border (#e3dcd2) and champagne-gold selected border/fill (#c8a96e / #fdfaf2)
+    assert.ok(
+      omniSrc.includes(
+        'inline-flex items-center gap-0.5 rounded-full border border-[#e3dcd2] bg-white px-1.5 py-0.5 shadow-[0_8px_22px_rgba(11,11,11,0.09)]'
+      )
+    )
+    assert.ok(omniSrc.includes("? 'border-[#c8a96e] bg-[#fdfaf2]'"))
+    assert.ok(omniSrc.includes("? 'border-[#c8a96e] bg-[#fdfaf2] text-[#0b0b0b]'"))
+    assert.equal(omniSrc.includes('ring-1 ring-[#0b0b0b]'), false)
+    assert.ok(pickerSrc.includes("? 'border border-[#c8a96e] bg-[#fdfaf2]'"))
     assert.equal(/backdrop-blur|backdrop-filter/i.test(omniSrc), false)
+    assert.equal(/backdrop-blur|backdrop-filter/i.test(pickerSrc), false)
   })
 
   it('virtualizes 500 messages into a bounded bottom-anchored DOM window with 0 hidden action capsules, 0px prepend offset math, and accurate off-viewport replyTo jump targeting', () => {
