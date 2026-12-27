@@ -104,7 +104,7 @@ export function staffAuditIdentity(req: MedusaRequest) {
 function identity(req: MedusaRequest, cli: boolean) {
   if (hubPath.test(req.originalUrl?.split('?')[0] ?? '')) {
     const actor = hubActor(req)
-    return {actor_type:actor ? 'staff' : 'anonymous',actor_id:actor?.user_id ?? null,
+    return {actor_type:actor ? 'staff' : 'anonymous',actor_id:actor?.actor_id ?? null,
       actor_open_id:actor?.open_id ?? null,actor_name:actor?.name ?? null,source_channel:'marketing_hub'} as const
   }
   const user = cliActor(req) ?? auditActor(req)

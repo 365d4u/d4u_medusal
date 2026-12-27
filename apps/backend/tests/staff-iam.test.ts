@@ -630,9 +630,16 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
     await request('/admin/catalog-cli/stories/homepage/publish',403,'',{},bearer)
     await request('/admin/orders',401,'',{},bearer)
     await request(cli+'/logout',200,'',{},bearer)
+    const manager = (await request(admin+'/roles/'+saved.role.id,200,root,
+      {revision:storyEditor.revision,role:{...role,permissions:['for-you-manage']}},same,'PUT')).data
+    const pinLogin = await begin()
+    const pinRefused = await request(pinLogin.path,302,pinLogin.tx)
+    assert.equal(pinRefused.location,'/app/login?iam_error=access_denied')
+    assert.equal(sidHeader(pinRefused.res),'')
+    await request('/admin/orders',403,second)
     const editorRole = { ...role,permissions:['contact-channels-edit'] }
     let revision = (await request(admin+'/roles/'+saved.role.id,200,root,
-      {revision:storyEditor.revision,role:editorRole},same,'PUT')).data.revision
+      {revision:manager.revision,role:editorRole},same,'PUT')).data.revision
     assert.deepEqual((await request(me,200,second)).data.grant.pages,['contact-channels-edit'])
     const inherited = (await request(contacts,200,second)).data
     assert.deepEqual(inherited,originalSettings)
@@ -651,7 +658,8 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
       await request(contacts,edit ? 200 : 403,second,{revision:published.version,value:published.value},same)
     }
     const all = (await request(admin+'/roles',200,root)).data.permissionCodes
-    assert.equal(all.length,33)
+    assert.equal(all.length,35)
+    assert.ok(all.includes('for-you-select') && all.includes('for-you-manage'))
     assert.ok(['stories-read','stories-edit','stories-publish'].every(code => all.includes(code)))
     await request('/admin/promotions',403,second)
     await request('/admin/price-lists',403,second,{},same)

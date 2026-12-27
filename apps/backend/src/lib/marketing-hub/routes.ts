@@ -7,10 +7,8 @@ import { marketingHubRequests as input, marketingHubResponses as output } from '
 import { markAuditCommitted } from '../staff-audit'
 import { pinAudit } from '../pin-audit'
 import { revalidateStorefront } from '../catalog-cli/revalidate'
-import { authorize, hubActor } from './auth'
+import { authorize, capabilities, hubActor, type HubAction } from './auth'
 import { daily, detail, diff, history, logs, products } from './reads'
-
-type Action = Change|'list'|'detail'|'validate'|'history'|'version'|'diff'|'logs'|'products'|'daily'
 
 function mutation(req:MedusaRequest,action:Change):{body:object;summary?:string;target?:number} {
   if (action==='revoke') {
@@ -26,7 +24,7 @@ function mutation(req:MedusaRequest,action:Change):{body:object;summary?:string;
   return {body,summary}
 }
 
-export function marketingHubRoute(action:Action) {
+export function marketingHubRoute(action:HubAction|'capabilities') {
   return async (req:MedusaRequest,res:MedusaResponse)=>{
     const start = performance.now()
     const actor = hubActor(req)
@@ -37,6 +35,8 @@ export function marketingHubRoute(action:Action) {
       return res.json(response.data)
     }
     try {
+      if (action==='capabilities') return send(output.capabilities,capabilities(actor))
+      authorize(actor,action,req.body)
       const service = req.scope.resolve<HighCustomPinsService>('highCustomPins')
       if (action==='list') {
         const {scopes} = await service.list()
@@ -52,10 +52,9 @@ export function marketingHubRoute(action:Action) {
       if (action==='version') return send(output.version,await history(service.db,scope,
         {limit:1,offset:0,include_items:true},input.version.parse(req.params.version)))
       if (action==='validate') return send(output.validate,await service.validate(scope,input.validate.parse(req.body),true))
-      authorize(actor,action,req.body)
       const {summary,body,target} = mutation(req,action)
-      const result = await service.change(scope,action,body,actor.user_id,
-        pinAudit(req,start,action,target),{summary})
+      const result = await service.change(scope,action,body,actor.actor_id,
+        pinAudit(req,start,action,target),{hub:true,summary,can_manage:actor.manage})
       if (!result.dry_run && !result.replayed) {
         markAuditCommitted(req)
         if (result.publish) result.revalidation = (await revalidateStorefront({

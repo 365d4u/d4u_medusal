@@ -8,6 +8,9 @@ import { normalize, refreshDaily, requests, PinsError, type Reader } from './val
 export type Change = Exclude<keyof typeof requests,'validate'>
 export type Audit = (db:Reader, result:PinsMutationResponse, previous:PinsDetailResponse,before:PinItem[],after:PinItem[])=>Promise<void>
 
+// Keep stable directory keys in storage and audit, never in a shared draft projection.
+export const pinEditor = (id:string) => id.startsWith('iam:') ? 'staff' : id
+
 export default class HighCustomPinsService {
   get db() { return database(process.env.DATABASE_URL!) }
 
@@ -30,7 +33,7 @@ export default class HighCustomPinsService {
     return { scope,...(hub && {updated_by:row.live_by}),version:row.live_version,items:row.live_items_json ?? [],revision:row.revision ?? 0,
       updated_at:row.updated_at && new Date(row.updated_at).toISOString(),
       draft:row.items_json === null ? null : { items:row.items_json,
-        updated_at:new Date(row.draft_at).toISOString(),updated_by:row.updated_by } }
+        updated_at:new Date(row.draft_at).toISOString(),updated_by:pinEditor(row.updated_by) } }
   }
 
   async list():Promise<PinsListResponse> {
@@ -73,12 +76,13 @@ export default class HighCustomPinsService {
     } finally { db.release() }
   }
 
-  async change(scope:PinScope,action:Change,body:unknown,actor:string,audit:Audit,hub?:{summary?:string}):Promise<PinsMutationResponse> {
+  async change(scope:PinScope,action:Change,body:unknown,actor:string,audit:Audit,
+    options:{hub?:boolean;summary?:string;can_manage?:boolean}={}):Promise<PinsMutationResponse> {
     const prepend = action === 'prepend' ? requests.prepend.parse(body) : undefined
     const input = prepend ?? requests[action].parse(body)
     const key = prepend?.idempotency_key
     // Clients re-read locks before a retry. Fingerprint only actor and mutation intent.
-    const fingerprint = key && sha256(JSON.stringify([actor,prepend.items,!!prepend.publish,...(hub?.summary ? [hub.summary] : [])]))
+    const fingerprint = key && sha256(JSON.stringify([actor,prepend.items,!!prepend.publish,...(options.summary ? [options.summary] : [])]))
     return this.locked(scope,async db=>{
       const state = await this.detail(scope,db)
       const current = {current_revision:state.revision,current_live_version:state.version}
@@ -104,8 +108,12 @@ export default class HighCustomPinsService {
         if (!snapshot) throw new PinsError(404,'VERSION_NOT_FOUND')
         raw = snapshot.items_json
       }
-      const items = action === 'reset' ? [] : action === 'revoke' ? state.items : await normalize(db,scope,raw,!!hub)
-      const summary = hub?.summary ?? (prepend ? 'Prepend '+prepend.items.length+(publish ? ' and publish' : ' to draft')
+      const items = action === 'reset' ? [] : action === 'revoke' ? state.items : await normalize(db,scope,raw,options.hub)
+      if (action === 'reset' && options.can_manage !== true) throw PinsError.permission('for-you-manage')
+      if (publish && action !== 'reset' && items.length === 0)
+        throw new PinsError(422,'EMPTY_PUBLISH_USE_RESET',
+          'Publishing an empty pin list is not allowed; keep at least 1 item or use reset with manage permission.')
+      const summary = options.summary ?? (prepend ? 'Prepend '+prepend.items.length+(publish ? ' and publish' : ' to draft')
         : 'version' in input ? 'Rollback to version '+input.version : action+' '+items.length+' pins')
       const result:PinsMutationResponse = {scope,version:state.version,revision:state.revision,
         count:items.length,summary,publish,dry_run:!!prepend?.dry_run,replayed:false}

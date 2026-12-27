@@ -24,7 +24,8 @@ export function pinsRoute(action:Change|'list'|'get'|'validate'|'diff'|'history'
       if (action === 'diff') return res.json(await service.diff(scope))
       if (action === 'validate') return res.json(await service.validate(scope,req.body))
       const result = await service.change(scope,action,req.body,actor.user_id,
-        pinAudit(req,start,action,action==='rollback' ? (req.body as {version:number})?.version : undefined))
+        pinAudit(req,start,action,action==='rollback' ? (req.body as {version:number})?.version : undefined),
+        {can_manage:actor.is_super_admin || actor.permissions.includes('for-you-manage')})
       if (!result.dry_run && !result.replayed) {
         markAuditCommitted(req)
         if (result.publish) result.revalidation = (await revalidateStorefront({

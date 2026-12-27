@@ -12,7 +12,15 @@ import { fieldText, hidden, statusField } from '../../lib/daily-sync/source'
 
 export type Reader = Pick<Pool,'query'>
 export class PinsError extends Error {
-  constructor(readonly status:number, readonly code:string, readonly details:object = {}) { super(code) }
+  readonly details:object
+  constructor(readonly status:number, readonly code:string, details:object|string = {}) {
+    super(typeof details==='string' ? details : code)
+    this.details = typeof details==='string' ? {message:details} : details
+  }
+
+  static permission(required_permission:'for-you-select'|'for-you-manage') {
+    return new PinsError(403,'PERMISSION_DENIED',{required_permission,message:'Missing required permission: '+required_permission})
+  }
 }
 
 export function mediaHosts(env:NodeJS.ProcessEnv = process.env) {

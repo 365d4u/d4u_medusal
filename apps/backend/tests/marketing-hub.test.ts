@@ -24,6 +24,7 @@ import { GET } from '../src/api/admin/marketing-hub/high-custom-pins/route'
 import type { StaffAuditLog } from '../src/shared/contracts'
 
 const root = '/admin/marketing-hub'
+const caps = root+'/capabilities'
 const pins = root+'/high-custom-pins'
 const ring = pins+'/ring'
 const keys = {v1:'first-secret',v2:'second-secret'}
@@ -159,35 +160,85 @@ test('Marketing Hub uses the real Medusa router, local IAM and PGlite',async t=>
     await request(pins,503)
     process.env.MARKETING_HUB_S2S_KEYS_JSON=JSON.stringify(keys)
   })
-  await t.test('strict local active status, freshness, live binding, permissions, real name and human publishing',async()=>{
+  await t.test('strict local active status, freshness, live binding, permissions, real name and human publishing',async t=>{
     for (const [sql,status,code] of [
       ['UPDATE d4u_staff_directory_state SET directory_fresh=false',503,'STAFF_DIRECTORY_STALE'],
       ["UPDATE d4u_staff_directory_state SET last_trusted_at=now()-interval '1 day'",503,'STAFF_DIRECTORY_STALE'],
       ['UPDATE d4u_staff_directory_employee SET listed=false,departed=true',403,'STAFF_INACTIVE'],
       ['UPDATE d4u_staff_directory_employee SET listed=false',403,'STAFF_INACTIVE'],
       ['DELETE FROM d4u_staff_directory_employee',403,'STAFF_INACTIVE'],
-      ['DELETE FROM d4u_staff_iam_binding',403,'STAFF_UNBOUND'],
+      ['UPDATE d4u_staff_iam_binding SET user_id=null',403,'STAFF_UNBOUND'],
+      ['DELETE FROM "user"',403,'STAFF_UNBOUND'],
       ['UPDATE "user" SET deleted_at=now()',403,'STAFF_UNBOUND'],
       ['DELETE FROM d4u_staff_direct_grant',403,'PERMISSION_DENIED'],
     ] as const) {
       await pg.exec('BEGIN;'+sql)
-      try { assert.equal((await request(pins,status)).code,code) } finally { await pg.exec('ROLLBACK') }
+      try {
+        assert.equal((await request(pins,status)).code,code)
+        if (code!=='PERMISSION_DENIED') assert.equal((await request(caps,status)).code,code)
+      } finally { await pg.exec('ROLLBACK') }
     }
+    const managed = {can_read:true,can_edit_draft:true,can_publish:true,can_revoke_draft:true,
+      can_view_history:true,can_rollback:true,can_reset:true,can_view_logs:true}
+    const limited = {...managed,can_publish:false,can_revoke_draft:false,can_rollback:false,can_reset:false}
+    const actor = {open_id:'ou_local',name:'张三',actor_mode:'human',is_super_admin:true}
+    assert.deepEqual(await request(caps),{actor,for_you:managed})
+    assert.deepEqual(await request(caps,200,'GET',undefined,sign('GET',caps,'',ai)),
+      {actor:{...actor,actor_mode:'ai_assisted'},for_you:limited})
     for (const suffix of ['publish','prepend','rollback','reset']) {
       const path = ring+'/'+suffix,body={publish:true}
       assert.equal((await request(path,403,'POST',body,sign('POST',path,JSON.stringify(body),ai))).code,'AI_PUBLISH_FORBIDDEN')
     }
+    const preview = {...locks(),items:[story('dry')],publish:true,dry_run:true,idempotency_key:'preview'}
+    const path = ring+'/prepend'
+    assert.equal((await request(path,403,'POST',preview,sign('POST',path,JSON.stringify(preview),ai))).code,'AI_PUBLISH_FORBIDDEN')
+    await request(ring+'/draft',403,'DELETE',locks(),sign('DELETE',ring+'/draft',JSON.stringify(locks()),ai))
     await pg.exec('UPDATE d4u_staff_directory_employee SET name=null')
+    assert.deepEqual(await request(caps),{actor:{...actor,name:null},for_you:{...limited,can_edit_draft:false}})
     await request(pins)
     assert.equal((await request(ring+'/draft',403,'PUT',{})).code,'STAFF_NAME_INVALID')
-    await pg.exec("UPDATE d4u_staff_directory_employee SET name='张三'; UPDATE d4u_staff_direct_grant SET is_super_admin=false,permissions='{category-edit}'")
-    await request(ring+'/publish',403,'POST',locks())
-    await pg.exec("UPDATE d4u_staff_direct_grant SET permissions='{category-publish}'")
-    await request(ring+'/draft',403,'PUT',{})
-    await request(ring+'/draft',403,'DELETE',{})
-    await request(ring+'/prepend',403,'POST',{})
+    await pg.exec("UPDATE d4u_staff_directory_employee SET name='张三'")
+    for (const permissions of [[],['category-edit'],['category-publish'],['content-read'],['category-edit','category-publish','content-read']]) {
+      await pg.query('UPDATE d4u_staff_direct_grant SET is_super_admin=false,permissions=$1',[permissions])
+      assert.deepEqual(await request(caps),{actor:{...actor,is_super_admin:false},
+        for_you:Object.fromEntries(Object.keys(managed).map(key=>[key,false]))})
+      for (const [method,path] of [['GET',pins],['GET',ring],['GET',ring+'/diff'],['GET',root+'/candidates/products'],
+        ['GET',root+'/candidates/daily'],['POST',ring+'/validate'],['PUT',ring+'/draft'],['POST',ring+'/publish'],
+        ['POST',ring+'/prepend']]) {
+        assert.deepEqual(await request(path,403,method),{code:'PERMISSION_DENIED',required_permission:'for-you-select',
+          message:'Missing required permission: for-you-select'})
+      }
+    }
+    await pg.exec("UPDATE d4u_staff_direct_grant SET permissions='{for-you-select}'")
+    assert.deepEqual((await request(caps)).for_you,{...managed,can_revoke_draft:false,can_view_history:false,
+      can_rollback:false,can_reset:false,can_view_logs:false})
+    const query = service.db.query.bind(service.db)
+    const reads = t.mock.method(service.db,'query',async (sql:string,params:unknown[])=>{
+      assert.doesNotMatch(sql,/d4u_high_custom_pin_|d4u_staff_audit_log/)
+      return query(sql,params)
+    })
+    for (const [method,path] of [['GET',ring+'/history'],['GET',ring+'/history/1'],['GET',pins+'/logs'],
+      ['DELETE',ring+'/draft'],['POST',ring+'/reset'],['POST',ring+'/rollback']]) {
+      assert.deepEqual(await request(path,403,method),{code:'PERMISSION_DENIED',required_permission:'for-you-manage',
+        message:'Missing required permission: for-you-manage'})
+    }
+    reads.mock.restore()
     await request(ring+'/validate',200,'POST',{items:[]})
-    await pg.exec("UPDATE d4u_staff_direct_grant SET permissions='{category-publish,category-edit}'")
+    await request(ring+'/diff')
+    await request(ring+'/prepend',200,'POST',preview)
+    await request(ring+'/prepend',200,'POST',{...preview,publish:false})
+    await pg.exec("UPDATE d4u_staff_direct_grant SET permissions='{for-you-manage}'")
+    assert.deepEqual(await request(caps),{actor:{...actor,is_super_admin:false},for_you:managed})
+    assert.deepEqual((await request(caps,200,'GET',undefined,sign('GET',caps,'',ai))).for_you,limited)
+  })
+  await t.test('binding changes between the directory snapshot and the live user check fail closed',async t=>{
+    const query = service.db.query.bind(service.db)
+    t.mock.method(service.db,'query',async (sql:string,params:unknown[])=>{
+      const result = await query(sql,params)
+      if (sql.includes('AS bound')) result.rows[0].user_id='different_user'
+      return result
+    })
+    assert.equal((await request(caps,403)).code,'STAFF_UNBOUND')
   })
   await t.test('published public subtree and channel, SQL search and pagination, safe batch projection',async()=>{
     await pg.exec(`CREATE TEMP TABLE product (LIKE public.product,updated_at timestamptz DEFAULT now());
@@ -362,8 +413,9 @@ test('Marketing Hub uses the real Medusa router, local IAM and PGlite',async t=>
     const logs = await request(pins+'/logs?scope=watch')
     assert.deepEqual(logs.items.map(row=>row.id).sort(),['b-draft','c-release'])
   })
+  const sid = randomToken()
   await t.test('CLI 0.11.0 and Hub compete over HTTP with the same revision and share material logs',async()=>{
-    const sid = randomToken(),config = iamConfig()
+    const config = iamConfig()
     await pg.query(`INSERT INTO d4u_staff_iam_session
       (id,session_token_hash,issuer,subject,iam_session_id,client_id,user_id,access_token_enc,scopes_json,expires_at)
       VALUES ('cli',$1,$2,'s','iam-session',$3,'user_a',$4,'[]',now()+interval '1 hour')`,
@@ -386,5 +438,91 @@ test('Marketing Hub uses the real Medusa router, local IAM and PGlite',async t=>
     assert.deepEqual(items.map(row=>row.source_channel).sort(),['cli','marketing_hub'])
     assert(items.every(row=>row.actor_name==='张三' && row.changes.added.length===1))
     await request(hub+'?expected_revision=2&expected_live_version=null',200,'DELETE')
+  })
+  await t.test('an active unbound selector can curate without a Medusa identity and keeps attribution after binding',async()=>{
+    await pg.exec(`INSERT INTO d4u_staff_directory_employee(upstream_provider,upstream_app_id,open_id,name,listed)
+        VALUES ('feishu','app','ou_new','李四',true);
+      INSERT INTO d4u_staff_direct_grant VALUES ('feishu','app','ou_new',false,'{for-you-select}')`)
+    const scope = pins+'/pendant'
+    const asNew = (path:string,method='GET',body?:object)=>request(path,200,method,body,
+      sign(method,path,JSON.stringify(body) ?? '',{'actor-open-id':'ou_new'}))
+    const {actor,for_you} = await asNew(caps)
+    assert.deepEqual(actor,{open_id:'ou_new',name:'李四',actor_mode:'human',is_super_admin:false})
+    assert(for_you.can_publish && !for_you.can_revoke_draft)
+    await asNew(root+'/candidates/products')
+    await asNew(root+'/candidates/daily')
+    await asNew(scope+'/draft','PUT',{...locks(),items:[story('new')]})
+    const cli = await request('/admin/catalog-cli/high-custom-pins/pendant',200,'GET',undefined,
+      {'x-d4u-cli-version':'0.11.0',authorization:'Bearer '+cliBearer(iamConfig(),sid)})
+    for (const data of [cli,await asNew(scope),await asNew(scope+'/diff')]) {
+      assert.doesNotMatch(JSON.stringify(data),/iam:|ou_new/)
+      assert.equal(data.draft?.updated_by ?? data.draft_updated_by,'staff')
+    }
+    assert.equal((await asNew(scope+'/publish','POST',locks(1))).version,1)
+    assert.equal((await asNew(scope)).updated_by,'staff')
+    const prepend = {...locks(2,1),items:[story('next')],idempotency_key:'ou-new-key',publish:true}
+    assert.equal((await asNew(scope+'/prepend','POST',prepend)).version,2)
+    assert.equal((await asNew(scope+'/prepend','POST',prepend)).replayed,true)
+    for (const [table,field] of [['placement','updated_by'],['draft','updated_by'],['version','published_by'],['receipt','created_by']]) {
+      const rows = (await pg.query(`SELECT ${field} AS actor FROM d4u_high_custom_pin_${table} WHERE scope='pendant'`)).rows
+      assert(rows.length && rows.every(row=>row.actor==='iam:ou_new'))
+    }
+    const audits = (await pg.query(`SELECT actor_id,actor_open_id,actor_name,source_channel FROM d4u_staff_audit_log
+      WHERE resource_id='pendant' AND outcome='success'`)).rows
+    assert.deepEqual(audits,Array(3).fill({actor_id:'iam:ou_new',actor_open_id:'ou_new',actor_name:'李四',source_channel:'marketing_hub'}))
+    for (const table of ['"user"','d4u_staff_iam_session','d4u_staff_iam_binding'])
+      assert.equal((await pg.query('SELECT * FROM '+table)).rows.length,1)
+    await pg.exec(`INSERT INTO "user" VALUES ('user_new',null,null);
+      INSERT INTO d4u_staff_iam_binding(id,issuer,subject,user_id,upstream_provider,upstream_app_id,upstream_subject,display_name)
+      VALUES ('b2','https://iam.test','s2','user_new','feishu','app','ou_new','Other')`)
+    await asNew(scope+'/prepend','POST',{...prepend,...locks(3,2),items:[story('bound')],idempotency_key:'bound-key'})
+    assert.equal((await asNew(scope)).updated_by,'user_new')
+    const {versions} = await request(scope+'/history')
+    assert.deepEqual(versions.map(v=>v.published_by_name),['李四','李四','李四'])
+    const logs = await request(pins+'/logs?actor_open_id=ou_new')
+    assert.equal(logs.total,4)
+    assert(logs.items.every(row=>row.actor_name==='李四' && row.actor_open_id==='ou_new'))
+  })
+  await t.test('empty drafts and historical resets cannot be published, even by managers and super admins',async t=>{
+    const scope = pins+'/glasses'
+    let refreshes=0
+    t.mock.method(globalThis,'fetch',async()=>{refreshes++;return new Response('')})
+    async function snapshot() {
+      const tables = ['version','draft','receipt','placement']
+      const pins = await Promise.all(tables.map(async table=>
+        (await pg.query(`SELECT * FROM d4u_high_custom_pin_${table} WHERE scope='glasses' ORDER BY 1,2`)).rows))
+      const audit = await pg.query("SELECT * FROM d4u_staff_audit_log WHERE resource_id='glasses' ORDER BY id")
+      return {pins,audit:audit.rows}
+    }
+    for (const role of ['for-you-manage','super_admin','for-you-select']) {
+      await pg.query("UPDATE d4u_staff_direct_grant SET is_super_admin=$1,permissions=$2 WHERE open_id='ou_local'",
+        [role==='super_admin',role==='super_admin' ? [] : [role]])
+      const current = await request(scope)
+      const state = locks(current.revision,current.live_version)
+      if (role!=='for-you-select') {
+        const before = refreshes
+        const reset = await request(scope+'/reset',200,'POST',state)
+        assert.equal(reset.count,0)
+        assert.equal(reset.revalidation,'succeeded')
+        assert.equal(refreshes,before+1)
+      }
+      const start = await request(scope)
+      const draft = await request(scope+'/draft',200,'PUT',{...locks(start.revision,start.live_version),items:[]})
+      const cas = locks(draft.revision,draft.version)
+      const before = await snapshot(),calls=refreshes
+      for (const action of role==='for-you-select' ? ['publish'] : ['publish','rollback']) {
+        const count = failures.length
+        const result = await request(scope+'/'+action,422,'POST',action==='rollback' ? {...cas,target_version:1} : cas)
+        assert.deepEqual(result,{code:'EMPTY_PUBLISH_USE_RESET',
+          message:'Publishing an empty pin list is not allowed; keep at least 1 item or use reset with manage permission.'})
+        assert.deepEqual(await snapshot(),before)
+        assert.equal(refreshes,calls)
+        assert.equal(failures.length,count+1)
+        const failure = failures[count]
+        assert.equal(failure.status_code,422)
+        assert.equal(failure.actor_id,'user_a')
+        assert.equal(failure.safe_summary_json.action_kind,action)
+      }
+    }
   })
 })

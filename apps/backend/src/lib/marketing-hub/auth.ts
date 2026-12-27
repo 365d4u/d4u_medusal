@@ -2,7 +2,7 @@ import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
 import type { MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
 import { Redis } from 'ioredis'
 import { z } from 'zod'
-import { marketingHubHeaders, type MarketingHubHeaders } from '../../shared/contracts/marketing-hub'
+import { marketingHubHeaders, type MarketingHubHeaders, type MarketingHubResponse } from '../../shared/contracts/marketing-hub'
 import { PinsError } from '../../modules/high-custom-pins/validation'
 import type { Change } from '../../modules/high-custom-pins/service'
 import { readDirectory, effective } from '../../modules/staff-iam/access'
@@ -12,7 +12,7 @@ import { auditName } from '../../modules/staff-iam/audit-actor'
 
 export const hubPath = /^\/admin\/marketing-hub(?:\/.*)?$/i
 export type HubActor = Pick<MarketingHubHeaders,'actor_mode'|'ai_task_id'|'request_id'> & {
-  user_id:string; open_id:string; name:string|null; edit:boolean; publish:boolean
+  actor_id:string; open_id:string; name:string|null; is_super_admin:boolean; select:boolean; manage:boolean
 }
 const principals = new WeakMap<object,HubActor>()
 export const hubActor = (req:object)=>principals.get(req)
@@ -90,26 +90,52 @@ async function localActor(h:MarketingHubHeaders,env:NodeJS.ProcessEnv):Promise<H
   const person = directory.people.get(h.actor_open_id)
   if (person?.status!=='active') throw new PinsError(403,'STAFF_INACTIVE')
   // Never use readDirectory's login display name fallback for audit attribution.
-  const {rows:[employee]} = await db.query(
-    'SELECT e.name,u.id FROM d4u_staff_directory_employee e LEFT JOIN "user" u ON u.id=$3 AND u.deleted_at IS NULL '+
-    "WHERE e.upstream_provider='feishu' AND e.upstream_app_id=$1 AND e.open_id=$2 AND e.listed IS TRUE AND e.departed IS FALSE",
-    [iam.appId,h.actor_open_id,person.userId])
+  const {rows:[employee]} = await db.query(`SELECT e.name,b.id IS NOT NULL AS bound,u.id AS user_id
+    FROM d4u_staff_directory_employee e
+    LEFT JOIN d4u_staff_iam_binding b ON b.issuer=$3 AND b.upstream_provider=e.upstream_provider
+      AND b.upstream_app_id=e.upstream_app_id AND b.upstream_subject=e.open_id
+    LEFT JOIN "user" u ON u.id=b.user_id AND u.deleted_at IS NULL
+    WHERE e.upstream_provider='feishu' AND e.upstream_app_id=$1 AND e.open_id=$2
+      AND e.listed IS TRUE AND e.departed IS FALSE`,[iam.appId,h.actor_open_id,iam.issuer])
   if (!employee) throw new PinsError(403,'STAFF_INACTIVE')
-  if (!person.userId || !employee.id) throw new PinsError(403,'STAFF_UNBOUND')
+  // A missing or deleted user must not turn an existing binding into a directory-only identity.
+  const linked = employee.bound===true && person.userId && employee.user_id===person.userId
+  const directoryOnly = employee.bound===false && person.userId===null
+  if (!linked && !directoryOnly) throw new PinsError(403,'STAFF_UNBOUND')
   const access = effective(directory,person)
-  return {user_id:person.userId,open_id:person.openId,name:auditName(employee.name)?.trim() || null,
-    edit:access.isSuperAdmin || access.permissions.includes('category-edit'),
-    publish:access.isSuperAdmin || access.permissions.includes('category-publish'),
+  return {actor_id:person.userId ?? 'iam:'+person.openId,open_id:person.openId,name:auditName(employee.name)?.trim() || null,
+    is_super_admin:access.isSuperAdmin,select:access.permissions.includes('for-you-select'),
+    manage:access.permissions.includes('for-you-manage'),
     actor_mode:h.actor_mode,ai_task_id:h.ai_task_id || undefined,request_id:h.request_id}
 }
 
-export function authorize(actor:HubActor,action:Change|'read',body:unknown) {
+export type HubAction = Change|'list'|'detail'|'validate'|'history'|'version'|'diff'|'logs'|'products'|'daily'
+
+function denial(actor:HubActor,action:HubAction,body?:unknown) {
   const publish = ['publish','reset','rollback'].includes(action) ||
     (action==='prepend' && (body as {publish?:unknown})?.publish===true)
-  if (publish && actor.actor_mode!=='human') throw new PinsError(403,'AI_PUBLISH_FORBIDDEN')
-  if (!(action==='read' ? actor.edit || actor.publish : publish ? actor.publish : actor.edit))
-    throw new PinsError(403,'PERMISSION_DENIED')
-  if (action!=='read' && !actor.name) throw new PinsError(403,'STAFF_NAME_INVALID')
+  if (publish && actor.actor_mode!=='human') return 'AI_PUBLISH_FORBIDDEN'
+  const manage = ['history','version','logs','rollback','reset','revoke'].includes(action)
+  if (manage && !actor.manage) return 'for-you-manage'
+  if (!manage && !actor.select) return 'for-you-select'
+  if (action==='revoke' && actor.actor_mode!=='human') return 'AI_PUBLISH_FORBIDDEN'
+  if ((publish || ['draft','prepend','revoke'].includes(action)) && !actor.name) return 'STAFF_NAME_INVALID'
+}
+
+export function authorize(actor:HubActor,action:HubAction,body:unknown) {
+  const reason = denial(actor,action,body)
+  if (reason==='for-you-select' || reason==='for-you-manage') throw PinsError.permission(reason)
+  if (reason) throw new PinsError(403,reason)
+}
+
+export function capabilities(actor:HubActor):MarketingHubResponse<'capabilities'> {
+  const {open_id,name,actor_mode,is_super_admin} = actor
+  return {actor:{open_id,name,actor_mode,is_super_admin},for_you:{
+    can_read:!denial(actor,'list'),can_edit_draft:!denial(actor,'draft'),
+    can_publish:!denial(actor,'publish'),can_revoke_draft:!denial(actor,'revoke'),
+    can_view_history:!denial(actor,'history'),can_rollback:!denial(actor,'rollback'),
+    can_reset:!denial(actor,'reset'),can_view_logs:!denial(actor,'logs'),
+  }}
 }
 
 export const nonceStore = {reserve}
@@ -118,7 +144,6 @@ export async function requireMarketingHubAuth(req:MedusaRequest,res:MedusaRespon
   try {
     const actor = await localActor(await authenticate(req,process.env,nonceStore.reserve),process.env)
     principals.set(req,actor)
-    authorize(actor,'read',req.body)
   } catch (error) {
     const e = error instanceof PinsError ? error : new PinsError(503,'STAFF_DIRECTORY_UNAVAILABLE')
     return res.status(e.status).json({code:e.code})

@@ -1,3 +1,4 @@
+import { pinEditor } from '../../modules/high-custom-pins/service'
 import type HighCustomPinsService from '../../modules/high-custom-pins/service'
 import { dailyMedia, dailyRecords, mediaHosts, pinChannels, PinsError, type Reader } from '../../modules/high-custom-pins/validation'
 import { highCustomPinMediaUrl, publicText, type PinItem, type PinScope } from '../../shared/contracts/high-custom-pins'
@@ -57,7 +58,7 @@ export async function daily(db:Reader,{limit,offset,q}:MarketingHubRequest<'dail
 }
 
 export async function detail(service:HighCustomPinsService,scope:PinScope) {
-  const {version,items,draft,...state} = await service.detail(scope,service.db,true)
+  const {version,items,draft,updated_by,...state} = await service.detail(scope,service.db,true)
   const ids = [...items,...(draft?.items ?? [])].flatMap(p=>p.kind==='product' ? [p.product_id] : [])
   const cards = ids.length ? await productHeaders(service.db,await pinChannels(service.db),{limit:ids.length,offset:0},
     {category:scope==='all' ? null : scope,ids,handles:[]}) : []
@@ -72,7 +73,8 @@ export async function detail(service:HighCustomPinsService,scope:PinScope) {
         thumbnail:media(p.cover_image_url),cover_video_url:media(p.cover_video_url ?? p.full_video_url)}
     })
   }
-  return {...state,live_version:version,items,display_items:display(items),
+  return {...state,live_version:version,updated_by:updated_by ? pinEditor(updated_by) : null,
+    items,display_items:display(items),
     draft:draft && {...draft,display_items:display(draft.items)}}
 }
 

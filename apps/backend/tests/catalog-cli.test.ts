@@ -962,27 +962,43 @@ test('Stories IAM separates review, edits and publication including atomic prepe
   }
 })
 
-test('Pin IAM separates review, edits and publication including atomic prepend',async t=>{
+test('For You CLI grants are separate from category permissions, including revoke and atomic prepend',async t=>{
   setup(t)
   t.after(()=>grant(['products']))
-  for (const role of ['content-read','category-edit','category-publish','super_admin','products']) {
+  for (const role of ['content-read','category-edit','category-publish','super_admin','products','for-you-select','for-you-manage']) {
     await grant(role==='super_admin' ? [] : [role],role==='super_admin')
-    const read = role !== 'products', edit = role === 'category-edit', publish = role === 'category-publish'
-    for (const [method,path,expected,body] of [
-      ['GET','',read],['GET','/ring',read],['GET','/all/diff',read],
-      ['GET','/ring/history',read],['POST','/ring/validate',read],
-      ['PUT','/ring/draft',edit],['DELETE','/ring/draft',edit],
-      ['POST','/ring/reset',publish],
-      ['POST','/ring/prepend',edit,{}],['POST','/ring/prepend',publish,{publish:true}],
-      ['POST','/ring/publish',publish],['POST','/ring/rollback',publish],
+    const manage = role==='for-you-manage' || role==='super_admin'
+    const select = manage || role==='for-you-select'
+    for (const [method,path,permission,body] of [
+      ['GET','','select'],['GET','/ring','select'],['GET','/all/diff','select'],
+      ['GET','/ring/history','manage'],['POST','/ring/validate','select'],
+      ['PUT','/ring/draft','select'],['DELETE','/ring/draft','manage'],
+      ['POST','/ring/reset','manage'],
+      ['POST','/ring/prepend','select',{}],['POST','/ring/prepend','select',{publish:true}],
+      ['POST','/ring/publish','select'],['POST','/ring/rollback','manage'],
     ] as const) {
       const req:any = {method,body,originalUrl:'/admin/catalog-cli/high-custom-pins'+path,
         get:(name:string)=>name==='Authorization'?'Bearer '+one:'0.11.0'}
       const res = response()
       let allowed = false
       await requireCliStaffAuth(req,res as any,()=>catalogAccess(req,res as any,()=>{ allowed=true }))
-      assert.equal(allowed,expected || role === 'super_admin',role+' '+method+' '+path)
-      if (!allowed) assert.equal(res.code,403)
+      assert.equal(allowed,permission==='select' ? select : manage,role+' '+method+' '+path)
+      if (!allowed) {
+        assert.equal(res.code,403)
+        assert.deepEqual(res.data,{code:'PERMISSION_DENIED',required_permission:'for-you-'+permission,
+          message:'Missing required permission: for-you-'+permission})
+      }
+    }
+    for (const [method,action,expected] of [
+      ['GET','page',['content-read','category-edit','category-publish','products'].includes(role)],
+      ['POST','draft',role==='category-edit'],['POST','publish',role==='category-publish'],
+    ] as const) {
+      const req:any = {method,originalUrl:'/admin/catalog-cli/categories/ring/'+action,
+        get:(name:string)=>name==='Authorization'?'Bearer '+one:'0.11.0'}
+      const res = response()
+      let allowed = false
+      await requireCliStaffAuth(req,res as any,()=>catalogAccess(req,res as any,()=>{allowed=true}))
+      assert.equal(allowed,expected || role==='super_admin',role+' category '+action)
     }
   }
 })
@@ -994,7 +1010,7 @@ test('pin API validates, returns current locks, audits and signs only committed 
     await migration.up()
     for (const sql of migration.getQueries()) await pg.query(String(sql))
   }
-  await grant(['category-edit','category-publish'])
+  await grant(['for-you-select'])
   t.after(()=>grant(['products']))
   const service = new HighCustomPinsService()
   const secret = 'local-hmac'
@@ -1033,6 +1049,8 @@ test('pin API validates, returns current locks, audits and signs only committed 
   assert.deepEqual([conflict.data.current_revision,conflict.data.current_live_version],[1,null])
   assert.equal(calls.length,0)
   assert.equal((await send('publish')).data.revalidation,'succeeded')
+  assert.equal((await send('revoke')).data.required_permission,'for-you-manage')
+  await grant(['for-you-manage'])
   assert.equal((await send('reset')).data.version,2)
   assert.equal((await send('rollback',{version:1})).data.version,3)
   const prepend = {items,publish:true,idempotency_key:'private-retry-key'}
@@ -1058,4 +1076,25 @@ test('pin API validates, returns current locks, audits and signs only committed 
   assert.equal(details.changes.added[0].title,'Studio')
   assert.deepEqual(Object.keys(details.changes.added[0]).sort(),['kind','pin_id','title','to_position'])
   assert.doesNotMatch(JSON.stringify(rows),/private-retry-key|CD26ABC987|https:|local-hmac/)
+  const refreshes = calls.length
+  for (const role of ['for-you-select','for-you-manage','super_admin']) {
+    await grant(role==='super_admin' ? [] : [role],role==='super_admin')
+    assert.equal((await send('draft',{items:[]})).code,200)
+    const before = (await send('get')).data
+    const rejected = await send('publish')
+    assert.equal(rejected.code,422)
+    assert.equal(rejected.data.code,'EMPTY_PUBLISH_USE_RESET')
+    if (role!=='for-you-select') {
+      const rollback = await send('rollback',{version:2})
+      assert.equal(rollback.code,422)
+      assert.equal(rollback.data.code,'EMPTY_PUBLISH_USE_RESET')
+    }
+    assert.deepEqual((await send('get')).data,before)
+    assert.equal(calls.length,refreshes)
+  }
+  assert.equal((await send('history')).data.versions.length,5)
+  assert.equal((await send('revoke')).code,200)
+  offline=false
+  assert.equal((await send('reset')).data.revalidation,'succeeded')
+  assert.equal(calls.length,refreshes+1)
 })

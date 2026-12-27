@@ -233,7 +233,7 @@ async function fixture(t:TestContext) {
   })
   const events:object[] = []
   const change = (action:Parameters<typeof service.change>[1],body:object = {})=>
-    service.change('ring',action,body,'alice',async (_,result)=>{events.push(result)})
+    service.change('ring',action,body,'alice',async (_,result)=>{events.push(result)},{can_manage:true})
   const read = ()=>createHighCustomPinsReader({HIGH_CUSTOM_PINS_SOURCE:'native'})({
     resolve:(key:string)=>key === 'highCustomPins' ? service : scope.resolve(key),
   } as any,['A'],'ring')
@@ -276,6 +276,28 @@ test('scope locks, receipts, audit rollback, independent revisions, history and 
   assert.equal((await service.detail('all')).revision,0)
   assert.deepEqual(await change('prepend',prepend),retry)
   await assert.rejects(change('rollback',{version:99}),{status:404})
+})
+
+test('only a trusted management grant may reset, and no other action can release an empty version',async t=>{
+  const {service,change,events} = await fixture(t)
+  const denied = {status:403,code:'PERMISSION_DENIED'}
+  const audit = async()=>{assert.fail('rejected changes must never run the success audit')}
+  await assert.rejects(service.change('ring','reset',{},'alice',audit),denied)
+  await assert.rejects(service.change('ring','reset',{},'alice',audit,{can_manage:false}),denied)
+  await assert.rejects(service.change('ring','reset',{can_manage:true},'alice',audit),{name:'ZodError'})
+  await assert.rejects(change('publish'),{status:404,code:'DRAFT_NOT_FOUND'})
+  await change('reset')
+  await change('prepend',{items:[story],publish:true})
+  await change('draft',{items:[]})
+  const before = await service.detail('ring')
+  const empty = {status:422,code:'EMPTY_PUBLISH_USE_RESET',
+    message:'Publishing an empty pin list is not allowed; keep at least 1 item or use reset with manage permission.'}
+  await assert.rejects(change('publish',{expected_revision:0}),{status:409,code:'PINS_CONFLICT'})
+  await assert.rejects(change('publish'),empty)
+  await assert.rejects(change('rollback',{version:1}),empty)
+  assert.deepEqual(await service.detail('ring'),before)
+  assert.equal(events.length,3)
+  assert.deepEqual((await service.history('ring')).versions.map(v=>v.count),[1,0])
 })
 
 test('native validation canonicalizes products against publication, grants and public category ancestry',async t=>{

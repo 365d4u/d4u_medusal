@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { marketingHubHeaders, marketingHubRequests as input, pinChangesSchema, safePinSummary } from '../src/marketing-hub'
+import { marketingHubHeaders, marketingHubResponses, marketingHubRequests as input, pinChangesSchema, safePinSummary } from '../src/marketing-hub'
 
 test('13 signed headers, conditional AI task ID and optional trace',()=>{
   const base = {version:'1',issuer:'adme-marketing-hub',audience:'medusa-marketing-hub',kid:'key.1',
@@ -36,4 +36,17 @@ test('strict two-lock mutations, filters, public labels and redacted change shap
   assert(pinChangesSchema.safeParse(changes).success)
   for (const patch of [{media_url:'https://img.3654u.top/a'},{signature:'x'},{title:'https://private.test'}])
     assert(!pinChangesSchema.safeParse({...changes,added:[{...row,...patch}]}).success)
+})
+
+test('capabilities are a separate strict projection of identity and eight action flags',()=>{
+  const actor = {open_id:'ou_local',name:null,actor_mode:'human',is_super_admin:false}
+  const for_you = {can_read:true,can_edit_draft:false,can_publish:false,can_revoke_draft:false,
+    can_view_history:true,can_rollback:false,can_reset:false,can_view_logs:true}
+  const schema = marketingHubResponses.capabilities
+  assert(schema.safeParse({actor,for_you}).success)
+  assert(!schema.safeParse({actor,for_you,permissions:[]}).success)
+  assert(!schema.safeParse({actor:{...actor,actor_id:'iam:ou_local'},for_you}).success)
+  assert(!schema.safeParse({actor,for_you:{...for_you,can_manage:true}}).success)
+  for (const key of Object.keys(for_you))
+    assert(!schema.safeParse({actor,for_you:{...for_you,[key]:undefined}}).success)
 })

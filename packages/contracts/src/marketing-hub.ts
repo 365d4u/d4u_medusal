@@ -100,6 +100,13 @@ const release = z.strictObject({version,count:n,summary:z.string(),published_by:
   published_at:time,items:normalized.optional()})
 const pagination = {total:n,limit:version,offset:n}
 export const marketingHubResponses = {
+  capabilities:z.strictObject({
+    actor:z.strictObject({open_id:z.string(),name:label,actor_mode:actorMode,is_super_admin:z.boolean()}),
+    for_you:z.strictObject({
+      can_read:z.boolean(),can_edit_draft:z.boolean(),can_publish:z.boolean(),can_revoke_draft:z.boolean(),
+      can_view_history:z.boolean(),can_rollback:z.boolean(),can_reset:z.boolean(),can_view_logs:z.boolean(),
+    }),
+  }),
   list:z.strictObject({scopes:z.array(z.strictObject({...state,count:n,draft_count:n.nullable()})).length(10)}),
   detail:z.strictObject({...state,items:normalized,updated_by:label,display_items:display,
     draft:z.strictObject({items:normalized,updated_at:time,updated_by:z.string(),display_items:display}).nullable()}),
