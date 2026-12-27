@@ -72,7 +72,7 @@ export async function client(app:FastifyInstance,{pool,config,streams,media}:Dep
       ? {client_message_id:key,...req.body} :req.body)
     if (key!==undefined && key!==data.client_message_id) throw new ChatError(400,'INVALID_KEY')
     await streams.limit(a.sub,'send',30)
-    const {message,changed} = await enqueue(pool,a,data,config.LIVE_CHAT_MAX_ATTEMPTS)
+    const {message,changed} = await enqueue(pool,a,data,config)
     if (changed) await streams.publish(a.sub,a,{type:'message.upserted',message})
     return reply.code(201).send(message)
   })

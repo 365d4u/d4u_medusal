@@ -32,6 +32,7 @@ import {
   fetchChatMediaPlaybackUrl,
   fetchChatMessages,
   fetchPrivateMediaObjectUrl,
+  findVideoTransitionsToReady,
   getCachedChatMediaUrl,
   getCachedChatPlaybackUrl,
   getFriendlyMutationError,
@@ -245,10 +246,12 @@ export function useOmniChat({
     for (const att of message.attachments) {
       revokeCachedChatMediaUrl(att.uploadId)
       invalidateCachedChatPlaybackUrl(att.uploadId)
+      videoUrlInflightRef.current.delete(att.uploadId)
     }
     for (const preview of message.localPreviews ?? []) {
       revokeCachedChatMediaUrl(preview.uploadId)
       invalidateCachedChatPlaybackUrl(preview.uploadId)
+      videoUrlInflightRef.current.delete(preview.uploadId)
       try {
         URL.revokeObjectURL(preview.objectUrl)
       } catch {
@@ -257,6 +260,30 @@ export function useOmniChat({
       previewUrlsRef.current.delete(preview.objectUrl)
     }
   }, [])
+
+  const invalidateTransitionedVideoCaches = useCallback(
+    (prevMessages: readonly ClientChatMessage[], incoming: readonly OmniChatMessage[]) => {
+      const readyUploadIds = findVideoTransitionsToReady(prevMessages, incoming)
+      if (readyUploadIds.length === 0) return
+      const readySet = new Set(readyUploadIds)
+      for (const uploadId of readyUploadIds) {
+        invalidateCachedChatPlaybackUrl(uploadId)
+        videoUrlInflightRef.current.delete(uploadId)
+      }
+      for (const msg of prevMessages) {
+        for (const preview of msg.localPreviews ?? []) {
+          if (!readySet.has(preview.uploadId)) continue
+          try {
+            URL.revokeObjectURL(preview.objectUrl)
+          } catch {
+            // Ignore revoke errors.
+          }
+          previewUrlsRef.current.delete(preview.objectUrl)
+        }
+      }
+    },
+    []
+  )
 
   const syncMaxSeq = useCallback((list: readonly ClientChatMessage[]) => {
     const nextMax = computeMaxSequenceId(list)
@@ -327,8 +354,9 @@ export function useOmniChat({
           onKnownMessagesLoadedRef.current?.(page.messages.map((m) => m.id))
         }
         setMessages((prev) => {
-          const localPending = prev.filter((m) => Boolean(m.localStatus))
-          const merged = mergeMessages(localPending, page.messages)
+          invalidateTransitionedVideoCaches(prev, page.messages)
+          const base = silent ? prev : prev.filter((m) => Boolean(m.localStatus))
+          const merged = mergeMessages(base, page.messages)
           syncMaxSeq(merged)
           return merged
         })
@@ -348,7 +376,7 @@ export function useOmniChat({
         }
       }
     },
-    [enabled, syncMaxSeq, tokenManager, updateUnread]
+    [enabled, invalidateTransitionedVideoCaches, syncMaxSeq, tokenManager, updateUnread]
   )
 
   const syncIncremental = useCallback(async () => {
@@ -374,6 +402,7 @@ export function useOmniChat({
       if (page.messages.length > 0) {
         onKnownMessagesLoadedRef.current?.(page.messages.map((m) => m.id))
         setMessages((prev) => {
+          invalidateTransitionedVideoCaches(prev, page.messages)
           const merged = mergeMessages(prev, page.messages)
           syncMaxSeq(merged)
           return merged
@@ -384,7 +413,7 @@ export function useOmniChat({
         onSessionInvalidRef.current?.()
       }
     }
-  }, [enabled, syncMaxSeq, tokenManager, updateUnread])
+  }, [enabled, invalidateTransitionedVideoCaches, syncMaxSeq, tokenManager, updateUnread])
 
   const setChannel = useCallback((next: LiveChatChannelFilter) => {
     if (next === channelRef.current) return
@@ -526,6 +555,9 @@ export function useOmniChat({
               return
             }
             setMessages((prev) => {
+              if (event.type === 'message.upserted') {
+                invalidateTransitionedVideoCaches(prev, [event.message])
+              }
               const reduced = applyStreamEvent(
                 { messages: prev, unreadCount: 0, needsResync: false },
                 event,
@@ -603,7 +635,15 @@ export function useOmniChat({
         window.removeEventListener('pageshow', handlePageShow)
       }
     }
-  }, [enabled, evictMessageMediaCaches, loadInitial, syncIncremental, tokenManager, updateUnread])
+  }, [
+    enabled,
+    evictMessageMediaCaches,
+    invalidateTransitionedVideoCaches,
+    loadInitial,
+    syncIncremental,
+    tokenManager,
+    updateUnread,
+  ])
 
   const loadOlder = useCallback(async (): Promise<number> => {
     if (!enabled || loadingOlder || !hasMore) return 0
@@ -1052,6 +1092,19 @@ export function useOmniChat({
         })
         if (!mountedRef.current) return true
         failedSendsRef.current.delete(clientMessageId)
+        // Release local preview URLs for confirmed videos so transcoded server playback URLs take over cleanly.
+        for (const u of readyUploads) {
+          if (u.mediaType === 'video') {
+            invalidateCachedChatPlaybackUrl(u.uploadId!)
+            videoUrlInflightRef.current.delete(u.uploadId!)
+            try {
+              URL.revokeObjectURL(u.previewUrl)
+            } catch {
+              // Ignore revoke errors.
+            }
+            previewUrlsRef.current.delete(u.previewUrl)
+          }
+        }
         setMessages((prev) => {
           const next = resolveOptimisticMessage(prev, clientMessageId, confirmed)
           syncMaxSeq(next)
@@ -1102,7 +1155,30 @@ export function useOmniChat({
         })
         if (!mountedRef.current) return true
         failedSendsRef.current.delete(clientMessageId)
+        const videoUploadIds = new Set(
+          confirmed.attachments
+            .filter((att) => att.type === 'video')
+            .map((att) => att.uploadId)
+        )
+        for (const uploadId of videoUploadIds) {
+          invalidateCachedChatPlaybackUrl(uploadId)
+          videoUrlInflightRef.current.delete(uploadId)
+        }
         setMessages((prev) => {
+          if (videoUploadIds.size > 0) {
+            const existingOptimistic = prev.find(
+              (m) => m.clientMessageId === clientMessageId
+            )
+            for (const preview of existingOptimistic?.localPreviews ?? []) {
+              if (!videoUploadIds.has(preview.uploadId)) continue
+              try {
+                URL.revokeObjectURL(preview.objectUrl)
+              } catch {
+                // Ignore revoke errors.
+              }
+              previewUrlsRef.current.delete(preview.objectUrl)
+            }
+          }
           const next = resolveOptimisticMessage(prev, clientMessageId, confirmed)
           syncMaxSeq(next)
           return next

@@ -664,9 +664,41 @@ export async function runOptimisticReactionToggle(options: {
 }
 
 /**
+ * Finds video attachment `uploadId`s that transitioned from `pending` to a playable (`ready`)
+ * state across an incoming server update (SSE `message.upserted`, reconnect refresh, etc.).
+ * Works even when `uploadId`, `mimeType`, and `sizeBytes` stay identical after transcoding.
+ */
+export function findVideoTransitionsToReady(
+  existing: readonly ClientChatMessage[],
+  incoming: readonly OmniChatMessage[]
+): string[] {
+  const prevById = new Map<string, ClientChatMessage>()
+  for (const msg of existing) {
+    prevById.set(msg.id, msg)
+  }
+
+  const transitioned = new Set<string>()
+  for (const next of incoming) {
+    if (next.isDeleted) continue
+    const prev = prevById.get(next.id)
+    if (!prev || prev.isDeleted) continue
+    for (const nextAtt of next.attachments) {
+      if (nextAtt.type !== 'video') continue
+      if (nextAtt.mediaState === 'pending' || nextAtt.mediaState === 'unavailable') continue
+      const prevAtt = prev.attachments.find((a) => a.uploadId === nextAtt.uploadId)
+      if (prevAtt?.mediaState === 'pending') {
+        transitioned.add(nextAtt.uploadId)
+      }
+    }
+  }
+  return Array.from(transitioned)
+}
+
+/**
  * Idempotently merges server messages into existing timeline state:
  * - Deduplicates by `id`
  * - Strictly ignores late non-deleted echoes for messages already recalled (`isDeleted === true`)
+ * - Monotonically preserves server-confirmed `ready` attachments against stale `pending` echoes
  * - Synchronizes `replyTo` preview text across messages quoting an edited or recalled message
  * - Normalizes message reactions (`❤` -> `❤️`)
  * - Preserves client-side product card / preview metadata when reconciling an optimistic message
@@ -728,10 +760,24 @@ export function mergeMessages(
       continue
     }
 
+    // Never regress a server-confirmed `ready` attachment back to `pending` on a late snapshot.
+    const mergedAttachments =
+      prev && !prev.localStatus
+        ? next.attachments.map((nextAtt) => {
+            if (nextAtt.mediaState !== 'pending') return nextAtt
+            const prevAtt = prev.attachments.find((a) => a.uploadId === nextAtt.uploadId)
+            if (prevAtt && prevAtt.mediaState === 'ready') {
+              return prevAtt
+            }
+            return nextAtt
+          })
+        : next.attachments
+
     const resolvedReplyTo =
       next.replyTo !== undefined ? next.replyTo : carried?.replyTo
     byId.set(next.id, {
       ...next,
+      attachments: mergedAttachments,
       isEdited: Boolean(next.isEdited),
       editedAt: next.editedAt ?? null,
       isDeleted: false,
