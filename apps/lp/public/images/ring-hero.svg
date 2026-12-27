@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 900" fill="none">
+  <rect width="720" height="900" fill="#0B0B0B"/>
+  <rect x="24" y="24" width="672" height="852" rx="14" fill="#111111" stroke="#262626"/>
+  <!-- Concentric editorial light arcs -->
+  <g stroke="#FFFFFF" stroke-opacity="0.07" stroke-width="1">
+    <circle cx="360" cy="430" r="260"/>
+    <circle cx="360" cy="430" r="200"/>
+    <line x1="360" y1="90" x2="360" y2="790"/>
+  </g>
+  <!-- Sculptural custom ring band -->
+  <ellipse cx="360" cy="470" rx="164" ry="188" fill="none" stroke="#E5E5E5" stroke-width="34"/>
+  <ellipse cx="360" cy="470" rx="164" ry="188" fill="none" stroke="#0B0B0B" stroke-width="14"/>
+  <!-- Cushion signet table with bezel stone -->
+  <rect x="266" y="248" width="188" height="128" rx="34" fill="#171717" stroke="#FFFFFF" stroke-width="3"/>
+  <rect x="292" y="272" width="136" height="80" rx="18" fill="#0B0B0B" stroke="#D4D4D4" stroke-width="1.5"/>
+  <polygon points="360,286 392,312 360,338 328,312" fill="#FFFFFF"/>
+  <!-- Side channel stones -->
+  <g fill="#FFFFFF">
+    <rect x="210" y="348" width="16" height="10" rx="2" transform="rotate(-38 210 348)"/>
+    <rect x="494" y="340" width="16" height="10" rx="2" transform="rotate(38 494 340)"/>
+    <rect x="194" y="380" width="14" height="9" rx="2" transform="rotate(-24 194 380)"/>
+    <rect x="512" y="374" width="14" height="9" rx="2" transform="rotate(24 512 374)"/>
+  </g>
+  <g fill="#A3A3A3" font-family="DM Sans, Arial, sans-serif" font-size="13" letter-spacing="2.2">
+    <text x="56" y="76">LOOKBOOK EDITION 2026</text>
+    <text x="664" y="76" text-anchor="end">CUSTOM RINGS</text>
+    <text x="56" y="834">14K / 18K ARCHITECTURAL SIGNET</text>
+    <text x="664" y="834" text-anchor="end">MADE TO MEASURE</text>
+  </g>
+</svg>

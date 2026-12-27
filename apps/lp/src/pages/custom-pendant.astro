@@ -1,0 +1,296 @@
+---
+import LpBaseLayout from '../kit/LpBaseLayout.astro'
+import PendantEstimatorIsland from '../components/PendantEstimatorIsland'
+import { fetchLpShowcaseProducts, fetchLpVerifiedReviews } from '../kit/medusa'
+
+const [pendants, reviews] = await Promise.all([
+  fetchLpShowcaseProducts('pendant'),
+  fetchLpVerifiedReviews(),
+])
+
+const processSteps = [
+  {
+    step: '01',
+    title: 'Flat Concept & Sketch',
+    summary: 'Share a drawing, crest, monogram, or reference photo. Our designers confirm proportion, bail fit, and metal options within 24 hours.',
+  },
+  {
+    step: '02',
+    title: '3D CAD Render Approval',
+    summary: 'Review photoreal 3D angles with exact millimeter dimensions and stone counts. Unlimited refinements until you sign off.',
+  },
+  {
+    step: '03',
+    title: 'Master Casting & Hand-Setting',
+    summary: 'Lost-wax cast in hallmarked 14K/18K solid gold or 925 silver, then micro-pavé set under microscope by senior bench jewelers.',
+  },
+  {
+    step: '04',
+    title: 'Insured Worldwide Delivery',
+    summary: 'Dispatched with quality macro photos, XRF purity verification, and fully insured express delivery to your door.',
+  },
+] as const
+---
+
+<LpBaseLayout
+  slug="custom-pendant"
+  title="Custom Diamond & Solid Gold Pendants Crafted to Order"
+  description="Turn your logo, crest, or sketch into a bespoke 14K/18K solid gold and VVS moissanite or diamond pendant. 48-hour 3D CAD rendering and insured worldwide delivery."
+  ogImage="/lp/images/pendant-hero.svg"
+>
+  <!-- Hero Section -->
+  <section class="w-full bg-[#FFFFFF] border-b border-[#E5E5E5]">
+    <div class="mx-auto max-w-[1200px] px-4 sm:px-6 lg:px-8 py-12 sm:py-16 lg:py-20">
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center">
+        <div class="lg:col-span-6 space-y-6">
+          <div class="inline-flex items-center gap-2 rounded-full border border-[#E5E5E5] bg-[#F6F6F6] px-3.5 py-1.5 text-[12px] font-medium text-[#111111]">
+            <span class="h-1.5 w-1.5 rounded-full bg-[#0B0B0B]" aria-hidden="true"></span>
+            <span>365D4U High Custom Atelier</span>
+          </div>
+
+          <h1 class="m-0 text-[36px] sm:text-[48px] lg:text-[54px] font-semibold leading-[1.06] tracking-[-0.03em] text-[#0B0B0B]">
+            Your Emblem.<br />Sculpted in Solid Gold &amp; VVS Fire.
+          </h1>
+
+          <p class="m-0 text-[15px] sm:text-[17px] leading-relaxed text-[#595959] max-w-xl">
+            From rough sketch to hallmarked heirloom pendant. Approve every millimeter in photoreal 3D CAD before our master jewelers cast and hand-set a single stone.
+          </p>
+
+          <!-- Document-flow CTAs: full-width on mobile, crisp pills on desktop -->
+          <div class="pt-2 flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+            <a
+              href="/product-category/high-custom"
+              data-d4u-cta="pendant_hero_primary"
+              data-d4u-event="lead"
+              data-d4u-placement="pdp_custom_cta"
+              class="w-full sm:w-auto inline-flex items-center justify-center rounded-full bg-[#0B0B0B] px-7 py-3.5 text-[14px] font-medium text-white hover:bg-[#262626] transition-colors no-underline"
+            >
+              Start Your Custom Pendant
+            </a>
+            <a
+              href="/contact?intent=custom-pendant"
+              data-d4u-cta="pendant_hero_consult"
+              data-d4u-event="contact"
+              data-d4u-placement="pdp_custom_quote"
+              data-d4u-channel="email"
+              class="w-full sm:w-auto inline-flex items-center justify-center rounded-full border border-[#0B0B0B] bg-[#FFFFFF] px-7 py-3.5 text-[14px] font-medium text-[#0B0B0B] hover:bg-[#F6F6F6] transition-colors no-underline"
+            >
+              Consult a Master Jeweler
+            </a>
+          </div>
+
+          <p class="m-0 text-[12px] text-[#737373]">
+            No obligation on initial concept review · 14K / 18K Solid Gold &amp; 925 Silver · Worldwide Insured Courier
+          </p>
+        </div>
+
+        <div class="lg:col-span-6">
+          <div class="rounded-xl border border-[#E5E5E5] bg-[#F6F6F6] overflow-hidden">
+            <img
+              src="/lp/images/pendant-hero.svg"
+              alt="365D4U bespoke custom diamond pendant atelier CAD plate"
+              width={800}
+              height={920}
+              loading="eager"
+              decoding="async"
+              class="w-full h-auto block"
+            />
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Craftsmanship Metrics Trust Bar -->
+  <section aria-label="Atelier Craftsmanship Metrics" class="w-full bg-[#F6F6F6] border-b border-[#E5E5E5]">
+    <div class="mx-auto max-w-[1200px] px-4 sm:px-6 lg:px-8 py-8 sm:py-10">
+      <div class="grid grid-cols-2 lg:grid-cols-4 gap-6 sm:gap-8">
+        <div class="space-y-1">
+          <p class="m-0 text-[26px] sm:text-[32px] font-semibold text-[#0B0B0B] tabular-nums">48 Hours</p>
+          <p class="m-0 text-[13px] text-[#595959]">First 3D CAD render turnaround</p>
+        </div>
+        <div class="space-y-1">
+          <p class="m-0 text-[26px] sm:text-[32px] font-semibold text-[#0B0B0B] tabular-nums">100%</p>
+          <p class="m-0 text-[13px] text-[#595959]">Hand-set micro-pavé under microscope</p>
+        </div>
+        <div class="space-y-1">
+          <p class="m-0 text-[26px] sm:text-[32px] font-semibold text-[#0B0B0B] tabular-nums">585 / 750</p>
+          <p class="m-0 text-[13px] text-[#595959]">Hallmarked 14K &amp; 18K solid gold</p>
+        </div>
+        <div class="space-y-1">
+          <p class="m-0 text-[26px] sm:text-[32px] font-semibold text-[#0B0B0B] tabular-nums">12–20 Days</p>
+          <p class="m-0 text-[13px] text-[#595959]">Insured worldwide studio delivery</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4-Step Bespoke Process -->
+  <section class="w-full bg-[#FFFFFF] py-16 sm:py-20 border-b border-[#E5E5E5]">
+    <div class="mx-auto max-w-[1200px] px-4 sm:px-6 lg:px-8">
+      <div class="max-w-2xl mb-10 sm:mb-12">
+        <p class="m-0 text-[12px] font-semibold uppercase tracking-[0.14em] text-[#737373]">
+          The Bespoke Workflow
+        </p>
+        <h2 class="mt-2 mb-0 text-[28px] sm:text-[36px] font-semibold leading-tight text-[#0B0B0B]">
+          Four Transparent Stages. Zero Guesswork.
+        </h2>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+        {processSteps.map((item) => (
+          <div class="rounded-xl border border-[#E5E5E5] bg-[#F6F6F6] p-6 flex flex-col justify-between space-y-4">
+            <span class="inline-flex h-9 w-9 items-center justify-center rounded-full bg-[#0B0B0B] text-white text-[12px] font-semibold tabular-nums">
+              {item.step}
+            </span>
+            <div class="space-y-2">
+              <h3 class="m-0 text-[17px] font-semibold text-[#0B0B0B]">{item.title}</h3>
+              <p class="m-0 text-[13.5px] leading-relaxed text-[#595959]">{item.summary}</p>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  </section>
+
+  <!-- Curated Custom Pendant Commissions -->
+  <section class="w-full bg-[#F6F6F6] py-16 sm:py-20 border-b border-[#E5E5E5]">
+    <div class="mx-auto max-w-[1200px] px-4 sm:px-6 lg:px-8">
+      <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-10">
+        <div>
+          <p class="m-0 text-[12px] font-semibold uppercase tracking-[0.14em] text-[#737373]">
+            Recent Atelier Commissions
+          </p>
+          <h2 class="mt-2 mb-0 text-[28px] sm:text-[36px] font-semibold leading-tight text-[#0B0B0B]">
+            Engineered to Catch Every Angle of Light
+          </h2>
+        </div>
+        <a
+          href="/product-category/high-custom"
+          data-d4u-cta="pendant_gallery_all"
+          data-d4u-event="view_item"
+          data-d4u-placement="pdp_custom_cta"
+          class="inline-flex items-center justify-center rounded-full border border-[#0B0B0B] bg-[#FFFFFF] px-5 py-2.5 text-[13px] font-medium text-[#0B0B0B] hover:bg-[#0B0B0B] hover:text-white transition-colors no-underline self-start sm:self-auto"
+        >
+          View All Custom Works
+        </a>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
+        {pendants.map((piece) => (
+          <article class="rounded-xl border border-[#E5E5E5] bg-[#FFFFFF] overflow-hidden flex flex-col">
+            <div class="aspect-square bg-[#F6F6F6] border-b border-[#E5E5E5]">
+              <img
+                src={piece.imageUrl}
+                alt={piece.title}
+                width={640}
+                height={640}
+                loading="lazy"
+                decoding="async"
+                class="w-full h-full object-cover block"
+              />
+            </div>
+            <div class="p-6 flex-1 flex flex-col justify-between space-y-5">
+              <div class="space-y-2">
+                <p class="m-0 text-[11px] font-semibold uppercase tracking-[0.12em] text-[#737373]">
+                  {piece.metal}
+                </p>
+                <h3 class="m-0 text-[19px] font-semibold text-[#0B0B0B]">{piece.title}</h3>
+                <p class="m-0 text-[13.5px] leading-relaxed text-[#595959]">{piece.subtitle}</p>
+              </div>
+              <div class="pt-4 border-t border-[#E5E5E5] flex items-center justify-between gap-3">
+                <div>
+                  <p class="m-0 text-[11px] text-[#737373]">{piece.stone}</p>
+                  <p class="m-0 text-[15px] font-semibold text-[#0B0B0B] tabular-nums">
+                    From ${piece.startingPriceUsd.toLocaleString('en-US')}
+                  </p>
+                </div>
+                <a
+                  href={piece.href}
+                  data-d4u-cta={`pendant_card_${piece.handle}`}
+                  data-d4u-event="view_item"
+                  data-d4u-placement="pdp_custom_cta"
+                  data-d4u-product-handle={piece.handle}
+                  class="inline-flex items-center justify-center rounded-full bg-[#0B0B0B] px-4 py-2 text-[12px] font-medium text-white hover:bg-[#262626] transition-colors no-underline whitespace-nowrap"
+                >
+                  Commission Similar
+                </a>
+              </div>
+            </div>
+          </article>
+        ))}
+      </div>
+    </div>
+  </section>
+
+  <!-- Interactive Estimator + FAQ React Island -->
+  <section class="w-full bg-[#FFFFFF] py-16 sm:py-20 border-b border-[#E5E5E5]">
+    <div class="mx-auto max-w-[1200px] px-4 sm:px-6 lg:px-8">
+      <PendantEstimatorIsland client:load />
+    </div>
+  </section>
+
+  <!-- Client Reviews Strip -->
+  <section class="w-full bg-[#F6F6F6] py-14 sm:py-16 border-b border-[#E5E5E5]">
+    <div class="mx-auto max-w-[1200px] px-4 sm:px-6 lg:px-8">
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
+        {reviews.map((review) => (
+          <blockquote class="m-0 rounded-xl border border-[#E5E5E5] bg-[#FFFFFF] p-6 flex flex-col justify-between space-y-4">
+            <div class="space-y-3">
+              <p class="m-0 text-[12px] font-semibold tracking-[0.16em] text-[#0B0B0B]" aria-label="5 out of 5 stars">
+                ★★★★★
+              </p>
+              <p class="m-0 text-[14px] leading-relaxed text-[#111111]">
+                &ldquo;{review.quote}&rdquo;
+              </p>
+            </div>
+            <footer class="pt-3 border-t border-[#E5E5E5]">
+              <p class="m-0 text-[13px] font-semibold text-[#0B0B0B]">
+                {review.author} · <span class="font-normal text-[#737373]">{review.location}</span>
+              </p>
+              <p class="mt-0.5 mb-0 text-[12px] text-[#595959]">{review.piece}</p>
+            </footer>
+          </blockquote>
+        ))}
+      </div>
+    </div>
+  </section>
+
+  <!-- Document-Flow Final Conversion Band -->
+  <section class="w-full bg-[#FFFFFF] py-16 sm:py-20">
+    <div class="mx-auto max-w-[1200px] px-4 sm:px-6 lg:px-8">
+      <div class="rounded-xl bg-[#0B0B0B] text-white px-6 py-12 sm:px-12 sm:py-16 text-center space-y-6">
+        <p class="m-0 text-[12px] font-semibold uppercase tracking-[0.16em] text-white/60">
+          Private Custom Commission
+        </p>
+        <h2 class="m-0 text-[28px] sm:text-[40px] font-semibold leading-tight text-white max-w-2xl mx-auto">
+          Send Your Concept Today. Review Your 3D Pendant in 48 Hours.
+        </h2>
+        <p class="m-0 text-[14px] sm:text-[16px] text-white/70 max-w-xl mx-auto leading-relaxed">
+          Speak directly with a 365D4U studio specialist to lock metal purity, stone layout, and chain fit with transparent milestone photos.
+        </p>
+        <div class="pt-2 flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-3">
+          <a
+            href="/product-category/high-custom"
+            data-d4u-cta="pendant_footer_primary"
+            data-d4u-event="lead"
+            data-d4u-placement="pdp_custom_cta"
+            class="w-full sm:w-auto inline-flex items-center justify-center rounded-full bg-[#FFFFFF] px-8 py-3.5 text-[14px] font-semibold text-[#0B0B0B] hover:bg-[#E5E5E5] transition-colors no-underline"
+          >
+            Start Custom Pendant Order
+          </a>
+          <a
+            href="/contact?intent=custom-pendant"
+            data-d4u-cta="pendant_footer_contact"
+            data-d4u-event="contact"
+            data-d4u-placement="contact_page"
+            data-d4u-channel="email"
+            class="w-full sm:w-auto inline-flex items-center justify-center rounded-full border border-white/30 bg-[#0B0B0B] px-8 py-3.5 text-[14px] font-medium text-white hover:border-white transition-colors no-underline"
+          >
+            Message Our Atelier
+          </a>
+        </div>
+      </div>
+    </div>
+  </section>
+</LpBaseLayout>

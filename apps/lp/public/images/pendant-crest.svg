@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 640" fill="none">
+  <rect width="640" height="640" fill="#F6F6F6"/>
+  <rect x="24" y="24" width="592" height="592" rx="12" fill="#FFFFFF" stroke="#E5E5E5"/>
+  <rect x="298" y="96" width="44" height="66" rx="22" fill="#F6F6F6" stroke="#111111" stroke-width="2.5"/>
+  <circle cx="320" cy="340" r="168" fill="#0B0B0B"/>
+  <circle cx="320" cy="340" r="148" fill="#171717" stroke="#E5E5E5" stroke-width="1.5" stroke-dasharray="6 8"/>
+  <circle cx="320" cy="340" r="118" fill="#0B0B0B" stroke="#FFFFFF" stroke-width="2"/>
+  <path d="M320 250 L382 288 V352 C382 396 355 424 320 438 C285 424 258 396 258 352 V288 Z" fill="#1F1F1F" stroke="#FFFFFF" stroke-width="2"/>
+  <path d="M320 278 L354 340 L320 402 L286 340 Z" fill="#FFFFFF"/>
+  <text x="320" y="568" text-anchor="middle" fill="#595959" font-family="DM Sans, Arial, sans-serif" font-size="13" letter-spacing="2.4">BESPOKE CREST MEDALLION</text>
+</svg>
