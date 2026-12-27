@@ -6,6 +6,8 @@ import {
   enforcePrivacyNavigationBoundary,
   installPrivacyNavigationBoundaryGuard,
   processDocumentNavigation,
+  setRuntimeTrackingConfig,
+  type StoreTrackingPublicConfig,
 } from '@/lib/tracking'
 
 function normalizeRouteKey(pathname: string, search: string): string {
@@ -88,7 +90,23 @@ function SearchParamsRouteObserver() {
  * - Preserves `popstate` history-traversal flag so Back/Forward never overwrites `last_touch`.
  * - Strictly isolates all cookie/browser errors inside `try/catch` (P1-06).
  */
-export function TrackingProvider() {
+export interface TrackingProviderProps {
+  trackingConfig?: StoreTrackingPublicConfig | null
+}
+
+export function TrackingProvider({ trackingConfig }: TrackingProviderProps = {}) {
+  const appliedRef = useRef<StoreTrackingPublicConfig | null | undefined>(undefined)
+  if (trackingConfig !== undefined && appliedRef.current !== trackingConfig) {
+    setRuntimeTrackingConfig(trackingConfig)
+    appliedRef.current = trackingConfig
+  }
+
+  useEffect(() => {
+    if (trackingConfig !== undefined) {
+      setRuntimeTrackingConfig(trackingConfig)
+    }
+  }, [trackingConfig])
+
   return (
     <Suspense fallback={null}>
       <SearchParamsRouteObserver />

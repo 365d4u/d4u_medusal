@@ -499,10 +499,12 @@ async function proxyRequest(
     bodyToForward = await request.arrayBuffer()
   }
 
+  const secure = shouldSetSecureCookie(request.headers, request.url)
   const forwardHeaders = buildUpstreamStaffHeaders(auth, {
     Accept: isR2ControlPlane ? 'application/json' : request.headers.get('accept'),
     'Content-Type': isR2ControlPlane ? 'application/json' : contentType,
     'Idempotency-Key': isR2ControlPlane ? null : request.headers.get('idempotency-key'),
+    'X-Forwarded-Proto': secure ? 'https' : null,
   })
 
   let upstreamRes: Response
@@ -539,7 +541,6 @@ async function proxyRequest(
   const retryAfter = upstreamRes.headers.get('retry-after')
   if (retryAfter) responseHeaders.set('Retry-After', retryAfter)
 
-  const secure = shouldSetSecureCookie(request.headers, request.url)
   appendCookiesToHeaders(
     responseHeaders,
     buildUpstreamAuthSideEffectCookies(auth, upstreamRes.status, upstreamRes.headers, { secure })

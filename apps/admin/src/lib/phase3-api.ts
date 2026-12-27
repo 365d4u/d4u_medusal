@@ -29,7 +29,41 @@ export const SERVER_TRACKING_EVENTS = [
 export const TRACKING_EVENTS = [...STORE_TRACKING_EVENTS, ...SERVER_TRACKING_EVENTS] as const
 export const TRACKING_ENTITIES = ['cart', 'order', 'custom_order', 'invoice', 'customer', 'session'] as const
 export const TRACKING_MODES = ['dry_run', 'test', 'production'] as const
-export const TRACKING_ADAPTERS = ['zernio', 'meta_capi', 'google_ads', 'ga4_mp'] as const
+import type {
+  AdminTrackingChannel,
+  AdminTrackingChannelsResponse,
+  TrackingChannelKey,
+  TrackingDeliveryEngine,
+  TrackingDeliveryMode,
+  TrackingPublicChannels,
+  TrackingChannelSecretStatus,
+  TrackingTestEventResponse,
+  TestEventChannelKey,
+} from './tracking-channels'
+
+export type {
+  AdminTrackingChannel,
+  AdminTrackingChannelsResponse,
+  TrackingChannelKey,
+  TrackingDeliveryEngine,
+  TrackingDeliveryMode,
+  TrackingPublicChannels,
+  TrackingChannelSecretStatus,
+  TrackingTestEventResponse,
+  TestEventChannelKey,
+}
+
+export const TRACKING_ADAPTERS = [
+  'zernio',
+  'zernio_google_ads',
+  'zernio_ga4',
+  'zernio_pinterest',
+  'zernio_tiktok',
+  'meta_capi',
+  'pinterest_capi',
+  'google_ads',
+  'ga4_mp',
+] as const
 export const TRACKING_STATUSES = ['pending', 'sent', 'partial_failed', 'failed', 'skipped_dry_run'] as const
 export const TRACKING_DELIVERY_STATUSES = [
   'sent',
@@ -192,14 +226,25 @@ export type Ga4MpTrackingAdapterCard = {
   missing_env: string[]
 }
 
-export type MetaCapiTrackingAdapterCard = {
-  key: 'meta_capi'
-  status: 'delegated'
-  delegated_to: 'zernio'
-  implemented: false
-  enabled: false
+export type DirectCapiTrackingAdapterCard = {
+  key: 'meta_capi' | 'pinterest_capi'
+  status: 'active' | 'dry_run' | 'test' | 'disabled'
+  mode: TrackingMode
+  enabled: boolean
+  implemented: true
   note: string
 }
+
+export type MetaCapiTrackingAdapterCard =
+  | DirectCapiTrackingAdapterCard
+  | {
+      key: 'meta_capi'
+      status: 'delegated'
+      delegated_to: 'zernio'
+      implemented: false
+      enabled: false
+      note: string
+    }
 
 export type TrackingAdapterCard =
   | ZernioTrackingAdapterCard
@@ -650,26 +695,52 @@ function parseTrackingAdapterCard(rawCard: unknown): TrackingAdapterCard | 'unkn
     }
   }
 
-  if (rawCard.key === 'meta_capi') {
+  if (rawCard.key === 'meta_capi' || rawCard.key === 'pinterest_capi') {
+    if (rawCard.key === 'meta_capi' && rawCard.status === 'delegated') {
+      if (
+        rawCard.delegated_to !== 'zernio' ||
+        rawCard.implemented !== false ||
+        rawCard.enabled !== false ||
+        typeof rawCard.note !== 'string'
+      ) {
+        throw new AdminApiError(
+          502,
+          'Tracking overview invalid meta_capi adapter card',
+          'INVALID_TRACKING_OVERVIEW'
+        )
+      }
+      return {
+        key: 'meta_capi',
+        status: 'delegated',
+        delegated_to: 'zernio',
+        implemented: false,
+        enabled: false,
+        note: rawCard.note,
+      }
+    }
+    const status = rawCard.status
+    const mode = rawCard.mode
     if (
-      rawCard.status !== 'delegated' ||
-      rawCard.delegated_to !== 'zernio' ||
-      rawCard.implemented !== false ||
-      rawCard.enabled !== false ||
+      typeof status !== 'string' ||
+      !(ZERNIO_CARD_STATUSES as readonly string[]).includes(status) ||
+      typeof mode !== 'string' ||
+      !(TRACKING_MODES as readonly string[]).includes(mode) ||
+      typeof rawCard.enabled !== 'boolean' ||
+      rawCard.implemented !== true ||
       typeof rawCard.note !== 'string'
     ) {
       throw new AdminApiError(
         502,
-        'Tracking overview invalid meta_capi adapter card',
+        `Tracking overview invalid ${rawCard.key} adapter card`,
         'INVALID_TRACKING_OVERVIEW'
       )
     }
     return {
-      key: 'meta_capi',
-      status: 'delegated',
-      delegated_to: 'zernio',
-      implemented: false,
-      enabled: false,
+      key: rawCard.key,
+      status: status as DirectCapiTrackingAdapterCard['status'],
+      mode: mode as TrackingMode,
+      enabled: rawCard.enabled,
+      implemented: true,
       note: rawCard.note,
     }
   }
@@ -932,6 +1003,26 @@ const PHASE3_ERROR_CODES: Record<string, { zh: string; en: string }> = {
   INVALID_TRACKING_OVERVIEW: {
     zh: '追踪概览响应不完整或缺少运行模式，已阻止写入操作以防误发。',
     en: 'Tracking overview response is incomplete or missing mode; write blocked fail-closed.',
+  },
+  TRACKING_VERSION_CONFLICT: {
+    zh: '渠道配置已被其他成员更新，请先加载最新版本后再保存。',
+    en: 'Channel configuration was updated by another team member. Reload the latest version before saving.',
+  },
+  HTTPS_REQUIRED: {
+    zh: '为保障密钥安全，保存或清空服务端密钥仅支持在 HTTPS 加密连接下执行。',
+    en: 'Saving or clearing server credentials requires an HTTPS connection.',
+  },
+  AI_SECRET_WRITE_FORBIDDEN: {
+    zh: '当前操作模式不允许写入或修改服务端密钥，请由管理员手动操作。',
+    en: 'Server credentials cannot be modified in assisted mode.',
+  },
+  AI_PRODUCTION_MODE_FORBIDDEN: {
+    zh: '当前操作模式不允许切换到正式回传模式，请由管理员手动确认。',
+    en: 'Switching to production delivery mode requires direct staff confirmation.',
+  },
+  STAFF_OPEN_ID_REQUIRED: {
+    zh: '当前账号缺少员工身份标识，请使用企业账号重新登录后再修改渠道配置。',
+    en: 'Staff identity is required. Please sign in again with your staff account.',
   },
   UPSTREAM_UNAVAILABLE: { zh: '后端服务暂不可达（503），请稍后重试', en: 'Backend service temporarily unavailable (503).' },
   CONTACT_CHANNELS_MOVED: {
@@ -1203,6 +1294,50 @@ export const phase3Api = {
       { method: 'POST', body: {} }
     )
   },
+  getTrackingChannels(signal?: AbortSignal): Promise<AdminTrackingChannelsResponse> {
+    return phase3Request<AdminTrackingChannelsResponse>('/api/admin/tracking/channels', { signal })
+  },
+  updateTrackingChannel<K extends TrackingChannelKey>(
+    channel: K,
+    body: {
+      public_config: TrackingPublicChannels[K]
+      mode?: TrackingDeliveryMode
+      delivery_engine?: TrackingDeliveryEngine
+      test_event_code?: string | null
+      expected_version?: number
+    }
+  ): Promise<{
+    channel: K
+    version: number
+    public_config: TrackingPublicChannels[K]
+    mode: TrackingDeliveryMode
+    delivery_engine: TrackingDeliveryEngine
+    test_event_code: string | null
+    production_gates: AdminTrackingChannel['production_gates']
+  }> {
+    return phase3Request(`/api/admin/tracking/channels/${encodeURIComponent(channel)}`, {
+      method: 'PUT',
+      body,
+    })
+  },
+  updateTrackingChannelSecret(
+    channel: TrackingChannelKey,
+    body: Record<string, string> | { clear: true }
+  ): Promise<TrackingChannelSecretStatus> {
+    return phase3Request<TrackingChannelSecretStatus>(
+      `/api/admin/tracking/channels/${encodeURIComponent(channel)}/secret`,
+      { method: 'PUT', body }
+    )
+  },
+  sendTrackingTestEvent(
+    channel: TestEventChannelKey,
+    event: 'purchase' | 'lead' = 'purchase'
+  ): Promise<TrackingTestEventResponse> {
+    return phase3Request<TrackingTestEventResponse>(
+      `/api/admin/tracking/channels/${encodeURIComponent(channel)}/test-event`,
+      { method: 'POST', body: { event } }
+    )
+  },
 
   // ---- Staff & 365D IAM Access ----
   getStaffAccess(signal?: AbortSignal): Promise<StaffAccessListResponse> {
@@ -1368,7 +1503,12 @@ const TRACKING_ENTITY_LABELS: Record<TrackingEntityType, { zh: string; en: strin
 
 const TRACKING_ADAPTER_LABELS: Record<TrackingAdapterName, { zh: string; en: string }> = {
   zernio: { zh: 'Zernio 归因', en: 'Zernio' },
+  zernio_google_ads: { zh: 'Zernio (Google Ads)', en: 'Zernio (Google Ads)' },
+  zernio_ga4: { zh: 'Zernio (GA4)', en: 'Zernio (GA4)' },
+  zernio_pinterest: { zh: 'Zernio (Pinterest)', en: 'Zernio (Pinterest)' },
+  zernio_tiktok: { zh: 'Zernio (TikTok)', en: 'Zernio (TikTok)' },
   meta_capi: { zh: 'Meta CAPI', en: 'Meta CAPI' },
+  pinterest_capi: { zh: 'Pinterest CAPI', en: 'Pinterest CAPI' },
   google_ads: { zh: 'Google Ads', en: 'Google Ads' },
   ga4_mp: { zh: 'GA4 服务端', en: 'GA4 MP' },
 }

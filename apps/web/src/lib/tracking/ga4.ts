@@ -3,9 +3,9 @@ import {
   scrubFreeTextPrivacy,
 } from './attribution.ts'
 import {
-  GA4_ONLY_EVENTS, CONTACT_PLACEMENTS, isGaClientId, isGaSessionId,
+  GA4_ONLY_EVENTS, CONTACT_PLACEMENTS, getRuntimeTrackingConfig, isGaClientId, isGaSessionId,
   isChatHistoryAuthProperties, isContactWidgetMetadata,
-  metaProductContentId,
+  metaProductContentId, resolveRuntimeChannelState,
   type DispatchedWebEvent,
   type Ga4AdapterConfig,
   type WebTrackingAdapter,
@@ -1152,14 +1152,34 @@ export function createGa4Adapter(
 ): WebTrackingAdapter {
   const resolveConfig = () => {
     const envSnap = (runtime.readEnv ?? readStaticGa4Env)(config.env)
-    const rawId = (config.measurementId ?? envSnap.ga4MeasurementId ?? '').trim()
-    const validId = isValidGa4MeasurementId(rawId) ? rawId : ''
-    const enabled = config.enabled === false ? false : Boolean(validId)
     const debugMode =
       config.debugMode ?? envSnap.ga4DebugMode?.trim().toLowerCase() === 'true'
+
+    if (
+      config.measurementId !== undefined ||
+      config.enabled !== undefined ||
+      config.env !== undefined ||
+      runtime.readEnv !== undefined
+    ) {
+      const rawId = (config.measurementId ?? envSnap.ga4MeasurementId ?? '').trim()
+      const validId = isValidGa4MeasurementId(rawId) ? rawId : ''
+      const enabled = config.enabled === false ? false : Boolean(validId)
+      return {
+        enabled,
+        measurementId: validId,
+        debugMode,
+      }
+    }
+
+    const resolved = resolveRuntimeChannelState(
+      getRuntimeTrackingConfig()?.channels.ga4,
+      'measurement_id',
+      envSnap.ga4MeasurementId,
+      isValidGa4MeasurementId
+    )
     return {
-      enabled,
-      measurementId: validId,
+      enabled: resolved.enabled,
+      measurementId: resolved.id,
       debugMode,
     }
   }

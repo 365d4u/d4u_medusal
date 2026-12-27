@@ -2,9 +2,9 @@ import { metaPixelId, metaPixelScriptUrl } from './meta-pixel.ts'
 
 // The parent is always a payment page. Never copy its URL, tokens or identity.
 // Enforce the same sandbox even when the document is requested independently.
-export function paymentPixelDocument() {
-  const id = metaPixelId()
-  if (!id) return new Response(null, { status: 404 })
+export function paymentPixelDocument(pixelIdOverride?: string) {
+  const id = pixelIdOverride ?? metaPixelId()
+  if (!id || !/^\d{4,24}$/.test(id)) return new Response(null, { status: 404 })
   return new Response(`<!doctype html><meta name="referrer" content="no-referrer">
 <script>
 if (parent !== window) {
@@ -59,7 +59,7 @@ if (parent !== window) {
     try { parent.postMessage({ type: 'd4u.meta-payment.ready' }, parentOrigin) } catch {}
   }
 }
-</script>`.replaceAll('PIXEL_ID', id).replace('SDK_URL', metaPixelScriptUrl()), { headers: {
+</script>`.replaceAll('PIXEL_ID', id).replace('SDK_URL', metaPixelScriptUrl(id)), { headers: {
     'Content-Type': 'text/html; charset=utf-8',
     'Content-Security-Policy': "sandbox allow-scripts; frame-ancestors 'self'",
     'Referrer-Policy': 'no-referrer',
