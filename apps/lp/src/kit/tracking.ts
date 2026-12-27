@@ -17,7 +17,11 @@ export const AID_MAX_AGE_SECONDS = 400 * 24 * 60 * 60
 export const ATTR_MAX_AGE_SECONDS = 90 * 24 * 60 * 60
 export const MAX_ATTR_COOKIE_BYTES = 3200
 
-const DEFAULT_ALLOWED_PROD_HOSTS = new Set(['www.365d4u.com', '365d4u.com'])
+const DEFAULT_ALLOWED_PROD_HOSTS = new Set([
+  'www.365d4u.com',
+  '365d4u.com',
+  'testmedusa.365d4u.com',
+])
 
 export interface StoreTrackingPublicConfig {
   channels: {

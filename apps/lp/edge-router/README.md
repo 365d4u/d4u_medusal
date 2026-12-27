@@ -8,9 +8,15 @@ This directory provides **two zero-intrusion routing templates** for exposing th
 
 Because `365d4u.com` DNS currently resides on Aliyun and points `www` / `testmedusa` directly to origin Nginx (not yet behind Cloudflare orange-cloud proxy), use **`nginx-lp-proxy.conf`** first:
 
-1. Deploy `apps/lp` to Cloudflare Pages (root directory: `apps/lp`, build command: `npm run build`, output directory: `dist`) and note the production hostname (e.g. `d4u-lp.pages.dev`).
-2. Copy `nginx-lp-proxy.conf` to `/etc/nginx/snippets/d4u-lp-proxy.conf` on origin `165` (adjusting `d4u-lp.pages.dev` if needed).
-3. Include it inside the `www.365d4u.com` HTTPS `server {}` block **before** `location /`:
+1. Deploy `apps/lp` to Cloudflare Pages with:
+   - **Root directory**: `apps/lp`
+   - **Build command**: `npm run build`
+   - **Build output directory**: `dist`
+   - **Environment variable**: `NODE_VERSION=22`
+2. Choose the upstream hostname in `nginx-lp-proxy.conf` (`$d4u_lp_pages_host`):
+   - **Staging (`testmedusa.365d4u.com`)**: branch preview domain, e.g. `feat-wave1b-astro-lp.<project>.pages.dev` (allows live end-to-end verification of Wave 1A `/api/store/tracking/config` on `testmedusa.365d4u.com` while direct `*.pages.dev` preview remains zero-tracking).
+   - **Production (`www.365d4u.com`)**: main production Pages domain, e.g. `<project>.pages.dev` (e.g. `d4u-lp.pages.dev`).
+3. Copy `nginx-lp-proxy.conf` to `/etc/nginx/snippets/d4u-lp-proxy.conf` on origin `165` and include it inside the target HTTPS `server {}` block **before** `location /`:
    ```nginx
    include /etc/nginx/snippets/d4u-lp-proxy.conf;
    ```
