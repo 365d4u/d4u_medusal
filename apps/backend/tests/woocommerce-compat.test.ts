@@ -257,3 +257,79 @@ test('PostgreSQL repository: mixed-source pagination, payment states, collisions
     })
   }finally{await db.close()}
 })
+
+test('WOO-01: unified Klarna/Afterpay awaiting_clearing (80000) shows paid + method in Woo App & CRM, and degrades cleanly without d4u_payment_intent table',async()=>{
+  const db=new PGlite()
+  const pool:any={query:(s:string,p?:any[])=>db.query(s,p),connect:async()=>({query:(s:string,p?:any[])=>db.query(s,p),release(){}})}
+  try{
+    await db.exec(`CREATE TABLE "order"(id text PRIMARY KEY,display_id integer,metadata jsonb DEFAULT '{}',created_at timestamptz,updated_at timestamptz,status text,version int DEFAULT 1,is_draft_order boolean DEFAULT false,currency_code text DEFAULT 'usd',deleted_at timestamptz);
+      CREATE TABLE payment_session(id text,payment_collection_id text,provider_id text,status text,data jsonb,deleted_at timestamptz);
+      CREATE TABLE order_summary(order_id text,version int,totals jsonb,deleted_at timestamptz);
+      CREATE TABLE d4u_custom_order(medusa_order_id text,deleted_at timestamptz);
+      CREATE TABLE payment_collection(id text PRIMARY KEY,amount numeric,captured_amount numeric,refunded_amount numeric,authorized_amount numeric,deleted_at timestamptz);
+      CREATE TABLE order_payment_collection(order_id text,payment_collection_id text,deleted_at timestamptz);
+      CREATE TABLE payment(id text,payment_collection_id text,provider_id text,data jsonb,captured_at timestamptz,canceled_at timestamptz,created_at timestamptz,deleted_at timestamptz);
+      CREATE TABLE refund(id text,payment_id text,amount numeric,note text,deleted_at timestamptz);
+      CREATE TABLE d4u_content_record(id text,key text UNIQUE,payload jsonb,updated_at timestamptz,deleted_at timestamptz);
+      INSERT INTO "order"(id,display_id,created_at,updated_at,status,metadata,currency_code) VALUES
+        ('inv_k',200701,'2026-12-26T00:00:00Z','2026-12-26T00:00:00Z','pending','{"is_invoice":true,"is_crm_order":1}','usd'),
+        ('inv_a',200702,'2026-12-26T00:01:00Z','2026-12-26T00:01:00Z','pending','{"is_invoice":true,"is_crm_order":1}','usd');
+      INSERT INTO order_summary VALUES ('inv_k',1,'{"current_order_total":150}',NULL),('inv_a',1,'{"current_order_total":240.5}',NULL);
+      INSERT INTO payment_collection VALUES ('pc_k',150,0,0,0,NULL),('pc_a',240.5,0,0,0,NULL);
+      INSERT INTO order_payment_collection VALUES ('inv_k','pc_k',NULL),('inv_a','pc_a',NULL);`)
+    const byId:Record<string,any>={
+      inv_k:{id:'inv_k',display_id:200701,currency_code:'usd',total:150,created_at:'2026-12-26T00:00:00Z',updated_at:'2026-12-26T00:00:00Z',metadata:{is_invoice:true,is_crm_order:1},items:[]},
+      inv_a:{id:'inv_a',display_id:200702,currency_code:'usd',total:240.5,created_at:'2026-12-26T00:01:00Z',updated_at:'2026-12-26T00:01:00Z',metadata:{is_invoice:true,is_crm_order:1},items:[]},
+    }
+    const scope={resolve:()=>({graph:async({filters}:any)=>({data:byId[filters.id]?[byId[filters.id]]:[]})})}
+    const repo=new WooRepository(scope,pool,'UTC')
+    // Before d4u_payment_intent exists: zero error, both remain pending.
+    assert.equal((await repo.detail('200701')).order.status,'pending')
+    assert.equal((await repo.status(['200701','200702']))['200701'].status,'pending')
+    assert.equal((await repo.list(listOptions({status:'pending'}))).total,2)
+
+    // Install d4u_payment_intent and insert unified 80000 awaiting_clearing intents (zero payment_session/payment rows).
+    await db.exec(`CREATE TABLE d4u_payment_intent(id text PRIMARY KEY,business_env text,target_type text,target_id text,
+      status text,channel text,provider_id text,clearing_kind text,amount_cents bigint,currency_code text,
+      authorized_at timestamptz,created_at timestamptz DEFAULT now());`)
+    const envName=process.env.BUSINESS_ENVIRONMENT||(process.env.NODE_ENV==='production'?'production':'test')
+    // Mismatched rows (wrong env, wrong amount, awaiting_customer, wrong clearing_kind) must NEVER flip pending -> paid.
+    await db.query(`INSERT INTO d4u_payment_intent(id,business_env,target_type,target_id,status,channel,provider_id,clearing_kind,amount_cents,currency_code) VALUES
+      ('bad_env','other-env','invoice','inv_k','awaiting_clearing','klarna','pp_oceanpayment-klarna_oceanpayment','ocean_80000',15000,'usd'),
+      ('bad_amt',$1,'invoice','inv_k','awaiting_clearing','klarna','pp_oceanpayment-klarna_oceanpayment','ocean_80000',14900,'usd'),
+      ('bad_st',$1,'invoice','inv_k','awaiting_customer','klarna','pp_oceanpayment-klarna_oceanpayment','ocean_80000',15000,'usd'),
+      ('bad_ck',$1,'invoice','inv_k','awaiting_clearing','klarna','pp_oceanpayment-klarna_oceanpayment','paypal_pending',15000,'usd')`,[envName])
+    assert.equal((await repo.detail('200701')).order.status,'pending')
+
+    await db.query(`INSERT INTO d4u_payment_intent(id,business_env,target_type,target_id,status,channel,provider_id,clearing_kind,amount_cents,currency_code,authorized_at) VALUES
+      ('upi_k',$1,'invoice','inv_k','awaiting_clearing','klarna','pp_oceanpayment-klarna_oceanpayment','ocean_80000',15000,'usd',now()),
+      ('upi_a',$1,'invoice','inv_a','awaiting_clearing','afterpay','pp_oceanpayment-afterpay_oceanpayment','ocean_80000',24050,'usd',now())`,[envName])
+
+    const klarnaDetail=(await repo.detail('200701')).order
+    assert.equal(klarnaDetail.status,'paid')
+    assert.equal(klarnaDetail.payment_method,'oceanpayment_klarana')
+    assert.equal(klarnaDetail.payment_method_title,'Klarna')
+    assert.equal(klarnaDetail.needs_payment,false)
+    assert.equal(klarnaDetail.needs_processing,true)
+    assert.equal(klarnaDetail.date_paid,null)
+    assert.equal(klarnaDetail.transaction_id,'')
+
+    const afterpayDetail=(await repo.detail('200702')).order
+    assert.equal(afterpayDetail.status,'paid')
+    assert.equal(afterpayDetail.payment_method,'oceanpayment_afterpay')
+    assert.equal(afterpayDetail.payment_method_title,'Cash App Afterpay')
+
+    const paidList=await repo.list(listOptions({status:'paid'}))
+    assert.equal(paidList.total,2)
+    assert.deepEqual(
+      paidList.orders.map(o=>({id:o.id,status:o.status,method:o.payment_method,title:o.payment_method_title})),
+      [
+        {id:200702,status:'paid',method:'oceanpayment_afterpay',title:'Cash App Afterpay'},
+        {id:200701,status:'paid',method:'oceanpayment_klarana',title:'Klarna'},
+      ]
+    )
+    const crmStatus=await repo.status(['200701','200702'])
+    assert.equal(crmStatus['200701'].status,'paid')
+    assert.equal(crmStatus['200702'].status,'paid')
+  }finally{await db.close()}
+})

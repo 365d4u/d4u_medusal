@@ -83,6 +83,7 @@ export async function localPosting(data:Record<string,unknown>,provider:string,s
       stage==='authorize'?PaymentSessionStatus.AUTHORIZED:PaymentSessionStatus.CAPTURED,
     data:{unified_posting:row.id,session_id:session,
       ...(invoice && {invoice_payment_version:row.plan_json.paymentVersion,invoice_number:row.target_display_ref}),
+      ...(row.channel==='paypal' && row.provider_session_id && {binding:{order_id:row.provider_session_id}}),
       [row.channel==='paypal'?'capture_id':'ocean_payment_id']:row.provider_payment_id}}
 }
 

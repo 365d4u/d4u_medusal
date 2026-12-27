@@ -1,4 +1,4 @@
-import { wooOrdersCTE } from '../../lib/woocommerce-repository'
+import { queryWithWooOrdersCTE } from '../../lib/woocommerce-repository'
 import { database } from '../../modules/payment-shared/security'
 import { requireWooMobileStaff, wooMobileOrigin, wooMobileReadOwner } from './auth'
 import { mobileAdminSetting, mobileAdminSettings, mobileOnboardingGroups } from './dashboard-settings'
@@ -50,7 +50,7 @@ const statusNames = {
 
 export const orderTotals = wooMobileRoute(async (req, res) => {
   const staff = await requireWooMobileStaff(req, 'read')
-  const { rows } = await database(process.env.DATABASE_URL!).query(wooOrdersCTE + `
+  const { rows } = await queryWithWooOrdersCTE(database(process.env.DATABASE_URL!), cte => cte + `
     SELECT status, count(*)::int AS total FROM orders
     WHERE $1::text IS NULL OR (source = 'medusa' AND COALESCE(metadata->>'woo_mobile_staff_id',metadata->>'invoice_created_by') = $1)
     GROUP BY status`, [wooMobileReadOwner(staff) ?? null])

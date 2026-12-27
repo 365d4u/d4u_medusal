@@ -1,5 +1,7 @@
 import { plans } from '../modules/oceanpayment/installments'
+import { businessEnvironment } from '../modules/payment-shared/environment'
 import { installmentApprovedSql } from '../modules/payment-shared/ocean-finality'
+import { hasUnifiedPayments } from '../modules/payment-shared/target'
 import { isCustomNativeOrder, ordinaryOrderSql } from './custom-native-order'
 import { database } from '../modules/payment-shared/security'
 import { invoiceCompatKey } from './invoices'
@@ -13,8 +15,23 @@ type OrderSearch = {
 type ContactResolver = (pool:any, order:any, invoice:any, payments:any[]) =>
   Promise<{shipping_address:unknown, billing_address:unknown, email:string} | null>
 
+const sqlLiteral = (value: string) => "'" + value.replace(/'/g, "''") + "'"
+
 // Both namespaces retain their existing IDs. A collision fails closed; neither wins silently.
-export const wooOrdersCTE=`WITH native AS (
+export function buildWooOrdersCTE(unifiedTablePresent: boolean, env = businessEnvironment()) {
+  const unifiedApproved = unifiedTablePresent ? `, (
+   SELECT u.provider_id FROM d4u_payment_intent u
+   WHERE u.business_env=${sqlLiteral(env)}
+     AND u.target_type='invoice' AND u.target_id=o.id
+     AND u.status='awaiting_clearing'
+     AND u.channel IN ('klarna','afterpay')
+     AND u.clearing_kind='ocean_80000'
+     AND u.amount_cents=round(coalesce((s.totals->>'current_order_total')::numeric,p.amount)*100)
+     AND u.amount_cents=round(p.amount*100)
+     AND lower(u.currency_code)=lower(o.currency_code)
+   ORDER BY u.authorized_at DESC NULLS LAST,u.created_at DESC,u.id DESC LIMIT 1
+ )` : ''
+  return `WITH native AS (
  SELECT o.id,o.display_id::text AS number,'medusa'::text AS source,o.metadata,o.created_at,o.updated_at,
  COALESCE((s.totals->>'current_order_total')::numeric,p.amount,0) AS amount,
  COALESCE(p.captured,0) AS captured,COALESCE(p.refunded,0) AS refunded,COALESCE(p.authorized,0) AS authorized,
@@ -22,8 +39,8 @@ export const wooOrdersCTE=`WITH native AS (
  -- Only the current, bound invoice approval may use the Woo paid display
  -- before capture. paid_at and transaction evidence remain capture-only.
  CASE WHEN o.metadata->>'is_invoice'='true' AND coalesce(p.captured,0)=0 AND coalesce(p.refunded,0)=0
- THEN EXISTS (
-   SELECT 1 FROM d4u_content_record i
+ THEN COALESCE((
+   SELECT a.provider_id FROM d4u_content_record i
    JOIN payment_session a ON a.payment_collection_id=i.payload->>'payment_collection_id' AND a.deleted_at IS NULL
    JOIN d4u_content_record r ON r.key='ocean-receipt:'||a.id AND r.deleted_at IS NULL
    JOIN order_payment_collection link ON link.order_id=o.id AND link.payment_collection_id=a.payment_collection_id
@@ -37,7 +54,8 @@ export const wooOrdersCTE=`WITH native AS (
      AND CASE WHEN ${installmentApprovedSql('r.payload','a')}
        THEN (r.payload->>'order_amount')::numeric=coalesce((s.totals->>'current_order_total')::numeric,p.amount)
          AND (r.payload->>'order_amount')::numeric=p.amount ELSE false END
- ) ELSE false END AS installment_approved
+   LIMIT 1
+ )${unifiedApproved}) ELSE NULL END AS installment_approved_provider
  FROM "order" o
  LEFT JOIN order_summary s ON s.order_id=o.id AND s.version=o.version AND s.deleted_at IS NULL
  LEFT JOIN LATERAL (
@@ -58,8 +76,9 @@ export const wooOrdersCTE=`WITH native AS (
       WHEN native_status='canceled' THEN 'cancelled'
       WHEN amount>0 AND captured>=amount THEN CASE WHEN native_status='completed' THEN 'completed'
            WHEN installment_captured THEN 'paid' ELSE 'processing' END
-      WHEN installment_approved THEN 'paid'
-      WHEN authorized>0 OR captured>0 THEN 'on-hold' ELSE 'pending' END AS status,NULL::jsonb AS payload
+      WHEN installment_approved_provider IS NOT NULL THEN 'paid'
+      WHEN authorized>0 OR captured>0 THEN 'on-hold' ELSE 'pending' END AS status,
+ installment_approved_provider,NULL::jsonb AS payload
  FROM native
  UNION ALL
  SELECT id,payload->>'id','wordpress',COALESCE(payload->'woo_rest','{}'::jsonb),
@@ -67,10 +86,30 @@ export const wooOrdersCTE=`WITH native AS (
  NULLIF(COALESCE(payload->'woo_rest'->>'date_modified_gmt',payload->>'date_updated_gmt'),'')::timestamp AT TIME ZONE 'UTC',
  COALESCE(payload->'woo_rest'->>'total',payload->>'total_amount','0')::numeric,
  NULLIF(COALESCE(payload->'woo_rest'->>'date_paid_gmt',payload->>'payment_date'),'')::timestamp AT TIME ZONE 'UTC',
- replace(COALESCE(payload->'woo_rest'->>'status',payload->>'status','pending'),'wc-',''),payload
+ replace(COALESCE(payload->'woo_rest'->>'status',payload->>'status','pending'),'wc-',''),
+ NULL::text AS installment_approved_provider,payload
  FROM d4u_content_record WHERE key LIKE 'order:%' AND deleted_at IS NULL AND COALESCE(payload->>'type','shop_order')='shop_order'
  AND payload->>'medusa_invoice_id' IS NULL
 )`
+}
+
+export const wooOrdersCTE = buildWooOrdersCTE(false)
+
+export async function queryWithWooOrdersCTE<T = any>(
+  client: any,
+  buildSql: (cte: string) => string,
+  params: any[]
+): Promise<{ rows: T[] }> {
+  const unified = await hasUnifiedPayments(client)
+  try {
+    return await client.query(buildSql(buildWooOrdersCTE(unified)), params)
+  } catch (error) {
+    if (unified && (error as { code?: string }).code === '42P01') {
+      return await client.query(buildSql(buildWooOrdersCTE(false)), params)
+    }
+    throw error
+  }
+}
 
 export class WooRepository {
   constructor(private scope:any,private pool:any=database(process.env.DATABASE_URL!),private zone=process.env.WOO_COMPAT_TIMEZONE||'UTC',
@@ -89,7 +128,7 @@ export class WooRepository {
     if(!ids.length)return []
     await this.assertUnique(this.pool,ids,mobileStaffId)
     const where=mobileStaffId===undefined?'':" AND source='medusa' AND COALESCE(metadata->>'woo_mobile_staff_id',metadata->>'invoice_created_by')=$2"
-    return (await this.pool.query(wooOrdersCTE+' SELECT * FROM orders WHERE number=ANY($1::text[])'+where,mobileStaffId===undefined?[ids]:[ids,mobileStaffId])).rows
+    return (await queryWithWooOrdersCTE(this.pool,cte=>cte+' SELECT * FROM orders WHERE number=ANY($1::text[])'+where,mobileStaffId===undefined?[ids]:[ids,mobileStaffId])).rows
   }
   async status(ids:string[]){
     const rows=await this.summaries(ids),byId=new Map(rows.map(r=>[r.number,r]))
@@ -133,8 +172,9 @@ export class WooRepository {
       await this.assertUnique(client,undefined,mobileStaffId)
       // Match once for both totals and pagination. Only the requested page needs
       // archived documents. Android's first (timestamp-only) pass needs none.
-      const pageRows=await client.query(wooOrdersCTE+`, filtered AS MATERIALIZED (
-          SELECT id,number,source,created_at,updated_at,amount,status,paid_at,
+      const unified = await hasUnifiedPayments(client)
+      const pageRows=await client.query(buildWooOrdersCTE(unified)+`, filtered AS MATERIALIZED (
+          SELECT id,number,source,created_at,updated_at,amount,status,paid_at,installment_approved_provider,
             source='wordpress' AND NOT (payload ? 'woo_rest') AS partial FROM orders WHERE ${where}
         )${exactLookup} SELECT page.*, counts.total AS match_count ${options.summaryOnly?'':', archive.payload'}
         FROM (SELECT count(*) AS total FROM ${visibleResults}) counts

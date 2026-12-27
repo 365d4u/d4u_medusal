@@ -1,7 +1,7 @@
 import { legacyPaymentStatus } from './woo-payment-status'
 import { paymentAlert } from './payment-alerts'
 import type { TrackingClient } from '../modules/tracking/service'
-import { blockedByUnified, invoiceKey, withLegacyClaim } from '../modules/payment-shared/target'
+import { blockedByUnified, hasUnifiedPayments, invoiceKey, lockTarget, withLegacyClaim } from '../modules/payment-shared/target'
 import { capturedSessions, freezePaymentContact, invoiceReceiptView } from '../modules/payment-shared/payment-contact'
 import { accountDatabase } from '../modules/customer-account/database'
 import { installmentItems, installmentProvider, plans } from '../modules/oceanpayment/installments'
@@ -366,14 +366,67 @@ async function retireInvoiceSelection(scope:any,record:any,order:any,next:any,
   }
   await db().query("UPDATE d4u_content_record SET payload=$2,updated_at=now() WHERE key=$1 AND deleted_at IS NULL",['invoice:'+record.display_id,JSON.stringify(next)])
 }
+async function retireUnpaidUnifiedInvoiceForRollback(scope:any, orderId:string) {
+  if (process.env.UNIFIED_PAYMENT_INVOICE_ENABLED==='true') return
+  const pool=db()
+  if (!await hasUnifiedPayments(pool)) return
+  const key=invoiceKey(orderId), env=businessEnvironment()
+  const candidates=await accountDatabase(pool).run(w=>w.transaction(async tx=>{
+    await lockTarget(tx,[key])
+    if (await blockedByUnified(tx,[key],undefined,false,false) || await invoiceEvidence(tx,orderId)) return []
+    const {rows}=await tx.query(
+      `SELECT id,intent_no,status,version,provider_session_id,action_ciphertext,gateway_session_json,
+              provider_payment_id,authorized_trade,verified_capture_json,captured_at
+         FROM d4u_payment_intent
+        WHERE business_env=$1 AND target_type='invoice' AND target_id=$2
+          AND status IN ('created','awaiting_customer')`,
+      [env,orderId]
+    )
+    if (!rows.length) return []
+    if (rows.some((r:any)=>r.provider_payment_id!==null || r.authorized_trade!==null ||
+        r.verified_capture_json!==null || r.captured_at!==null)) return []
+    const toInspect:string[]=[]
+    for (const r of rows) {
+      const {rows:ev}=await tx.query(
+        `SELECT 1 FROM d4u_payment_gateway_evidence WHERE business_env=$1 AND session_id=$2 LIMIT 1`,
+        [env,r.intent_no]
+      )
+      if (ev.length) return []
+      if (r.provider_session_id===null && r.gateway_session_json===null &&
+          (r.status==='created' || r.action_ciphertext===null)) {
+        await tx.query(
+          `UPDATE d4u_payment_intent
+              SET status='cancelled',failure_code=NULL,action_ciphertext=NULL,
+                  capture_lease_token=NULL,capture_lease_until=NULL,next_recovery_at=NULL,
+                  version=version+1,updated_at=now()
+            WHERE id=$1 AND version=$2 AND status IN ('created','awaiting_customer')
+              AND provider_payment_id IS NULL AND authorized_trade IS NULL
+              AND verified_capture_json IS NULL AND captured_at IS NULL`,
+          [r.id,r.version]
+        )
+      } else {
+        toInspect.push(r.id)
+      }
+    }
+    return toInspect
+  }))
+  if (!candidates.length) return
+  const { paymentCore }: typeof import('../modules/unified-payment/runtime') = require('../modules/unified-payment/runtime')
+  const core=paymentCore(scope)
+  for (const id of candidates) {
+    await core.retireRollback(id)
+  }
+}
 function legacyInvoiceWrite<T>(scope:any,record:any,write:(current:any)=>Promise<T>,staff=false):Promise<T>{
   const busy=():never=>{
     if (staff) throw new MedusaError(MedusaError.Types.CONFLICT,
       'Resolve the existing payment before changing this invoice.','INVOICE_ON_HOLD')
-    throw unconfirmed()
+    throw new MedusaError(MedusaError.Types.CONFLICT,
+      'Cancellation has not been confirmed. Check the payment status before paying again.','INVOICE_ON_HOLD')
   }
   return scope.resolve(Modules.LOCKING).execute(invoicePaymentLock(record),async()=>{
     const current=await invoiceRecord(String(record.display_id))
+    if (!staff) await retireUnpaidUnifiedInvoiceForRollback(scope,current.order_id)
     // Check both ledgers under the same target lock. Only the durable claim
     // spans the Medusa workflow, never an open PostgreSQL transaction.
     return withLegacyClaim(db(),invoiceKey(current.order_id),busy,()=>write(current),staff?async tx=>{

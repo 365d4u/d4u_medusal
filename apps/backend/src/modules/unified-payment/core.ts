@@ -228,6 +228,12 @@ export class UnifiedPaymentCore {
   async cancel(id:string,capability:string) {
     return this.view(await this.advance(await this.authorized(id,capability),'cancel'))
   }
+  async retireRollback(id:string) {
+    const row=await intent(this.ctx.pool,id)
+    if (!['created','awaiting_customer'].includes(row.status) || row.authorized_trade!==null ||
+        row.provider_payment_id!==null || row.verified_capture_json!==null || row.captured_at!==null) return row
+    return this.advance(row,'cancel')
+  }
   async confirm(r:UnifiedConfirm) {
     const {rows:[i]}=await this.ctx.pool.query<Intent>(`SELECT * FROM d4u_payment_intent WHERE business_env=$1
       AND return_token_hash=$2 AND return_until>now()`,[this.env,sha256(r.return_token)])
