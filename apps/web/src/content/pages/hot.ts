@@ -1,6 +1,10 @@
 import { resolveCustomProductPricingDisplay } from '@/lib/custom-product-pricing'
 import { normalizeFavoritesCount } from '@/lib/format'
-import type { CategoryNode, ShopBrowseParams } from '@/lib/catalog-api'
+import {
+  buildCatalogHref,
+  type CategoryNode,
+  type ShopBrowseParams,
+} from '@/lib/catalog-api'
 import type {
   HighCustomPinItem,
   HighCustomPinnedDailyStoryItem,
@@ -1539,4 +1543,216 @@ export function computeOptimisticFavoritesCount(
 ): number {
   const safeCurrent = normalizeFavoritesCount(currentCount)
   return Math.max(0, safeCurrent + (nextSaved ? 1 : -1))
+}
+
+export const MAX_DEDUP_BACKFILL_ATTEMPTS = 3
+
+/**
+ * Local link builder for `/product-category/high-custom` sort/filter links that
+ * preserves the active `?sub=<handle>` subcategory (removing `sub` when on `All`).
+ */
+export function buildHighCustomFilterHref(
+  basePath: string,
+  params: Partial<ShopBrowseParams>,
+  overrides: Partial<
+    Record<keyof ShopBrowseParams, string | number | undefined | null>
+  > = {},
+  subHandle?: string | null
+): string {
+  const baseHref = buildCatalogHref(basePath, params, overrides)
+  const cleanSub = subHandle?.trim()
+  if (!cleanSub || cleanSub.toLowerCase() === 'all') {
+    return baseHref
+  }
+  const [pathname, existingQuery = ''] = baseHref.split('?')
+  const qs = new URLSearchParams(existingQuery)
+  qs.set('sub', cleanSub)
+  const query = qs.toString()
+  return query ? `${pathname}?${query}` : pathname
+}
+
+/**
+ * Pure horizontal scroll target calculation inside `.hc-pills` so selecting or
+ * deep-linking a subcategory pill never scrolls outer ancestor containers vertically.
+ */
+export function computePillContainerScrollLeft(metrics: {
+  containerScrollLeft: number
+  containerClientWidth: number
+  containerScrollWidth: number
+  containerLeft: number
+  pillLeft: number
+  pillRight: number
+  paddingPx?: number
+}): number | null {
+  const padding = metrics.paddingPx ?? 16
+  const maxScroll = Math.max(
+    0,
+    metrics.containerScrollWidth - metrics.containerClientWidth
+  )
+  if (maxScroll <= 0) return null
+  const pillRelLeft =
+    metrics.pillLeft - metrics.containerLeft + metrics.containerScrollLeft
+  const pillRelRight =
+    metrics.pillRight - metrics.containerLeft + metrics.containerScrollLeft
+  const visibleLeft = metrics.containerScrollLeft + padding
+  const visibleRight =
+    metrics.containerScrollLeft + metrics.containerClientWidth - padding
+  if (pillRelLeft >= visibleLeft && pillRelRight <= visibleRight) {
+    return null
+  }
+  const pillWidth = Math.max(0, pillRelRight - pillRelLeft)
+  const centered = pillRelLeft - (metrics.containerClientWidth - pillWidth) / 2
+  return Math.max(0, Math.min(maxScroll, Math.round(centered)))
+}
+
+/**
+ * Computes the accurate mixed feed total so pinned products beyond the 60-ID
+ * query exclusion cap (positions 61–120 in `All`) are never double-counted.
+ */
+export function computeHighCustomDisplayTotal(input: {
+  feedItemCount: number
+  pinnedItemCount: number
+  serverTotalCount: number
+  allPinnedProductCount: number
+  queryExcludedProductCount: number
+  clientFilteredDuplicateCount: number
+  hasMore: boolean
+}): number {
+  const safeFeedCount = Math.max(0, Math.floor(input.feedItemCount))
+  if (!input.hasMore) {
+    return safeFeedCount
+  }
+  const overflowPinnedProducts = Math.max(
+    0,
+    input.allPinnedProductCount - input.queryExcludedProductCount
+  )
+  const duplicateOverlap = Math.max(
+    overflowPinnedProducts,
+    Math.max(0, input.clientFilteredDuplicateCount)
+  )
+  const estimatedRemainingCatalog = Math.max(
+    0,
+    input.serverTotalCount - duplicateOverlap
+  )
+  return Math.max(
+    safeFeedCount,
+    Math.max(0, input.pinnedItemCount) + estimatedRemainingCatalog
+  )
+}
+
+export interface FetchCatalogBackfillOptions {
+  startOffset: number
+  limit: number
+  seenProductIds: ReadonlySet<string>
+  fetchPage: (
+    offset: number,
+    limit: number
+  ) => Promise<{
+    products: CatalogProductCard[]
+    count: number
+  }>
+  isStale?: () => boolean
+  maxBackfillAttempts?: number
+}
+
+export interface FetchCatalogBackfillResult {
+  aborted: boolean
+  freshProducts: CatalogProductCard[]
+  nextOffset: number
+  totalCount: number
+  filteredDuplicateCount: number
+  exhausted: boolean
+  attempts: number
+}
+
+/**
+ * Advances `offset` by raw server batch length (`incoming.length`) and dedups
+ * against the full pinned+loaded Set. If an entire page is filtered out by
+ * overflow pins (#61–120) while more server pages remain, automatically
+ * backfills up to `maxBackfillAttempts` (default 3) and stops immediately on
+ * empty batch, exhaustion, or stale/aborted request.
+ */
+export async function fetchCatalogProductsWithBackfill(
+  options: FetchCatalogBackfillOptions
+): Promise<FetchCatalogBackfillResult> {
+  const maxBackfills = Math.max(
+    0,
+    Math.floor(options.maxBackfillAttempts ?? MAX_DEDUP_BACKFILL_ATTEMPTS)
+  )
+  const seen = new Set(options.seenProductIds)
+  const freshProducts: CatalogProductCard[] = []
+  let nextOffset = Math.max(0, Math.floor(options.startOffset))
+  let totalCount = nextOffset
+  let filteredDuplicateCount = 0
+  let exhausted = false
+  let attempts = 0
+
+  while (true) {
+    if (options.isStale?.()) {
+      return {
+        aborted: true,
+        freshProducts,
+        nextOffset,
+        totalCount,
+        filteredDuplicateCount,
+        exhausted,
+        attempts,
+      }
+    }
+    attempts += 1
+    const page = await options.fetchPage(nextOffset, options.limit)
+    if (options.isStale?.()) {
+      return {
+        aborted: true,
+        freshProducts,
+        nextOffset,
+        totalCount,
+        filteredDuplicateCount,
+        exhausted,
+        attempts,
+      }
+    }
+
+    const incoming = Array.isArray(page.products) ? page.products : []
+    totalCount =
+      typeof page.count === 'number' && Number.isFinite(page.count)
+        ? Math.max(0, page.count)
+        : nextOffset + incoming.length
+
+    if (incoming.length === 0) {
+      exhausted = true
+      break
+    }
+
+    nextOffset += incoming.length
+    for (const item of incoming) {
+      if (seen.has(item.id)) {
+        filteredDuplicateCount += 1
+        continue
+      }
+      seen.add(item.id)
+      freshProducts.push(item)
+    }
+
+    if (nextOffset >= totalCount) {
+      exhausted = true
+      break
+    }
+    if (freshProducts.length > 0) {
+      break
+    }
+    if (attempts - 1 >= maxBackfills) {
+      break
+    }
+  }
+
+  return {
+    aborted: false,
+    freshProducts,
+    nextOffset,
+    totalCount,
+    filteredDuplicateCount,
+    exhausted,
+    attempts,
+  }
 }

@@ -6,8 +6,13 @@ import Link from 'next/link'
 import { Loader2, RotateCcw, X } from 'lucide-react'
 import {
   HOT_STORY_VIDEOS,
+  MAX_DEDUP_BACKFILL_ATTEMPTS,
   buildHighCustomFeedItems,
+  buildHighCustomFilterHref,
+  computeHighCustomDisplayTotal,
+  computePillContainerScrollLeft,
   distributeHighCustomFeedColumns,
+  fetchCatalogProductsWithBackfill,
   filterVisibleSubcategories,
   isHighCustomPinsEligibleParams,
   resolveHotColumnCount,
@@ -22,7 +27,7 @@ import {
 } from '@/components/catalog/CatalogControlsClient'
 import { WaterfallVideoProvider } from '@/components/catalog/WaterfallVideoContext'
 import {
-  buildCatalogHref,
+  capExcludeProductIdsForQuery,
   pruneFacetsForFilterDrawer,
   serializeJsonLd,
   type CatalogBrowseResult,
@@ -69,6 +74,8 @@ export interface HighCustomHotCatalogViewProps {
   initialPins?: HighCustomPinsResult | null
 }
 
+const SKELETON_ASPECT_RATIOS = ['4 / 5', '1 / 1', '3 / 4', '5 / 6'] as const
+
 function buildCatalogQueryString(input: {
   categoryId: string
   params: ShopBrowseParams
@@ -85,12 +92,43 @@ function buildCatalogQueryString(input: {
   if (input.params.collection) qs.set('collection', input.params.collection)
   if (input.params.feed) qs.set('feed', input.params.feed)
   if (input.params.q) qs.set('q', input.params.q)
-  if (input.excludeProductIds && input.excludeProductIds.length > 0) {
-    qs.set('exclude_product_ids', input.excludeProductIds.join(','))
+  const cappedExcludeIds = capExcludeProductIdsForQuery(input.excludeProductIds)
+  if (cappedExcludeIds.length > 0) {
+    qs.set('exclude_product_ids', cappedExcludeIds.join(','))
   }
   qs.set('limit', String(input.limit))
   qs.set('offset', String(input.offset))
   return qs.toString()
+}
+
+function scrollPillIntoHorizontalView(
+  container: HTMLElement | null,
+  pill: HTMLElement | null,
+  behavior: ScrollBehavior = 'smooth'
+): void {
+  if (!container || !pill) return
+  const cRect = container.getBoundingClientRect()
+  const pRect = pill.getBoundingClientRect()
+  const nextLeft = computePillContainerScrollLeft({
+    containerScrollLeft: container.scrollLeft,
+    containerClientWidth: container.clientWidth,
+    containerScrollWidth: container.scrollWidth,
+    containerLeft: cRect.left,
+    pillLeft: pRect.left,
+    pillRight: pRect.right,
+  })
+  if (nextLeft === null || Math.abs(nextLeft - container.scrollLeft) < 1) return
+  const resolvedBehavior: ScrollBehavior =
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      ? 'auto'
+      : behavior
+  if (typeof container.scrollTo === 'function') {
+    container.scrollTo({ left: nextLeft, behavior: resolvedBehavior })
+  } else {
+    container.scrollLeft = nextLeft
+  }
 }
 
 function extractInitialPinState(
@@ -98,19 +136,57 @@ function extractInitialPinState(
   pinsEligible: boolean
 ): {
   items: HighCustomPinItem[]
-  excludedProductIds: string[]
+  allPinnedProductIds: string[]
+  queryExcludedProductIds: string[]
+  degraded: boolean
 } {
-  if (!pinsEligible || !initialPins || !initialPins.enabled) {
-    return { items: [], excludedProductIds: [] }
+  if (!pinsEligible || !initialPins) {
+    return {
+      items: [],
+      allPinnedProductIds: [],
+      queryExcludedProductIds: [],
+      degraded: false,
+    }
+  }
+  const degraded = initialPins.degraded === true
+  if (!initialPins.enabled) {
+    return {
+      items: [],
+      allPinnedProductIds: [],
+      queryExcludedProductIds: [],
+      degraded,
+    }
   }
   const items = Array.isArray(initialPins.items) ? initialPins.items : []
-  const excludedProductIds =
-    !initialPins.degraded &&
+  const allPinnedProductIds =
+    !degraded &&
     items.length > 0 &&
     Array.isArray(initialPins.pinned_product_ids)
       ? initialPins.pinned_product_ids
       : []
-  return { items, excludedProductIds }
+  const queryExcludedProductIds =
+    capExcludeProductIdsForQuery(allPinnedProductIds)
+  return { items, allPinnedProductIds, queryExcludedProductIds, degraded }
+}
+
+function filterProductsAgainstPinnedIds(
+  products: readonly CatalogProductCard[],
+  pinnedProductIds: readonly string[]
+): { filtered: CatalogProductCard[]; filteredCount: number } {
+  if (pinnedProductIds.length === 0 || products.length === 0) {
+    return { filtered: [...products], filteredCount: 0 }
+  }
+  const pinnedSet = new Set(pinnedProductIds)
+  const filtered: CatalogProductCard[] = []
+  let filteredCount = 0
+  for (const product of products) {
+    if (pinnedSet.has(product.id)) {
+      filteredCount += 1
+      continue
+    }
+    filtered.push(product)
+  }
+  return { filtered, filteredCount }
 }
 
 export function HighCustomHotCatalogView({
@@ -132,6 +208,14 @@ export function HighCustomHotCatalogView({
     () => extractInitialPinState(initialPins, pinsEligible),
     [initialPins, pinsEligible]
   )
+  const initialProductPartition = useMemo(
+    () =>
+      filterProductsAgainstPinnedIds(
+        result.products,
+        initialPinState.allPinnedProductIds
+      ),
+    [initialPinState.allPinnedProductIds, result.products]
+  )
   const visibleSubcategories = useMemo(
     () => filterVisibleSubcategories(subcategories),
     [subcategories]
@@ -143,19 +227,32 @@ export function HighCustomHotCatalogView({
   const [pinnedItems, setPinnedItems] = useState<HighCustomPinItem[]>(
     () => initialPinState.items
   )
-  const [excludedProductIds, setExcludedProductIds] = useState<string[]>(
-    () => initialPinState.excludedProductIds
+  const [allPinnedProductIds, setAllPinnedProductIds] = useState<string[]>(
+    () => initialPinState.allPinnedProductIds
+  )
+  const [queryExcludedProductIds, setQueryExcludedProductIds] = useState<
+    string[]
+  >(() => initialPinState.queryExcludedProductIds)
+  const [pinsDegraded, setPinsDegraded] = useState<boolean>(
+    () => initialPinState.degraded
   )
   const [products, setProducts] = useState<CatalogProductCard[]>(
-    result.products
+    () => initialProductPartition.filtered
   )
   const [totalCount, setTotalCount] = useState<number>(result.count)
   const [loadedOffset, setLoadedOffset] = useState<number>(
     result.products.length
   )
+  const [clientFilteredDuplicates, setClientFilteredDuplicates] =
+    useState<number>(() => initialProductPartition.filteredCount)
+  const [serverExhausted, setServerExhausted] = useState<boolean>(
+    () => result.products.length >= result.count
+  )
   const [switchingCategory, setSwitchingCategory] = useState(false)
+  const [loadingCatalogProducts, setLoadingCatalogProducts] = useState(false)
   const [loadingMore, setLoadingMore] = useState(false)
-  const [loadError, setLoadError] = useState<string | null>(null)
+  const [switchError, setSwitchError] = useState<string | null>(null)
+  const [loadMoreError, setLoadMoreError] = useState<string | null>(null)
   const [railStoryOpen, setRailStoryOpen] = useState(false)
   const [activeDailyStoryId, setActiveDailyStoryId] = useState<string | null>(
     null
@@ -168,10 +265,13 @@ export function HighCustomHotCatalogView({
     () => new Map()
   )
 
+  const pillsContainerRef = useRef<HTMLDivElement | null>(null)
   const feedRef = useRef<HTMLDivElement | null>(null)
   const sentinelRef = useRef<HTMLDivElement | null>(null)
   const switchAbortRef = useRef<AbortController | null>(null)
   const moreAbortRef = useRef<AbortController | null>(null)
+  const switchRequestIdRef = useRef(0)
+  const moreRequestIdRef = useRef(0)
   const loadingMoreRef = useRef(false)
   const mediaItemByIdRef = useRef<Map<string, WaterfallMediaDimensions>>(
     new Map()
@@ -182,9 +282,13 @@ export function HighCustomHotCatalogView({
     () => (pinsEligible ? pinnedItems : []),
     [pinnedItems, pinsEligible]
   )
-  const activeExcludedProductIds = useMemo(
-    () => (pinsEligible ? excludedProductIds : []),
-    [excludedProductIds, pinsEligible]
+  const activeAllPinnedProductIds = useMemo(
+    () => (pinsEligible ? allPinnedProductIds : []),
+    [allPinnedProductIds, pinsEligible]
+  )
+  const activeQueryExcludedProductIds = useMemo(
+    () => (pinsEligible ? queryExcludedProductIds : []),
+    [pinsEligible, queryExcludedProductIds]
   )
   const feedItems = useMemo(
     () => buildHighCustomFeedItems(activePinnedItems, products),
@@ -310,34 +414,88 @@ export function HighCustomHotCatalogView({
   )
   const activeCategoryId = activeSubcategory?.id ?? categoryId
   const pageSize = Math.max(12, result.limit || 24)
-  const hasMore = loadedOffset < totalCount && products.length < totalCount
+  const isFeedBusy = switchingCategory || loadingCatalogProducts
+  const hasMore =
+    !serverExhausted &&
+    !switchingCategory &&
+    !loadingCatalogProducts &&
+    !switchError &&
+    loadedOffset < totalCount
+  const displayTotalCount = useMemo(
+    () =>
+      computeHighCustomDisplayTotal({
+        feedItemCount: feedItems.length,
+        pinnedItemCount: activePinnedItems.length,
+        serverTotalCount: totalCount,
+        allPinnedProductCount: activeAllPinnedProductIds.length,
+        queryExcludedProductCount: activeQueryExcludedProductIds.length,
+        clientFilteredDuplicateCount: clientFilteredDuplicates,
+        hasMore,
+      }),
+    [
+      activeAllPinnedProductIds.length,
+      activePinnedItems.length,
+      activeQueryExcludedProductIds.length,
+      clientFilteredDuplicates,
+      feedItems.length,
+      hasMore,
+      totalCount,
+    ]
+  )
 
   // Sync when server-rendered props change (e.g. sort/tag/collection change from Filters drawer)
   useEffect(() => {
+    switchRequestIdRef.current += 1
+    moreRequestIdRef.current += 1
     switchAbortRef.current?.abort()
     moreAbortRef.current?.abort()
     setSelectedSubHandle(initialSubcategoryHandle)
     setPinnedItems(initialPinState.items)
-    setExcludedProductIds(initialPinState.excludedProductIds)
-    setProducts(result.products)
+    setAllPinnedProductIds(initialPinState.allPinnedProductIds)
+    setQueryExcludedProductIds(initialPinState.queryExcludedProductIds)
+    setPinsDegraded(initialPinState.degraded)
+    setProducts(initialProductPartition.filtered)
     setTotalCount(result.count)
     setLoadedOffset(result.products.length)
+    setClientFilteredDuplicates(initialProductPartition.filteredCount)
+    setServerExhausted(result.products.length >= result.count)
     setActiveDailyStoryId(null)
-    setLoadError(null)
+    setSwitchError(null)
+    setLoadMoreError(null)
     setSwitchingCategory(false)
+    setLoadingCatalogProducts(false)
     setLoadingMore(false)
     loadingMoreRef.current = false
   }, [
-    initialPinState.excludedProductIds,
+    initialPinState.allPinnedProductIds,
+    initialPinState.degraded,
     initialPinState.items,
+    initialPinState.queryExcludedProductIds,
+    initialProductPartition.filtered,
+    initialProductPartition.filteredCount,
     initialSubcategoryHandle,
     result.count,
-    result.products,
+    result.products.length,
   ])
 
   useEffect(() => {
     setPortalReady(true)
   }, [])
+
+  // Deep-link `?sub=<handle>`: scroll active pill into horizontal view inside `.hc-pills` only
+  useEffect(() => {
+    if (!initialSubcategoryHandle) return
+    const container = pillsContainerRef.current
+    if (!container) return
+    const buttons = Array.from(
+      container.querySelectorAll<HTMLElement>('button[data-sub-handle]')
+    )
+    const activePill =
+      buttons.find(
+        (btn) => btn.getAttribute('data-sub-handle') === initialSubcategoryHandle
+      ) ?? null
+    scrollPillIntoHorizontalView(container, activePill, 'auto')
+  }, [initialSubcategoryHandle])
 
   // Measure viewport & masonry container width
   useEffect(() => {
@@ -370,16 +528,32 @@ export function HighCustomHotCatalogView({
     }
   }, [filterDrawerOpen])
 
-  // Switch subcategory pill seamlessly via read-only GET /shop/api/high-custom-pins & /shop/api/catalog-products
+  // Switch subcategory pill seamlessly via decoupled GET /shop/api/high-custom-pins & /shop/api/catalog-products
   const handleSelectSubcategory = useCallback(
-    async (nextHandle: string | null) => {
-      if (nextHandle === selectedSubHandle && !loadError) return
+    async (
+      nextHandle: string | null,
+      options?: { forceFresh?: boolean }
+    ) => {
+      const hasRecoveryState =
+        Boolean(options?.forceFresh) || Boolean(switchError) || pinsDegraded
+      if (
+        nextHandle === selectedSubHandle &&
+        !hasRecoveryState &&
+        !switchingCategory &&
+        !loadingCatalogProducts
+      ) {
+        return
+      }
+
+      const requestId = ++switchRequestIdRef.current
+      moreRequestIdRef.current += 1
       switchAbortRef.current?.abort()
       moreAbortRef.current?.abort()
       aspectBatcherRef.current?.cancel()
       loadingMoreRef.current = false
       setLoadingMore(false)
-      setLoadError(null)
+      setSwitchError(null)
+      setLoadMoreError(null)
       setActiveDailyStoryId(null)
       setSelectedSubHandle(nextHandle)
 
@@ -391,16 +565,29 @@ export function HighCustomHotCatalogView({
         window.history.replaceState(null, '', url.pathname + url.search)
       }
 
-      // Restore initial SSR batch & pins snapshot immediately when returning to the initial state
-      if (nextHandle === initialSubcategoryHandle && !loadError) {
+      // Restore initial SSR snapshot ONLY when returning cleanly with zero error/degradation
+      const canRestoreInitialSnapshot =
+        nextHandle === initialSubcategoryHandle &&
+        !hasRecoveryState &&
+        !initialPinState.degraded
+      if (canRestoreInitialSnapshot) {
         setSwitchingCategory(false)
+        setLoadingCatalogProducts(false)
         setPinnedItems(initialPinState.items)
-        setExcludedProductIds(initialPinState.excludedProductIds)
-        setProducts(result.products)
+        setAllPinnedProductIds(initialPinState.allPinnedProductIds)
+        setQueryExcludedProductIds(initialPinState.queryExcludedProductIds)
+        setPinsDegraded(false)
+        setProducts(initialProductPartition.filtered)
         setTotalCount(result.count)
         setLoadedOffset(result.products.length)
+        setClientFilteredDuplicates(initialProductPartition.filteredCount)
+        setServerExhausted(result.products.length >= result.count)
         return
       }
+
+      const forceFresh =
+        hasRecoveryState ||
+        (nextHandle === initialSubcategoryHandle && initialPinState.degraded)
 
       const targetChild = nextHandle
         ? visibleSubcategories.find((c) => c.handle === nextHandle) ?? null
@@ -408,171 +595,294 @@ export function HighCustomHotCatalogView({
       const targetCategoryId = targetChild?.id ?? categoryId
       const controller = new AbortController()
       switchAbortRef.current = controller
+      const isStale = () =>
+        controller.signal.aborted || switchRequestIdRef.current !== requestId
+
+      // Immediately clear previous category list & show solid skeleton placeholder
+      setPinnedItems([])
+      setAllPinnedProductIds([])
+      setQueryExcludedProductIds([])
+      setPinsDegraded(false)
+      setProducts([])
+      setTotalCount(0)
+      setLoadedOffset(0)
+      setClientFilteredDuplicates(0)
+      setServerExhausted(false)
       setSwitchingCategory(true)
+      setLoadingCatalogProducts(true)
 
       try {
         let nextPins: HighCustomPinItem[] = []
-        let nextExcludedIds: string[] = []
+        let nextAllPinnedIds: string[] = []
+        let nextQueryExcludedIds: string[] = []
+        let nextPinsDegraded = false
 
         if (pinsEligible) {
           try {
-            const pinsUrl = nextHandle
-              ? `/shop/api/high-custom-pins?category=${encodeURIComponent(nextHandle)}`
+            const pinsQs = new URLSearchParams()
+            if (nextHandle) pinsQs.set('category', nextHandle)
+            if (forceFresh) pinsQs.set('fresh', '1')
+            const pinsUrl = pinsQs.toString()
+              ? `/shop/api/high-custom-pins?${pinsQs.toString()}`
               : '/shop/api/high-custom-pins'
             const pinsRes = await fetch(pinsUrl, {
               method: 'GET',
               headers: { Accept: 'application/json' },
+              ...(forceFresh ? { cache: 'no-store' as const } : {}),
               signal: controller.signal,
             })
-            if (controller.signal.aborted) return
+            if (isStale()) return
             if (pinsRes.ok) {
-              const pinsPayload = (await pinsRes.json()) as Partial<HighCustomPinsResult>
+              const pinsPayload =
+                (await pinsRes.json()) as Partial<HighCustomPinsResult>
+              if (isStale()) return
+              nextPinsDegraded = pinsPayload?.degraded === true
               if (pinsPayload && pinsPayload.enabled === true) {
                 nextPins = Array.isArray(pinsPayload.items)
                   ? pinsPayload.items
                   : []
-                nextExcludedIds =
-                  !pinsPayload.degraded &&
+                nextAllPinnedIds =
+                  !nextPinsDegraded &&
                   nextPins.length > 0 &&
                   Array.isArray(pinsPayload.pinned_product_ids)
                     ? pinsPayload.pinned_product_ids
                     : []
+                nextQueryExcludedIds =
+                  capExcludeProductIdsForQuery(nextAllPinnedIds)
               }
+            } else {
+              nextPinsDegraded = true
             }
           } catch {
-            if (controller.signal.aborted) return
+            if (isStale()) return
             nextPins = []
-            nextExcludedIds = []
+            nextAllPinnedIds = []
+            nextQueryExcludedIds = []
+            nextPinsDegraded = true
           }
         }
 
-        const qs = buildCatalogQueryString({
-          categoryId: targetCategoryId,
-          params,
-          excludeProductIds: nextExcludedIds,
-          limit: pageSize,
-          offset: 0,
-        })
-        const response = await fetch(`/shop/api/catalog-products?${qs}`, {
-          method: 'GET',
-          headers: { Accept: 'application/json' },
-          signal: controller.signal,
-        })
-        if (!response.ok) throw new Error(`HTTP ${response.status}`)
-        const payload = (await response.json()) as {
-          products?: CatalogProductCard[]
-          count?: number
-        }
-        if (controller.signal.aborted) return
-        const incoming = Array.isArray(payload.products) ? payload.products : []
-        const nextTotal =
-          typeof payload.count === 'number' && Number.isFinite(payload.count)
-            ? payload.count
-            : incoming.length
+        if (isStale()) return
+
+        // Decoupled render: commit pins immediately without waiting for catalog-products
         setPinnedItems(nextPins)
-        setExcludedProductIds(nextExcludedIds)
-        setProducts(incoming)
-        setTotalCount(nextTotal)
-        setLoadedOffset(incoming.length)
+        setAllPinnedProductIds(nextAllPinnedIds)
+        setQueryExcludedProductIds(nextQueryExcludedIds)
+        setPinsDegraded(nextPinsDegraded)
+        if (nextPins.length > 0) {
+          setSwitchingCategory(false)
+        }
+
+        const fullPinnedSet = new Set(nextAllPinnedIds)
+        const backfillResult = await fetchCatalogProductsWithBackfill({
+          startOffset: 0,
+          limit: pageSize,
+          seenProductIds: fullPinnedSet,
+          isStale,
+          maxBackfillAttempts: MAX_DEDUP_BACKFILL_ATTEMPTS,
+          fetchPage: async (offset, limit) => {
+            const qs = buildCatalogQueryString({
+              categoryId: targetCategoryId,
+              params,
+              excludeProductIds: nextQueryExcludedIds,
+              limit,
+              offset,
+            })
+            const response = await fetch(`/shop/api/catalog-products?${qs}`, {
+              method: 'GET',
+              headers: { Accept: 'application/json' },
+              ...(forceFresh ? { cache: 'no-store' as const } : {}),
+              signal: controller.signal,
+            })
+            if (!response.ok) throw new Error(`HTTP ${response.status}`)
+            const payload = (await response.json()) as {
+              products?: CatalogProductCard[]
+              count?: number
+            }
+            return {
+              products: Array.isArray(payload.products) ? payload.products : [],
+              count:
+                typeof payload.count === 'number' &&
+                Number.isFinite(payload.count)
+                  ? payload.count
+                  : offset +
+                    (Array.isArray(payload.products)
+                      ? payload.products.length
+                      : 0),
+            }
+          },
+        })
+
+        if (backfillResult.aborted || isStale()) return
+        setProducts(backfillResult.freshProducts)
+        setTotalCount(backfillResult.totalCount)
+        setLoadedOffset(backfillResult.nextOffset)
+        setClientFilteredDuplicates(backfillResult.filteredDuplicateCount)
+        setServerExhausted(backfillResult.exhausted)
+        setSwitchError(null)
       } catch (err) {
-        if (controller.signal.aborted) return
-        setLoadError(
+        if (isStale()) return
+        // Preserve already-rendered pins; record switchError separately from loadMoreError
+        setProducts([])
+        setTotalCount(0)
+        setLoadedOffset(0)
+        setClientFilteredDuplicates(0)
+        setServerExhausted(false)
+        setSwitchError(
           err instanceof Error ? err.message : 'Unable to load products.'
         )
       } finally {
-        if (!controller.signal.aborted) {
+        if (!isStale()) {
           setSwitchingCategory(false)
+          setLoadingCatalogProducts(false)
         }
       }
     },
     [
       categoryId,
-      initialPinState.excludedProductIds,
+      initialPinState.allPinnedProductIds,
+      initialPinState.degraded,
       initialPinState.items,
+      initialPinState.queryExcludedProductIds,
+      initialProductPartition.filtered,
+      initialProductPartition.filteredCount,
       initialSubcategoryHandle,
-      loadError,
+      loadingCatalogProducts,
       pageSize,
       params,
+      pinsDegraded,
       pinsEligible,
       result.count,
-      result.products,
+      result.products.length,
       selectedSubHandle,
+      switchError,
+      switchingCategory,
       visibleSubcategories,
     ]
   )
 
-  // Load next page of real products via GET /shop/api/catalog-products using fixed exclusion snapshot
+  // Load next page of real products via GET /shop/api/catalog-products using fixed capped exclusion snapshot
   const loadMore = useCallback(async () => {
-    if (loadingMoreRef.current || switchingCategory || !hasMore) return
+    if (
+      loadingMoreRef.current ||
+      switchingCategory ||
+      loadingCatalogProducts ||
+      switchError ||
+      !hasMore
+    ) {
+      return
+    }
+    const activeSwitchId = switchRequestIdRef.current
+    const moreId = ++moreRequestIdRef.current
     loadingMoreRef.current = true
     setLoadingMore(true)
-    setLoadError(null)
+    setLoadMoreError(null)
     const controller = new AbortController()
     moreAbortRef.current = controller
+    const isStale = () =>
+      controller.signal.aborted ||
+      switchRequestIdRef.current !== activeSwitchId ||
+      moreRequestIdRef.current !== moreId
 
     try {
-      const qs = buildCatalogQueryString({
-        categoryId: activeCategoryId,
-        params,
-        excludeProductIds: activeExcludedProductIds,
-        limit: pageSize,
-        offset: loadedOffset,
-      })
-      const response = await fetch(`/shop/api/catalog-products?${qs}`, {
-        method: 'GET',
-        headers: { Accept: 'application/json' },
-        signal: controller.signal,
-      })
-      if (!response.ok) throw new Error(`HTTP ${response.status}`)
-      const payload = (await response.json()) as {
-        products?: CatalogProductCard[]
-        count?: number
+      const seenProductIds = new Set<string>(activeAllPinnedProductIds)
+      for (const existing of products) {
+        seenProductIds.add(existing.id)
       }
-      if (controller.signal.aborted) return
-      const incoming = Array.isArray(payload.products) ? payload.products : []
-      const nextTotal =
-        typeof payload.count === 'number' && Number.isFinite(payload.count)
-          ? payload.count
-          : totalCount
-      setTotalCount(nextTotal)
-      setLoadedOffset((prev) => prev + incoming.length)
-      if (incoming.length > 0) {
+
+      const backfillResult = await fetchCatalogProductsWithBackfill({
+        startOffset: loadedOffset,
+        limit: pageSize,
+        seenProductIds,
+        isStale,
+        maxBackfillAttempts: MAX_DEDUP_BACKFILL_ATTEMPTS,
+        fetchPage: async (offset, limit) => {
+          const qs = buildCatalogQueryString({
+            categoryId: activeCategoryId,
+            params,
+            excludeProductIds: activeQueryExcludedProductIds,
+            limit,
+            offset,
+          })
+          const response = await fetch(`/shop/api/catalog-products?${qs}`, {
+            method: 'GET',
+            headers: { Accept: 'application/json' },
+            signal: controller.signal,
+          })
+          if (!response.ok) throw new Error(`HTTP ${response.status}`)
+          const payload = (await response.json()) as {
+            products?: CatalogProductCard[]
+            count?: number
+          }
+          return {
+            products: Array.isArray(payload.products) ? payload.products : [],
+            count:
+              typeof payload.count === 'number' &&
+              Number.isFinite(payload.count)
+                ? payload.count
+                : totalCount,
+          }
+        },
+      })
+
+      if (backfillResult.aborted || isStale()) return
+      setTotalCount(backfillResult.totalCount)
+      setLoadedOffset(backfillResult.nextOffset)
+      setServerExhausted(backfillResult.exhausted)
+      if (backfillResult.filteredDuplicateCount > 0) {
+        setClientFilteredDuplicates(
+          (prev) => prev + backfillResult.filteredDuplicateCount
+        )
+      }
+      if (backfillResult.freshProducts.length > 0) {
         setProducts((prev) => {
           const seen = new Set(prev.map((item) => item.id))
-          for (const excludedId of activeExcludedProductIds) {
-            seen.add(excludedId)
+          for (const pinnedId of activeAllPinnedProductIds) {
+            seen.add(pinnedId)
           }
-          const fresh = incoming.filter((item) => !seen.has(item.id))
+          const fresh = backfillResult.freshProducts.filter(
+            (item) => !seen.has(item.id)
+          )
           return fresh.length > 0 ? [...prev, ...fresh] : prev
         })
       }
     } catch (err) {
-      if (!controller.signal.aborted) {
-        setLoadError(
+      if (!isStale()) {
+        setLoadMoreError(
           err instanceof Error ? err.message : 'Unable to load more pieces.'
         )
       }
     } finally {
-      if (!controller.signal.aborted) {
+      if (!isStale()) {
         loadingMoreRef.current = false
         setLoadingMore(false)
       }
     }
   }, [
+    activeAllPinnedProductIds,
     activeCategoryId,
-    activeExcludedProductIds,
+    activeQueryExcludedProductIds,
     hasMore,
     loadedOffset,
+    loadingCatalogProducts,
     pageSize,
     params,
+    products,
+    switchError,
     switchingCategory,
     totalCount,
   ])
 
-  // Infinite scroll trigger near bottom of masonry feed
+  // Infinite scroll trigger near bottom of masonry feed (frozen during switchError/loadMoreError/loading)
   useEffect(() => {
     const sentinel = sentinelRef.current
-    if (!sentinel || !hasMore || typeof IntersectionObserver === 'undefined') {
+    if (
+      !sentinel ||
+      !hasMore ||
+      switchError ||
+      loadMoreError ||
+      typeof IntersectionObserver === 'undefined'
+    ) {
       return
     }
     const observer = new IntersectionObserver(
@@ -585,7 +895,7 @@ export function HighCustomHotCatalogView({
     )
     observer.observe(sentinel)
     return () => observer.disconnect()
-  }, [hasMore, loadMore])
+  }, [hasMore, loadMore, loadMoreError, switchError])
 
   const columnCount = resolveHotColumnCount(viewportWidth)
   const isMobile = viewportWidth < 768
@@ -643,10 +953,12 @@ export function HighCustomHotCatalogView({
     activeChips.push({
       key: 'sort',
       label: `Sort: ${sortLabel}`,
-      clearHref: buildCatalogHref(basePath, params, {
-        sort: undefined,
-        page: undefined,
-      }),
+      clearHref: buildHighCustomFilterHref(
+        basePath,
+        params,
+        { sort: undefined, page: undefined },
+        selectedSubHandle
+      ),
     })
   }
   if (params.tag) {
@@ -660,10 +972,12 @@ export function HighCustomHotCatalogView({
     activeChips.push({
       key: 'tag',
       label: `Tag: ${matchedTag?.name ?? params.tag}`,
-      clearHref: buildCatalogHref(basePath, params, {
-        tag: undefined,
-        page: undefined,
-      }),
+      clearHref: buildHighCustomFilterHref(
+        basePath,
+        params,
+        { tag: undefined, page: undefined },
+        selectedSubHandle
+      ),
     })
   }
   if (params.collection) {
@@ -673,22 +987,32 @@ export function HighCustomHotCatalogView({
     activeChips.push({
       key: 'collection',
       label: `Collection: ${matchedCol?.name ?? params.collection}`,
-      clearHref: buildCatalogHref(basePath, params, {
-        collection: undefined,
-        page: undefined,
-      }),
+      clearHref: buildHighCustomFilterHref(
+        basePath,
+        params,
+        { collection: undefined, page: undefined },
+        selectedSubHandle
+      ),
     })
   }
   if (params.q) {
     activeChips.push({
       key: 'q',
       label: `Search: “${params.q}”`,
-      clearHref: buildCatalogHref(basePath, params, {
-        q: undefined,
-        page: undefined,
-      }),
+      clearHref: buildHighCustomFilterHref(
+        basePath,
+        params,
+        { q: undefined, page: undefined },
+        selectedSubHandle
+      ),
     })
   }
+  const clearFiltersHref = buildHighCustomFilterHref(
+    basePath,
+    {},
+    {},
+    selectedSubHandle
+  )
 
   return (
     <main
@@ -721,6 +1045,7 @@ export function HighCustomHotCatalogView({
           id="recommend"
           className={hasStories ? 'hc-recommend' : 'hc-recommend hc-recommend-flush'}
           aria-labelledby="hc-foryou-title"
+          aria-busy={isFeedBusy}
         >
           <div className="hc-filterline">
             <h2 id="hc-foryou-title" className="hc-heading">
@@ -728,6 +1053,7 @@ export function HighCustomHotCatalogView({
             </h2>
 
             <div
+              ref={pillsContainerRef}
               className="hc-pills"
               role="group"
               aria-label="Custom jewelry category"
@@ -736,12 +1062,14 @@ export function HighCustomHotCatalogView({
               <button
                 type="button"
                 className="hc-pill"
+                data-sub-handle="all"
                 aria-pressed={selectedSubHandle === null}
                 onClick={(event) => {
-                  event.currentTarget.scrollIntoView({
-                    inline: 'nearest',
-                    block: 'nearest',
-                  })
+                  scrollPillIntoHorizontalView(
+                    pillsContainerRef.current,
+                    event.currentTarget,
+                    'smooth'
+                  )
                   void handleSelectSubcategory(null)
                 }}
               >
@@ -752,12 +1080,14 @@ export function HighCustomHotCatalogView({
                   key={child.id}
                   type="button"
                   className="hc-pill"
+                  data-sub-handle={child.handle}
                   aria-pressed={selectedSubHandle === child.handle}
                   onClick={(event) => {
-                    event.currentTarget.scrollIntoView({
-                      inline: 'nearest',
-                      block: 'nearest',
-                    })
+                    scrollPillIntoHorizontalView(
+                      pillsContainerRef.current,
+                      event.currentTarget,
+                      'smooth'
+                    )
                     void handleSelectSubcategory(child.handle)
                   }}
                 >
@@ -803,7 +1133,7 @@ export function HighCustomHotCatalogView({
               ))}
               {activeChips.length > 1 ? (
                 <Link
-                  href={basePath}
+                  href={clearFiltersHref}
                   prefetch={false}
                   className="hc-clear-link"
                 >
@@ -813,102 +1143,241 @@ export function HighCustomHotCatalogView({
             </div>
           ) : null}
 
-          <WaterfallVideoProvider suspended={storyOpen}>
-            {feedItems.length > 0 ? (
-              <div
-                ref={feedRef}
-                className={`hc-feed${switchingCategory ? ' hc-feed-loading' : ''}`}
-                style={{ ['--hc-cols' as string]: String(columnCount) }}
-                data-testid="high-custom-masonry-feed"
+          {pinsDegraded && !isFeedBusy && !switchError ? (
+            <div
+              className="hc-featured-notice"
+              role="status"
+              data-testid="high-custom-featured-notice"
+            >
+              <span className="hc-featured-notice-text">
+                Featured highlights couldn’t load right now. Showing all pieces
+                below.
+              </span>
+              <button
+                type="button"
+                className="hc-featured-retry-btn"
+                data-testid="high-custom-featured-retry"
+                onClick={() =>
+                  void handleSelectSubcategory(selectedSubHandle, {
+                    forceFresh: true,
+                  })
+                }
               >
-                {masonryColumns.map((colItems, colIdx) => (
-                  <div key={`hc-col-${colIdx}`} className="hc-col">
-                    {colItems.map(({ item, index, ratio, cssAspectRatio }) =>
-                      item.kind === 'product' ? (
-                        <HighCustomProductCard
-                          key={item.key}
-                          product={item.product}
-                          index={index}
-                          ratio={ratio}
-                          cssAspectRatio={cssAspectRatio}
-                          needsAspectProbe={needsWaterfallAspectProbe(
-                            item.product,
-                            measuredRatios
-                          )}
-                          onMediaAspectResolved={handleMediaAspectResolved}
-                        />
-                      ) : (
-                        <HighCustomDailyStoryCard
-                          key={item.key}
-                          story={item.story}
-                          index={index}
-                          ratio={ratio}
-                          cssAspectRatio={cssAspectRatio}
-                          needsAspectProbe={needsWaterfallAspectProbe(
-                            toDailyStoryWaterfallMediaDimensions(item.story),
-                            measuredRatios
-                          )}
-                          onMediaAspectResolved={handleMediaAspectResolved}
-                          onOpenStory={handleOpenDailyStory}
-                        />
-                      )
-                    )}
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <div className="hc-empty">
-                <h3 className="m-0 text-[18px] font-semibold text-[#111111]">
-                  No matching custom pieces found
-                </h3>
-                <p className="mt-2 mb-5 text-[14px] text-[#595959]">
-                  Try another category or reset your filters to explore all
-                  bespoke designs.
-                </p>
-                <div className="flex flex-wrap items-center justify-center gap-3">
-                  {selectedSubHandle ? (
+                <span>Refresh</span>
+              </button>
+            </div>
+          ) : null}
+
+          <div
+            data-testid="high-custom-feed-region"
+            aria-busy={isFeedBusy}
+          >
+            <WaterfallVideoProvider suspended={storyOpen}>
+              {isFeedBusy && feedItems.length === 0 ? (
+                <div
+                  ref={feedRef}
+                  className="hc-feed hc-skeleton-feed"
+                  style={{ ['--hc-cols' as string]: String(columnCount) }}
+                  role="status"
+                  aria-label="Loading custom pieces"
+                  data-testid="high-custom-skeleton-grid"
+                >
+                  <span className="sr-only">Loading custom pieces…</span>
+                  {Array.from({ length: columnCount }, (_, colIdx) => (
+                    <div key={`hc-skel-col-${colIdx}`} className="hc-col">
+                      {[0, 1].map((slotIdx) => {
+                        const aspect =
+                          SKELETON_ASPECT_RATIOS[
+                            (colIdx + slotIdx * 2) %
+                              SKELETON_ASPECT_RATIOS.length
+                          ]
+                        return (
+                          <div
+                            key={`hc-skel-${colIdx}-${slotIdx}`}
+                            className="hc-tile hc-skeleton-card"
+                            aria-hidden="true"
+                          >
+                            <div
+                              className="hc-skeleton-photo"
+                              style={{ aspectRatio: aspect }}
+                            />
+                            <div className="hc-skeleton-line hc-skeleton-line-title" />
+                            <div className="hc-skeleton-line hc-skeleton-line-sub" />
+                          </div>
+                        )
+                      })}
+                    </div>
+                  ))}
+                </div>
+              ) : feedItems.length > 0 ? (
+                <div
+                  ref={feedRef}
+                  className="hc-feed"
+                  style={{ ['--hc-cols' as string]: String(columnCount) }}
+                  data-testid="high-custom-masonry-feed"
+                >
+                  {masonryColumns.map((colItems, colIdx) => (
+                    <div key={`hc-col-${colIdx}`} className="hc-col">
+                      {colItems.map(({ item, index, ratio, cssAspectRatio }) =>
+                        item.kind === 'product' ? (
+                          <HighCustomProductCard
+                            key={item.key}
+                            product={item.product}
+                            index={index}
+                            ratio={ratio}
+                            cssAspectRatio={cssAspectRatio}
+                            needsAspectProbe={needsWaterfallAspectProbe(
+                              item.product,
+                              measuredRatios
+                            )}
+                            onMediaAspectResolved={handleMediaAspectResolved}
+                          />
+                        ) : (
+                          <HighCustomDailyStoryCard
+                            key={item.key}
+                            story={item.story}
+                            index={index}
+                            ratio={ratio}
+                            cssAspectRatio={cssAspectRatio}
+                            needsAspectProbe={needsWaterfallAspectProbe(
+                              toDailyStoryWaterfallMediaDimensions(item.story),
+                              measuredRatios
+                            )}
+                            onMediaAspectResolved={handleMediaAspectResolved}
+                            onOpenStory={handleOpenDailyStory}
+                          />
+                        )
+                      )}
+                    </div>
+                  ))}
+                </div>
+              ) : switchError ? (
+                <div
+                  className="hc-switch-error hc-switch-error-standalone"
+                  role="alert"
+                  data-testid="high-custom-switch-error"
+                >
+                  <h3 className="m-0 text-[18px] font-semibold text-[#111111]">
+                    <span>Couldn’t load pieces right now</span>
+                  </h3>
+                  <p className="mt-2 mb-5 text-[14px] text-[#595959]">
+                    <span>
+                      Please try again or choose another category to continue
+                      browsing.
+                    </span>
+                  </p>
+                  <div className="flex flex-wrap items-center justify-center gap-3">
                     <button
-                      key="show-all"
+                      key="retry-switch-empty"
                       type="button"
                       className="hc-cta"
-                      onClick={() => void handleSelectSubcategory(null)}
+                      data-testid="high-custom-retry-switch"
+                      onClick={() =>
+                        void handleSelectSubcategory(selectedSubHandle, {
+                          forceFresh: true,
+                        })
+                      }
                     >
-                      <span>Show all custom pieces</span>
+                      <span>Retry</span>
                     </button>
-                  ) : (
-                    <Link
-                      key="explore-empty"
-                      href="/shop"
-                      prefetch={false}
-                      className="hc-cta"
-                    >
-                      <span>Explore the shop</span>
-                      <HotOutIcon className="hc-icon-svg" />
-                    </Link>
-                  )}
+                  </div>
                 </div>
+              ) : (
+                <div className="hc-empty">
+                  <h3 className="m-0 text-[18px] font-semibold text-[#111111]">
+                    No matching custom pieces found
+                  </h3>
+                  <p className="mt-2 mb-5 text-[14px] text-[#595959]">
+                    Try another category or reset your filters to explore all
+                    bespoke designs.
+                  </p>
+                  <div className="flex flex-wrap items-center justify-center gap-3">
+                    {selectedSubHandle ? (
+                      <button
+                        key="show-all"
+                        type="button"
+                        className="hc-cta"
+                        onClick={() => void handleSelectSubcategory(null)}
+                      >
+                        <span>Show all custom pieces</span>
+                      </button>
+                    ) : (
+                      <Link
+                        key="explore-empty"
+                        href="/shop"
+                        prefetch={false}
+                        className="hc-cta"
+                      >
+                        <span>Explore the shop</span>
+                        <HotOutIcon className="hc-icon-svg" />
+                      </Link>
+                    )}
+                  </div>
+                </div>
+              )}
+            </WaterfallVideoProvider>
+
+            {loadingCatalogProducts && feedItems.length > 0 ? (
+              <div
+                className="hc-products-loading"
+                role="status"
+                data-testid="high-custom-products-loading"
+              >
+                <Loader2
+                  aria-hidden="true"
+                  className="h-4 w-4 animate-spin text-[#44403c]"
+                />
+                <span>Loading more custom pieces…</span>
               </div>
-            )}
-          </WaterfallVideoProvider>
+            ) : null}
+
+            {switchError && feedItems.length > 0 ? (
+              <div
+                className="hc-switch-error"
+                role="alert"
+                data-testid="high-custom-switch-error"
+              >
+                <p className="m-0 text-[14px] text-[#44403c]">
+                  <span>
+                    Couldn’t load more pieces for this category right now.
+                  </span>
+                </p>
+                <button
+                  key="retry-switch-inline"
+                  type="button"
+                  className="hc-cta"
+                  data-testid="high-custom-retry-switch"
+                  onClick={() =>
+                    void handleSelectSubcategory(selectedSubHandle, {
+                      forceFresh: true,
+                    })
+                  }
+                >
+                  <span>Retry</span>
+                </button>
+              </div>
+            ) : null}
+          </div>
 
           <div ref={sentinelRef} aria-hidden="true" className="h-1 w-full" />
 
           <div className="hc-footer-actions">
-            {totalCount > 0 || activePinnedItems.length > 0 ? (
+            {!isFeedBusy &&
+            !switchError &&
+            (totalCount > 0 || activePinnedItems.length > 0) ? (
               <p className="hc-count-note">
-                <span
-                  key={`${feedItems.length}-${activePinnedItems.length + totalCount}`}
-                >
-                  {`Showing ${feedItems.length} of ${activePinnedItems.length + totalCount} custom pieces`}
+                <span key={`${feedItems.length}-${displayTotalCount}`}>
+                  {`Showing ${feedItems.length} of ${displayTotalCount} custom pieces`}
                 </span>
               </p>
             ) : null}
 
-            {loadError ? (
+            {switchError || isFeedBusy ? null : loadMoreError ? (
               <button
                 key="retry"
                 type="button"
                 className="hc-cta"
+                data-testid="high-custom-retry-load-more"
                 onClick={() => void loadMore()}
               >
                 <span>Retry loading more</span>
@@ -997,10 +1466,12 @@ export function HighCustomHotCatalogView({
                     >
                       {CATALOG_SORT_OPTIONS.map((opt) => {
                         const isSelected = params.sort === opt.value
-                        const href = buildCatalogHref(basePath, params, {
-                          sort: opt.value,
-                          page: undefined,
-                        })
+                        const href = buildHighCustomFilterHref(
+                          basePath,
+                          params,
+                          { sort: opt.value, page: undefined },
+                          selectedSubHandle
+                        )
                         return (
                           <li key={opt.value}>
                             <Link
@@ -1041,6 +1512,7 @@ export function HighCustomHotCatalogView({
                     params={params}
                     facets={drawerFacets}
                     activeCategoryHandle={selectedSubHandle ?? 'high-custom'}
+                    preserveSubHandle={selectedSubHandle}
                     onNavigate={() => setFilterDrawerOpen(false)}
                   />
                 </div>
@@ -1049,7 +1521,7 @@ export function HighCustomHotCatalogView({
                   {filterState.hasResettableQueryFilters ? (
                     <div className="grid grid-cols-2 gap-2.5">
                       <Link
-                        href={basePath}
+                        href={clearFiltersHref}
                         prefetch={false}
                         onClick={() => setFilterDrawerOpen(false)}
                         className="inline-flex items-center justify-center gap-1.5 rounded-full border border-[#d4d4d4] bg-white px-4 py-2.5 text-[13px] font-medium text-[#111111] no-underline hover:border-[#111111] transition-colors"

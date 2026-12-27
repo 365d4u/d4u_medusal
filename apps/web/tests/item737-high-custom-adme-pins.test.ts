@@ -13,13 +13,21 @@ import zlib from 'node:zlib'
 import { chromium, type Browser } from 'playwright'
 import {
   HOT_STORY_VIDEOS,
+  MAX_DEDUP_BACKFILL_ATTEMPTS,
   buildHighCustomFeedItems,
+  buildHighCustomFilterHref,
+  computeHighCustomDisplayTotal,
+  computePillContainerScrollLeft,
   distributeHighCustomFeedColumns,
+  fetchCatalogProductsWithBackfill,
   isHighCustomPinsEligibleParams,
   toDailyStoryPlayerItem,
   toDailyStoryWaterfallMediaDimensions,
 } from '../src/content/pages/hot.ts'
 import {
+  MAX_EXCLUDE_PRODUCT_IDS,
+  MAX_EXCLUDE_PRODUCT_IDS_ENCODED_BYTES,
+  capExcludeProductIdsForQuery,
   fetchCatalogBrowse,
   fetchCatalogProductsPage,
   parseExcludeProductIdsParam,
@@ -27,11 +35,15 @@ import {
 import { handleCatalogProductsQuery } from '../src/lib/catalog-products-bff.ts'
 import {
   DEFAULT_DAILY_STORY_DEPOSIT_HINT,
+  MAX_HIGH_CUSTOM_ALL_PIN_ITEMS,
+  MAX_HIGH_CUSTOM_PIN_ITEMS,
   PINS_STOREFRONT_TIMEOUT_MS,
   fetchHighCustomPins,
   handleHighCustomPinsQuery,
   parseHighCustomPinCategoryParam,
   projectStoreHighCustomPinsResponse,
+  resolveMaxHighCustomPinItems,
+  resolvePinsStorefrontTimeoutMs,
   type HighCustomPinItem,
   type HighCustomPinnedDailyStoryItem,
 } from '../src/lib/high-custom-pins-api.ts'
@@ -277,7 +289,25 @@ describe('Item 737 Unit: Pins API client, BFF, exclude_product_ids passthrough &
   })
 
   it('fetches GET /store/catalog/high-custom-pins with publishable key, projects products & daily stories, and degrades safely on timeout/errors', async () => {
-    assert.equal(PINS_STOREFRONT_TIMEOUT_MS, 1200)
+    assert.equal(PINS_STOREFRONT_TIMEOUT_MS, 2500)
+    assert.equal(resolvePinsStorefrontTimeoutMs({}), 2500)
+    assert.equal(
+      resolvePinsStorefrontTimeoutMs({ HIGH_CUSTOM_PINS_TIMEOUT_MS: '4200' }),
+      4200
+    )
+    assert.equal(
+      resolvePinsStorefrontTimeoutMs({ HIGH_CUSTOM_PINS_TIMEOUT_MS: '4200' }, 800),
+      800
+    )
+    assert.equal(
+      resolvePinsStorefrontTimeoutMs({ HIGH_CUSTOM_PINS_TIMEOUT_MS: 'invalid' }),
+      2500
+    )
+    assert.equal(MAX_HIGH_CUSTOM_PIN_ITEMS, 60)
+    assert.equal(MAX_HIGH_CUSTOM_ALL_PIN_ITEMS, 120)
+    assert.equal(resolveMaxHighCustomPinItems(null), 120)
+    assert.equal(resolveMaxHighCustomPinItems('all'), 120)
+    assert.equal(resolveMaxHighCustomPinItems('pendant'), 60)
     assert.deepEqual(parseHighCustomPinCategoryParam(null), { ok: true, category: null })
     assert.deepEqual(parseHighCustomPinCategoryParam(''), { ok: true, category: null })
     assert.deepEqual(parseHighCustomPinCategoryParam('all'), { ok: true, category: null })
@@ -683,6 +713,268 @@ describe('Item 737 Unit: Pins API client, BFF, exclude_product_ids passthrough &
       assert.equal(/\bR2\b|\bCDN\b/.test(src), false, `${uiRel} must not mention R2/CDN`)
       assert.equal(/AI concept/i.test(src), false, `${uiRel} must not mention AI concept`)
     }
+    const catalogViewSrc = readFileSync(
+      path.join(WEB_ROOT, 'src/components/hot/HighCustomHotCatalogView.tsx'),
+      'utf8'
+    )
+    assert.equal(
+      catalogViewSrc.includes('scrollIntoView'),
+      false,
+      'HighCustomHotCatalogView.tsx must scroll .hc-pills horizontally without scrollIntoView'
+    )
+  })
+
+  it('supports up to 120 pins for All while keeping single subcategories capped at 60, supports ?fresh=1 no-store bypass, and caps exclude_product_ids <= 60 & <= 3072 B', async () => {
+    const makeProductPinEntries = (count: number) =>
+      Array.from({ length: count }, (_, idx) => ({
+        pin_id: `pin_all_${idx + 1}`,
+        position: idx,
+        kind: 'product' as const,
+        product: makeRawStoreProduct(idx + 1),
+      }))
+
+    // All scope: 61 items & 120 items preserved; 130 items capped at 120
+    const all61 = projectStoreHighCustomPinsResponse(
+      { enabled: true, degraded: false, category: null, items: makeProductPinEntries(61) },
+      null
+    )
+    assert.equal(all61?.items.length, 61)
+    assert.equal(all61?.pinned_product_ids.length, 61)
+
+    const all120 = projectStoreHighCustomPinsResponse(
+      { enabled: true, degraded: false, category: null, items: makeProductPinEntries(120) },
+      null
+    )
+    assert.equal(all120?.items.length, 120)
+    assert.equal(all120?.pinned_product_ids.length, 120)
+
+    const all130 = projectStoreHighCustomPinsResponse(
+      { enabled: true, degraded: false, category: null, items: makeProductPinEntries(130) },
+      null
+    )
+    assert.equal(all130?.items.length, 120)
+    assert.equal(all130?.pinned_product_ids.length, 120)
+
+    // Single subcategory (pendant) remains capped at 60
+    const pendant75 = projectStoreHighCustomPinsResponse(
+      { enabled: true, degraded: false, category: 'pendant', items: makeProductPinEntries(75) },
+      'pendant'
+    )
+    assert.equal(pendant75?.items.length, 60)
+    assert.equal(pendant75?.pinned_product_ids.length, 60)
+
+    // capExcludeProductIdsForQuery caps at <= 60 AND encoded param length <= 3072 B
+    const capped120 = capExcludeProductIdsForQuery(all120!.pinned_product_ids)
+    assert.equal(capped120.length, MAX_EXCLUDE_PRODUCT_IDS)
+    assert.deepEqual(capped120, all120!.pinned_product_ids.slice(0, 60))
+    const encodedQueryLen = new URLSearchParams({
+      exclude_product_ids: capped120.join(','),
+    }).toString().length
+    assert.ok(encodedQueryLen <= MAX_EXCLUDE_PRODUCT_IDS_ENCODED_BYTES)
+
+    // Pathologically long product IDs (100 chars each) stay strictly within 3072 B
+    const longIds = Array.from(
+      { length: 60 },
+      (_, idx) => `prod_${String(idx).padStart(3, '0')}_${'a'.repeat(91)}`
+    )
+    const cappedLong = capExcludeProductIdsForQuery(longIds)
+    assert.ok(cappedLong.length > 0 && cappedLong.length < 60)
+    const encodedLongLen = new URLSearchParams({
+      exclude_product_ids: cappedLong.join(','),
+    }).toString().length
+    assert.ok(
+      encodedLongLen <= MAX_EXCLUDE_PRODUCT_IDS_ENCODED_BYTES,
+      `Expected encoded exclude_product_ids length <= 3072, got ${encodedLongLen}`
+    )
+
+    // BFF ?fresh=1 and Cache-Control: no-store bypass Next cache and set no-store response header
+    let capturedUpstreamInit: RequestInit | undefined
+    const freshRes = await handleHighCustomPinsQuery(
+      new Request('https://www.365d4u.com/shop/api/high-custom-pins?category=pendant&fresh=1'),
+      {
+        env: TEST_ENV,
+        fetchImpl: async (_input, init) => {
+          capturedUpstreamInit = init
+          return Response.json({ enabled: true, degraded: false, category: 'pendant', items: [] })
+        },
+      }
+    )
+    assert.equal(freshRes.status, 200)
+    assert.equal(freshRes.headers.get('cache-control'), 'no-store, max-age=0')
+    assert.equal(capturedUpstreamInit?.cache, 'no-store')
+    assert.equal(Reflect.get(capturedUpstreamInit ?? {}, 'next'), undefined)
+
+    let capturedNoStoreHeaderInit: RequestInit | undefined
+    const noStoreHeaderRes = await handleHighCustomPinsQuery(
+      new Request('https://www.365d4u.com/shop/api/high-custom-pins?category=all', {
+        headers: { 'Cache-Control': 'no-store' },
+      }),
+      {
+        env: TEST_ENV,
+        fetchImpl: async (_input, init) => {
+          capturedNoStoreHeaderInit = init
+          return Response.json({ enabled: true, degraded: false, category: null, items: [] })
+        },
+      }
+    )
+    assert.equal(noStoreHeaderRes.status, 200)
+    assert.equal(noStoreHeaderRes.headers.get('cache-control'), 'no-store, max-age=0')
+    assert.equal(capturedNoStoreHeaderInit?.cache, 'no-store')
+
+    const badFreshRes = await handleHighCustomPinsQuery(
+      new Request('https://www.365d4u.com/shop/api/high-custom-pins?fresh=invalid'),
+      { env: TEST_ENV }
+    )
+    assert.equal(badFreshRes.status, 400)
+  })
+
+  it('auto-backfills deduped pages with a hard cap of 3, fixes mixed display total, preserves ?sub= in filter hrefs, and computes horizontal-only pill scrollLeft', async () => {
+    assert.equal(MAX_DEDUP_BACKFILL_ATTEMPTS, 3)
+
+    // 1. Auto-backfill skips 2 duplicate-only pages (pinned #61-#84, #85-#108) and returns page 3 fresh items
+    const allPinnedSet = new Set(
+      Array.from({ length: 108 }, (_, idx) => `prod_hc_${String(idx + 1).padStart(3, '0')}`)
+    )
+    const serverPool = Array.from({ length: 80 }, (_, idx) =>
+      projectProductCard(makeRawStoreProduct(61 + idx))!
+    ) // prod_hc_061 .. prod_hc_140
+    const seenOffsets: number[] = []
+    const backfillRes = await fetchCatalogProductsWithBackfill({
+      startOffset: 0,
+      limit: 24,
+      seenProductIds: allPinnedSet,
+      fetchPage: async (offset, limit) => {
+        seenOffsets.push(offset)
+        return {
+          products: serverPool.slice(offset, offset + limit),
+          count: serverPool.length,
+        }
+      },
+    })
+    assert.equal(backfillRes.aborted, false)
+    assert.deepEqual(seenOffsets, [0, 24, 48])
+    assert.equal(backfillRes.attempts, 3)
+    assert.equal(backfillRes.nextOffset, 72)
+    assert.equal(backfillRes.filteredDuplicateCount, 48)
+    assert.equal(backfillRes.freshProducts.length, 24)
+    assert.equal(backfillRes.freshProducts[0]?.id, 'prod_hc_109')
+    assert.equal(backfillRes.exhausted, false)
+
+    // 2. Hard cap of 3 backfills (4 total fetches) prevents infinite loop when all pages are duplicates
+    const hugePinnedSet = new Set(
+      Array.from({ length: 200 }, (_, idx) => `prod_hc_${String(idx + 1).padStart(3, '0')}`)
+    )
+    const capOffsets: number[] = []
+    const cappedRes = await fetchCatalogProductsWithBackfill({
+      startOffset: 0,
+      limit: 12,
+      seenProductIds: hugePinnedSet,
+      fetchPage: async (offset, limit) => {
+        capOffsets.push(offset)
+        return {
+          products: serverPool.slice(offset, offset + limit),
+          count: serverPool.length,
+        }
+      },
+    })
+    assert.deepEqual(capOffsets, [0, 12, 24, 36])
+    assert.equal(cappedRes.attempts, 4)
+    assert.equal(cappedRes.freshProducts.length, 0)
+    assert.equal(cappedRes.nextOffset, 48)
+    assert.equal(cappedRes.exhausted, false)
+
+    // 3. Stops immediately on empty batch (zero progress)
+    const emptyOffsets: number[] = []
+    const emptyRes = await fetchCatalogProductsWithBackfill({
+      startOffset: 0,
+      limit: 24,
+      seenProductIds: allPinnedSet,
+      fetchPage: async (offset) => {
+        emptyOffsets.push(offset)
+        return { products: [], count: 100 }
+      },
+    })
+    assert.deepEqual(emptyOffsets, [0])
+    assert.equal(emptyRes.exhausted, true)
+
+    // 4. Mixed display total avoids double-counting 61+ overflow pinned products
+    assert.equal(
+      computeHighCustomDisplayTotal({
+        feedItemCount: 84,
+        pinnedItemCount: 80,
+        serverTotalCount: 40,
+        allPinnedProductCount: 80,
+        queryExcludedProductCount: 60,
+        clientFilteredDuplicateCount: 20,
+        hasMore: true,
+      }),
+      100
+    )
+    assert.equal(
+      computeHighCustomDisplayTotal({
+        feedItemCount: 100,
+        pinnedItemCount: 80,
+        serverTotalCount: 40,
+        allPinnedProductCount: 80,
+        queryExcludedProductCount: 60,
+        clientFilteredDuplicateCount: 20,
+        hasMore: false,
+      }),
+      100
+    )
+
+    // 5. buildHighCustomFilterHref preserves ?sub= on subcategories and removes it on All
+    assert.equal(
+      buildHighCustomFilterHref(
+        '/product-category/high-custom',
+        { sort: 'menu_order', page: 1 },
+        { sort: 'date', page: undefined },
+        'pendant'
+      ),
+      '/product-category/high-custom?sort=date&sub=pendant'
+    )
+    assert.equal(
+      buildHighCustomFilterHref(
+        '/product-category/high-custom',
+        { sort: 'date', tag: 'iced', page: 1 },
+        { tag: undefined, page: undefined },
+        'pendant'
+      ),
+      '/product-category/high-custom?sort=date&sub=pendant'
+    )
+    assert.equal(
+      buildHighCustomFilterHref(
+        '/product-category/high-custom',
+        { sort: 'menu_order', page: 1 },
+        { sort: 'date', page: undefined },
+        null
+      ),
+      '/product-category/high-custom?sort=date'
+    )
+
+    // 6. computePillContainerScrollLeft returns horizontal target only when pill is out of visible bounds
+    assert.equal(
+      computePillContainerScrollLeft({
+        containerScrollLeft: 0,
+        containerClientWidth: 320,
+        containerScrollWidth: 900,
+        containerLeft: 0,
+        pillLeft: 40,
+        pillRight: 110,
+      }),
+      null
+    )
+    const targetScrollLeft = computePillContainerScrollLeft({
+      containerScrollLeft: 0,
+      containerClientWidth: 320,
+      containerScrollWidth: 900,
+      containerLeft: 0,
+      pillLeft: 500,
+      pillRight: 600,
+    })
+    assert.ok(
+      targetScrollLeft !== null && targetScrollLeft > 0 && targetScrollLeft <= 580
+    )
   })
 })
 
@@ -895,6 +1187,8 @@ describe('Item 737 Playwright E2E: high-custom adme pins, pagination dedup, dail
   ]
 
   let pinsEnabled = true
+  let customAllPinsPayload: Record<string, unknown> | null = null
+  let customAllProductsPool: Array<Record<string, unknown>> | null = null
   const pinsRequests: Array<{ category: string | null }> = []
   const productRequests: Array<{
     category_id: string | null
@@ -1025,7 +1319,7 @@ describe('Item 737 Playwright E2E: high-custom adme pins, pagination dedup, dail
           res.end(JSON.stringify(WATCH_PINS_PAYLOAD))
           return
         }
-        res.end(JSON.stringify(ALL_PINS_PAYLOAD))
+        res.end(JSON.stringify(customAllPinsPayload ?? ALL_PINS_PAYLOAD))
         return
       }
 
@@ -1046,16 +1340,20 @@ describe('Item 737 Playwright E2E: high-custom adme pins, pagination dedup, dail
 
         const limit = Number.parseInt(limitRaw || '24', 10) || 24
         const offset = Number.parseInt(offsetRaw || '0', 10) || 0
-        const excluded = new Set(
-          excludeRaw ? excludeRaw.split(',').filter(Boolean) : []
-        )
+        const excludedList = excludeRaw ? excludeRaw.split(',').filter(Boolean) : []
+        if (excludedList.length > 60) {
+          res.statusCode = 400
+          res.end(JSON.stringify({ error: 'Too many exclude_product_ids' }))
+          return
+        }
+        const excluded = new Set(excludedList)
 
         let pool =
           categoryId === 'pcat_ring'
             ? [...RING_PRODUCTS]
             : categoryId === 'pcat_watch'
               ? []
-              : [...ALL_54_PRODUCTS]
+              : [...(customAllProductsPool ?? ALL_54_PRODUCTS)]
 
         if (sort === 'date') {
           pool = pool.slice().reverse()
@@ -1662,6 +1960,587 @@ describe('Item 737 Playwright E2E: high-custom adme pins, pagination dedup, dail
     assert.deepEqual(pageErrors, [])
 
     await context.close()
+  })
+
+  it('handles All with 85 pinned products without HTTP 400, deduplicates 61-85 client-side, auto-backfills, and shows exact mixed count', async () => {
+    const ALL_105_PRODUCTS = Array.from({ length: 105 }, (_, idx) =>
+      makeRawStoreProduct(idx + 1, { category_handles: ['high-custom'] })
+    )
+    const PINNED_85_IDS = ALL_105_PRODUCTS.slice(0, 85).map((p) => String(p.id))
+    const PINNED_85_HANDLES = ALL_105_PRODUCTS.slice(0, 85).map((p) => String(p.handle))
+    customAllProductsPool = ALL_105_PRODUCTS
+    customAllPinsPayload = {
+      enabled: true,
+      degraded: false,
+      category: null,
+      pinned_product_ids: PINNED_85_IDS,
+      pinned_product_handles: PINNED_85_HANDLES,
+      items: ALL_105_PRODUCTS.slice(0, 85).map((product, idx) => ({
+        pin_id: `pin_all_85_${idx + 1}`,
+        position: idx,
+        kind: 'product',
+        product,
+      })),
+    }
+
+    try {
+      pinsEnabled = true
+      assert.equal((await fetch(pinRefreshRequest(webOrigin))).status, 200)
+      clearRecordedRequests()
+
+      const context = await browser!.newContext({ viewport: { width: 1440, height: 900 } })
+      const page = await context.newPage()
+      const pageErrors: string[] = []
+      const bffCatalogStatuses: Array<{ status: number; excludeCount: number; offset: string | null }> = []
+      page.on('pageerror', (err) => pageErrors.push(err.message))
+      page.on('response', (resp) => {
+        const u = new URL(resp.url())
+        if (u.pathname === '/shop/api/catalog-products') {
+          const ex = u.searchParams.get('exclude_product_ids')
+          bffCatalogStatuses.push({
+            status: resp.status(),
+            excludeCount: ex ? ex.split(',').filter(Boolean).length : 0,
+            offset: u.searchParams.get('offset'),
+          })
+        }
+      })
+      await installMediaMocks(page)
+
+      await page.goto(`${webOrigin}/product-category/high-custom`, { waitUntil: 'load' })
+      await page.waitForSelector('[data-testid="high-custom-masonry-feed"]')
+
+      // SSR sent <= 60 exclude_product_ids and returned 0 duplicates on page 1 (all 85 pins rendered)
+      assert.ok(productRequests.length >= 1)
+      for (const req of productRequests) {
+        const count = req.exclude_product_ids
+          ? req.exclude_product_ids.split(',').filter(Boolean).length
+          : 0
+        assert.ok(count <= 60, `Expected SSR exclude_product_ids <= 60, got ${count}`)
+      }
+
+      const initialIds = await page.evaluate(() =>
+        Array.from(document.querySelectorAll('[data-testid="high-custom-product-card"]')).map(
+          (el) => el.getAttribute('data-product-id') ?? ''
+        )
+      )
+      assert.equal(initialIds.length, 85)
+      assert.equal(new Set(initialIds).size, 85)
+      const initialCountNote = await page.locator('.hc-count-note').innerText()
+      assert.equal(initialCountNote.trim(), 'Showing 85 of 105 custom pieces')
+
+      // Load more: page 2 (offset=24) contains prod_hc_085 (dup) + prod_hc_086..prod_hc_105 (20 fresh)
+      await page.click('[data-testid="high-custom-load-more"]')
+      await page.waitForFunction(
+        () => document.querySelectorAll('[data-testid="high-custom-product-card"]').length === 105,
+        undefined,
+        { timeout: 10_000 }
+      )
+
+      assert.ok(bffCatalogStatuses.length >= 1)
+      for (const entry of bffCatalogStatuses) {
+        assert.equal(entry.status, 200, 'Must never receive 400 when All has >60 pins')
+        assert.equal(entry.excludeCount, 60)
+      }
+
+      const finalIds = await page.evaluate(() =>
+        Array.from(document.querySelectorAll('[data-testid="high-custom-product-card"]')).map(
+          (el) => el.getAttribute('data-product-id') ?? ''
+        )
+      )
+      assert.equal(finalIds.length, 105)
+      assert.equal(new Set(finalIds).size, 105)
+      const finalCountNote = await page.locator('.hc-count-note').innerText()
+      assert.equal(finalCountNote.trim(), 'Showing 105 of 105 custom pieces')
+      assert.deepEqual(pageErrors, [])
+
+      await context.close()
+    } finally {
+      customAllPinsPayload = null
+      customAllProductsPool = null
+      assert.equal((await fetch(pinRefreshRequest(webOrigin))).status, 200)
+    }
+  })
+
+  it('clears old list into solid skeleton on pill switch, renders new pins before slow catalog-products, keeps pins on 502, and retries from offset=0', async () => {
+    pinsEnabled = true
+    assert.equal((await fetch(pinRefreshRequest(webOrigin))).status, 200)
+    clearRecordedRequests()
+
+    const context = await browser!.newContext({ viewport: { width: 1440, height: 900 } })
+    const page = await context.newPage()
+    const pageErrors: string[] = []
+    page.on('pageerror', (err) => pageErrors.push(err.message))
+    await installMediaMocks(page)
+
+    let releasePendantPins: () => void = () => {}
+    const pendantPinsGate = new Promise<void>((resolve) => {
+      releasePendantPins = resolve
+    })
+    let releasePendantCatalog: () => void = () => {}
+    const pendantCatalogGate = new Promise<void>((resolve) => {
+      releasePendantCatalog = resolve
+    })
+    let failFirstPendantCatalog = true
+    const observedPendantCatalogCalls: Array<{
+      offset: string | null
+      sub: string | null
+      categoryId: string | null
+    }> = []
+    const observedPendantPinsCalls: Array<{ fresh: string | null }> = []
+
+    const PENDANT_PINS_RESPONSE = {
+      enabled: true,
+      degraded: false,
+      category: 'pendant',
+      pinned_product_ids: ['prod_hc_011'],
+      pinned_product_handles: ['custom-piece-011'],
+      items: [
+        {
+          pin_id: 'pin_pendant_0',
+          position: 0,
+          kind: 'daily_story',
+          id: 'story_pendant_001',
+          category: 'pendant',
+          title: 'Bespoke Diamond Pendant Showcase',
+          cover_image_url: IMG_4X5,
+          cover_video_url: null,
+          full_video_url: null,
+          cover_video_width: null,
+          cover_video_height: null,
+          cover_image_width: 800,
+          cover_image_height: 1000,
+          full_video_width: null,
+          full_video_height: null,
+          duration_sec: null,
+          quote_cta: true,
+          deposit_hint: 'Start with $100 deposit',
+        },
+        {
+          pin_id: 'pin_pendant_1',
+          position: 1,
+          kind: 'product',
+          product: projectProductCard(ALL_54_PRODUCTS[10])!,
+        },
+      ],
+    }
+
+    await page.route('**/shop/api/high-custom-pins**', async (route) => {
+      const u = new URL(route.request().url())
+      if (u.searchParams.get('category') === 'pendant') {
+        observedPendantPinsCalls.push({ fresh: u.searchParams.get('fresh') })
+        if (observedPendantPinsCalls.length === 1) {
+          await pendantPinsGate
+        }
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(PENDANT_PINS_RESPONSE),
+        })
+        return
+      }
+      await route.continue()
+    })
+
+    await page.route('**/shop/api/catalog-products**', async (route) => {
+      const u = new URL(route.request().url())
+      if (u.searchParams.get('category_id') === 'pcat_pendant') {
+        observedPendantCatalogCalls.push({
+          offset: u.searchParams.get('offset'),
+          sub: u.searchParams.get('sub'),
+          categoryId: u.searchParams.get('category_id'),
+        })
+        if (failFirstPendantCatalog) {
+          failFirstPendantCatalog = false
+          await pendantCatalogGate
+          await route.fulfill({
+            status: 502,
+            contentType: 'application/json',
+            body: JSON.stringify({ error: 'Upstream unavailable' }),
+          })
+          return
+        }
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            products: ALL_54_PRODUCTS.slice(11, 20).map((raw) => projectProductCard(raw)!),
+            count: 9,
+            limit: 24,
+            offset: 0,
+          }),
+        })
+        return
+      }
+      await route.continue()
+    })
+
+    await page.goto(`${webOrigin}/product-category/high-custom`, { waitUntil: 'load' })
+    await page.waitForSelector('[data-daily-story-id="story_all_video"]')
+
+    // 1. Click Pendant pill -> old All cards clear IMMEDIATELY, solid skeleton & aria-busy="true" show
+    await page.click('[data-testid="high-custom-subcategory-pills"] button[data-sub-handle="pendant"]')
+    await page.waitForSelector('[data-testid="high-custom-skeleton-grid"]')
+    assert.equal(await page.locator('[data-daily-story-id="story_all_video"]').count(), 0)
+    assert.equal(
+      await page.locator('[data-testid="high-custom-feed-region"]').getAttribute('aria-busy'),
+      'true'
+    )
+
+    // 2. Release Pendant pins while catalog-products is still pending -> pins render IMMEDIATELY!
+    releasePendantPins()
+    await page.waitForSelector('[data-daily-story-id="story_pendant_001"]')
+    await page.waitForSelector('[data-testid="high-custom-products-loading"]')
+    assert.equal(await page.locator('[data-testid="high-custom-skeleton-grid"]').count(), 0)
+
+    // 3. Let catalog-products fail with 502 -> Pendant pins REMAIN visible + switchError Retry shown
+    releasePendantCatalog()
+    await page.waitForSelector('[data-testid="high-custom-switch-error"]')
+    assert.equal(await page.locator('[data-daily-story-id="story_pendant_001"]').count(), 1)
+    assert.equal(await page.locator('[data-product-id="prod_hc_011"]').count(), 1)
+    assert.equal(await page.locator('[data-testid="high-custom-retry-load-more"]').count(), 0)
+
+    // 4. Click Retry -> re-fetches Pendant from offset=0 with fresh=1 (NEVER calls loadMore)
+    await page.click('[data-testid="high-custom-retry-switch"]')
+    await page.waitForSelector('[data-product-id="prod_hc_012"]')
+    assert.equal(await page.locator('[data-testid="high-custom-switch-error"]').count(), 0)
+    assert.equal(await page.locator('[data-daily-story-id="story_pendant_001"]').count(), 1)
+    assert.equal(await page.locator('[data-testid="high-custom-product-card"]').count(), 10)
+
+    assert.deepEqual(observedPendantCatalogCalls, [
+      { offset: '0', sub: null, categoryId: 'pcat_pendant' },
+      { offset: '0', sub: null, categoryId: 'pcat_pendant' },
+    ])
+    assert.deepEqual(observedPendantPinsCalls, [{ fresh: null }, { fresh: '1' }])
+    assert.deepEqual(pageErrors, [])
+
+    await context.close()
+  })
+
+  it('keeps normal products browsable when pins return degraded: true, allows same-pill & button fresh retry without tech jargon, and prevents rapid-click race overwrites', async () => {
+    pinsEnabled = true
+    assert.equal((await fetch(pinRefreshRequest(webOrigin))).status, 200)
+    clearRecordedRequests()
+
+    const context = await browser!.newContext({ viewport: { width: 1440, height: 900 } })
+    const page = await context.newPage()
+    const pageErrors: string[] = []
+    page.on('pageerror', (err) => pageErrors.push(err.message))
+    await installMediaMocks(page)
+
+    let chainPinsAttempt = 0
+    const chainPinsRequests: Array<{ fresh: string | null }> = []
+    let releaseLatePendantPins: () => void = () => {}
+    const latePendantPinsGate = new Promise<void>((resolve) => {
+      releaseLatePendantPins = resolve
+    })
+    let releaseLateChainPins: () => void = () => {}
+    const lateChainPinsGate = new Promise<void>((resolve) => {
+      releaseLateChainPins = resolve
+    })
+    let raceMode = false
+
+    await page.route('**/shop/api/high-custom-pins**', async (route) => {
+      const u = new URL(route.request().url())
+      const cat = u.searchParams.get('category')
+      if (raceMode) {
+        if (cat === 'pendant') {
+          await latePendantPinsGate
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              enabled: true,
+              degraded: false,
+              category: 'pendant',
+              pinned_product_ids: [],
+              pinned_product_handles: [],
+              items: [
+                makeDailyStory({
+                  pin_id: 'pin_race_pendant',
+                  position: 0,
+                  id: 'story_race_pendant',
+                  category: 'pendant',
+                  title: 'Stale Pendant Story',
+                }),
+              ],
+            }),
+          })
+          return
+        }
+        if (cat === 'chain') {
+          await lateChainPinsGate
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              enabled: true,
+              degraded: false,
+              category: 'chain',
+              pinned_product_ids: [],
+              pinned_product_handles: [],
+              items: [
+                makeDailyStory({
+                  pin_id: 'pin_race_chain',
+                  position: 0,
+                  id: 'story_race_chain',
+                  category: 'chain',
+                  title: 'Stale Chain Story',
+                }),
+              ],
+            }),
+          })
+          return
+        }
+      }
+
+      if (cat === 'chain') {
+        chainPinsAttempt += 1
+        chainPinsRequests.push({ fresh: u.searchParams.get('fresh') })
+        if (chainPinsAttempt === 1) {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            headers: { 'Cache-Control': 'no-store, max-age=0' },
+            body: JSON.stringify({
+              enabled: false,
+              degraded: true,
+              category: 'chain',
+              pinned_product_ids: [],
+              pinned_product_handles: [],
+              items: [],
+            }),
+          })
+          return
+        }
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            enabled: true,
+            degraded: false,
+            category: 'chain',
+            pinned_product_ids: [],
+            pinned_product_handles: [],
+            items: [
+              makeDailyStory({
+                pin_id: 'pin_chain_recovered',
+                position: 0,
+                id: 'story_chain_recovered',
+                category: 'chain',
+                title: 'Heavy Iced Cuban Link Showcase',
+              }),
+            ],
+          }),
+        })
+        return
+      }
+      await route.continue()
+    })
+
+    await page.goto(`${webOrigin}/product-category/high-custom`, { waitUntil: 'load' })
+    await page.waitForSelector('[data-daily-story-id="story_all_video"]')
+
+    // 1. Click Chain -> pins returns 200 + degraded: true; normal products remain browsable & gentle notice shown
+    await page.click('[data-testid="high-custom-subcategory-pills"] button[data-sub-handle="chain"]')
+    await page.waitForSelector('[data-testid="high-custom-featured-notice"]')
+    const noticeText = await page.locator('[data-testid="high-custom-featured-notice"]').innerText()
+    assert.equal(/degraded|BFF|R2|CDN|502|timeout/i.test(noticeText), false)
+    assert.ok((await page.locator('[data-testid="high-custom-product-card"]').count()) > 0)
+
+    // 2. Click SAME Chain pill again -> bypasses short-circuit & sends fresh=1 -> recovers pins cleanly!
+    await page.click('[data-testid="high-custom-subcategory-pills"] button[data-sub-handle="chain"]')
+    await page.waitForSelector('[data-daily-story-id="story_chain_recovered"]')
+    assert.equal(await page.locator('[data-testid="high-custom-featured-notice"]').count(), 0)
+    assert.deepEqual(chainPinsRequests, [{ fresh: null }, { fresh: '1' }])
+
+    // 3. Rapid clicks: Pendant -> Chain -> All; late Pendant & Chain responses MUST NOT overwrite All
+    raceMode = true
+    await page.click('[data-testid="high-custom-subcategory-pills"] button[data-sub-handle="pendant"]')
+    await page.click('[data-testid="high-custom-subcategory-pills"] button[data-sub-handle="chain"]')
+    await page.click('[data-testid="high-custom-subcategory-pills"] button[data-sub-handle="all"]')
+    await page.waitForSelector('[data-daily-story-id="story_all_video"]')
+
+    releaseLatePendantPins()
+    releaseLateChainPins()
+    await page.waitForTimeout(250)
+
+    assert.equal(await page.locator('[data-daily-story-id="story_all_video"]').count(), 1)
+    assert.equal(await page.locator('[data-daily-story-id="story_race_pendant"]').count(), 0)
+    assert.equal(await page.locator('[data-daily-story-id="story_race_chain"]').count(), 0)
+    assert.equal(
+      await page
+        .locator('[data-testid="high-custom-subcategory-pills"] button[data-sub-handle="all"]')
+        .getAttribute('aria-pressed'),
+      'true'
+    )
+    assert.deepEqual(pageErrors, [])
+
+    await context.close()
+  })
+
+  it('scrolls .hc-pills horizontally without vertical page jump and preserves ?sub= across sort & filter drawer links', async () => {
+    pinsEnabled = true
+    assert.equal((await fetch(pinRefreshRequest(webOrigin))).status, 200)
+    clearRecordedRequests()
+
+    const context = await browser!.newContext({ viewport: { width: 390, height: 844 } })
+    const page = await context.newPage()
+    const pageErrors: string[] = []
+    page.on('pageerror', (err) => pageErrors.push(err.message))
+    await installMediaMocks(page)
+
+    // 1. Deep-link ?sub=group-product -> auto-scrolls .hc-pills horizontally without scrolling page vertically
+    await page.goto(`${webOrigin}/product-category/high-custom?sub=group-product`, {
+      waitUntil: 'load',
+    })
+    await page.waitForSelector('[data-testid="high-custom-subcategory-pills"]')
+    await page.waitForFunction(
+      () => {
+        const el = document.querySelector('[data-testid="high-custom-subcategory-pills"]')
+        return Boolean(el && el.scrollLeft > 0)
+      },
+      undefined,
+      { timeout: 5_000 }
+    )
+    const deepLinkMetrics = await page.evaluate(() => {
+      const pills = document.querySelector('[data-testid="high-custom-subcategory-pills"]')
+      return {
+        windowScrollY: window.scrollY,
+        pillsScrollLeft: pills?.scrollLeft ?? 0,
+      }
+    })
+    assert.equal(deepLinkMetrics.windowScrollY, 0)
+    assert.ok(deepLinkMetrics.pillsScrollLeft > 0)
+
+    // 2. Scroll window down instantly, click a pill near the right edge of .hc-pills -> .hc-pills scrolls horizontally while window.scrollY stays unchanged!
+    await page.evaluate(() => {
+      window.scrollTo({ top: 220, behavior: 'instant' as ScrollBehavior })
+      const pills = document.querySelector('[data-testid="high-custom-subcategory-pills"]')
+      if (pills) pills.scrollLeft = 0
+    })
+    const beforeClickState = await page.evaluate(() => {
+      const pills = document.querySelector('[data-testid="high-custom-subcategory-pills"]')
+      return {
+        windowScrollY: window.scrollY,
+        pillsScrollLeft: pills?.scrollLeft ?? 0,
+      }
+    })
+    assert.equal(beforeClickState.windowScrollY, 220)
+    await page.locator('[data-testid="high-custom-subcategory-pills"] button[data-sub-handle="glasses"]').evaluate((el) => {
+      ;(el as HTMLButtonElement).click()
+    })
+    await page.waitForFunction(
+      () => {
+        const pills = document.querySelector('[data-testid="high-custom-subcategory-pills"]')
+        return Boolean(pills && pills.scrollLeft > 0)
+      },
+      undefined,
+      { timeout: 5_000 }
+    )
+    await page.waitForTimeout(200)
+    const afterGlassesClickY = await page.evaluate(() => window.scrollY)
+    assert.equal(
+      afterGlassesClickY,
+      beforeClickState.windowScrollY,
+      'Clicking a pill must never cause vertical page jump'
+    )
+    assert.equal(new URL(page.url()).searchParams.get('sub'), 'glasses')
+
+    // Also switch to Pendant and verify ?sub=pendant is preserved across Sort, Tag, and Collection links
+    await page.locator('[data-testid="high-custom-subcategory-pills"] button[data-sub-handle="pendant"]').evaluate((el) => {
+      ;(el as HTMLButtonElement).click()
+    })
+    await page.waitForFunction(
+      () => new URL(window.location.href).searchParams.get('sub') === 'pendant',
+      undefined,
+      { timeout: 5_000 }
+    )
+    assert.equal(await page.evaluate(() => window.scrollY), beforeClickState.windowScrollY)
+
+    // 3. Open Filter & Sort drawer -> Sort, Tag, and Collection links preserve ?sub=pendant
+    await page.click('[data-testid="high-custom-filter-trigger"]')
+    await page.waitForSelector('[data-testid="high-custom-filter-drawer"]')
+    const drawerHrefs = await page.evaluate(() => {
+      const drawer = document.querySelector('[data-testid="high-custom-filter-drawer"]')
+      const sortNewest = drawer?.querySelector('a[href*="sort=date"]')?.getAttribute('href') ?? ''
+      const tagLink = drawer?.querySelector('a[href*="tag=best-sellers"]')?.getAttribute('href') ?? ''
+      const colLink = drawer?.querySelector('a[href*="collection=cuban"]')?.getAttribute('href') ?? ''
+      return { sortNewest, tagLink, colLink }
+    })
+    assert.match(drawerHrefs.sortNewest, /sort=date/)
+    assert.match(drawerHrefs.sortNewest, /sub=pendant/)
+    assert.match(drawerHrefs.tagLink, /tag=best-sellers/)
+    assert.match(drawerHrefs.tagLink, /sub=pendant/)
+    assert.match(drawerHrefs.colLink, /collection=cuban/)
+    assert.match(drawerHrefs.colLink, /sub=pendant/)
+
+    // 4. Close drawer and switch to All -> ?sub= is removed from URL and filter drawer links
+    await page.keyboard.press('Escape')
+    await page.waitForSelector('[data-testid="high-custom-filter-drawer"]', { state: 'detached' })
+    await page.click('[data-testid="high-custom-subcategory-pills"] button[data-sub-handle="all"]')
+    await page.waitForSelector('[data-daily-story-id="story_all_video"]')
+    assert.equal(new URL(page.url()).searchParams.has('sub'), false)
+
+    await page.click('[data-testid="high-custom-filter-trigger"]')
+    await page.waitForSelector('[data-testid="high-custom-filter-drawer"]')
+    const allSortHref =
+      (await page
+        .locator('[data-testid="high-custom-filter-drawer"] a[href*="sort=date"]')
+        .first()
+        .getAttribute('href')) ?? ''
+    assert.equal(allSortHref.includes('sub='), false)
+    assert.deepEqual(pageErrors, [])
+
+    await context.close()
+  })
+
+  it('skips stale degraded SSR snapshot on All pill click or Ring -> All return and recovers via fresh=1', async () => {
+    customAllPinsPayload = {
+      enabled: false,
+      degraded: true,
+      category: null,
+      pinned_product_ids: [],
+      pinned_product_handles: [],
+      items: [],
+    }
+    pinsEnabled = true
+    assert.equal((await fetch(pinRefreshRequest(webOrigin))).status, 200)
+    clearRecordedRequests()
+
+    const context = await browser!.newContext({ viewport: { width: 1440, height: 900 } })
+    const page = await context.newPage()
+    const pageErrors: string[] = []
+    const browserAllPinsCalls: Array<{ fresh: string | null }> = []
+    page.on('pageerror', (err) => pageErrors.push(err.message))
+    page.on('request', (req) => {
+      const u = new URL(req.url())
+      if (u.pathname === '/shop/api/high-custom-pins' && !u.searchParams.get('category')) {
+        browserAllPinsCalls.push({ fresh: u.searchParams.get('fresh') })
+      }
+    })
+    await installMediaMocks(page)
+
+    try {
+      await page.goto(`${webOrigin}/product-category/high-custom`, { waitUntil: 'load' })
+      await page.waitForSelector('[data-testid="high-custom-featured-notice"]')
+      assert.equal(await page.locator('[data-daily-story-id="story_all_video"]').count(), 0)
+      assert.ok((await page.locator('[data-testid="high-custom-product-card"]').count()) > 0)
+
+      // Now upstream recovers! Clicking All pill skips degraded SSR snapshot and fetches fresh=1
+      customAllPinsPayload = null
+      await page.click('[data-testid="high-custom-subcategory-pills"] button[data-sub-handle="all"]')
+      await page.waitForSelector('[data-daily-story-id="story_all_video"]')
+      assert.equal(await page.locator('[data-testid="high-custom-featured-notice"]').count(), 0)
+      assert.ok(
+        browserAllPinsCalls.some((c) => c.fresh === '1'),
+        `Expected fresh=1 retry on All pins, got ${JSON.stringify(browserAllPinsCalls)}`
+      )
+      assert.deepEqual(pageErrors, [])
+    } finally {
+      customAllPinsPayload = null
+      await context.close()
+      assert.equal((await fetch(pinRefreshRequest(webOrigin))).status, 200)
+    }
   })
 })
 
