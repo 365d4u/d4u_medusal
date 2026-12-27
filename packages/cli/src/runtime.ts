@@ -79,7 +79,8 @@ async function request<T>(url: string, path: string, data?: unknown, token?: str
   const deadline = AbortSignal.timeout(timeout)
   const response = await fetch(url + path, {
     method: method ?? (data === undefined ? 'GET' : 'POST'),
-    headers: { ...cliHeaders, 'X-D4U-CLI-Command': command, ...(token && { Authorization: 'Bearer ' + token }), 'Content-Type': 'application/json' },
+    headers: { ...cliHeaders, 'X-D4U-CLI-Command': command,
+      ...(path.startsWith('/admin/catalog-cli/tracking/') && process.env.D4U_ACTOR_MODE==='ai' && {'x-d4u-actor-mode':'ai'}), ...(token && { Authorization: 'Bearer ' + token }), 'Content-Type': 'application/json' },
     body: data === undefined ? undefined : JSON.stringify(data),
     redirect: 'error', signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
   })

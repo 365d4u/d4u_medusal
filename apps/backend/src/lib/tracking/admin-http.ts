@@ -1,6 +1,11 @@
 import type { AuthenticatedMedusaRequest, MedusaResponse } from '@medusajs/framework/http'
-import { TRACKING_ENTITIES, TRACKING_EVENTS, TRACKING_ORDER_TYPES, TRACKING_STATUSES, TrackingInputError,
-  trackingAdIdentifier, trackingId, trackingInteger, trackingObject, trackingOption, trackingText, type AdminTrackingOverviewResponse,
+import { cliActor } from '../catalog-cli/auth'
+import { TrackingKeyError } from './envelope'
+import type { TrackingDestinationAdapter } from './adapter'
+import { channelRows } from './channels'
+import { adapterChannel, runtimeAdapters } from './runtime'
+import { TRACKING_CHANNELS, TRACKING_ADAPTERS, TRACKING_ENTITIES, TRACKING_EVENTS, TRACKING_ORDER_TYPES, TRACKING_STATUSES, TrackingInputError,
+  trackingAdIdentifier, trackingId, trackingInteger, trackingObject, trackingOption, trackingText, type AdminTrackingOverviewResponse, type TrackingAdapterCard,
   type TrackingAttributionRecord, type TrackingOutboxEvent, type TrackingDeliveryLog } from '../../shared/contracts'
 import { allowsStaffRequest, currentStaffGrant, type StaffGrant } from '../staff-access'
 import TrackingService, { publicEvent, publicTouch, type TrackingDatabase } from '../../modules/tracking/service'
@@ -10,15 +15,19 @@ type Request = AuthenticatedMedusaRequest & {staff_grant?:StaffGrant}
 
 // The global /admin/* chain authenticates IAM and calls requireStaffAccess.
 // Check the grant here too, including when development mode skips that middleware.
-function admin(run: (req: Request,res: MedusaResponse,db: TrackingDatabase)=>Promise<unknown>) {
+export function admin(run: (req: Request,res: MedusaResponse,db: TrackingDatabase)=>Promise<unknown>) {
   return async (req: Request,res: MedusaResponse) => {
     res.setHeader('Cache-Control','private, no-store')
     const auth = req.auth_context
-    if (!auth?.actor_id || auth.actor_type!=='user') return res.status(401).json({code:'AUTH_REQUIRED'})
-    const grant = req.staff_grant ?? await currentStaffGrant(auth.actor_id)
-    if (!allowsStaffRequest(grant,req.method,req.originalUrl)) return res.status(403).json({code:'FORBIDDEN'})
+    const cli = cliActor(req)
+    if (!cli && (!auth?.actor_id || auth.actor_type!=='user')) return res.status(401).json({code:'AUTH_REQUIRED'})
+    const grant = cli ? {enabled:true,super_admin:cli.is_super_admin,pages:cli.permissions,create_invoices:false,manage_payment_limit:false}
+      : req.staff_grant ?? await currentStaffGrant(auth.actor_id)
+    const path = cli ? req.originalUrl.replace('/admin/catalog-cli/tracking/','/admin/tracking/') : req.originalUrl
+    if (!allowsStaffRequest(grant,req.method,path)) return res.status(403).json({code:'FORBIDDEN'})
     try { return await run(req,res,req.scope.resolve<TrackingService>('tracking').db) }
     catch (error) {
+      if (error instanceof TrackingKeyError) return res.status(503).json({code:'TRACKING_KEY_UNAVAILABLE'})
       if (!(error instanceof TrackingInputError)) throw error
       return res.status(400).json({code:'INVALID_TRACKING_INPUT'})
     }
@@ -27,11 +36,13 @@ function admin(run: (req: Request,res: MedusaResponse,db: TrackingDatabase)=>Pro
 
 export const overview = admin(async (_req,res,db)=>{
   const {zernio,ga4_mp} = destinations()
-  const adapters = [zernio,ga4_mp]
+  const rows = await channelRows(db,true)
+  const runtime = Object.keys(rows).length || process.env.META_CAPI_ENABLED || process.env.PINTEREST_CAPI_ENABLED
+  const adapters:TrackingDestinationAdapter[] = runtime ? runtimeAdapters(rows) : [zernio,ga4_mp]
   // Legacy clients use this field to confirm real sends. Never hide a live
   // destination behind another adapter's test or preview mode.
   const modes = adapters.filter(a=>a.enabled).map(a=>a.mode)
-  const mode = modes.includes('production') ? 'production' : modes.includes('test') ? 'test' : modes[0] ?? zernio.mode
+  const mode = modes.includes('production') ? 'production' : modes.includes('test') ? 'test' : modes[0] ?? (runtime ? 'dry_run' : zernio.mode)
   const stats = await db.query('SELECT status,count(*)::int AS count FROM d4u_tracking_outbox_event GROUP BY status')
   const {rows:[rate]} = await db.query(`SELECT
     count(*) FILTER (WHERE status='sent')::float / nullif(count(*),0) AS success_rate
@@ -40,8 +51,11 @@ export const overview = admin(async (_req,res,db)=>{
   const counts = Object.fromEntries(TRACKING_STATUSES.map(k=>[k,stats.rows.find(r=>r.status===k)?.count ?? 0]))
   const response: AdminTrackingOverviewResponse = {
     mode,enabled_adapters:adapters.flatMap(a=>a.enabled ? [a.name] : []),
-    test_code_configured:zernio.testCodeConfigured,success_rate_24h:rate.success_rate,
-    adapter_cards:[zernio.card,ga4_mp.card,{key:'meta_capi',status:'delegated',delegated_to:'zernio',
+    test_code_configured:adapters.some(a=>a.testCodeConfigured),success_rate_24h:rate.success_rate,
+    adapter_cards:runtime ? adapters.flatMap<TrackingAdapterCard>(a=>'card' in a ? [a.card as TrackingAdapterCard] :
+      a.name==='pinterest_capi' || a.name==='meta_capi' ? [{key:a.name,enabled:a.enabled,mode:a.mode,implemented:true as const,
+        status:a.mode==='production' ? 'active' as const : a.mode,note:'Direct CAPI delivery.'}] : []) :
+      [zernio.card,ga4_mp.card,{key:'meta_capi',status:'delegated',delegated_to:'zernio',
       implemented:false,enabled:false,note:'Meta CAPI uses the Zernio relay. Direct Graph delivery is disabled to avoid duplicates.'}],
     browser_tracking_note:'Browser tags are configured separately on the storefront. GA4 server delivery covers sign-ups, purchases and refunds.',
     counts:counts as AdminTrackingOverviewResponse['counts'],warnings:[...adapters.flatMap(a=>a.warnings ?? []),
@@ -53,7 +67,7 @@ export const overview = admin(async (_req,res,db)=>{
 
 function list(events: boolean) {
   return admin(async (req,res,db)=>{
-    const filters = events ? ['event_name','status','order_type','q'] : ['entity_type','entity_id','ad_id','utm_source']
+    const filters = events ? ['event_name','status','order_type','channel','q'] : ['id','entity_type','entity_id','ad_id','utm_source']
     const input = trackingObject(req.query,['limit','offset',...filters])
     const limit = trackingInteger(input.limit ?? 25,1,100)
     const offset = trackingInteger(input.offset ?? 0,0,1000000)
@@ -62,6 +76,12 @@ function list(events: boolean) {
     function add(value: string, expression: string) {
       args.push(value)
       clauses.push(expression.replaceAll('?', '$'+args.length))
+    }
+    if (input.id) add(trackingId(input.id),'(id=? OR entity_id=?)')
+    if (input.channel) {
+      const key = trackingOption(input.channel,TRACKING_CHANNELS)
+      const adapters = TRACKING_ADAPTERS.filter(a=>adapterChannel(a)===key)
+      add(adapters.join(','),"EXISTS (SELECT 1 FROM d4u_tracking_delivery_log l WHERE l.outbox_event_id=d4u_tracking_outbox_event.id AND l.adapter=ANY(string_to_array(?,',')))")
     }
     if (input.status) add(trackingOption(input.status,TRACKING_STATUSES),'status=?')
     if (input.event_name) add(trackingOption(input.event_name,TRACKING_EVENTS),'event_name=?')
@@ -94,9 +114,11 @@ export const detail = admin(async (req,res,db)=>{
     'SELECT * FROM d4u_tracking_delivery_log WHERE outbox_event_id=$1 ORDER BY created_at DESC,id',[id])
   return res.json({event:publicEvent(event),deliveries})
 })
-export const replay = admin(async (req,res)=>{
+export const replay = admin(async (req,res,db)=>{
   trackingObject(req.body ?? {},[])
-  const result = await dispatcher(req.scope).replay(trackingId(req.params.id))
+  const id = trackingId(req.params.id)
+  const rowId = cliActor(req) ? (await db.query('SELECT id FROM d4u_tracking_outbox_event WHERE event_id=$1',[id])).rows[0]?.id : id
+  const result = rowId && await dispatcher(req.scope).replay(rowId)
   return result ? res.json(result) : res.status(409).json({code:'EVENT_NOT_REPLAYABLE'})
 })
 export const dispatch = admin(async (req,res)=>{

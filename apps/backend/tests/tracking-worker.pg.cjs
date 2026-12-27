@@ -7,6 +7,7 @@ const {mkdtempSync,rmSync} = require('node:fs')
 const {once} = require('node:events')
 const {setTimeout:wait} = require('node:timers/promises')
 const {run} = require('graphile-worker')
+const {Migration20261227090000} = require('../.medusa/server/src/modules/tracking/migrations/Migration20261227090000')
 const {Migration20261215100000} = require('../.medusa/server/src/modules/tracking/migrations/Migration20261215100000')
 const {enqueue} = require('../.medusa/server/src/modules/tracking/service')
 const {TrackingDispatcher,dispatcher} = require('../.medusa/server/src/lib/tracking/dispatcher')
@@ -34,6 +35,12 @@ before(async ()=>{
   const migration = new Migration20261215100000(null,null)
   await migration.up()
   for (const sql of migration.getQueries()) await db.query(String(sql))
+  for (let pass=0;pass<2;pass++) {
+    const upgrade = new Migration20261227090000(null,null)
+    assert.equal(upgrade.isTransactional(),false)
+    await upgrade.up()
+    for (const sql of upgrade.getQueries()) await db.query(String(sql))
+  }
 })
 after(async ()=>{
   await db?.end()
@@ -262,4 +269,82 @@ test('SIGINT drains an in-flight delivery before closing the shared pool',async 
   assert.deepEqual(await closed,[0,null])
   assert.equal((await row('drain')).status,'skipped_dry_run')
   assert.deepEqual(await jobs(),[])
+})
+
+test('PG17 channel mutations, IAM audit, gated tests and hot Graphile configuration',async t=>{
+  const {randomBytes,createHmac} = require('node:crypto')
+  const {Migration20261223054600} = require('../.medusa/server/src/modules/staff-iam/migrations/Migration20261223054600')
+  const {noteAuditActor} = require('../.medusa/server/src/modules/staff-iam/audit-actor')
+  const {channels,updateChannel,updateSecret,testEvent,storeTrackingConfig} = require('../.medusa/server/src/lib/tracking/channel-http')
+  const migration = new Migration20261223054600(null,null)
+  await migration.up()
+  for (const sql of migration.getQueries()) await db.query(String(sql))
+  const requests = [], refreshes = []
+  const origin = 'https://store.test/revalidate'
+  Object.assign(process.env,{TRACKING_CONFIG_ENCRYPTION_KEY:randomBytes(32).toString('hex'),
+    STOREFRONT_REVALIDATE_URL:origin,STOREFRONT_REVALIDATE_INTERNAL_SECRET:randomBytes(32).toString('hex')})
+  t.mock.method(globalThis,'fetch',async(url,init)=>{
+    if (url===origin) {
+      const ts = init.headers['X-D4U-Revalidate-Timestamp']
+      const sig = createHmac('sha256',process.env.STOREFRONT_REVALIDATE_INTERNAL_SECRET).update(ts+'.'+init.body).digest('hex')
+      refreshes.push({valid:init.headers['X-D4U-Revalidate-Signature']===sig,...JSON.parse(init.body)})
+      return Response.json({})
+    }
+    requests.push({url:new URL(url),...JSON.parse(init.body)})
+    return Response.json({events_received:1,message:'sensitive-key'})
+  })
+  async function call(handler,body={},options={}) {
+    const method = handler===channels || handler===storeTrackingConfig ? 'GET' : handler===testEvent ? 'POST' : 'PUT'
+    const path = '/admin/tracking/channels'+(method==='GET' ? '' : '/meta'+(handler===testEvent ? '/test-event' : handler===updateSecret ? '/secret' : ''))
+    const req = {scope,method,originalUrl:path,secure:true,body,params:{channel:'meta'},headers:{},get(){},
+      auth_context:{actor_type:'user',actor_id:'staff'},staff_grant:{enabled:true,pages:['tracking-manage']},...options}
+    noteAuditActor(req,{user_id:'staff',open_id:'open-staff'})
+    let status=200,data
+    const headers={}
+    await handler(req,{setHeader(k,v){headers[k]=v},status(n){status=n;return this},json(value){data=value}})
+    return {status,data,headers}
+  }
+  const ai = {headers:{'x-d4u-actor-mode':'ai'}}
+  const read = {staff_grant:{enabled:true,pages:['tracking']}}
+  const input = {public_config:{enabled:true,pixel_id:'123456789'},test_event_code:'TEST999',expected_version:0,mode:'production'}
+  const secret = {access_token:'sensitive-key'}
+  assert.equal((await call(updateChannel,input,read)).status,403)
+  assert.equal((await call(updateChannel,input,ai)).data.code,'AI_PRODUCTION_MODE_FORBIDDEN')
+  assert.equal((await call(updateSecret,secret,ai)).data.code,'AI_SECRET_WRITE_FORBIDDEN')
+  assert.equal((await call(updateSecret,secret,{secure:false})).data.code,'HTTPS_REQUIRED')
+  assert.equal((await call(updateSecret,{api_secret:'invalid'})).status,400)
+  const writes = await Promise.all([call(updateChannel,input),call(updateChannel,input)])
+  assert.deepEqual(writes.map(w=>w.status).sort(),[200,409])
+  assert.equal(writes.find(w=>w.status===200).data.production_gates.node_env,false)
+  assert.deepEqual((await call(updateSecret,secret)).data,{has_secret:true,secret_hint:'••••-key'})
+  const {rows:[stored]} = await db.query('SELECT * FROM d4u_tracking_channel_config')
+  assert.match(stored.secret_config_enc,/^v1:/)
+  assert.doesNotMatch(JSON.stringify(stored),/sensitive-key/)
+  const {data,headers} = await call(storeTrackingConfig)
+  assert.equal(headers['Cache-Control'],'public, max-age=60, stale-while-revalidate=300')
+  assert.equal(data.channels.meta.pixel_id,'123456789')
+  assert.doesNotMatch(JSON.stringify(data),/TEST999|sensitive|secret|open-staff|test_event_code|v1:/)
+  assert.equal((await call(testEvent,{event:'lead'})).data.status,'sent')
+  assert.equal(requests[0].data[0].event_name,'Lead')
+  const worker = dispatcher(scope)
+  await insert('gated')
+  await running(worker,async()=>until(async()=>!(await jobs()).length))
+  assert.equal((await row('gated')).status,'failed')
+  assert.equal(requests.length,1)
+  assert.equal((await call(updateChannel,{...input,mode:'test',expected_version:2},ai)).data.version,3)
+  await insert('runtime')
+  await running(worker,async()=>until(async()=>!(await jobs()).length))
+  assert.equal(requests.length,2)
+  assert.ok(requests.every(r=>r.test_event_code==='TEST999' && r.url.searchParams.get('access_token')==='sensitive-key'))
+  const state = (await call(channels,{},read)).data
+  assert.equal(state.channels.length,8)
+  assert.equal(state.channels.find(c=>c.channel==='meta').stats_24h.sent>=1,true)
+  assert.doesNotMatch(JSON.stringify(state),/sensitive-key/)
+  const audit = (await db.query('SELECT * FROM d4u_staff_audit_log ORDER BY occurred_at')).rows
+  assert.equal(audit.length,3)
+  assert.ok(audit.every(a=>a.actor_open_id==='open-staff'))
+  assert.equal(audit[2].safe_summary_json.actor_mode,'ai_assisted')
+  assert.doesNotMatch(JSON.stringify(audit),/sensitive-key|TEST999|v1:/)
+  assert.deepEqual(refreshes,Array(3).fill({valid:true,tags:['tracking-config'],paths:[]}))
+  assert.deepEqual((await call(updateSecret,{clear:true})).data,{has_secret:false,secret_hint:null})
 })

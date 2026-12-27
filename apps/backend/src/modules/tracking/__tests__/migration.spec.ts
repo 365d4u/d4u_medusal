@@ -1,3 +1,4 @@
+import { trackingChannelSchema } from '../schema-v2'
 import { PGlite } from '@electric-sql/pglite'
 import { Migration20261215100000 } from '../migrations/Migration20261215100000'
 import { mergeAttribution, attribution, inheritRegistrationAttribution, snapshot } from '../service'
@@ -13,6 +14,7 @@ test('tracking migration is reversible and merges touches without regressing sou
     await migrate('up')
     await migrate('down')
     await migrate('up')
+    for (const sql of trackingChannelSchema) await db.query(sql)
     const target = {entity_type:'cart' as const,entity_id:'cart_1'}
     const first = {utm_source:'social',ad_id:'1',captured_at:'2026-01-01T00:00:00.000Z',gclid:'click'}
     await mergeAttribution(db,target,{first_touch:first})
@@ -83,6 +85,7 @@ test('registration claims one owner and copies retained IDs without replacing an
     const migration = new Migration20261215100000(null!,null!)
     await migration.up()
     for (const sql of migration.getQueries()) await db.query(String(sql))
+    for (const sql of trackingChannelSchema) await db.query(sql)
     const session = {entity_type:'session' as const,entity_id:'shared'}
     const first = {utm_source:'first',captured_at:'2026-01-01T00:00:00.000Z'}
     const last = {utm_source:'direct',captured_at:'2026-01-03T00:00:00.000Z'}

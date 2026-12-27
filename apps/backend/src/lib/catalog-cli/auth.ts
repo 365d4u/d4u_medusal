@@ -163,7 +163,11 @@ export function storiesPermissions(key:string, body:unknown):StaffPermission[] |
 export function catalogAccess(req: MedusaRequest, res: MedusaResponse, next: () => void) {
   const key = req.method + ' ' + req.originalUrl.split('?')[0]
   const pins = pinsPermissions(key)
-  const required = pins ?? storiesPermissions(key,req.body) ?? categoryPermissions(key) ?? landingPermissions(key)
+  const tracking:StaffPermission[]|undefined =
+    /^GET \/admin\/catalog-cli\/tracking\/(channels|events|attributions)$/.test(key) ? ['tracking','tracking-manage'] :
+    /^(?:PUT \/admin\/catalog-cli\/tracking\/channels\/[a-z0-9_]+(?:\/secret)?|POST \/admin\/catalog-cli\/tracking\/(?:channels\/[a-z0-9_]+\/test-event|events\/[\w.:-]{1,200}\/replay))$/.test(key)
+      ? ['tracking-manage'] : undefined
+  const required = tracking ?? pins ?? storiesPermissions(key,req.body) ?? categoryPermissions(key) ?? landingPermissions(key)
   if (required) {
     const actor = cliActor(req)
     if (!actor) return unauthorized(res)

@@ -115,7 +115,7 @@ export const storeEvent = store(async (req,res,actor)=>{
   const page = trackingPageUrl(event.page_url,origin)
   if (page) event.page_url = page
   else delete event.page_url
-  const allowed = (process.env.ANALYTICS_STORE_OUTBOX_EVENTS ?? 'contact,open_contact_widget,lead,add_to_cart,begin_checkout,add_payment_info,payment_card_viewed')
+  const allowed = (process.env.ANALYTICS_STORE_OUTBOX_EVENTS ?? 'view_item,search,contact,open_contact_widget,lead,add_to_cart,begin_checkout,add_payment_info,payment_card_viewed')
     .split(',').map(name=>name.trim())
   let queued = false
   if (allowed.includes(event.event_name)) {
@@ -128,6 +128,8 @@ export const storeEvent = store(async (req,res,actor)=>{
     }
     const target: TrackingTarget = actor ? {entity_type:'customer',entity_id:actor,customer_id:actor}
       : {entity_type:'session',entity_id:event.attribution.anonymous_id ?? event.event_id}
+    const adTouch = [event.attribution.last_touch,event.attribution.first_touch].some(t=>
+      t && (t.ad_id || t.epik || t.platform || t.ad_account_id))
     const prior = !isolated && await attribution(service.db,target.entity_type,target.entity_id)
     if (prior && (!prior.customer_id || prior.customer_id===actor)) {
       const saved = snapshot(prior)
@@ -136,6 +138,10 @@ export const storeEvent = store(async (req,res,actor)=>{
         last_touch:storeLastTouch(event.attribution.last_touch,saved),
         anonymous_id:saved.anonymous_id ?? event.attribution.anonymous_id,
         zernio_visitor_id:saved.zernio_visitor_id ?? event.attribution.zernio_visitor_id}
+    }
+    if (adTouch && !isolated && (!prior || !prior.customer_id || prior.customer_id===actor) &&
+        (event.attribution.first_touch || event.attribution.last_touch) && (actor || event.attribution.anonymous_id)) {
+      await service.merge(target,event.attribution)
     }
     if (event.event_name==='payment_card_viewed') await resolveViewedCard(service.db,event.metadata)
     if (isolated && event.event_name==='add_payment_info') {

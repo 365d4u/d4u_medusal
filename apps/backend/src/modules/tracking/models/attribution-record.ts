@@ -19,6 +19,10 @@ import { Check, Entity, Index, PrimaryKey, Property, Unique } from '@medusajs/fr
 @Index({ name: 'idx_attribution_record_ttclid', properties: ['ttclid'] })
 @Index({ name: 'idx_attribution_record_fbp', properties: ['fbp'] })
 @Index({ name: 'idx_attribution_record_fbc', properties: ['fbc'] })
+@Index({ name: 'idx_attribution_record_epik', properties: ['epik'] })
+@Index({ name: 'idx_attribution_record_platform', properties: ['platform'] })
+@Index({ name: 'idx_attribution_record_ad_account_id', properties: ['ad_account_id'] })
+@Index({ name: 'idx_attribution_record_ad_id', properties: ['ad_id'] })
 export default class AttributionRecord {
   @PrimaryKey({ columnType: 'text' })
   id!: string
@@ -82,6 +86,18 @@ export default class AttributionRecord {
 
   @Property({ columnType: 'text', nullable: true })
   fbc!: string | null
+
+  @Property({ columnType: 'text', nullable: true })
+  epik!: string | null
+
+  @Property({ columnType: 'text', nullable: true })
+  platform!: string | null
+
+  @Property({ columnType: 'text', nullable: true })
+  ad_account_id!: string | null
+
+  @Property({ columnType: 'text', nullable: true })
+  ad_id!: string | null
 
   @Property({ columnType: 'jsonb', nullable: true })
   first_touch_json!: Record<string,unknown> | null

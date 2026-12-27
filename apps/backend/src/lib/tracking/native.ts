@@ -13,6 +13,7 @@ interface NativeOrder {
   shipping_methods?: Adjustments[]
   promotions?: { code?: string }[]
   id: string
+  display_id?: number
   customer_id?: string | null
   metadata?: Record<string,unknown> | null
   currency_code: string
@@ -110,7 +111,8 @@ export async function projectNativeOrder(db: TrackingDatabase, order: NativeOrde
       return line
     })
     const method = paymentMethod(payment.data?.binding?.method,payment.data?.method,payment.data?.payment_method,payment.provider_id)
-    const receipt = {payment_id:payment.id,currency:payment.currency_code,items,
+    const receipt = {payment_id:payment.id,
+      ...(invoice && order.display_id && {invoice_no:String(order.display_id)}),currency:payment.currency_code,items,
       metadata:{order_id:order.id,...(invoice && {payment_card_id:order.id}),...totals,
         ...(method && {payment_method:method}),...(coupon && {coupon})},
       order_type:invoice ? 'invoice' as const : 'standard' as const,
@@ -134,7 +136,7 @@ export async function trackNative(scope: MedusaContainer, id: string, event = 'o
     fields:['payment_collection.order.id']})).data[0]?.payment_collection?.order?.id : id
   if (!orderId) return
   const {data:[order]} = await query.graph({entity:'order',filters:{id:orderId},fields:[
-    'id','customer_id','metadata','currency_code','items.id','items.variant_id','items.variant_sku','items.quantity','items.unit_price',
+    'id','display_id','customer_id','metadata','currency_code','items.id','items.variant_id','items.variant_sku','items.quantity','items.unit_price',
     'shipping_total','tax_total','items.adjustments.code','shipping_methods.adjustments.code',
     'items.tax_lines.*','shipping_methods.*','shipping_methods.tax_lines.*','credit_lines.*','summary.*',
     ...['id','provider_id','data','currency_code','captured_at','captures.amount','refunds.id','refunds.amount','refunds.status','refunds.created_at']
