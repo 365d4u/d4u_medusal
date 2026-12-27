@@ -1446,7 +1446,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
                     role="toolbar"
                     aria-label="Message actions"
                     data-testid="live-chat-message-actions"
-                    className="inline-flex items-center gap-0.5 rounded-full border border-[#dfd9cf] bg-white px-1.5 py-0.5 shadow-[0_8px_22px_rgba(11,11,11,0.09)]"
+                    className="inline-flex items-center gap-0.5 rounded-full border border-[#e3dcd2] bg-white px-1.5 py-0.5 shadow-[0_8px_22px_rgba(11,11,11,0.09)]"
                   >
                     {canReact ? (
                       <>
@@ -1465,10 +1465,10 @@ const ChatMessageRow = memo(function ChatMessageRow({
                               data-testid={`live-chat-quick-reaction-${emoji}`}
                               data-selected={selected ? 'true' : 'false'}
                               onClick={() => handleSelectReaction(emoji)}
-                              className={`inline-flex h-6 w-6 items-center justify-center rounded-full text-[14px] leading-none transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b] cursor-pointer ${
+                              className={`inline-flex h-6 w-6 items-center justify-center rounded-full border text-[14px] leading-none antialiased transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b] cursor-pointer ${
                                 selected
-                                  ? 'bg-[#faf6ee] ring-1 ring-[#0b0b0b]'
-                                  : 'hover:bg-[#f4f2ee]'
+                                  ? 'border-[#c8a96e] bg-[#fdfaf2]'
+                                  : 'border-transparent hover:bg-[#f4f2ee]'
                               }`}
                             >
                               <span aria-hidden="true">{emoji}</span>
@@ -1482,10 +1482,10 @@ const ChatMessageRow = memo(function ChatMessageRow({
                           aria-haspopup="dialog"
                           data-testid="live-chat-react-btn"
                           onClick={(e) => onOpenExtendedReactionPicker(message.id, e.currentTarget)}
-                          className={`inline-flex h-6 w-6 items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b] cursor-pointer ${
+                          className={`inline-flex h-6 w-6 items-center justify-center rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b] cursor-pointer ${
                             isReactionPickerExpanded
-                              ? 'bg-[#0b0b0b] text-white'
-                              : 'text-[#7c756b] hover:bg-[#f4f2ee] hover:text-[#0b0b0b]'
+                              ? 'border-[#c8a96e] bg-[#fdfaf2] text-[#0b0b0b]'
+                              : 'border-transparent text-[#7c756b] hover:bg-[#f4f2ee] hover:text-[#0b0b0b]'
                           }`}
                         >
                           <PlusIcon className="h-3.5 w-3.5" />
@@ -1524,10 +1524,10 @@ const ChatMessageRow = memo(function ChatMessageRow({
                           aria-haspopup="menu"
                           data-testid="live-chat-msg-more-btn"
                           onClick={(e) => onToggleMoreMenu(message.id, e.currentTarget)}
-                          className={`inline-flex h-6 w-6 items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b] cursor-pointer ${
+                          className={`inline-flex h-6 w-6 items-center justify-center rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b] cursor-pointer ${
                             isMoreMenuOpen
-                              ? 'bg-[#0b0b0b] text-white'
-                              : 'text-[#7c756b] hover:bg-[#f4f2ee] hover:text-[#0b0b0b]'
+                              ? 'border-[#c8a96e] bg-[#fdfaf2] text-[#0b0b0b]'
+                              : 'border-transparent text-[#7c756b] hover:bg-[#f4f2ee] hover:text-[#0b0b0b]'
                           }`}
                         >
                           <MoreHorizontalIcon className="h-3.5 w-3.5" />
