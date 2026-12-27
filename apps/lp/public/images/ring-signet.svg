@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 760" fill="none">
+  <rect width="600" height="760" fill="#F6F6F6"/>
+  <rect x="20" y="20" width="560" height="720" rx="12" fill="#FFFFFF" stroke="#E5E5E5"/>
+  <ellipse cx="300" cy="400" rx="138" ry="154" fill="none" stroke="#111111" stroke-width="28"/>
+  <rect x="216" y="218" width="168" height="114" rx="28" fill="#0B0B0B"/>
+  <rect x="238" y="238" width="124" height="74" rx="14" fill="#1F1F1F" stroke="#FFFFFF" stroke-width="1.5"/>
+  <polygon points="300,254 326,275 300,296 274,275" fill="#FFFFFF"/>
+  <text x="300" y="688" text-anchor="middle" fill="#595959" font-family="DM Sans, Arial, sans-serif" font-size="13" letter-spacing="2.2">ARCHITECTURAL CUSHION SIGNET</text>
+</svg>

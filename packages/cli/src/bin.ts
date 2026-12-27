@@ -13,6 +13,7 @@ import { skillSync } from './commands/skill'
 import { enforceCachedMinimum, notifyUpdate, scheduleUpdateCheck, upgrade } from './commands/upgrade'
 import { UpgradeRequired, version } from './version'
 import { landingCommand, landingFlags, landingError } from './commands/landing'
+import { lpCommand, lpFlags, LpCommandError } from './commands/lp'
 
 const usage = [
   'd4u pins list',
@@ -40,6 +41,12 @@ const usage = [
   'd4u landing validate <file>',
   'd4u landing preview <file> [--watch] [--draft-id <id>] [--revision <n>]',
   'd4u landing get|status|refresh|revoke <id>',
+  'd4u lp list',
+  'd4u lp scaffold <slug> [--template custom-jewelry|pinterest-lookbook]',
+  'd4u lp check [slug] [--static-only]',
+  'd4u lp preview <slug> [--dry-run] [--static-only]',
+  'd4u lp publish <slug> --confirm',
+  'd4u lp rollback --to <ref> --confirm',
   'd4u version | --version | -v',
   'd4u upgrade [--check] [--force] [--url <manifest_url>]',
   'd4u skill sync [--target <dir>]',
@@ -126,13 +133,14 @@ async function main() {
       'require-prebuilt': { type: 'boolean' }, 'force-compress': { type: 'boolean' },
       'source-platform': { type: 'string' },
       'dry-run': { type: 'boolean' }, concurrency: { type: 'string' }, from: { type: 'string' }, yes: { type: 'boolean' },
+      template: { type: 'string' }, confirm: { type: 'boolean' }, to: { type: 'string' }, 'static-only': { type: 'boolean' },
     },
   })
   if (values.version) return output({ version }, () => console.log(version))
   if (!command || values.help) return output({ usage }, () => console.log(usage.join('\n')))
   const pushFlags = ['dry-run','concurrency','force-compress','require-prebuilt']
   const allowed: Record<string, string[]> = {
-    ...pinsFlags, ...storiesFlags, ...categoryFlags, ...landingFlags, version: [], upgrade: ['url', 'check', 'force'], 'skill sync': ['target'],
+    ...pinsFlags, ...storiesFlags, ...categoryFlags, ...landingFlags, ...lpFlags, version: [], upgrade: ['url', 'check', 'force'], 'skill sync': ['target'],
     'config set': ['url'], 'config show': [], whoami: [], login: ['url','no-open'], logout: [],
     'media compress': ['profile','slot','out','recursive','manifest','force','dry-run'],
     'reviews policy': ['from', 'yes'],
@@ -147,7 +155,7 @@ async function main() {
     for (const action of domain === 'reviews' ? ['approve','hide','trash'] : ['publish','unpublish'])
       allowed[domain + ' ' + action] = ['from','yes']
   }
-  const domains = ['pins','stories','storefront','landing',...Object.keys(readFilters)]
+  const domains = ['pins','stories','storefront','landing','lp',...Object.keys(readFilters)]
   // Explicit management filters and native product IDs keep the 0.5.1 aliases.
   // Unqualified catalog reads use public projections and never retry with a broader scope.
   const management = command === 'catalog' && (values.management ||
@@ -175,13 +183,14 @@ async function main() {
     throw new Error('Unexpected arguments. Run d4u --help')
   if (command === 'version') return output({ version }, () => console.log(version))
   if (command === 'upgrade') return upgrade(values)
-  if ([...domains, 'whoami', 'login'].includes(command)) enforceCachedMinimum(values.url)
+  if ([...domains.filter(d => d !== 'lp'), 'whoami', 'login'].includes(command)) enforceCachedMinimum(values.url)
   if (!landingMode && Object.hasOwn(readFilters, command) && ['list', 'get'].includes(args[0]))
     return readCommand(command, args, values)
   if (!asJson && !values.offline && !values['dry-run'] && process.stderr.isTTY) scheduleUpdateCheck()
   if (command === 'pins') return pinsCommand(args[0],args.slice(1),values)
   if (command === 'stories') return storiesCommand(key,args.slice(key.split(' ').length-1),values)
   if (command === 'category') return categoryCommand(key,args.slice(key.split(' ').length-1),values)
+  if (command === 'lp') return lpCommand(args[0], args.slice(1), values)
   if (landingMode) return landingCommand(key, args.slice(1), values)
   if (command === 'skill') return skillSync(values.target)
   if (command === 'daily' || command === 'reviews') return content(command, args, values)
@@ -205,6 +214,16 @@ main().catch(error => {
     process.exitCode = 42
     if (asJson) console.log(JSON.stringify(error.details))
     else console.error(error.message)
+    return
+  }
+  if (error instanceof LpCommandError) {
+    process.exitCode = 1
+    if (asJson) console.log(JSON.stringify({ code: error.code, error: error.message, ...error.details }))
+    else {
+      console.error(`[${error.code}] ${error.message}`)
+      if (typeof error.details.preview_url === 'string') console.error(`Preview URL: ${error.details.preview_url}`)
+      if (typeof error.details.human_command === 'string') console.error(`Human command: ${error.details.human_command}`)
+    }
     return
   }
   process.exitCode = 1
