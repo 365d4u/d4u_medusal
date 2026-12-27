@@ -10,7 +10,10 @@
     "bindings": [{ "name": "MEDIA_PROCESSOR_CONTAINER", "class_name": "MediaProcessorContainer" }]
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["MediaProcessorContainer"] }],
-  "r2_buckets": [{ "binding": "MEDIA_BUCKET", "bucket_name": "c-r2-3654u-top" }],
+  "r2_buckets": [
+    { "binding": "MEDIA_BUCKET", "bucket_name": "c-r2-3654u-top" },
+    { "binding": "CHAT_MEDIA_BUCKET", "bucket_name": "c-r2-3654u-top" }
+  ],
   "vars": {
     "PUBLIC_CDN_BASE": "https://img.3654u.top",
     "ALLOWED_KEY_PREFIXES": "c365/order-media,c365/order-media-poc",

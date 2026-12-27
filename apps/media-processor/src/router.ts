@@ -1,8 +1,10 @@
-import { allowedUrl, bodyLimit, fresh, limits, sign, validJob, verify } from '../container/policy.mjs'
+import { allowedUrl, bodyLimit, chatVideoLimit, fresh, limits, sign, validJob, verify } from '../container/policy.mjs'
+import { chatFailed, outputKey, type ChatSource } from './chat-video.ts'
 
 export interface Settings {
   MEDIA_PROCESSOR_HMAC_SECRET?: string
   MEDIA_BUCKET: R2Bucket
+  CHAT_MEDIA_BUCKET: R2Bucket
   PUBLIC_CDN_BASE: string
   ALLOWED_DOWNLOAD_HOSTS?: string
   ALLOWED_KEY_PREFIXES: string
@@ -79,14 +81,63 @@ function allowedPrefix(env:Settings, prefix:string) {
     && env.ALLOWED_KEY_PREFIXES.split(',').includes(prefix)
 }
 
+type Jobs = (slot: number | null, id: string, job?: (Target & {filename:string;download_url:string}) | ChatSource,
+  receipt?: unknown, channel?: 'chat-video') => Promise<Response>
+
+async function submitChat(bucket: R2Bucket, jobs: Jobs, source_r2_key: string) {
+  let source
+  try { source = await bucket.head(source_r2_key) }
+  catch { return chatFailed('r2_head_failed', true, 502) }
+  if (!source) return chatFailed('source_missing', false, 404)
+  if (!Number.isSafeInteger(source.size) || source.size < 1 || source.size > chatVideoLimit)
+    return chatFailed('invalid_size', false, 413)
+  const response = await jobs(null, crypto.randomUUID(), {
+    source_r2_key, size: source.size, etag: source.etag
+  }, undefined, 'chat-video')
+  if (response.status !== 429) return response
+  await response.body?.cancel()
+  return Response.json({ status: 'failed', error: 'slots_busy', retryable: true },
+    { status: 429, headers: { 'Retry-After': '5' } })
+}
+
+async function pollChat(bucket: R2Bucket, jobs: Jobs, slot: number, id: string) {
+  const artifact = await jobs(slot, id, undefined, undefined, 'chat-video')
+  if (artifact.headers.get('X-Job-Artifact') !== '1') return artifact
+  const { body, headers } = artifact
+  try {
+    // Derive the destination again at the write boundary. Never accept a target or CDN URL.
+    const object_key = outputKey(headers.get('X-Chat-Source'))
+    if (!object_key || !body || artifact.status !== 200) throw Error()
+    const info = metadata(headers, 'video', chatVideoLimit)
+    if (String(info.source_bytes) !== headers.get('X-Chat-Size')) throw Error()
+    const { width, height, duration_ms, bytes: size_bytes, content_type: mime_type } = info
+    try {
+      await putStream(bucket, object_key, body, size_bytes, {
+        httpMetadata: { contentType: 'video/mp4', cacheControl: 'private, no-store' }
+      })
+    } catch { return chatFailed('r2_put_failed', true, 502) }
+    const receipt = { status: 'ready', object_key, mime_type, size_bytes, width, height, duration_ms }
+    try {
+      const ack = await jobs(slot, id, undefined, receipt, 'chat-video')
+      await ack.body?.cancel()
+    } catch { /* Repeating the same private write is safe if the acknowledgement was lost. */ }
+    return Response.json(receipt)
+  } catch { return chatFailed('metadata_invalid', true, 502) }
+  finally {
+    if (body && !body.locked) await body.cancel().catch(() => {})
+  }
+}
+
 export async function route(request: Request, env: Settings, send: (req: Request) => Promise<Response>,
-  jobs?: (slot:number | null, id:string, job?:Target & {filename:string;download_url:string}, receipt?:unknown) => Promise<Response>) {
+  jobs?: Jobs) {
   const start = Date.now()
   const path = new URL(request.url).pathname
   if (request.method === 'GET' && path === '/health')
     return Response.json({ ok: true, service: 'd4u-media-processor' })
-  const poll = request.method === 'GET' && /^\/jobs\/([0-2])\/([a-f0-9-]{36})$/.exec(path)
-  if (!poll && (request.method !== 'POST' || !['/jobs','/process', '/poc/cleanup'].includes(path))) return error(404, 'not_found')
+  const chatPost = request.method === 'POST' && path === '/chat-video/jobs'
+  const chatPoll = request.method === 'GET' && /^\/chat-video\/jobs\/([0-2])\/([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/.exec(path)
+  const poll = chatPoll || (request.method === 'GET' && /^\/jobs\/([0-2])\/([a-f0-9-]{36})$/.exec(path))
+  if (!poll && !chatPost && (request.method !== 'POST' || !['/jobs','/process', '/poc/cleanup'].includes(path))) return error(404, 'not_found')
   const secret = env.MEDIA_PROCESSOR_HMAC_SECRET
   if (!secret) return error(503, 'secret_missing')
   const ts = request.headers.get('X-Timestamp')
@@ -99,7 +150,18 @@ export async function route(request: Request, env: Settings, send: (req: Request
     if (!await verify(secret, [ts, request.method, path, raw].join('\n'), signature)) return error(401, 'unauthorized')
     data = poll ? {} : JSON.parse(raw)
     if (!data || typeof data !== 'object') return error(400, 'invalid_request')
+    // Neither the field name nor an allowed key can contain a colon. Reject duplicate fields too.
+    if (chatPost && (Object.keys(data).length !== 1 || !outputKey(data.source_r2_key)
+      || raw.indexOf(':') !== raw.lastIndexOf(':'))) return error(400, 'invalid_request')
   } catch { return error(400, 'invalid_request') }
+
+  if (chatPost || chatPoll) {
+    try {
+      return chatPoll
+        ? await pollChat(env.CHAT_MEDIA_BUCKET, jobs!, Number(chatPoll[1]), chatPoll[2])
+        : await submitChat(env.CHAT_MEDIA_BUCKET, jobs!, data.source_r2_key)
+    } catch { return chatFailed('processing_failed', true, 502) }
+  }
 
   let failure: ErrorCode = 'container_fetch_failed'
   let response: Response | undefined

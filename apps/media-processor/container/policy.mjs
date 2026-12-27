@@ -1,5 +1,6 @@
 export const limits = { image: 50 * 1024 ** 2, video: 500 * 1024 ** 2 }
 export const bodyLimit = 16384
+export const chatVideoLimit = 52_428_800
 
 export function allowedUrl(raw, extra = '') {
   if (typeof raw !== 'string' || !/^https:\/\//i.test(raw) || /[\s\\#]/.test(raw)) return false
@@ -17,6 +18,7 @@ export function allowedUrl(raw, extra = '') {
 
 export function validJob(job) {
   if (!job || !['image', 'video'].includes(job.media_kind) || typeof job.filename !== 'string'
+    // oxlint-disable-next-line no-control-regex -- Reject all C0 control characters in filenames.
     || !/^[^/\\\x00-\x1f]{1,255}$/.test(job.filename)) return false
   const ext = job.media_kind === 'image' ? /\.(jpe?g|png|webp|bmp|tiff?|gif|heic|heif|avif)$/i
     : /\.(mp4|mov|m4v|avi|mkv|webm|wmv|3gp|mts|m2ts|flv)$/i

@@ -9,6 +9,7 @@
 ```sh
 npm ci
 npx tsc --noEmit
+npx --yes oxlint@1.99.0 --deny-warnings src container test poc.mjs
 npm test
 WRANGLER_SEND_METRICS=false npx wrangler deploy --dry-run --containers-rollout=none
 ```
@@ -48,6 +49,14 @@ GET /health 只返回服务名和 ok。POST /process 及 /poc/cleanup 使用 UTF
 
 图片处理与离线管线一致。JPG/PNG/WebP 直接 cwebp，最长边 2400，q=85、m=4，不另做 EXIF 旋转。失败或其他图片格式经 FFmpeg 首帧 PNG 回退。容器使用 `standard-3`（2 vCPU、8 GiB 内存、16 GB 磁盘）。视频取第一路视频和可选第一路音频，使用 libx264 的 `veryfast` 预设加快编码，保留 CRF 24、yuv420p、1080×1920 内等比偶数缩放、AAC 128k、faststart。不同平台的编解码器版本可能影响字节哈希。
 Workers Builds 的 POC 配置请将 Production branch 设为 `365d4u/media-processor-cf-step1`，Root directory 设为 `apps/media-processor`，并关闭 Preview builds。
+
+## Live Chat 私密视频
+
+`POST /chat-video/jobs` 只收单字段 JSON，例如 `{"source_r2_key":"live-chat-private/user_1/12345678-1234-1234-1234-123456789abc.mov"}`。签名沿用上述规则。调用服务需先核实客户对源文件的权限。owner 仅限 1 至 128 个英文字母、数字、下划线或连字符，UUID 使用小写十六进制，扩展名仅限 mp4、mov、webm。文件需为 1 字节至 50 MiB。源对象缺失返回 404，大小超限返回 413，读取时版本已变化返回 409。
+
+与 PDS 共用三个槽位，满载返回 429 和 `Retry-After: 5`。空闲槽位通过 `CHAT_MEDIA_BUCKET` 读取源对象并流式送入容器，容器收完后返回 202。使用响应中的 slot 和 job_id 轮询 `GET /chat-video/jobs/{slot}/{job_id}`，签名输入的实际路径后保留一个 LF。建议每 5 秒重新签名查询。处理中返回 running、slot 和 job_id，失败返回 failed、error 和 retryable。首次就绪查询触发写入，成功后返回 ready、object_key、mime_type、size_bytes、width、height 和 duration_ms。输出固定为 `live-chat-private/transcoded/{owner}/{uuid}.mp4`，缓存策略为 `private, no-store`。请为同一客户的不同上传分配不同 UUID。
+
+**上线前核对访问控制。** 默认 `CHAT_MEDIA_BUCKET` 与 PDS 的 `MEDIA_BUCKET` 指向同一物理桶。缓存指令无法防止匿名读取。须确认全部公开入口均已阻止访问 `live-chat-private/`，或将 `CHAT_MEDIA_BUCKET` 的 `bucket_name` 改为存放聊天源文件的独立私桶。
 
 ## 异步长视频
 

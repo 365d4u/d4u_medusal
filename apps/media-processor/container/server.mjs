@@ -1,13 +1,25 @@
 import { createServer } from 'node:http'
-import { createReadStream } from 'node:fs'
+import { createReadStream, createWriteStream } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { join, extname } from 'node:path'
 import { tmpdir } from 'node:os'
 import { pipeline } from 'node:stream/promises'
 import { pathToFileURL } from 'node:url'
-import { bodyLimit, fresh, verify, validJob } from './policy.mjs'
+import { bodyLimit, chatVideoLimit, fresh, verify, validJob } from './policy.mjs'
 import { download, failure } from './download.mjs'
 import { transcode } from './transcode.mjs'
+
+async function receiveChat(req, file, expected, signal) {
+  let bytes = 0
+  await pipeline(async function* () {
+    for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+      bytes += chunk.length
+      if (bytes > expected) throw failure(413)
+      yield chunk
+    }
+  }, createWriteStream(file, { flags: 'wx' }), { signal })
+  if (bytes !== expected) throw failure(400)
+}
 
 export function createProcessor({ secret = process.env.INTERNAL_SECRET, hosts = process.env.ALLOWED_DOWNLOAD_HOSTS,
   root = tmpdir(), open, ttl = 600000 } = {}) {
@@ -18,8 +30,8 @@ export function createProcessor({ secret = process.env.INTERNAL_SECRET, hosts = 
   const failed = new Map()
   async function processMedia(job, dir, signal, state) {
     const source = join(dir, 'source' + extname(job.filename))
-    const start = Date.now()
-    const count = await download(job, source, hosts, signal, open)
+    const start = state.upload?.start ?? Date.now()
+    const count = state.upload?.bytes ?? await download(job, source, hosts, signal, open)
     state.phase = 'transcoding'
     const downloaded = Date.now()
     const result = await transcode(dir, source, job.media_kind, signal)
@@ -62,16 +74,19 @@ export function createProcessor({ secret = process.env.INTERNAL_SECRET, hosts = 
     let dir, acquired = false
     try {
       const sync = req.method === 'POST' && req.url === '/transcode'
-      const asyncPost = req.method === 'POST' && req.url === '/jobs'
+      const upload = req.method === 'POST' && /^\/chat-video\/([a-f0-9-]{36})\/([1-9]\d{0,8})$/.exec(req.url)
+      const asyncPost = upload || (req.method === 'POST' && req.url === '/jobs')
       const match = /^\/jobs\/([a-f0-9-]{36})(\/artifact)?$/.exec(req.url)
       if (!sync && !asyncPost && !match) throw failure(404)
       if (!secret) throw failure(503)
       const chunks = []
       let size = 0
-      for await (const chunk of req) {
-        size += chunk.length
-        if (size > bodyLimit) throw failure(413)
-        chunks.push(chunk)
+      if (!upload) {
+        for await (const chunk of req) {
+          size += chunk.length
+          if (size > bodyLimit) throw failure(413)
+          chunks.push(chunk)
+        }
       }
       const body = Buffer.concat(chunks).toString()
       const { 'x-nonce': nonce, 'x-timestamp': ts, 'x-signature': sig } = req.headers
@@ -96,16 +111,24 @@ export function createProcessor({ secret = process.env.INTERNAL_SECRET, hosts = 
         return await stream(state.artifact, res)
       }
       if (busy) throw failure(429)
-      const job = JSON.parse(body)
+      const job = upload ? { job_id: upload[1], filename: 'chat.mp4', media_kind: 'video',
+        max_bytes: chatVideoLimit } : JSON.parse(body)
       if (asyncPost && !/^[a-f0-9-]{36}$/.test(job.job_id)) throw failure(400)
       if (!validJob(job)) throw failure(400)
+      if (upload && Number(upload[2]) > chatVideoLimit) throw failure(413)
       busy = acquired = true
       dir = await mkdtemp(join(root, 'media-'))
+      let received
+      if (upload) {
+        received = { bytes: Number(upload[2]), start: Date.now() }
+        await receiveChat(req, join(dir, 'source.mp4'), received.bytes,
+          AbortSignal.any([abort.signal, AbortSignal.timeout(120000)]))
+      }
       if (!asyncPost) {
         const artifact = await processMedia(job, dir, abort.signal, {})
         return await stream(artifact, res)
       }
-      const state = active = { id: job.job_id, dir, start: Date.now(), phase: 'downloading', status: 'running' }
+      const state = active = { id: job.job_id, dir, start: Date.now(), phase: 'downloading', status: 'running', upload: received }
       acquired = false
       dir = undefined
       res.writeHead(202, json).end(JSON.stringify({ job_id: state.id }))
