@@ -3789,4 +3789,177 @@ describe('Item 841 Live Chat: Bidirectional Timed Edit (15m) & Recall/Unsend (2m
 
     assert.equal(/backdrop-blur|backdrop-filter/i.test(htmlOn), false)
   })
+
+  it('replaces the floating action capsule in-place with a single floating Unsend confirmation pill (mutually exclusive with reactions/more menu, outside-click & Escape dismissable, zero in-flow expansion)', () => {
+    const omniSrc = readFileSync(
+      path.join(WEB_SRC, 'components/live-chat/OmniLiveChat.tsx'),
+      'utf8'
+    )
+    const iconsSrc = readFileSync(
+      path.join(WEB_SRC, 'components/live-chat/ChatIcons.tsx'),
+      'utf8'
+    )
+
+    // Source structure guards:
+    // 1. Unsend confirmation renders INSIDE the floating capsule root (`isConfirmingRecall ? ... : ...`), mutually exclusive with `live-chat-message-actions` & `live-chat-msg-more-menu`
+    assert.ok(omniSrc.includes('isConfirmingRecall ? ('))
+    assert.ok(omniSrc.includes('data-testid="live-chat-unsend-confirm"'))
+    assert.ok(omniSrc.includes('Unsend?'))
+    // 2. More menu opens UPWARD (`mb-1.5`) when `!flipFloatingBelow` so bottom-most message never gets clipped by composer
+    assert.ok(omniSrc.includes('hasMutationActions && isMoreMenuOpen && !flipFloatingBelow'))
+    // 3. Entering recall confirm immediately clears activeActionMessageId + moreMenuMessageId + reactionPickerExpanded
+    assert.ok(
+      omniSrc.includes(
+        'setActiveActionMessageId(null)\n      setReactionPickerExpanded(false)\n      setMoreMenuMessageId(null)'
+      )
+    )
+    // 4. Outside-click and Escape dismiss confirmRecallMessageId cleanly
+    assert.ok(omniSrc.includes('confirmRecallMessageId !== null'))
+    assert.ok(omniSrc.includes('setConfirmRecallMessageId(null)'))
+    // 5. Confirmation stays permanently visible while active (does not vanish on mouseleave)
+    assert.ok(
+      omniSrc.includes(
+        'isConfirmingRecall || isActionBarOpen || isReactionPickerExpanded || isMoreMenuOpen'
+      )
+    )
+
+    // Render with confirmRecallMessageId active on a customer message -> ONLY the floating confirm pill renders inside the floating slot (ZERO live-chat-message-actions & ZERO live-chat-msg-more-menu on that message!)
+    const recentIso = new Date().toISOString()
+    const targetMsg = makeMessage({
+      id: 'msg_float_confirm_1',
+      channel: 'live_chat',
+      direction: 'inbound',
+      senderRole: 'customer',
+      senderDisplayName: 'Demo Phase4',
+      text: 'Latest message near composer',
+      deliveryStatus: 'delivered',
+      occurredAt: recentIso,
+      sequenceId: '95',
+    })
+
+    const patchedSrc = omniSrc.replace(
+      'const [confirmRecallMessageId, setConfirmRecallMessageId] = useState<string | null>(null)',
+      "const [confirmRecallMessageId, setConfirmRecallMessageId] = useState<string | null>('msg_float_confirm_1')"
+    )
+    const compile = (src: string, reqMocks: Record<string, unknown>) => {
+      const { outputText } = ts.transpileModule(src, {
+        compilerOptions: {
+          module: ts.ModuleKind.CommonJS,
+          target: ts.ScriptTarget.ES2022,
+          jsx: ts.JsxEmit.React,
+        },
+      })
+      const exp: Record<string, unknown> = {}
+      new Function('require', 'exports', 'React', outputText)(
+        (name: string) => reqMocks[name] ?? {},
+        exp,
+        React
+      )
+      return exp
+    }
+
+    const iconsMod = compile(iconsSrc, { react: React })
+    const omniMod = compile(patchedSrc, {
+      react: React,
+      'next/link': { default: ({ children }: { children: React.ReactNode }) => children },
+      'next/navigation': { useRouter: () => ({}), usePathname: () => '/account/messages' },
+      '@/components/contact/ContactChannelsProvider': {
+        useContactChannels: () => ({ surfaces: { quick: [] } }),
+      },
+      '@/components/layout/BrandLogo': { BRAND_LOGO_INTRINSIC_SIZE: { width: 12, height: 12 } },
+      '@/components/live-chat/ChatEmojiPicker': { ChatEmojiPicker: () => null },
+      '@/components/live-chat/ChatIcons': iconsMod,
+      '@/components/live-chat/LiveChatMessageSkeleton': { LiveChatMessageSkeleton: () => null },
+      '@/components/live-chat/LiveChatProvider': { useOptionalLiveChat: () => null },
+      '@/lib/site-assets': { SITE_BRAND_ASSETS: { logoLight: '/logo.png' } },
+      '@/lib/store-api': { subscribeSessionChanges: () => () => {} },
+      '@/lib/live-chat': {
+        CHAT_VIDEO_BOX_HEIGHT,
+        CHAT_VIDEO_BOX_WIDTH,
+        DEFAULT_EDIT_RECALL_CONFIG,
+        LIVE_CHAT_FILE_INPUT_ACCEPT,
+        QUICK_REACTION_EMOJIS,
+        aggregateMessageReactions,
+        buildReplyToPreview,
+        canEditChatMessage,
+        canReactToMessage,
+        canRecallChatMessage,
+        clearChatMediaUrlCache,
+        clearChatPlaybackUrlCache,
+        computeChatImageBox,
+        extractCustomerMonogram,
+        formatChannelFilterLabel,
+        formatChannelHeaderTag,
+        formatChatFileSize,
+        formatDateDivider: () => 'Today',
+        formatExternalChannelBadge,
+        formatMessageTime: () => '10:00 AM',
+        formatReplyChannelBadge,
+        formatReplyPreviewText,
+        formatReplySenderLabel,
+        getCachedChatMediaUrl,
+        getCachedChatPlaybackUrl,
+        getCustomerReactionEmoji,
+        getDateKey: () => '2026-12-27',
+        invalidateCachedChatPlaybackUrl,
+        lookupCachedProductContext: () => null,
+        readCustomerIdentityFromChatToken,
+        sanitizeLiveChatUrl,
+        sanitizeProductContext,
+        shouldGroupChatMessages: () => false,
+      },
+      '@/hooks/useOmniChat': {
+        useOmniChat: () => ({
+          availableChannels: ['live_chat'],
+          channel: 'all',
+          setChannel: () => {},
+          messages: [targetMsg],
+          pendingUploads: [],
+          maxAttachments: 5,
+          editRecall: {
+            enabled: true,
+            editWindowSeconds: 900,
+            recallWindowSeconds: 120,
+            maxEditChars: 2000,
+          },
+          loading: false,
+          loadingOlder: false,
+          hasMore: false,
+          unreadCount: 0,
+          error: null,
+          uploadError: null,
+          reactionError: null,
+          connectionState: 'live',
+          toggleReaction: async () => true,
+          clearReactionError: () => {},
+          editMessage: async () => ({ ok: true }),
+          recallMessage: async () => ({ ok: true }),
+          resolveMediaUrl: async () => '',
+          resolveVideoPlaybackUrl: async () => ({ url: '', mimeType: 'video/mp4' }),
+          retryPendingUpload: async () => {},
+          removePendingUpload: () => {},
+          markVisibleRead: async () => {},
+        }),
+      },
+    }) as { OmniLiveChat: React.FC<{ variant: string; enabled: boolean }> }
+
+    const html = renderToStaticMarkup(
+      React.createElement(omniMod.OmniLiveChat, { variant: 'drawer', enabled: true })
+    )
+    const msgIdx = html.indexOf('data-message-id="msg_float_confirm_1"')
+    assert.ok(msgIdx > 0)
+    const msgHtml = html.slice(msgIdx)
+    const popoverRootIdx = msgHtml.indexOf('data-reaction-popover-root="true"')
+    const confirmIdx = msgHtml.indexOf('data-testid="live-chat-unsend-confirm"')
+    const bubbleTextIdx = msgHtml.indexOf('Latest message near composer')
+
+    // Confirm pill renders INSIDE the floating popover root (above bubble) and completely replaces message-actions & more-menu
+    assert.ok(popoverRootIdx > 0 && confirmIdx > popoverRootIdx && confirmIdx < bubbleTextIdx)
+    assert.doesNotMatch(msgHtml, /data-testid="live-chat-message-actions"/)
+    assert.doesNotMatch(msgHtml, /data-testid="live-chat-msg-more-menu"/)
+    assert.match(msgHtml, /opacity-100 pointer-events-auto/)
+    assert.match(msgHtml, /data-testid="live-chat-unsend-cancel-btn"/)
+    assert.match(msgHtml, /data-testid="live-chat-unsend-confirm-btn"/)
+    assert.equal(/backdrop-blur|backdrop-filter/i.test(msgHtml), false)
+  })
 })
