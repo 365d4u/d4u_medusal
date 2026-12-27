@@ -1,12 +1,14 @@
 import { createHash } from 'node:crypto'
 import { catalogVideoDimensions, highCustomPinMediaUrl, highCustomPinProductMedia } from '../shared/contracts'
-import type { PinItem, CatalogProductCard, HighCustomPinnedDailyStoryEntry } from '../shared/contracts'
+import type { PinItem, CatalogProductCard, HighCustomPinnedDailyStoryEntry, StoreHighCustomPinsResponse } from '../shared/contracts'
 
-import { publicText, sensitivePinText } from '../shared/contracts/high-custom-pins'
+import { maxHighCustomPins, publicText, sensitivePinText } from '../shared/contracts/high-custom-pins'
 export { publicText } from '../shared/contracts/high-custom-pins'
 
 type ProductRef = { pin_id:string; position:number; kind:'product'; product_id?:string; product_handle?:string }
-export type Pin = ProductRef | HighCustomPinnedDailyStoryEntry
+type Pin = ProductRef | HighCustomPinnedDailyStoryEntry
+export type ProjectedPin = ProductRef | {kind:'daily_story'; item:HighCustomPinnedDailyStoryEntry; key:string}
+export type ValidPin = {item:StoreHighCustomPinsResponse['items'][number]; key:string}
 
 // The Web card adapter rejects empty titles. Never exclude an unrenderable
 // product from the normal catalog, even if it was pinned.
@@ -68,7 +70,7 @@ function project(row: PinItem, category: string | null, hosts: Set<string>): Pin
 
 export function projectPins(rows: PinItem[], category: string | null, hosts: Set<string>) {
   if (!Array.isArray(rows)) throw new Error('INVALID_PINS')
-  const result: Pin[] = []
+  const result: ProjectedPin[] = []
   const seen = new Set<string>()
   const products = new Set<string>()
   const ordered = rows.filter(row=>Number.isSafeInteger(row?.position)).sort((a,b)=>a.position-b.position)
@@ -79,10 +81,47 @@ export function projectPins(rows: PinItem[], category: string | null, hosts: Set
       const ref = pin.product_id ? 'id:'+pin.product_id : 'handle:'+pin.product_handle
       if (products.has(ref)) continue
       products.add(ref)
+      result.push(pin)
+    } else {
+      // The private identity travels beside the public entry, never inside it.
+      const key = category === null && row.kind === 'daily_story' && row.daily_record_id != null
+        ? `daily:${row.daily_record_id}:${row.media_index ?? 0}` : pin.id
+      result.push({kind:pin.kind,item:pin,key})
     }
     seen.add(pin.pin_id)
-    result.push(pin)
-    if (result.length === 60) break
+    if (result.length === maxHighCustomPins) break
   }
   return result
+}
+
+function* orderedPins([manual,...children]:ValidPin[][]) {
+  yield* manual
+  const rounds = Math.max(0,...children.map(bucket=>bucket.length))
+  for (let i=0;i<rounds;i++) {
+    for (const bucket of children) if (bucket[i]) yield bucket[i]
+  }
+}
+
+export function mergePins(buckets:ValidPin[][], aggregate:boolean) {
+  const maxItems = aggregate ? 120 : maxHighCustomPins
+  const items:StoreHighCustomPinsResponse['items'] = []
+  const seen = new Set<string>()
+  const occurrences = new Map<string,number>()
+  for (const {item,key} of orderedPins(buckets)) {
+    if (seen.has(key)) continue
+    seen.add(key)
+    if (aggregate) {
+      item.position = items.length + 1
+      // Pin IDs are unique only within a placement. Web also deduplicates story IDs.
+      const count = (occurrences.get(item.pin_id) ?? 0)+1
+      occurrences.set(item.pin_id,count)
+      if (count > 1) {
+        item.pin_id += '_'+count
+        if (item.kind === 'daily_story') item.id += '_'+count
+      }
+    }
+    items.push(item)
+    if (items.length === maxItems) break
+  }
+  return items
 }

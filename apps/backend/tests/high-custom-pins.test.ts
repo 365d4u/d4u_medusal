@@ -4,7 +4,9 @@ import { Migration20261226077300 } from '../src/modules/high-custom-pins/migrati
 import { test, type TestContext } from 'node:test'
 import { GET as pinsRoute } from '../src/api/store/catalog/high-custom-pins/route'
 import { GET as catalogRoute } from '../src/api/store/catalog/products/route'
-import { createHighCustomPinsReader } from '../src/lib/high-custom-pins'
+import { createHighCustomPinsReader, storePinSubcategories } from '../src/lib/high-custom-pins'
+import { detail as hubDetail, diff as hubDiff } from '../src/lib/marketing-hub/reads'
+import { highCustomPinScopes, type PinScope } from '../src/shared/contracts/high-custom-pins'
 import { parseCatalogProductsQuery, type CatalogProductsResponse } from '../src/shared/contracts'
 import { catalogFixture } from './storefront-catalog-fixture'
 
@@ -15,7 +17,7 @@ const emptyScope = {} as any
 function native(rows:unknown[],env:NodeJS.ProcessEnv = {}) {
   const reader = createHighCustomPinsReader({...env,HIGH_CUSTOM_PINS_SOURCE:'native'})
   return (scope:any,channels:string[],category:string|null)=>reader({
-    resolve:(key:string)=>key === 'highCustomPins' ? {store:async()=>rows} : scope.resolve(key),
+    resolve:(key:string)=>key === 'highCustomPins' ? {store:async()=>rows,storeAllScopes:async()=>new Map([['all',rows]])} : scope.resolve(key),
   } as any,channels,category)
 }
 
@@ -142,7 +144,7 @@ test('20 published high-custom handles and historic media hydrate without admitt
 test('position sort is stable before duplicate removal and cap, with an explicit CDN override',async t=>{
   const rows=Array.from({length:65},(_,i)=>({...story,pin_id:i,position:65-i,title:String(i),cover_video_url:'https://img.3654u.top/a.mp4'}))
   rows.push({...rows[0],position:1,title:'tie'})
-  const result=await native([...rows,rows[64],{...story,cover_video_url:'https://img.365d4u.com/blocked.mp4'}],{HIGH_CUSTOM_PINS_ALLOWED_MEDIA_HOSTS:'img.3654u.top'})(emptyScope,['A'],null)
+  const result=await native([...rows,rows[64],{...story,cover_video_url:'https://img.365d4u.com/blocked.mp4'}],{HIGH_CUSTOM_PINS_ALLOWED_MEDIA_HOSTS:'img.3654u.top'})(emptyScope,['A'],'ring')
   assert.equal(result.items.length,60)
   assert.deepEqual(result.items.slice(0,3).map(i=>i.kind==='daily_story' && i.title),['64','tie','63'])
   assert.equal(result.items[59].position,59)
@@ -213,7 +215,7 @@ test('catalog exclusions reject malformed lists and more than 60 IDs',async()=>{
 })
 
 async function fixture(t:TestContext) {
-  const {pg,scope} = await catalogFixture(t,0)
+  const {pg,scope,queries} = await catalogFixture(t,0)
   const migration = new Migration20261226077300(null!,null!)
   await migration.up()
   assert.equal(migration.getQueries().length,4)
@@ -234,10 +236,11 @@ async function fixture(t:TestContext) {
   const events:object[] = []
   const change = (action:Parameters<typeof service.change>[1],body:object = {})=>
     service.change('ring',action,body,'alice',async (_,result)=>{events.push(result)},{can_manage:true})
-  const read = ()=>createHighCustomPinsReader({HIGH_CUSTOM_PINS_SOURCE:'native'})({
+  const read = (category:string|null='ring')=>createHighCustomPinsReader({HIGH_CUSTOM_PINS_SOURCE:'native'})({
     resolve:(key:string)=>key === 'highCustomPins' ? service : scope.resolve(key),
-  } as any,['A'],'ring')
-  return {pg,service,change,read,events}
+  } as any,['A'],category)
+  const publish = (scope:PinScope,items:object[])=>service.change(scope,'prepend',{items,publish:true},'alice',async()=>{})
+  return {pg,service,change,read,events,publish,queries}
 }
 
 test('scope locks, receipts, audit rollback, independent revisions, history and reset',async t=>{
@@ -354,4 +357,177 @@ test('Daily links use live media only, honor no post and withdrawal, and expose 
   const batch = Array.from({length:60},(_,i)=>({...story,pin_id:String(i)}))
   await change('draft',{items:batch})
   await assert.rejects(change('prepend',{items:[story]}))
+})
+
+const manualStory = (title:string)=>({kind:'daily_story',pin_id:title,title,cover_video_url:story.cover_video_url})
+
+test('Store reads ten placements once, then manual first and nine children in fixed round-robin order',async t=>{
+  const order = ['pendant','chain','bracelet','group-product','earrings','ring','grillz','watch','glasses']
+  assert.deepEqual(storePinSubcategories,order)
+  assert.deepEqual([...storePinSubcategories].sort(),highCustomPinScopes.filter(s=>s!=='all').sort())
+  const {publish,read,queries} = await fixture(t)
+  for (const source of [...storePinSubcategories].reverse()) {
+    await publish(source,[manualStory(source+'-1'),manualStory(source+'-2')])
+  }
+  await publish('all',[manualStory('first'),manualStory('second')])
+  const before = queries.callCount()
+  const result = await read(null)
+  const calls = queries.calls.slice(before)
+  assert.equal(calls.length,1)
+  const [sql,args] = calls[0].arguments
+  assert.match(sql,/^SELECT scope, live_items_json FROM d4u_high_custom_pin_placement WHERE scope = ANY\(\$1::text\[\]\)$/)
+  assert.deepEqual(args,[highCustomPinScopes])
+  assert.equal(result.category,null)
+  assert.equal(result.degraded,false)
+  assert.deepEqual(result.items.map((item,i)=>{
+    assert.equal(item.kind,'daily_story')
+    assert.equal(item.position,i+1)
+    assert.equal(item.category,null)
+    return item.title
+  }),['first','second',...order.map(s=>s+'-1'),...order.map(s=>s+'-2')])
+  const single = await read('watch')
+  assert.equal(single.items.length,2)
+  assert.deepEqual(queries.calls.at(-1)!.arguments[1],['watch'])
+})
+
+test('publishing only a child never changes Marketing Hub or CLI all detail, counts, draft, diff or version',async t=>{
+  const {service,publish,read,pg} = await fixture(t)
+  async function management() {
+    const count = (await service.list()).scopes.find(row=>row.scope==='all')
+    return {count,cli:await service.detail('all'),cliDiff:await service.diff('all'),
+      hub:await hubDetail(service,'all'),hubDiff:await hubDiff(service,'all'),history:await service.history('all')}
+  }
+  const empty = await management()
+  await publish('ring',[manualStory('ring-1'),manualStory('ring-2')])
+  assert.equal((await read(null)).items.length,2)
+  assert.deepEqual(await management(),empty)
+  assert.equal((await pg.query("SELECT * FROM d4u_high_custom_pin_placement WHERE scope='all'")).rows.length,0)
+  await publish('all',[manualStory('live')])
+  await service.change('all','draft',{items:[manualStory('draft')]},'bob',async()=>{})
+  const before = await management()
+  assert.equal(before.count?.count,1)
+  assert.equal(before.hub.live_version,1)
+  assert.deepEqual(before.cliDiff.added,['draft'])
+  await publish('chain',[manualStory('chain-1')])
+  assert.deepEqual((await read(null)).items.map(p=>p.kind==='daily_story' && p.title),['live','chain-1','ring-1','ring-2'])
+  assert.deepEqual(await management(),before)
+})
+
+test('All batches product ancestry, rejects stale child assignments before interleaving and deduplicates by canonical ID',async t=>{
+  const {pg,publish,read,queries} = await fixture(t)
+  await pg.exec(`UPDATE sales_channel SET name='365D4U Storefront' WHERE id='A';
+    INSERT INTO product_category VALUES ('hc',null,true,false,null,'high-custom'),
+      ('p','hc',true,false,null,'pendant'),('leaf','p',true,false,null,'locket'),
+      ('c','hc',true,false,null,'chain'),('hidden','p',true,false,null,'hidden');
+    INSERT INTO product SELECT 'prod_'||i,'published',null,null,'Gold '||i,'gold-'||i,null,null,now(),'{}',null
+      FROM generate_series(1,8)i;
+    INSERT INTO product_sales_channel SELECT id,'A',null FROM product;
+    INSERT INTO product_category_product SELECT id,'leaf' FROM product;
+    INSERT INTO product_category_product VALUES ('prod_2','c'),('prod_3','c'),('prod_4','c'),('prod_5','c'),('prod_6','c');
+    UPDATE product_category_product SET product_category_id='hidden' WHERE product_id='prod_6' AND product_category_id='leaf'`)
+  const product = (i:number)=>({kind:'product',product_id:'prod_'+i,pin_id:'pin-'+i})
+  await publish('all',[product(4)])
+  await publish('pendant',[1,2,6,7,8,3,4,5].map(product))
+  await publish('chain',[product(2),{kind:'product',pin_id:'alias',product_handle:'gold-3'},product(5)])
+  await pg.exec(`UPDATE product_category_product SET product_category_id='c' WHERE product_id='prod_1';
+    DELETE FROM product_category_product WHERE product_id IN ('prod_2','prod_4') AND product_category_id='leaf';
+    UPDATE product_category SET is_internal=true WHERE id='hidden';
+    UPDATE product SET status='draft' WHERE id='prod_7';
+    UPDATE product_sales_channel SET sales_channel_id='B' WHERE product_id='prod_8'`)
+  const before = queries.callCount()
+  const result = await read(null)
+  const sql = queries.calls.slice(before).map(call=>call.arguments[0])
+  assert.equal(sql.filter(q=>q.includes('FROM d4u_high_custom_pin_placement')).length,1)
+  assert.equal(sql.filter(q=>q.includes('public_custom(')).length,1)
+  assert.equal(result.degraded,false)
+  assert.deepEqual(result.pinned_product_ids,['prod_4','prod_3','prod_2','prod_5'])
+  assert.deepEqual(result.pinned_product_handles,['gold-4','gold-3','gold-2','gold-5'])
+  assert.deepEqual(result.items.map(p=>p.position),[1,2,3,4])
+  assert.doesNotMatch(JSON.stringify(result),/pin_scopes|pinScopes/)
+  assert.deepEqual((await read('pendant')).pinned_product_ids,['prod_3','prod_5'])
+})
+
+test('All resolves one Daily snapshot, deduplicates media and manual stories, and keeps public IDs unique',async t=>{
+  const {pg,publish,read,queries} = await fixture(t)
+  const media = ['a','b','c'].map(name=>({media_url:'https://img.3654u.top/'+name+'.jpg'}))
+  const records = ['private-record','removed'].map(record_id=>({record_id,fields:{'每日出货素材':media}}))
+  await pg.query("INSERT INTO d4u_content_record VALUES ('live','feishu_daily_shipments',$1,null)",[JSON.stringify({items:records})])
+  const linked = {kind:'daily_story',daily_record_id:'private-record',pin_id:'collision'}
+  await publish('all',[{...linked,title:'primary'},manualStory('manual')])
+  await publish('pendant',[{...linked,pin_id:'gone',daily_record_id:'removed'},
+    {...linked,media_index:1,title:'second'},manualStory('manual')])
+  await publish('ring',[{...linked,pin_id:'duplicate',media_index:0,title:'skip'},
+    {...linked,media_index:2,title:'third'}])
+  await pg.query('UPDATE d4u_content_record SET payload=$1',[JSON.stringify({items:records.slice(0,1)})])
+  const before = queries.callCount()
+  const result = await read(null)
+  const sql = queries.calls.slice(before).map(call=>call.arguments[0])
+  assert.equal(sql.length,2)
+  assert.equal(sql.filter(q=>q.includes('FROM d4u_content_record')).length,1)
+  assert.doesNotMatch(JSON.stringify(result),/daily_record_id|media_index|from_daily|private-record|collision|removed/)
+  const stories = result.items.filter(p=>p.kind==='daily_story')
+  assert.deepEqual(stories.map(p=>p.title),['primary','manual','second','third'])
+  assert.deepEqual(stories.map(p=>p.cover_image_url),[media[0].media_url,null,media[1].media_url,media[2].media_url])
+  assert.equal(new Set(stories.map(p=>p.pin_id)).size,4)
+  assert.equal(new Set(stories.map(p=>p.id)).size,4)
+  assert.deepEqual(await read(null),result)
+})
+
+test('All supports 61 and 120 pins, then stops at 120 while single placements stay at 60',async t=>{
+  const {publish,read} = await fixture(t)
+  const batch = (name:string,n:number)=>Array.from({length:n},(_,i)=>manualStory(name+'-'+i))
+  await publish('pendant',batch('pendant',60))
+  await publish('ring',batch('ring',1))
+  assert.equal((await read('pendant')).items.length,60)
+  assert.equal((await read(null)).items.length,61)
+  await publish('all',batch('manual',59))
+  const full = await read(null)
+  assert.equal(full.items.length,120)
+  await publish('watch',batch('watch',10))
+  const capped = await read(null)
+  assert.equal(capped.degraded,false)
+  assert.equal(capped.items.length,120)
+  assert.deepEqual(capped.items.map(item=>item.position),Array.from({length:120},(_,i)=>i+1))
+  const last = capped.items[119]
+  assert.equal(last.kind,'daily_story')
+  assert.equal(last.title,'pendant-49')
+})
+
+test('960 KiB UTF-8 guard retains the longest ordered prefix including both exclusion arrays',async t=>{
+  const {pg,publish,read} = await fixture(t)
+  const path = 'https://img.3654u.top/'+'x'.repeat(1980)
+  await pg.exec(`UPDATE sales_channel SET name='365D4U Storefront' WHERE id='A';
+    INSERT INTO product_category VALUES ('hc',null,true,false,null,'high-custom'),
+      ('p','hc',true,false,null,'pendant'),('c','hc',true,false,null,'chain');
+    INSERT INTO product SELECT 'prod_'||i,'published',null,null,repeat('é',180)||i,'gold-'||i,null,null,now(),
+      jsonb_build_object('catalog_cover_video','${path}cover.mp4','video','${path}detail.mp4'),
+      '${path}photo.jpg' FROM generate_series(1,120)i;
+    INSERT INTO image SELECT 'img_'||id,id,'${path}hover.jpg',1,null FROM product;
+    INSERT INTO product_sales_channel SELECT id,'A',null FROM product;
+    INSERT INTO product_category_product SELECT 'prod_'||i,CASE WHEN i%2=1 THEN 'p' ELSE 'c' END
+      FROM generate_series(1,120)i`)
+  const batch = (start:number)=>Array.from({length:60},(_,i)=>({kind:'product',product_id:'prod_'+(i*2+start)}))
+  await publish('pendant',batch(1))
+  await publish('chain',batch(2))
+  const odd = await read('pendant'), even = await read('chain')
+  const ordered = odd.items.flatMap((item,i)=>[item,even.items[i]]).map((item,i)=>({...item,position:i+1}))
+  assert.equal(ordered.length,120)
+  const warn = t.mock.method(console,'warn',()=>{})
+  const result = await read(null)
+  const n = result.items.length
+  const bytes = Buffer.byteLength(JSON.stringify(result),'utf8')
+  assert.equal(result.degraded,false)
+  assert.ok(n > 60 && n < 120)
+  assert.ok(bytes <= 960*1024)
+  assert.deepEqual(result.items,ordered.slice(0,n))
+  assert.deepEqual(result.pinned_product_ids,Array.from({length:n},(_,i)=>'prod_'+(i+1)))
+  assert.deepEqual(result.pinned_product_handles,Array.from({length:n},(_,i)=>'gold-'+(i+1)))
+  const next = {...result,items:ordered.slice(0,n+1),pinned_product_ids:[...result.pinned_product_ids,'prod_'+(n+1)],
+    pinned_product_handles:[...result.pinned_product_handles,'gold-'+(n+1)]}
+  assert.ok(Buffer.byteLength(JSON.stringify(next),'utf8') > 960*1024)
+  assert.ok(JSON.stringify(next).length < 960*1024)
+  assert.equal(warn.mock.callCount(),1)
+  assert.deepEqual(JSON.parse(warn.mock.calls[0].arguments[0]),{
+    event:'high_custom_pins_truncated',scope:'all',truncated_count:120-n,byte_length:bytes,
+  })
 })

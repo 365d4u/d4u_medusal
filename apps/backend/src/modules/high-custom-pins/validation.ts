@@ -86,10 +86,10 @@ async function dailyLookup(db:Reader,hosts:Set<string>) {
   }
 }
 
-export async function refreshDaily(db:Reader,rows:PinItem[],hosts:Set<string>) {
+export async function refreshDaily<T extends PinItem>(db:Reader,rows:T[],hosts:Set<string>) {
   if (!rows.some(row=>row.kind === 'daily_story' && row.from_daily)) return rows
   const lookup = await dailyLookup(db,hosts)
-  const result:PinItem[] = []
+  const result:T[] = []
   for (const row of rows) {
     if (row.kind !== 'daily_story' || !row.from_daily) result.push(row)
     else {
