@@ -37,6 +37,10 @@ const settings = z.object({
   LIVE_CHAT_R2_PRIVATE_BUCKET:z.string().min(1).optional(),
   LIVE_CHAT_R2_ACCESS_KEY_ID:z.string().min(1).optional(),
   LIVE_CHAT_R2_SECRET_ACCESS_KEY:z.string().min(1).optional(),
+  CHAT_VIDEO_TRANSCODE_ENABLED:enabled,
+  CHAT_VIDEO_TRANSCODE_PROCESSOR_URL:z.string().optional(),
+  CHAT_VIDEO_TRANSCODE_HMAC_SECRET:z.string().optional(),
+  CHAT_VIDEO_TRANSCODE_DEADLINE_SECONDS:z.coerce.number().int().positive().max(86400).default(120),
   LIVE_CHAT_MAX_ATTEMPTS:z.coerce.number().int().min(1).max(20).default(8),
   LIVE_CHAT_PORT:z.coerce.number().int().positive().max(65535).default(3410),
   LIVE_CHAT_HOST:z.string().default('127.0.0.1'),
@@ -44,6 +48,16 @@ const settings = z.object({
 export type Config = z.infer<typeof settings>
 export function config(env:NodeJS.ProcessEnv=process.env):Config {
   const c = settings.parse(env)
+  if (c.CHAT_VIDEO_TRANSCODE_ENABLED) {
+    const url = URL.parse(c.CHAT_VIDEO_TRANSCODE_PROCESSOR_URL ?? '')
+    const local = url && env.NODE_ENV!=='production' && url.protocol==='http:' &&
+      ['localhost','127.0.0.1','[::1]'].includes(url.hostname)
+    if (!c.CHAT_VIDEO_TRANSCODE_HMAC_SECRET?.trim() || !url || url.username || url.password ||
+        url.search || url.hash || url.pathname!=='/' || (!local && url.protocol!=='https:')) {
+      c.CHAT_VIDEO_TRANSCODE_ENABLED = false
+      console.warn(JSON.stringify({event:'chat.video.transcode.disabled',reason:'invalid_processor_origin_or_missing_secret'}))
+    } else c.CHAT_VIDEO_TRANSCODE_PROCESSOR_URL = url.origin
+  }
   if (c.CRM_LIVE_CHAT_WEBHOOK_SECRET===c.LIVE_CHAT_JWT_SECRET) throw Error('Provide independent secrets')
   const official = c.CRM_LIVE_CHAT_ACCOUNT_ID==='365d4u.com' || c.CRM_LIVE_CHAT_ACCOUNT_ID==='live_chat_official'
   if ((c.CRM_WORKSPACE_ID==='1')!==official) throw Error('Workspace/account mismatch')

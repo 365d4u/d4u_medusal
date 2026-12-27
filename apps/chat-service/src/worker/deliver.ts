@@ -8,6 +8,7 @@ import { inScope } from '../db/replies'
 import type { Media } from '../media'
 import type { Streams } from '../stream'
 import { readReceiptTask } from './read-receipt'
+import { transcodeTask } from './transcode'
 
 async function post(config:Config,input:CrmInbound) {
   const url = config.CRM_LIVE_CHAT_INBOUND_WEBHOOK_URL
@@ -36,7 +37,8 @@ export function tasks(pool:Pool,config:Config,media:Media,streams:Streams):TaskL
           crm_mutation_synced_version=CASE WHEN crm_delivery_claimed_at IS NULL
             THEN customer_mutation_version ELSE crm_mutation_synced_version END,
           crm_delivery_claimed_at=coalesce(crm_delivery_claimed_at,clock_timestamp())
-        WHERE external_message_id=$1 AND is_local AND NOT is_deleted AND delivery_status='queued' RETURNING *
+        WHERE external_message_id=$1 AND is_local AND NOT is_deleted AND delivery_status='queued'
+          AND NOT (attachments_json @> '[{"type":"video","mediaState":"pending"}]') RETURNING *
       ) SELECT m.id,m.medusa_customer_id,m.crm_id,m.sender_display_name,
         m.kind,m.crm_delivery_text AS text,m.context_json,m.occurred_at,m.attachments_json,m.allow_crm_history AS queued_history,
         b.allow_crm_history,b.merged_flow_crm_id,b.flow_crm_id,b.live_chat_crm_id,b.cus_code,b.verified_email,b.login_email,b.external_conversation_id,
@@ -88,6 +90,7 @@ export function tasks(pool:Pool,config:Config,media:Media,streams:Streams):TaskL
       throw Error('CRM delivery failed')
     }
   }}
+  list.transcode_chat_video = transcodeTask(pool,config,media,streams)
   list.delete_revoked_chat_media = async payload=>{
     const {id} = z.object({id:z.string()}).parse(payload)
     try { await media.deleteRevoked(id) }

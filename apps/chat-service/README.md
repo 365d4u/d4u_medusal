@@ -38,6 +38,8 @@ npm start
 | 历史 | `CRM_OPEN_API_BASE_URL`, `CRM_OPEN_API_TOKEN_URL`, `CRM_OPEN_API_RESOURCE`, `CRM_OPEN_API_CLIENT_ID`, `CRM_OPEN_API_CLIENT_SECRET`, `CRM_OPEN_API_SCOPE`, `CRM_OPEN_API_BEARER_TOKEN` | 优先使用 OAuth2 Client Credentials，兼容静态 Bearer。缺少 API 基址或未配置凭据时跳过回填。 |
 | CRM 媒体 | `CRM_MEDIA_ORIGINS` | 票据签发与播放均要求显式配置 `https://img.3654u.top`，多项用逗号分隔。仅允许 HTTPS 精确来源，禁止重定向。旧图片接口保留历史路径校验。 |
 | 私有媒体 | `LIVE_CHAT_R2_ENDPOINT`, `LIVE_CHAT_R2_PRIVATE_BUCKET`, `LIVE_CHAT_R2_ACCESS_KEY_ID`, `LIVE_CHAT_R2_SECRET_ACCESS_KEY` | 使用私有桶，允许读取、写入和清理无效对象，关闭公开域名。桶 CORS 允许官网 PUT、GET、HEAD 及 Content-Type、If-None-Match、Range，暴露 Content-Range、Accept-Ranges 和 Content-Length。禁止缓存鉴权响应和记录签名 URL。 |
+| 视频转码 | `CHAT_VIDEO_TRANSCODE_ENABLED`, `CHAT_VIDEO_TRANSCODE_DEADLINE_SECONDS` | 默认 `false`、`120` 秒。总时限从上传首次关联消息开始，包含排队、满槽退避与轮询。 |
+| 视频转码 | `CHAT_VIDEO_TRANSCODE_PROCESSOR_URL`, `CHAT_VIDEO_TRANSCODE_HMAC_SECRET` | 配置处理器的 HTTPS origin（例如 `https://d4u-media-processor.team-gpt.workers.dev`），由密钥管理系统注入聊天处理专用密钥。开启时若地址无效或缺少密钥，启动告警并按原件投递。 |
 
 ### CRM 历史鉴权
 
@@ -65,6 +67,14 @@ Testing 使用 `CRM_WORKSPACE_ID=2`、`CRM_MQ_SYNC_ENABLED=true`、`CRM_MQ_PASSI
 6. POST `/messages/:messageId/reaction` 提交 `{"action":"add","emoji":"❤️"}` 或 `{"action":"remove","emoji":"❤️"}`，每客每分钟 30 次。仅支持本人可见的 `live_chat` 消息，其他可见渠道返回 400 `REACTION_NOT_SUPPORTED`，不可见或已撤回返回 404。去除首尾空白后，表情必须为 1 至 32 个 Unicode 码点，不含空白或控制字符，`❤` 统一为 `❤️`。添加会替换客户当前表情，取消会移除客户当前表情，客服表情始终保留。
 
 表情接口返回 `{ message: OmniChatMessage }`。发送响应、消息列表及 SSE `message.upserted` 中的消息均带 `reactions`，默认 `[]`。每项仅含 `emoji`、`actorRole`（`customer` 或 `support`）、`reactedAt`。按消息 ID 更新所有终端的显示，消息时间及序号不变。
+
+**私有视频异步转码**
+
+1. 先部署支持 `/chat-video/jobs` 的处理器，确认其聊天绑定指向本环境的 `LIVE_CHAT_R2_PRIVATE_BUCKET`，关闭公开访问。升级聊天服务时只在 `d4u_live_chat` 运行幂等迁移 `migrations/video-transcode.sql`。各实例配置一致，默认直投，联调通过后再开启转码。
+2. 上传完成仍需 HEAD 和首 128 字节验真。开启后对不超过 20 MiB 的 MP4 额外读取首尾各最多 64 KiB。仅当确认 `moov` 在 `mdat` 前、视频为 `avc1` 且音频为 `mp4a` 或无音轨，直接发送原件。其余视频先返回 201，附件为 `mediaState: "pending"`，同一上传只排一个 `transcode_chat_video` 任务。
+3. Worker 只向处理器 POST `{"source_r2_key":"live-chat-private/{owner}/{uuid}.mov"}` 等私桶键。每次请求重新生成 Unix 秒 `X-Timestamp`，`X-Signature` 为对时间戳、方法、路径、原始正文按 LF 拼接的 HMAC-SHA256 小写 hex。202 收单后每 2 秒 GET `/chat-video/jobs/{slot}/{job_id}`，空正文保留末尾 LF。429 等待 3 至 5 秒重排。仅接受同一客户和上传的 `live-chat-private/transcoded/{owner}/{uuid}.mp4`，大小不超过 CRM 上限 50 MiB。失败、超时或输出无效时以原件继续投递。
+4. 成功或回退均在事务内更新仍有效的附件并排入 CRM 首投，提交后广播 `message.upserted`。客户端按消息 ID 合并，保持 `uploadId`，从 `pending` 变为 `ready` 时释放本地预览、清除同 ID 的播放地址缓存并重新请求 `/url`。回退后 MIME 和大小可能不变。断线重连刷新当前页。已转码的播放、CRM 投递和续签始终选择 MP4，即使之后关闭开关。
+5. 最后一条引用撤回时停止后续轮询，拒绝签发 URL，异步删除原件与固定输出键。在途任务收到响应后再次核对撤回状态并补删，处理中的上传在截止后另做一次延迟清理。已被 CRM 认领的消息按原撤回协议补发撤回事件。
 
 **视频上传与播放**
 

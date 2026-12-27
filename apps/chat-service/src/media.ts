@@ -5,7 +5,8 @@ import type { Pool } from 'pg'
 import { S3Client, DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { liveChatUploadType, type ChatUploadPrepare, type LiveChatClaims, type ChatMediaUrlResponse } from './contracts'
-import { verifyVideo } from './video'
+import { fastVideo, verifyVideo } from './video'
+import { outputKey, playable } from './db/video-upload'
 import { externalGrant } from './playback'
 import { ChatError, type Config } from './config'
 import { scope, visible } from './db/messages'
@@ -23,10 +24,13 @@ export class Media {
   }
   close() { this.client?.destroy() }
   async deleteRevoked(id:string) {
-    const {rows:[m]} = await this.pool.query('SELECT object_key FROM chat_media_uploads WHERE id=$1 AND revoked_at IS NOT NULL',[id])
+    const {rows:[m]} = await this.pool.query('SELECT * FROM chat_media_uploads WHERE id=$1 AND revoked_at IS NOT NULL',[id])
     if (!m) return
-    await this.storage().send(new DeleteObjectCommand({Bucket:this.config.LIVE_CHAT_R2_PRIVATE_BUCKET,Key:m.object_key}),
-      {abortSignal:AbortSignal.timeout(5000)})
+    const keys = [m.object_key]
+    // A late processor write may exist even when its response was lost.
+    if (m.transcode_status!=='not_needed') keys.push(outputKey(m))
+    await Promise.all(keys.map(Key=>this.storage().send(
+      new DeleteObjectCommand({Bucket:this.config.LIVE_CHAT_R2_PRIVATE_BUCKET,Key}),{abortSignal:AbortSignal.timeout(5000)})))
   }
   private storage() {
     if (!this.client) throw new ChatError(503,'UPLOAD_UNAVAILABLE')
@@ -60,8 +64,11 @@ export class Media {
           {abortSignal:AbortSignal.timeout(5000)}).catch(()=>console.warn('Live Chat invalid upload cleanup failed'))
         throw new ChatError(400,'INVALID_VIDEO')
       }
-      await this.pool.query(`UPDATE chat_media_uploads SET status='completed',completed_at=now()
-        WHERE medusa_customer_id=$1 AND id=$2 AND status='prepared'`,[owner,id])
+      const needsWork = type==='video' && this.config.CHAT_VIDEO_TRANSCODE_ENABLED &&
+        !await fastVideo(this.storage(),bucket,m.object_key,m.mime_type,m.size_bytes)
+      await this.pool.query(`UPDATE chat_media_uploads SET status='completed',completed_at=now(),transcode_status=$3
+        WHERE medusa_customer_id=$1 AND id=$2 AND status='prepared' AND revoked_at IS NULL`,
+      [owner,id,needsWork?'pending':'not_needed'])
     }
     return {uploadId:id,type,mimeType:m.mime_type,sizeBytes:m.size_bytes}
   }
@@ -71,9 +78,10 @@ export class Media {
     }),{expiresIn})
   }
   async forCrm(owner:string,id:string) {
-    const {rows:[m]} = await this.pool.query(`SELECT * FROM chat_media_uploads
+    const {rows:[upload]} = await this.pool.query(`SELECT * FROM chat_media_uploads
       WHERE medusa_customer_id=$1 AND id=$2 AND status='completed' AND revoked_at IS NULL`,[owner,id])
-    if (!m) throw missing()
+    if (!upload) throw missing()
+    const m = playable(upload)
     const expires_at = new Date(Date.now()+1800_000).toISOString()
     return {type:liveChatUploadType(m.mime_type),url:await this.signed(m.object_key,1800),expires_at,mime_type:m.mime_type,size_bytes:m.size_bytes,file_name:m.file_name}
   }
@@ -90,9 +98,9 @@ export class Media {
     return {url,expires_at}
   }
   private async lookup(a:LiveChatClaims,id:string) {
-    const {rows:[m]} = await this.pool.query(`SELECT object_key,mime_type FROM chat_media_uploads
+    const {rows:[m]} = await this.pool.query(`SELECT * FROM chat_media_uploads
       WHERE medusa_customer_id=$1 AND id=$2 AND status='completed' AND revoked_at IS NULL`,[a.sub,id])
-    if (m) return {local:true as const,m}
+    if (m) return {local:true as const,m:playable(m)}
     const {rows:[history]} = await this.pool.query(`SELECT m.id,m.attachments_json ${visible}
       AND NOT m.is_local AND m.attachments_json @> $4::jsonb LIMIT 1`,[...scope(a),JSON.stringify([{uploadId:id}])])
     if (!history) throw missing()

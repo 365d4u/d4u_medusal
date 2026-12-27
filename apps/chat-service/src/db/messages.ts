@@ -2,7 +2,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { Pool, PoolClient, QueryResultRow } from 'pg'
 import { type LiveChatClaims, type ChatSend, type ChatReactionRequest, type CrmMessageReaction,
-  crmReactionUpdated, omniChatMessage, chatAttachment, liveChatUploadType } from '../contracts'
+  crmReactionUpdated, omniChatMessage, chatAttachment } from '../contracts'
+import { attachment, scheduleVideo, waiting } from './video-upload'
 import { ChatError, type Config } from '../config'
 import { transaction } from './migrate'
 import { inScope, replies, type ReplyTarget } from './replies'
@@ -126,7 +127,12 @@ export async function updateReaction(pool:Pool,a:LiveChatClaims,id:string,input:
   })
 }
 
-export async function enqueue(pool:Pool,a:LiveChatClaims,input:ChatSend,attempts:number) {
+export async function queueDelivery(tx:PoolClient,external:string,owner:string,attempts:number) {
+  await tx.query(`SELECT graphile_worker.add_job('deliver_message_to_crm',
+    json_build_object('external',$1::text),queue_name:=$2,max_attempts:=$3,job_key:=$1)`,[external,owner,attempts])
+}
+
+export async function enqueue(pool:Pool,a:LiveChatClaims,input:ChatSend,config:Config) {
   const external = 'web_'+createHash('sha256').update(JSON.stringify([a.sub,input.client_message_id])).digest('hex')
   return transaction(pool,async tx=>{
     const owner = await lockBinding(tx,a)
@@ -137,12 +143,13 @@ export async function enqueue(pool:Pool,a:LiveChatClaims,input:ChatSend,attempts
     const {rows:media} = await tx.query(`SELECT * FROM chat_media_uploads WHERE medusa_customer_id=$1
       AND status='completed' AND revoked_at IS NULL AND id=ANY($2::text[]) ORDER BY array_position($2,id) FOR UPDATE`,[a.sub,input.upload_ids])
     if (media.length!==input.upload_ids.length) throw new ChatError(404,'MEDIA_UNAVAILABLE')
-    const attachments = media.map(m=>({uploadId:m.id,type:liveChatUploadType(m.mime_type),mimeType:m.mime_type,sizeBytes:m.size_bytes}))
+    const attachments = media.map(m=>attachment(m,config.CHAT_VIDEO_TRANSCODE_ENABLED))
     if (attachments.length>1 && attachments.some(f=>f.type==='video')) throw new ChatError(400,'INVALID_ATTACHMENTS')
     let message
     if (previous) {
       if (previous.is_deleted || previous.text!==(input.text ?? null) || !isDeepStrictEqual(previous.context_json,input.context)
-          || previous.reply_to_message_id!==(input.replyToMessageId ?? null) || !isDeepStrictEqual(previous.attachments_json,attachments))
+          || previous.reply_to_message_id!==(input.replyToMessageId ?? null)
+          || !isDeepStrictEqual(previous.attachments_json.map((f:{uploadId:string})=>f.uploadId),input.upload_ids))
         throw new ChatError(409,'IDEMPOTENCY_CONFLICT')
       if (previous.delivery_status!=='failed') return {message:publicMessage(previous,target),changed:false}
       message = (await tx.query(`UPDATE chat_messages SET delivery_status='queued',updated_at=now(),
@@ -159,8 +166,15 @@ export async function enqueue(pool:Pool,a:LiveChatClaims,input:ChatSend,attempts
         media.length?'media':'text',input.text,JSON.stringify(attachments),input.context,external,a.allow_crm_history,
         target?.id,target?.external_message_id,target?.crm_message_id])).rows[0]
     }
-    await tx.query(`SELECT graphile_worker.add_job('deliver_message_to_crm',
-      json_build_object('external',$1::text),queue_name:=$2,max_attempts:=$3,job_key:=$1)`,[external,a.sub,attempts])
+    if (media.length===1 && waiting(media[0])) {
+      // The upload lock deduplicates shared references, including a send
+      // during an in-flight HTTP request. Never extend the first deadline.
+      if (!media[0].transcode_deadline_at) {
+        await tx.query(`UPDATE chat_media_uploads SET transcode_deadline_at=clock_timestamp()+make_interval(secs=>$2)
+          WHERE id=$1`,[media[0].id,config.CHAT_VIDEO_TRANSCODE_DEADLINE_SECONDS])
+        await scheduleVideo(tx,media[0].id,0)
+      }
+    } else await queueDelivery(tx,external,a.sub,config.LIVE_CHAT_MAX_ATTEMPTS)
     return {message:publicMessage(message,target),changed:true}
   })
 }
