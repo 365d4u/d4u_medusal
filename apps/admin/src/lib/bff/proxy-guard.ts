@@ -66,6 +66,10 @@ const SHORT_LINK_NAMESPACE_RE = /^(?:p|pay|g)$/
 const SHORT_LINK_CODE_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{2,31}$/
 const ORDER_PROGRESS_ID_RE = /^[A-Za-z0-9_-]{1,80}$/
 const ORDER_PROGRESS_QUEUE_ORDER_ID_RE = /^[A-Za-z0-9_-]{1,128}$/
+const TRACKING_CHANNEL_SEGMENT_RE =
+  /^(?:ga4|google_ads|meta|pinterest|tiktok|clarity|gtm_restricted|site_verifications)$/
+const TRACKING_TEST_EVENT_CHANNEL_RE = /^(?:meta|pinterest|ga4)$/
+const TRACKING_EVENT_ID_SEGMENT_RE = /^[A-Za-z0-9_.:-]{1,128}$/
 
 export type ProxyMethodValidationResult =
   | { ok: true }
@@ -441,6 +445,54 @@ export function validateAdminProxySegments(
     }
   }
 
+  if (prefix === 'tracking') {
+    const len = normalized.length
+    const isOverview = len === 2 && normalized[1] === 'overview'
+    const isEventsList = len === 2 && normalized[1] === 'events'
+    const isEventDetail =
+      len === 3 && normalized[1] === 'events' && TRACKING_EVENT_ID_SEGMENT_RE.test(normalized[2])
+    const isEventReplay =
+      len === 4 &&
+      normalized[1] === 'events' &&
+      TRACKING_EVENT_ID_SEGMENT_RE.test(normalized[2]) &&
+      normalized[3] === 'replay'
+    const isAttributions = len === 2 && normalized[1] === 'attributions'
+    const isDispatch = len === 2 && normalized[1] === 'dispatch'
+    const isChannelsList = len === 2 && normalized[1] === 'channels'
+    const isChannelUpdate =
+      len === 3 && normalized[1] === 'channels' && TRACKING_CHANNEL_SEGMENT_RE.test(normalized[2])
+    const isChannelSecret =
+      len === 4 &&
+      normalized[1] === 'channels' &&
+      TRACKING_CHANNEL_SEGMENT_RE.test(normalized[2]) &&
+      normalized[3] === 'secret'
+    const isChannelTestEvent =
+      len === 4 &&
+      normalized[1] === 'channels' &&
+      TRACKING_TEST_EVENT_CHANNEL_RE.test(normalized[2]) &&
+      normalized[3] === 'test-event'
+
+    if (
+      !isOverview &&
+      !isEventsList &&
+      !isEventDetail &&
+      !isEventReplay &&
+      !isAttributions &&
+      !isDispatch &&
+      !isChannelsList &&
+      !isChannelUpdate &&
+      !isChannelSecret &&
+      !isChannelTestEvent
+    ) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'PROXY_PREFIX_FORBIDDEN',
+        message: 'Unsupported tracking admin route.',
+      }
+    }
+  }
+
   if (prefix === 'staff') {
     if (normalized.length !== 2 || normalized[1] !== 'audit-logs') {
       return {
@@ -771,6 +823,67 @@ export function validateAdminProxyMethod(
       status: 405,
       code: 'METHOD_NOT_ALLOWED',
       allow: 'GET, POST',
+      message: '不支持的请求方法 / Method not allowed.',
+    }
+  }
+
+  if (prefix === 'tracking') {
+    const rest = adminPath.slice('/admin/tracking'.length)
+    if (
+      rest === '/overview' ||
+      rest === '/events' ||
+      rest === '/attributions' ||
+      rest === '/channels' ||
+      /^\/events\/[A-Za-z0-9_.:-]{1,128}$/.test(rest)
+    ) {
+      if (method !== 'GET') {
+        return {
+          ok: false,
+          status: 405,
+          code: 'METHOD_NOT_ALLOWED',
+          allow: 'GET',
+          message: '仅支持 GET 请求 / Only GET is allowed.',
+        }
+      }
+      return { ok: true }
+    }
+    if (
+      rest === '/dispatch' ||
+      /^\/events\/[A-Za-z0-9_.:-]{1,128}\/replay$/.test(rest) ||
+      /^\/channels\/(?:meta|pinterest|ga4)\/test-event$/.test(rest)
+    ) {
+      if (method !== 'POST') {
+        return {
+          ok: false,
+          status: 405,
+          code: 'METHOD_NOT_ALLOWED',
+          allow: 'POST',
+          message: '仅支持 POST 请求 / Only POST is allowed.',
+        }
+      }
+      return { ok: true }
+    }
+    if (
+      /^\/channels\/(?:ga4|google_ads|meta|pinterest|tiktok|clarity|gtm_restricted|site_verifications)(?:\/secret)?$/.test(
+        rest
+      )
+    ) {
+      if (method !== 'PUT') {
+        return {
+          ok: false,
+          status: 405,
+          code: 'METHOD_NOT_ALLOWED',
+          allow: 'PUT',
+          message: '仅支持 PUT 请求 / Only PUT is allowed.',
+        }
+      }
+      return { ok: true }
+    }
+    return {
+      ok: false,
+      status: 405,
+      code: 'METHOD_NOT_ALLOWED',
+      allow: 'GET, POST, PUT',
       message: '不支持的请求方法 / Method not allowed.',
     }
   }

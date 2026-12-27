@@ -51,10 +51,13 @@ export function storefrontOrigin(raw?: string) {
         origin.pathname === '/' && !origin.search && !origin.hash) return origin
   } catch { return undefined }
 }
-export function prodAllowed(env: NodeJS.ProcessEnv, origin?: URL) {
+export function productionGates(env: NodeJS.ProcessEnv = process.env, origin = storefrontOrigin(env.ANALYTICS_STOREFRONT_ORIGIN)) {
   const hosts = (env.ANALYTICS_ZERNIO_ALLOWED_PROD_HOSTS ?? '365d4u.com,www.365d4u.com').split(',').map(h=>h.trim().toLowerCase())
-  return env.NODE_ENV === 'production' && (env.BUSINESS_ENVIRONMENT ?? 'production') === 'production' &&
-    origin && hosts.includes(origin.host)
+  return {node_env:env.NODE_ENV==='production',business_environment:(env.BUSINESS_ENVIRONMENT ?? 'production')==='production',
+    https_origin:!!origin,allowed_host:!!origin && hosts.includes(origin.host)}
+}
+export function prodAllowed(env: NodeJS.ProcessEnv, origin?: URL) {
+  return Object.values(productionGates(env,origin)).every(Boolean)
 }
 
 export function retryAfter(header: string | null) {

@@ -18,3 +18,9 @@ export async function revalidateStorefront(payload:{ tags:string[]; paths:string
   }
   return { status:url && secret ? 'degraded' as const : 'disabled' as const }
 }
+
+export function revalidateTrackingConfig() {
+  const warn = ()=>console.warn('Tracking configuration revalidation unavailable')
+  void revalidateStorefront({tags:['tracking-config'],paths:[]})
+    .then(result=>{ if (result.status!=='succeeded') warn() },warn)
+}

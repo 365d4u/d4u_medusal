@@ -17,7 +17,7 @@ export function ga4MpConfig(env: NodeJS.ProcessEnv = process.env) {
   const mode = TRACKING_MODES.find(m=>m===rawMode) ?? 'dry_run'
   const id = env.ANALYTICS_GA4_MEASUREMENT_ID?.trim()
   const measurementId = id && /^G-[A-Z0-9]{4,20}$/.test(id) ? id : undefined
-  const secret = env.ANALYTICS_GA4_API_SECRET?.trim()
+  const secret = (env.GA4_MP_API_SECRET || env.ANALYTICS_GA4_API_SECRET)?.trim()
   const endpoint = env.ANALYTICS_GA4_MP_ENDPOINT?.trim() || collect
   const origin = storefrontOrigin(env.ANALYTICS_STOREFRONT_ORIGIN)
   const missingEnv = [
@@ -151,11 +151,13 @@ export class Ga4MpTrackingAdapter implements TrackingDestinationAdapter {
     const {enabled,mode,errors,requestUrl} = this.config
     // Refunds inherit payment_card_id from the original tranche. Manual
     // tranches have no GA purchase, so only Zernio may reverse them.
-    if (!enabled || !isGa4Conversion(event) ||
+    const syntheticLead = mode==='test' && event.event_name==='lead' && event.source==='server'
+    if (!enabled || (!syntheticLead && !isGa4Conversion(event)) ||
         (event.event_name==='order_refunded' && event.order_type==='custom' && !event.metadata.payment_card_id))
       return {status:'not_supported_by_platform',request:{}}
     if (errors.length) return {status:'failed',request:{},error:errors.join(', '),retry:false}
-    const body = conversionBody(event,identity)
+    const body = syntheticLead ? {client_id:'123.456',events:[{name:'generate_lead',params:{session_id:1}}]}
+      : conversionBody(event,identity)
     if (!body) return {status:'failed',request:{},error:'Invalid GA4 conversion',retry:false}
     const [{name,params}] = body.events
     const request = {method:'POST',path:mode==='test' ? '/debug/mp/collect' : '/mp/collect',

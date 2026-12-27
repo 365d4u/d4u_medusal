@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { writeFileSync } from 'node:fs'
-import { isCatalogCliVersion } from '../../contracts/src/catalog-cli'
-import { cliHeaders } from './version'
+import { isCatalogCliVersion } from '../../contracts/src/cli-version'
+import { cliHeaders } from './cli-headers'
 
 // This module is also bundled into both standalone installers.
 function distributionUrl(value: string) {

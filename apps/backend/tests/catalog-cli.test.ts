@@ -819,6 +819,13 @@ test('landing and public catalog enforce exact methods, live grants and no write
   setup(t)
   t.after(()=>grant(['products']))
   const rules = {
+    'GET tracking/channels':['tracking','tracking-manage'],
+    'PUT tracking/channels/meta':['tracking-manage'],
+    'PUT tracking/channels/meta/secret':['tracking-manage'],
+    'POST tracking/channels/ga4/test-event':['tracking-manage'],
+    'GET tracking/events':['tracking','tracking-manage'],
+    'POST tracking/events/std_pay_1/replay':['tracking-manage'],
+    'GET tracking/attributions':['tracking','tracking-manage'],
     'GET storefront/config':['store-settings','landing-edit'],
     'GET catalog/list':['products','catalog-read'],
     'GET catalog/products/ring':['products','catalog-read'],
@@ -833,7 +840,7 @@ test('landing and public catalog enforce exact methods, live grants and no write
     'GET products/list':['products','content-read'],
     'GET products/status':['products','content-read'],
   }
-  for (const p of ['store-settings','products','products-publish','products+products-publish','catalog-read','landing-edit','landing-preview','super_admin','tracking',
+  for (const p of ['store-settings','products','products-publish','products+products-publish','catalog-read','landing-edit','landing-preview','super_admin','tracking','tracking-manage',
     'content-read','content-read+catalog-read','content-read+landing-preview','content-read+landing-edit']) {
     const grants = p==='super_admin' ? [] : p.split('+')
     await grant(grants,p==='super_admin')

@@ -74,7 +74,7 @@ function publicSourceUrl(landing_page?: string | null, origin?: string) {
   } catch { return undefined }
 }
 
-function eventSourceUrl(event: TrackingPayload, identity: Identity, origin?: string) {
+export function eventSourceUrl(event: TrackingPayload, identity: Identity, origin?: string) {
   const {event_name,order_type,payment_stage,metadata,attribution} = event
   const landing = attribution.last_touch?.landing_page ?? attribution.first_touch?.landing_page
   const invoice = event_name==='purchase' && payment_stage==='invoice_full'

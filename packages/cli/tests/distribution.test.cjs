@@ -84,12 +84,12 @@ test('skill sync only replaces shipped d4u-* directories in the selected targets
   for (const name of ['d4u-local', 'custom'])
     assert.equal(fs.readFileSync(join(target, name, 'SKILL.md'), 'utf8'), 'mine')
   assert.ok(!fs.existsSync(join(home, '.codex')))
-  assert.equal((await json('skill', 'sync')).skills.length, 8)
+  assert.equal((await json('skill', 'sync')).skills.length, 9)
   assert.ok(!fs.existsSync(join(home, '.agents')))
   fs.mkdirSync(join(home, '.agents/skills'), { recursive: true })
   const { skills } = await json('skill', 'sync')
   assert.deepEqual(skills.map(s => s.path), ['.codex', '.agents'].flatMap(d =>
-    ['d4u-catalog','d4u-category','d4u-daily','d4u-landing','d4u-media','d4u-pins','d4u-reviews','d4u-stories'].map(name => join(home, d, 'skills', name))))
+    ['d4u-catalog','d4u-category','d4u-daily','d4u-landing','d4u-media','d4u-pins','d4u-reviews','d4u-stories','d4u-tracking'].map(name => join(home, d, 'skills', name))))
   for (const { path } of skills) assert.ok(fs.existsSync(join(path, 'SKILL.md')))
 })
 
@@ -198,7 +198,7 @@ test('upgrade verifies bytes before npm, syncs skills after success and cleans u
   const result = await json('upgrade')
   assert.equal(result.upgraded, true)
   assert.deepEqual(fs.readFileSync(installed), state.bytes)
-  assert.deepEqual(result.skills.map(s => s.name), ['d4u-catalog','d4u-category','d4u-daily','d4u-landing','d4u-media','d4u-pins','d4u-reviews','d4u-stories'])
+  assert.deepEqual(result.skills.map(s => s.name), ['d4u-catalog','d4u-category','d4u-daily','d4u-landing','d4u-media','d4u-pins','d4u-reviews','d4u-stories','d4u-tracking'])
   assert.ok(fs.existsSync(skill))
   assert.deepEqual(fs.readdirSync(temp), [])
   state.manifest.version = '0.11.0'
@@ -276,7 +276,7 @@ test('build:dist emits a deployable manifest, tarball and standalone installers'
   const pkg = JSON.parse(fs.readFileSync(join(home, 'package/package.json')))
   assert.equal(pkg.dependencies.sharp, '^0.34.5')
   assert.equal(pkg.optionalDependencies?.sharp, undefined)
-  assert.deepEqual(fs.readdirSync(join(home, 'package/skills')).sort(), ['d4u-catalog','d4u-category','d4u-daily','d4u-landing','d4u-media','d4u-pins','d4u-reviews','d4u-stories'])
+  assert.deepEqual(fs.readdirSync(join(home, 'package/skills')).sort(), ['d4u-catalog','d4u-category','d4u-daily','d4u-landing','d4u-media','d4u-pins','d4u-reviews','d4u-stories','d4u-tracking'])
   env.TEST_BIN = join(home, 'package/dist/bin.js')
   const { stdout } = await exec('sh', [sh], { env })
   assert.match(stdout, /Verified d4u v0.11.0[\s\S]+d4u-catalog[\s\S]+d4u login/)

@@ -18,6 +18,7 @@ import {
   purchaseSignals,
   type PurchaseSignal,
   SERVER_TRACKING_EVENTS,
+  SITE_VERIFICATION_NAMES,
   STORE_TRACKING_EVENTS,
   TOUCH_LIMITS,
   TrackingInputError,
@@ -25,6 +26,7 @@ import {
   parseAttributionTouch,
   parseStoreTrackingAttribution,
   parseStoreTrackingEvent,
+  parseTrackingPublicConfig,
   trackingAdIdentifier,
   trackingId,
   trackingIsoTime,
@@ -37,6 +39,7 @@ import {
   type StoreTrackingAttributionResponse,
   type StoreTrackingEventRequest,
   type StoreTrackingEventResponse,
+  type StoreTrackingPublicConfig,
   type TrackingItem,
 } from '../../../../../packages/contracts/src/tracking.ts'
 
@@ -60,6 +63,7 @@ export {
   purchaseSignals,
   type PurchaseSignal,
   SERVER_TRACKING_EVENTS,
+  SITE_VERIFICATION_NAMES,
   STORE_TRACKING_EVENTS,
   TOUCH_LIMITS,
   TrackingInputError,
@@ -67,6 +71,7 @@ export {
   parseAttributionTouch,
   parseStoreTrackingAttribution,
   parseStoreTrackingEvent,
+  parseTrackingPublicConfig,
   trackingAdIdentifier,
   trackingId,
   trackingIsoTime,
@@ -79,6 +84,7 @@ export {
   type StoreTrackingAttributionResponse,
   type StoreTrackingEventRequest,
   type StoreTrackingEventResponse,
+  type StoreTrackingPublicConfig,
   type TrackingItem,
 }
 
@@ -106,6 +112,9 @@ export const ALLOWED_STORE_METADATA_KEYS = STORE_METADATA_KEYS
 export type AllowedStoreMetadataKey = (typeof ALLOWED_STORE_METADATA_KEYS)[number]
 
 export const AD_IDENTIFIER_TOUCH_KEYS = [
+  'epik',
+  'platform',
+  'ad_account_id',
   'ad_id',
   'adset_id',
   'campaign_id',
@@ -201,6 +210,10 @@ export type BuiltinWebTrackingAdapterName =
   | 'ga4'
   | 'meta_pixel'
   | 'clarity'
+  | 'pinterest'
+  | 'google_ads'
+  | 'tiktok'
+  | 'gtm_restricted'
   | 'posthog'
 
 export type WebTrackingAdapterName =
@@ -237,4 +250,57 @@ export interface ZernioWebAdapterConfig {
   endpoint?: string
   publicKey?: string
   fetchImpl?: typeof fetch
+}
+
+// --- Shared Client Runtime Config Store (zero external module dependencies) ---
+
+const RUNTIME_CONFIG_SYMBOL = Symbol.for('d4u.web.tracking.runtimeConfig')
+
+interface RuntimeConfigHolder {
+  config: StoreTrackingPublicConfig | null
+}
+
+function getRuntimeConfigHolder(): RuntimeConfigHolder {
+  const g = globalThis as Record<symbol, RuntimeConfigHolder | undefined>
+  if (!g[RUNTIME_CONFIG_SYMBOL]) {
+    g[RUNTIME_CONFIG_SYMBOL] = { config: null }
+  }
+  return g[RUNTIME_CONFIG_SYMBOL]!
+}
+
+export function setRuntimeTrackingConfig(
+  config: StoreTrackingPublicConfig | null | undefined
+): void {
+  getRuntimeConfigHolder().config = config ?? null
+}
+
+export function getRuntimeTrackingConfig(): StoreTrackingPublicConfig | null {
+  return getRuntimeConfigHolder().config
+}
+
+export function resetRuntimeTrackingConfigForTests(): void {
+  getRuntimeConfigHolder().config = null
+}
+
+export function resolveRuntimeChannelState(
+  runtimeChannel:
+    | ({ enabled: boolean } & Record<string, unknown>)
+    | null
+    | undefined,
+  idField: string,
+  envFallback: string | undefined,
+  validator: (value: unknown) => boolean
+): { enabled: boolean; id: string } {
+  if (runtimeChannel) {
+    const rawDbId = runtimeChannel[idField]
+    const dbId = typeof rawDbId === 'string' ? rawDbId.trim() : ''
+    if (runtimeChannel.enabled) {
+      return validator(dbId) ? { enabled: true, id: dbId } : { enabled: false, id: '' }
+    }
+    if (dbId) {
+      return { enabled: false, id: '' }
+    }
+  }
+  const envId = typeof envFallback === 'string' ? envFallback.trim() : ''
+  return validator(envId) ? { enabled: true, id: envId } : { enabled: false, id: '' }
 }
