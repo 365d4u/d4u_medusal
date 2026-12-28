@@ -321,7 +321,7 @@ test('Medusa file router serves all custom order endpoints with live staff grant
       assert.deepEqual(context, {
         actor: { staff_id: who, role, is_superadmin: superadmin, can_override_stage_1_to_3: early,
           can_override_stage_4: final, can_exempt_ocean: exempt, can_finance: finance, can_admin: adminAccess },
-        ocean_policy: { enabled: true, limit_cents: 51725, currency_code: 'usd' },
+        ocean_policy: { enabled: false, limit_cents: 51725, currency_code: 'usd' },
         policies: policies.policies, default_sku: 'CUSTOM-JEWELRY-GENERIC', storefront_origin: origin,
       })
     }
@@ -713,8 +713,8 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   const oceanHook = (body:Row) => fetch(base+'/webhooks/oceanpayment',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)})
   const invalidHook = async (body:Row) => {
     const response = await oceanHook(body)
-    assert.equal(response.status,422)
-    return response.json()
+    assert.equal(response.status,400)
+    return response.text()
   }
   const unknown = await invalidHook({...oceanEvent.body,order_number:'d4u_ci_00000000-0000-0000-0000-000000000000'})
   assert.deepEqual(await invalidHook({...oceanEvent.body,order_number:session.intent_no}),unknown)

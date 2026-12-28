@@ -1,6 +1,7 @@
 import type { MedusaResponse, MedusaStoreRequest } from '@medusajs/framework/http'
 import { customizationRuntime } from '../../../adapters/medusa-customization-acl'
-import { accountIp, requestLimiter } from '../../../lib/account-rate-limit'
+import { paymentIp } from '../../../lib/client-ip'
+import { requestLimiter } from '../../../lib/account-rate-limit'
 import { AccountError } from '../../../modules/customer-account/errors'
 import { CustomizationError } from '../../../modules/customization/store'
 import { sha256 } from '../../../modules/payment-shared/security'
@@ -21,10 +22,10 @@ export async function POST(req: MedusaStoreRequest, res: MedusaResponse) {
       return res.status(403).json({ code: 'FORBIDDEN' })
     const { email, ...request } = assertGuestDepositRequest(req.body, req.headers['idempotency-key'])
     await limit([
-      ['guest-deposit:ip:' + accountIp(req), 30],
+      ['guest-deposit:ip:' + (paymentIp(req) || 'unknown'), 30],
       ['guest-deposit:email:' + sha256(email), 10],
       ['guest-deposit:session:' + sha256(session), 12],
-    ])
+    ], 'guest-deposit:replay:' + sha256(JSON.stringify([session, request.idempotency_key, email, request])))
     const result = await issueSelfServeDeposit(customizationRuntime(req.scope), request, { email, session },
       req.publishable_key_context?.sales_channel_ids ?? [])
     return res.status(201).json(result)

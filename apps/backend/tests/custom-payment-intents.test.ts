@@ -37,6 +37,38 @@ async function setup(t: { after(fn: () => Promise<void>): void }) {
   return { ...f, psp, session, capture }
 }
 
+test('a verified PayPal instrument decline frees the lease and allows immediate card switching',async t=>{
+  const {pg,rt,draft,card,session,psp}=await setup(t)
+  const issued=await card([{custom_order_id:(await draft()).id,amount_cents:300}])
+  const first=await session(issued.access_token,'first',{},holder)
+  const order=psp.orders.get(first.session!.order_id)!
+  assert.equal(order.payment_source.paypal.experience_context.brand_name,'365D4U')
+  assert.ok(!('shipping' in order.purchase_units[0]))
+  assert.ok(!('shipping_preference' in order.payment_source.paypal.experience_context))
+  psp.calls.declineCapture=true
+  const result=await confirmPaymentReturn(rt,{actor:holder,body:{return_ref:first.return_ref,provider_token:order.id}})
+  assert.equal(result.safe_to_retry,true)
+  const saved=await getIntent(pg,first.id)
+  assert.equal(saved.capture_lease_until,null)
+  assert.equal(saved.gateway_session_json!.recovery?.authorized,false)
+  const next=await session(issued.access_token,'second',{payment_provider:'ocean_card',billing_address:billing},holder)
+  assert.equal(next.status,'pending_gateway')
+})
+
+test('a pending card notification followed by a verified cancellation immediately frees the card',async t=>{
+  const {rt,draft,card,session,psp,pg}=await setup(t)
+  const issued=await card([{custom_order_id:(await draft()).id,amount_cents:300}])
+  for (const code of ['50008','80101','80005']) {
+    const i=await session(issued.access_token,code,{payment_provider:'ocean_card',billing_address:billing},holder)
+    const notice=(payment_status:string)=>confirmCustomWebhook(rt,'ocean',i.intent_no,psp.oceanNotice(i.session!.fields,code,
+      {payment_status,payment_details:code+':Cancelled'}))
+    await assert.rejects(notice('-1'),{code:'PAYMENT_PENDING'})
+    assert.equal((await getIntent(pg,i.id)).gateway_session_json!.recovery?.authorized,false)
+    await notice('0')
+    assert.equal((await confirmPaymentReturn(rt,{actor:holder,body:{return_ref:i.return_ref}})).safe_to_retry,true)
+  }
+})
+
 test('Custom refund notices verify with pinned credentials and never allocate or clear an intent',async t=>{
   const {rt,pg,draft,session,psp}=await setup(t)
   await pg.exec(`CREATE TABLE d4u_content_record(id text,key text,payload jsonb,created_at timestamptz,updated_at timestamptz,deleted_at timestamptz);
@@ -388,7 +420,7 @@ test('Ocean Apple Pay hosted forms use the WooCommerce redirect protocol for bot
 test('Embedded invoice form keeps its card key and signature across payit return URLs', () => {
   const credentials = { account: '100000', terminal: '10000001', code: 'embedded-fixture' }
   const input = { id: 'payses_fixture', method: 'Credit Card', currency_code: 'usd', amount: '12.30',
-    email: 'ada@example.test', ip: '192.0.2.1', address: { ...billing, province: '' },
+    email: 'ada@example.test', ip: '192.0.2.1', address: { ...billing, country_code: 'gb', province: '' },
     storefront: 'https://store.example.test', noticeUrl: 'https://api.example.test/webhooks/oceanpayment', publicKey: 'embedded-card-key' }
   const expected = createHash('sha256').update('10000010000001payses_fixtureUSD12.30AdaTestada@example.testembedded-fixture').digest('hex')
   for (const path of ['/payit/200000/mo_abcdefg', '/payit/200000/mo_abcdefg?payment_return=1']) {
@@ -400,20 +432,19 @@ test('Embedded invoice form keeps its card key and signature across payit return
   }
 })
 
-test('Ocean policy gates sessions at the live limit and an exemption never permits an amount edit', async t => {
+test('Ocean allows large orders and cards while retaining fixed allocations', async t => {
   const { rt, draft, card, session } = await setup(t)
   const o = await draft()
   const fields = {payment_provider:'ocean_card',billing_address:billing}
-  await assert.rejects(session(o.id,'over',{...fields,amount_cents:100000}),{code:'OCEAN_LIMIT_EXCEEDED'})
+  assert.equal((await session((await draft()).id,'over',{...fields,amount_cents:100000})).amount_cents,100000)
   const items = [{custom_order_id:o.id,amount_cents:100000}]
   const issued = await card(items)
-  await assert.rejects(session(issued.access_token,'over',fields,holder),{code:'OCEAN_LIMIT_EXCEEDED'})
+  assert.equal((await session(issued.access_token,'over',fields,holder)).amount_cents,100000)
   const approved = await createCombinedPaymentCard(rt,{actor:admin,body:{items,request_ocean_limit_exemption:true}})
   await assert.rejects(session(approved.access_token,'too-large',{...fields,amount_overrides_cents:{[o.id]:100001}},holder),
     {httpStatus:400,code:'COMBINED_CARD_ITEM_INVALID'})
-  assert.equal((await session(approved.access_token,'original',fields,holder)).amount_cents,100000)
   rt.oceanPolicy = async () => ({ enabled:true,threshold:500,currency:'usd' })
-  await assert.rejects(session(o.id,'changed',{...fields,amount_cents:50000}),{code:'OCEAN_LIMIT_EXCEEDED'})
+  assert.equal((await session((await draft()).id,'changed',{...fields,amount_cents:50000})).amount_cents,50000)
 })
 
 test('Verified captures survive failed native allocations, cancellation and delisting, without phantom outbox events', async t => {
@@ -661,7 +692,7 @@ test('Two verified single captures competing for the last balance produce one po
   assert.equal((await getOrder(pg, o.id)).paid_total_cents, 300)
 })
 
-test('Verified single and card payments survive review and repricing when their allocations fit the live balances', async t => {
+test('Direct tranches require the original order version while cards retain their allocation checks after review', async t => {
   const { rt, pg, draft, pay, card, session, psp } = await setup(t)
   for (const combined of [false, true]) {
     const o = await draft()
@@ -679,7 +710,13 @@ test('Verified single and card payments survive review and repricing when their 
     assert.equal(after.current_stage, before.current_stage)
     assert.equal(after.paid_total_cents, before.paid_total_cents)
     if (c) await reviseCustomQuote(rt, { ...cmd, body: { new_product_total_cents: 151000, revision_reason: 'Stone upgrade' } })
-    await confirmCustomWebhook(rt, c ? 'ocean' : 'paypal', intent.intent_no, notice)
+    if (!c) {
+      await assert.rejects(confirmCustomWebhook(rt,'paypal',intent.intent_no,notice),{code:'UNALLOCATED_NEEDS_REFUND'})
+      assert.equal((await getIntent(pg,intent.id)).status,'unallocated_needs_refund')
+      assert.equal((await getOrder(pg,o.id)).paid_total_cents,10000)
+      continue
+    }
+    await confirmCustomWebhook(rt,'ocean',intent.intent_no,notice)
     assert.equal((await getIntent(pg, intent.id)).status, 'settled')
     assert.equal((await getOrder(pg, o.id)).paid_total_cents, 10300)
   }
@@ -723,7 +760,7 @@ test('A Stage 4 approval can be audited and renewed but cannot waive the final b
   assert.equal((await ship()).order.status, 'shipped')
 })
 
-test('Ocean creation validates billing and IP before reserving a key; lookup checks every signed attempt and requires one final sale', async t => {
+test('Ocean creation validates billing before reserving a key; lookup checks every signed attempt and requires one final sale', async t => {
   const {rt,pg,draft,session,capture,psp} = await setup(t)
   const order = await draft(), key = 'retry-with-address'
   const body = {payment_provider:'ocean_card',idempotency_key:key,amount_cents:100}
@@ -734,12 +771,11 @@ test('Ocean creation validates billing and IP before reserving a key; lookup che
     { ...billing, province: 'x'.repeat(101) }, { ...billing, city: 'x'.repeat(501) },
     { ...billing, address_1: 'x'.repeat(250), address_2: 'y'.repeat(250) }])
     await assert.rejects(session(order.id,key,{...body,billing_address:address}),{code:'INVALID_INTENT',httpStatus:400})
-  await assert.rejects(createPaymentIntent(rt,{id:order.id,actor:buyer,ip:'unknown',body:{...body,billing_address:billing}}),{code:'INVALID_INTENT'})
-  const longEmail = await draft({ customer_email: 'a'.repeat(40) + '@example.test' })
+  const longEmail = await draft({ customer_email: 'a'.repeat(88) + '@example.test' })
   await assert.rejects(session(longEmail.id,key,{...body,billing_address:billing}),{code:'INVALID_INTENT',httpStatus:400})
   assert.equal((await pg.query('SELECT id FROM d4u_custom_payment_intent')).rows.length,0)
-  const address = { ...withoutState, country_code: 'gb', first_name: 'A'.repeat(50), city: 'x'.repeat(500),
-    address_1: 'x'.repeat(300), address_2: 'y'.repeat(199), postal_code: 'Z'.repeat(50) }
+  const address = { ...withoutState, country_code: 'gb', first_name: 'A'.repeat(50), city: 'x'.repeat(50),
+    address_1: 'x'.repeat(100), address_2: 'y'.repeat(100), postal_code: 'Z'.repeat(20) }
   const i = await session(order.id,key,{...body,billing_address:address})
   assert.equal(i.session!.fields.billing_country, 'GB')
   assert.equal(i.session!.fields.billing_state, '')

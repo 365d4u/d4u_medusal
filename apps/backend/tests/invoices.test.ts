@@ -5,7 +5,7 @@ import { Modules } from "@medusajs/framework/utils"
 import { eventSchemaV8 } from '../src/modules/customization/schema-events-v8'
 import { beginInvoicePayment, validateInvoice, cleanInvoiceAddress, invoiceShortKey, invoicePayPath, validInvoiceKey,
   invoicePaymentChoice, assertInvoiceChoice, currentInvoiceSession, validateInvoiceProvider, OCEAN_INVOICE_PROVIDERS,
-  invoiceUnifiedToken, invoiceCompatKey, invoiceView, invoiceOrderSnapshot, invoiceStatus } from '../src/lib/invoices'
+  invoiceReturnToken, invoiceUnifiedToken, invoiceCompatKey, invoiceView, invoiceOrderSnapshot, invoiceStatus } from '../src/lib/invoices'
 import { database, paymentReturnUrl } from "../src/modules/payment-shared/security"
 import { redactWooUrl } from '../src/lib/woocommerce-logging'
 import { legacyInstallments } from '../src/lib/payment-policy'
@@ -23,7 +23,7 @@ test('Invoice amount is calculated from validated line items, ignoring supplied 
 })
 test('Invoice address validates required fields and normalizes country',()=>{
   assert.throws(()=>cleanInvoiceAddress({country_code:'US'}))
-  const address={first_name:'Test',last_name:'Buyer',address_1:'1 Main St',city:'San Jose',country_code:'US',phone:'2025550100'}
+  const address={first_name:'Test',last_name:'Buyer',address_1:'1 Main St',city:'San Jose',country_code:'US',phone:'+12025552345'}
   assert.equal(cleanInvoiceAddress({...address,province:'CA',postal_code:'95110'}).country_code,'us')
   for (const country_code of ['US','ca']) {
     assert.throws(()=>cleanInvoiceAddress({...address,country_code,province:'  ',postal_code:'12345'}))
@@ -121,7 +121,8 @@ test('beginInvoicePayment ignores soft-deleted Ocean failure receipts when inspe
     INSERT INTO "order" VALUES ('order_inv_sd_1','{}',NULL);
     CREATE TABLE d4u_custom_order(medusa_order_id text);
     CREATE TABLE d4u_order_action(order_id text,business_env text,state text,action text,result jsonb)`)
-  await pg.exec(`CREATE TABLE d4u_content_record(id text PRIMARY KEY,key text,payload jsonb,created_at timestamptz,updated_at timestamptz,deleted_at timestamptz);`)
+  await pg.exec(`CREATE TABLE d4u_payment_gateway_evidence(session_id text,target_type text,target_ref text,allocation_status text,business_env text);
+    CREATE TABLE d4u_content_record(id text PRIMARY KEY,key text,payload jsonb,created_at timestamptz,updated_at timestamptz,deleted_at timestamptz);`)
   t.mock.method(pool, 'query', (sql: string, args?: any[]) => pg.query(sql, args))
   try {
     const record = {
@@ -144,7 +145,7 @@ test('beginInvoicePayment ignores soft-deleted Ocean failure receipts when inspe
       `INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at,deleted_at) VALUES($1,$2,$3,now(),now(),now())`,
       ['rcpt_deleted', 'ocean-receipt:payses_sd_1', JSON.stringify({ payment_status: '0' })]
     )
-    const billing = { first_name: 'Test', last_name: 'Buyer', address_1: '1 Main St', address_2: '', city: 'San Jose', province: 'CA', postal_code: '95110', country_code: 'us', phone: '2025550100' }
+    const billing = { first_name: 'Test', last_name: 'Buyer', address_1: '1 Main St', address_2: '', city: 'San Jose', province: 'CA', postal_code: '95110', country_code: 'us', phone: '+12025552345' }
     const existingSession = {
       id: 'payses_sd_1',
       provider_id: 'pp_oceanpayment_oceanpayment',
@@ -194,6 +195,14 @@ test('beginInvoicePayment ignores soft-deleted Ocean failure receipts when inspe
     assert.deepEqual(deletedSessions, [])
     assert.equal(createdSessions.length, 0)
 
+    // Never reissue a stale signed form. This fixture has no verifiable
+    // provider binding, so retirement must fail closed without a second debit.
+    const stale=invoiceReturnToken(record,Math.floor(Date.now()/1000)-1)
+    for (const path of [invoicePayPath(record),'/pay/'+stale]) {
+      Object.assign(existingSession.data,{fields:{backUrl:'https://shop.invalid'+path+'?payment_return=1'}})
+      await assert.rejects(beginInvoicePayment(scope,record,input,'192.0.2.10'),/Cancellation has not been confirmed/)
+      assert.equal(createdSessions.length,0)
+    }
     // Non-deleted failed receipt IS honored -> failed session is deleted and a new session is created
     await pg.query(
       `INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at,deleted_at) VALUES($1,$2,$3,now(),now(),NULL)`,
@@ -202,8 +211,8 @@ test('beginInvoicePayment ignores soft-deleted Ocean failure receipts when inspe
     const recreated = await beginInvoicePayment(scope, record, input, '192.0.2.10')
     assert.deepEqual(deletedSessions, ['payses_sd_1'])
     assert.equal(recreated.session.id, 'payses_sd_2')
-    assert.equal(recreated.session.data.cancel_path, invoicePayPath(record))
-    assert.equal(recreated.session.data.return_path, invoicePayPath(record) + '?payment_return=1')
+    assert.notEqual(recreated.session.data.cancel_path, invoicePayPath(record))
+    assert.match(recreated.session.data.return_path, /^\/pay\/irt_.*\?payment_return=1$/)
     assert.equal(recreated.session.data.back_path, recreated.session.data.return_path)
   } finally {
     for (const [k, v] of Object.entries(prev)) if (v === undefined) delete process.env[k]; else process.env[k] = v

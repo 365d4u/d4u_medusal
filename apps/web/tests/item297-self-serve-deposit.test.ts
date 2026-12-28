@@ -910,6 +910,8 @@ describe('Item 297 Wave 2 Lane A: Playwright Chromium E2E (eligible/disabled PDP
   let lastDepositEmail: string | null = null
   let lastDepositWasGuest = false
   let authSessionValid = true
+  let unifiedDeposit = false
+  const previewAuth: Array<string | undefined> = []
   let releaseSlowDeposit: (() => void) | null = null
 
   const CATALOG_FIXTURES = [
@@ -1050,6 +1052,30 @@ describe('Item 297 Wave 2 Lane A: Playwright Chromium E2E (eligible/disabled PDP
         return
       }
 
+      if (url.pathname === '/store/payments/capabilities' && unifiedDeposit) {
+        res.end(JSON.stringify({ version: 1, card: true }))
+        return
+      }
+      if (url.pathname === '/store/payments/resolve' && unifiedDeposit) {
+        previewAuth.push(req.headers.authorization)
+        const body = await readJsonBody(req)
+        assert.equal((body.target as {kind: string}).kind, 'self_serve_deposit')
+        res.end(JSON.stringify({
+          version: 1, target_type: 'payment_card', display_ref: 'bespoke-diamond-lion-medallion',
+          target_revision: 'a'.repeat(64), amount_cents: 10000, currency_code: 'usd', channels: ['paypal'], current: null,
+          card: {
+            unissued: true, card_no: '', status: 'open', effective_status: 'open', expires_at: null,
+            currency_code: 'usd', total_amount_cents: 10000, suggested_total_cents: 10000,
+            ocean_over_limit: false, ocean_exempt: false, ocean_sandbox: false,
+            items: [{
+              custom_order_id: 'pending', custom_order_no: '', item_kind: 'new_draft_deposit',
+              target_type: 'custom_draft', label: 'Bespoke Diamond Lion Medallion', amount_cents: 10000,
+              suggested_amount_cents: 10000, allow_amount_edit: false, allow_customer_deselect: false,
+            }],
+          },
+        }))
+        return
+      }
       if (url.pathname === '/store/payment-policy' && req.method === 'GET') {
         res.end(
           JSON.stringify({
@@ -1671,6 +1697,8 @@ describe('Item 297 Wave 2 Lane A: Playwright Chromium E2E (eligible/disabled PDP
     lastDepositEmail = null
     lastDepositWasGuest = false
     authSessionValid = true
+    unifiedDeposit = false
+    previewAuth.length = 0
     releaseSlowDeposit = null
     consoleErrors.length = 0
     pageErrors.length = 0
@@ -1813,7 +1841,7 @@ describe('Item 297 Wave 2 Lane A: Playwright Chromium E2E (eligible/disabled PDP
     await p.locator('#card-shipping-city').fill(overrides.city ?? 'New York')
     await p.locator('#card-shipping-province').selectOption(overrides.province ?? 'NY')
     await p.locator('#card-shipping-postal-code').fill(overrides.postalCode ?? '10022')
-    await p.locator('#card-shipping-phone').fill(overrides.phone ?? '+12125550194')
+    await p.locator('#card-shipping-phone').fill(overrides.phone ?? '+12125552345')
   }
 
   it('lets guests go straight from custom PDP to /pay/deposit/[handle] with zero PDP email modal and pay after entering email once', async () => {
@@ -1876,6 +1904,19 @@ describe('Item 297 Wave 2 Lane A: Playwright Chromium E2E (eligible/disabled PDP
     assert.equal(depositRequests.at(-1)?.auth, null)
     assert.equal(depositRequests.at(-1)?.body.notes, 'A brushed finish')
     assert.notEqual(depositRequests.at(-1)?.idempotencyHeader, depositRequests[0].idempotencyHeader)
+  })
+
+  it('Item 709 opens a read-only member deposit preview from the PDP before issuing any card', async () => {
+    unifiedDeposit = true
+    const p = page!
+    await setLoggedInCookies(p)
+    await p.goto('/product/bespoke-diamond-lion-medallion', { waitUntil: 'networkidle' })
+    await p.getByTestId('pdp-self-serve-deposit-cta').click()
+    await p.waitForURL('**/pay/deposit/bespoke-diamond-lion-medallion')
+    await p.getByTestId('card-pay-button').waitFor()
+    assert.ok(previewAuth.includes('Bearer at_item297_valid'))
+    assert.equal(depositRequests.length, 0)
+    assert.equal(intentRequests.length, 0)
   })
 
   it('sends signed-in buyer directly from PDP to /pay/<token> with zero modal, preserves Idempotency-Key across 500 retry, prevents double-click duplicates, and auto-prefills billing email', async () => {
@@ -2117,6 +2158,7 @@ describe('Item 297 Wave 2 Lane A: Playwright Chromium E2E (eligible/disabled PDP
       { width: 320, height: 568 },
     ]) {
       const mp = await openPage(vp, 2)
+      await mp.emulateMedia({ reducedMotion:'reduce' })
       await setLoggedInCookies(mp)
       await mp.goto('/product/bespoke-diamond-lion-medallion', { waitUntil: 'networkidle' })
 
@@ -2160,7 +2202,10 @@ describe('Item 297 Wave 2 Lane A: Playwright Chromium E2E (eligible/disabled PDP
           footer.parentElement?.insertBefore(spacer, footer)
         }
       })
-      await mp.locator('[data-custom-pdp-pill="how-to-start"]').click()
+      // Center the tab away from the sticky header before switching panels.
+      const howToStart = mp.locator('[data-custom-pdp-pill="how-to-start"]')
+      await howToStart.evaluate(el => el.scrollIntoView({ block:'center', behavior:'instant' }))
+      await howToStart.click()
       const htsQuoteBtn = mp.getByTestId('how-to-start-quote-cta')
       await htsQuoteBtn.scrollIntoViewIfNeeded()
       await htsQuoteBtn.evaluate((el) => {
@@ -2193,8 +2238,16 @@ describe('Item 297 Wave 2 Lane A: Playwright Chromium E2E (eligible/disabled PDP
       )
       for (const ch of ['sms', 'whatsapp', 'phone'] as const) {
         const chLoc = mp.getByTestId(`how-to-start-quote-channel-${ch}`)
-        await chLoc.scrollIntoViewIfNeeded()
-        await chLoc.click({ trial: true })
+        // Scroll only the menu body. Scrolling the document can move its trigger
+        // out of view and dismiss the menu before Playwright performs a hit test.
+        const reachable = await chLoc.evaluate((link) => {
+          const body = link.closest<HTMLElement>('[data-testid="how-to-start-quote-body"]')!
+          body.scrollTop += link.getBoundingClientRect().top - body.getBoundingClientRect().top
+          const rect = link.getBoundingClientRect()
+          const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)
+          return link.matches('a[href]') && link.contains(hit)
+        })
+        assert.ok(reachable, vp.width + 'px unobstructed ' + ch + ' menu link')
       }
       await assertLayoutHygiene(mp, `Compact mobile ${vp.width}x${vp.height} How to Start quote menu`)
       await mp.keyboard.press('Escape')

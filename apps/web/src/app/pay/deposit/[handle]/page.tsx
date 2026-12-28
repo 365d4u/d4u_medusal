@@ -1,3 +1,4 @@
+import { unifiedCardEnabled } from '@/lib/unified-payment-bff'
 import type { Metadata } from 'next'
 import { headers } from 'next/headers'
 import { redirect } from 'next/navigation'
@@ -43,6 +44,7 @@ export default async function DirectDepositCheckoutPage({
   params: Promise<{ handle: string }>
 }) {
   const [{ handle }, reqHeaders] = await Promise.all([params, headers()])
+  if (await unifiedCardEnabled()) return <CardCheckoutClient key={handle} depositHandle={handle} unified />
   const cartSalesChannelId = readCartSalesChannelFromCookieHeader(
     reqHeaders.get('cookie')
   )

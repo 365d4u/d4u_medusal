@@ -3,11 +3,14 @@ import { Modules } from '@medusajs/framework/utils'
 import { database, decimal } from '../modules/payment-shared/security'
 import { oceanFinality } from '../modules/payment-shared/ocean-finality'
 import { verifyNotification } from '../modules/oceanpayment/protocol'
+import { unifiedPayPalReference } from '../modules/unified-payment/reference'
+import { paypalException, recordPaypalException } from '../modules/paypal/events'
 import { PayPalClient, webhookVerification } from '../modules/paypal/client'
 import { recordEvidence } from '../modules/payment-shared/evidence'
 import { minorUnits } from '../modules/payment-shared/money-amount'
-import { invoicePayPath } from './invoices'
-import { legacyPaymentStatus } from './woo-invoice-links'
+import { paymentAlert } from './payment-alerts'
+import { invoicePaymentLock, invoicePayPath } from './invoices'
+import { legacyPaymentStatus } from './woo-payment-status'
 
 const db=()=>database(process.env.DATABASE_URL!)
 const paypal=new PayPalClient()
@@ -16,21 +19,32 @@ type Result={number:string,method:string,transaction:string,amount:string,curren
   state:'captured'|'pending'|'declined'|'refunded',ref?:string}
 
 // Only older Woo sessions use this protocol. New sessions use native provider webhooks.
-async function oldPayPal(event:any,headers:Record<string,string>):Promise<Result|null>{
+async function oldPayPal(event:any,headers:Record<string,string>,raw:Buffer):Promise<Result|null>{
   const resource=event?.resource
+  if (unifiedPayPalReference(resource)) return null
   const ref=resource?.supplementary_data?.related_ids?.order_id
   const capture=resource?.supplementary_data?.related_ids?.capture_id||resource?.id
-  if(!/^PAYMENT\.CAPTURE\./.test(event?.event_type||'')||!ref)return null
+  const exception=paypalException(event?.event_type)
+  if(!exception && (!/^PAYMENT\.CAPTURE\./.test(event?.event_type||'')||!ref))return null
+  const env=process.env
+  const opts={client_id:env.PAYPAL_CLIENT_ID!,client_secret:env.PAYPAL_CLIENT_SECRET!,environment:env.PAYPAL_ENVIRONMENT!}
+  const webhookId=env.WOO_PAYPAL_WEBHOOK_ID
+  if(!webhookId||!headers['paypal-transmission-sig'])return invalid()
+  const verify=async()=>{
+    const verified=await paypal.request(opts,'/v1/notifications/verify-webhook-signature','POST',
+      webhookVerification(webhookId,headers,event,raw))
+    if(verified.verification_status!=='SUCCESS')return invalid()
+  }
+  if(exception) {
+    await verify()
+    await recordPaypalException(event,env.DATABASE_URL!)
+    if(event.event_type!=='PAYMENT.CAPTURE.REFUNDED'||!ref)return null
+  }
   if(!/^[A-Z0-9]{1,24}$/.test(ref)||!/^[A-Z0-9]{1,24}$/.test(capture))return invalid()
   const found=await db().query('SELECT order_number FROM d4u_woo_payment_link WHERE paypal_order=$1',[ref])
   if(!found.rows.length)return null
   if(found.rows.length!==1)return invalid()
-  const env=process.env
-  const opts={client_id:env.PAYPAL_CLIENT_ID!,client_secret:env.PAYPAL_CLIENT_SECRET!,environment:env.PAYPAL_ENVIRONMENT!}
-  if(!env.WOO_PAYPAL_WEBHOOK_ID||!headers['paypal-transmission-sig'])return invalid()
-  const checked=await paypal.request(opts,'/v1/notifications/verify-webhook-signature','POST',
-    webhookVerification(env.WOO_PAYPAL_WEBHOOK_ID,headers,event))
-  if(checked.verification_status!=='SUCCESS')return invalid()
+  if(!exception)await verify()
   const paid=await paypal.request(opts,'/v2/payments/captures/'+capture)
   if(paid.id!==capture||paid.supplementary_data?.related_ids?.order_id!==ref)return invalid()
   const state=paid.status==='COMPLETED'?'captured':paid.status==='REFUNDED'?'refunded':
@@ -54,7 +68,9 @@ export function oldOcean(gateway:string,data:any,env:NodeJS.ProcessEnv=process.e
   const account=letter?env[prefix+'_ACCOUNT']:env.OCEAN_ACCOUNT
   verifyNotification(data,account!,env[prefix+'_TERMINAL']!,env[prefix+'_SECURE_CODE']!)
   return {number,method,transaction:String(data.payment_id),amount:data.order_amount,currency:data.order_currency,
-    state:oceanFinality('notification',data),...(letter?{ref}:{})}
+    state:oceanFinality('notification',data,letter ? {
+      session_id:ref,order_number:ref,trade_id:data.payment_id,method:letter==='K'?'Klarna':'Afterpay',
+    } : undefined),...(letter?{ref}:{})}
 }
 
 async function persist(r:Result,returning:boolean){
@@ -86,18 +102,18 @@ async function persist(r:Result,returning:boolean){
           decimal(invoice.amount)!==decimal(r.amount)||invoice.currency_code!=='usd')) return invalid()
       let extra=false
       if (invoice && r.state==='captured') {
-        // Include native captures from before the shared evidence ledger existed.
+        const family=r.method==='ppcp-gateway'?'paypal':'ocean'
         const prior=await c.query(`SELECT 1 FROM payment WHERE payment_collection_id=$1
           AND captured_at IS NOT NULL AND deleted_at IS NULL LIMIT 1`,[invoice.payment_collection_id])
-        const status=await recordEvidence(c,{
-          family:r.method==='ppcp-gateway'?'paypal':'ocean',id:r.transaction,
-          targetType:'invoice',targetRef:invoice.order_id,session:'woo:'+r.number,
-          amount:minorUnits(r.amount),currency:r.currency,
-          extra:!!prior.rows.length || (wasPaid && row.bill.transaction_id!==r.transaction),
-        })
+        const status=await recordEvidence(c,{family,id:r.transaction,targetType:'invoice',targetRef:invoice.order_id,
+          session:'woo:'+r.number,amount:minorUnits(r.amount),currency:r.currency,
+          invoiceContact:{number:r.number,email:invoice.email || row.bill.billing?.email},
+          extra:!!prior.rows.length || (wasPaid && row.bill.transaction_id!==r.transaction)})
         extra=status!=='allocated'
+        if (!extra && !wasPaid) paymentAlert('manual_resolution_required','woo:'+r.number,{
+          ref:r.number,email:invoice.email || row.bill.billing?.email,amount:r.amount,currency:r.currency,
+          channel:family,transaction:r.transaction})
       }
-      // Preserve the winning payment and its status for reconciliation.
       if (extra) update.legacy_receipt_review=true
       else if(r.state==='refunded'&&row.bill.transaction_id===r.transaction){
         update.status='wc-refunded'
@@ -128,7 +144,7 @@ export async function legacyGatewayResult(req:any){
   const data=req.method==='GET'?req.query:raw.startsWith('<')?
     new XMLParser({parseTagValue:false,trimValues:false}).parse(raw).response:
     raw.startsWith('{')?JSON.parse(raw):Object.fromEntries(new URLSearchParams(raw))
-  const r=gateway==='paypal'?await oldPayPal(data,req.headers):oldOcean(gateway.replace(/-return$/,''),data)
+  const r=gateway==='paypal'?await oldPayPal(data,req.headers,req.body):oldOcean(gateway.replace(/-return$/,''),data)
   if(!r)return null
-  return req.scope.resolve(Modules.LOCKING).execute('woo-bill:'+r.number,()=>persist(r,returning),{timeout:30})
+  return req.scope.resolve(Modules.LOCKING).execute(invoicePaymentLock({created_by:'api:woo-bill',display_id:r.number}),()=>persist(r,returning),{timeout:8})
 }

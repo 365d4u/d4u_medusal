@@ -1,3 +1,14 @@
+import {
+  buildOrderNotificationConsentRecord,
+  codePointLength,
+  normalizePaymentPhoneToE164,
+  validatePaymentAddress,
+  validatePaymentCity,
+  validatePaymentCountryCode,
+  validatePaymentEmail,
+  validatePaymentPostalCode,
+  validatePaymentProvince,
+} from '../../../../packages/contracts/src/card-payment-contact.ts'
 import { checkoutProviderToken, checkoutReturnToken } from './checkout-return.ts'
 import { purchaseSignals, type PurchaseSignal } from './tracking/types.ts'
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
@@ -47,8 +58,6 @@ export const CART_UPSTREAM_TIMEOUT_MS = 45_000
 const REGION_CACHE_TTL_MS = 60 * 1000
 const SAFE_SALES_CHANNEL_PATTERN = /^sc_[A-Za-z0-9_-]{1,120}$/
 const SAFE_PRODUCT_HANDLE_PATTERN = /^[A-Za-z0-9._-]{1,160}$/
-
-export const FREE_INTL_SHIPPING_THRESHOLD_CENTS = 30_000 // USD 300.00
 
 export const ALLOWED_STOREFRONT_PROVIDERS = [
   ...installmentIds,
@@ -1016,6 +1025,8 @@ function buildForwardedHeaders(
   if (forwardedFor) headers['x-forwarded-for'] = forwardedFor
   const realIp = request.headers.get('x-real-ip')?.trim()
   if (realIp) headers['x-real-ip'] = realIp
+  const cf = process.env.TRUST_CF_CONNECTING_IP === 'true' && request.headers.get('cf-connecting-ip')?.trim()
+  if (cf) headers['x-forwarded-for'] = cf
   const userAgent = request.headers.get('user-agent')?.trim()
   if (userAgent) headers['user-agent'] = userAgent
   return headers
@@ -1582,7 +1593,7 @@ export function projectStorefrontCart(
     })
   }
 
-  // Authoritative pre-discount subtotal (voucher-free item subtotal) for USD $300.00 intl threshold.
+  // Authoritative pre-discount subtotal (voucher-free item subtotal).
   const originalItemSubtotalRaw = rawCart.original_item_subtotal
   let preDiscountCents = preDiscountCentsFromLines
   if (
@@ -1597,10 +1608,6 @@ export function projectStorefrontCart(
       preDiscountCents = parsedOriginal
     }
   }
-  const remainingIntlCents = Math.max(
-    0,
-    FREE_INTL_SHIPPING_THRESHOLD_CENTS - preDiscountCents
-  )
 
   const customerRec =
     rawCart.customer && typeof rawCart.customer === 'object'
@@ -1699,7 +1706,7 @@ export function projectStorefrontCart(
     tax_total: safeStorefrontAmount(rawCart.tax_total, '0.00'),
     total: safeStorefrontAmount(rawCart.total, '0.00'),
     pre_discount_subtotal: formatCentsToMajorDecimal(preDiscountCents),
-    free_intl_shipping_remaining: formatCentsToMajorDecimal(remainingIntlCents),
+    free_intl_shipping_remaining: '0.00',
     cart_revision: cartRevision,
     region_countries: regionCountries,
   }
@@ -2987,56 +2994,74 @@ function validateCheckoutAddressInput(
       return { ok: false, message: `Unsupported ${label} field: ${key}` }
     }
   }
-  const str = (key: (typeof ADDRESS_ALLOWED_KEYS)[number], max = 200) => {
-    const val = rec[key]
-    if (val === undefined || val === null) return ''
-    if (typeof val !== 'string') return ''
-    return val.replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, max)
-  }
-
-  const first_name = str('first_name', 100)
-  const last_name = str('last_name', 100)
-  const company = str('company', 120)
-  const address_1 = str('address_1', 300)
-  const address_2 = str('address_2', 200)
-  const city = str('city', 120)
-  const province = str('province', 100)
-  const postal_code = str('postal_code', 50)
-  const country_code = str('country_code', 10).toLowerCase()
-  const phone = str('phone', 50)
-
-  if (!shippingOnly && (!first_name || !last_name)) {
-    return { ok: false, message: `Please enter first and last name for ${label}.` }
-  }
-  if (!shippingOnly && !address_1) {
-    return { ok: false, message: `Please enter a street address for ${label}.` }
-  }
-  if (!city) {
-    return { ok: false, message: `Please enter a city for ${label}.` }
-  }
-  if (!shippingOnly && !phone) {
-    return { ok: false, message: `Please enter a phone number for ${label}.` }
-  }
-  if (!/^[a-z]{2}$/.test(country_code)) {
-    return { ok: false, message: `Please select a valid country for ${label}.` }
-  }
-  if (allowedCountries.size > 0 && !allowedCountries.has(country_code)) {
-    return {
-      ok: false,
-      message: `Selected country (${country_code.toUpperCase()}) is not currently supported in this shipping region.`,
-    }
-  }
-  if ((country_code === 'us' || country_code === 'ca') && (!province || !postal_code)) {
-    return {
-      ok: false,
-      message: `Please enter a state or province and postal code for ${label}.`,
+  const allowedList = [...allowedCountries].map((iso_2) => ({ iso_2 }))
+  if (rec.company !== undefined && rec.company !== null && rec.company !== '') {
+    if (
+      typeof rec.company !== 'string' ||
+      /[\u0000-\u001f\u007f]/.test(rec.company) ||
+      codePointLength(rec.company.trim()) > 200
+    ) {
+      return { ok: false, message: 'Enter a valid company name.' }
     }
   }
 
-  const destination = { city, province, postal_code, country_code }
-  return { ok: true, value: shippingOnly ? destination : {
-    ...destination, first_name, last_name, company, address_1, address_2, phone,
-  } }
+  const trimStr = (key: (typeof ADDRESS_ALLOWED_KEYS)[number]) =>
+    typeof rec[key] === 'string' ? rec[key].trim() : ''
+
+  if (shippingOnly) {
+    const countryErr = validatePaymentCountryCode(rec.country_code, {
+      allowedCountries: allowedList,
+    })
+    if (countryErr) return { ok: false, message: countryErr }
+    const country_code = trimStr('country_code').toLowerCase()
+    const cityErr = validatePaymentCity(rec.city)
+    if (cityErr) return { ok: false, message: cityErr }
+    const provinceErr = validatePaymentProvince(rec.province, country_code)
+    if (provinceErr) return { ok: false, message: provinceErr }
+    const usOrCa = country_code === 'us' || country_code === 'ca'
+    const postalErr = validatePaymentPostalCode(rec.postal_code, country_code, {
+      required: usOrCa,
+    })
+    if (postalErr) return { ok: false, message: postalErr }
+    return {
+      ok: true,
+      value: {
+        city: trimStr('city'),
+        province: trimStr('province'),
+        postal_code: trimStr('postal_code'),
+        country_code,
+      },
+    }
+  }
+
+  const errors = validatePaymentAddress(rec, {
+    postalRequiredMode: 'us_ca',
+    allowedCountries: allowedList,
+  })
+  const firstError = Object.values(errors).find(Boolean)
+  if (firstError) {
+    return { ok: false, message: firstError }
+  }
+
+  const normalizedCountry = trimStr('country_code').toLowerCase()
+  const rawPhone = trimStr('phone')
+  const normalizedPhone = normalizePaymentPhoneToE164(rawPhone, normalizedCountry) ?? rawPhone
+
+  return {
+    ok: true,
+    value: {
+      city: trimStr('city'),
+      province: trimStr('province'),
+      postal_code: trimStr('postal_code'),
+      country_code: normalizedCountry,
+      first_name: trimStr('first_name'),
+      last_name: trimStr('last_name'),
+      company: trimStr('company'),
+      address_1: trimStr('address_1'),
+      address_2: trimStr('address_2'),
+      phone: normalizedPhone,
+    },
+  }
 }
 
 export const handleCheckoutAddress = cartEndpoint(async (request, options) => {
@@ -3058,6 +3083,7 @@ export const handleCheckoutAddress = cartEndpoint(async (request, options) => {
     'billing_address',
     'same_as_shipping',
     'order_note',
+    'order_notification_consent',
     'attribution',
   ])
   if (!bodyResult.ok) return bodyResult.response
@@ -3067,16 +3093,19 @@ export const handleCheckoutAddress = cartEndpoint(async (request, options) => {
       Object.keys(bodyResult.body).some(key => key !== 'shipping_only' && key !== 'shipping_address'))) {
     return jsonBffResponse({ code: 'INVALID_INPUT', message: 'Invalid delivery request.' }, { status: 400 })
   }
+  if (!shippingOnly) {
+    const emailErr = validatePaymentEmail(bodyResult.body.email)
+    if (emailErr) {
+      return jsonBffResponse(
+        { code: 'INVALID_INPUT', message: emailErr },
+        { status: 400 }
+      )
+    }
+  }
   const rawEmail =
     typeof bodyResult.body.email === 'string'
       ? bodyResult.body.email.trim().toLowerCase()
       : ''
-  if (!shippingOnly && (!rawEmail || rawEmail.length > 254 || !SIMPLE_EMAIL_PATTERN.test(rawEmail))) {
-    return jsonBffResponse(
-      { code: 'INVALID_INPUT', message: 'Please enter a valid email address.' },
-      { status: 400 }
-    )
-  }
 
   const sameAsShipping =
     bodyResult.body.same_as_shipping === undefined
@@ -3146,12 +3175,21 @@ export const handleCheckoutAddress = cartEndpoint(async (request, options) => {
   if (orderNote !== undefined && (typeof orderNote !== 'string' || orderNote.length > 500 || /[<>\u0000]/.test(orderNote))) {
     return jsonBffResponse({ code: 'INVALID_INPUT', message: 'Please check your order note.' }, { status: 400 })
   }
+  const rawOrderConsent = bodyResult.body.order_notification_consent
+  if (rawOrderConsent !== undefined && typeof rawOrderConsent !== 'boolean') {
+    return jsonBffResponse({ code: 'INVALID_INPUT', message: 'Invalid notification preference.' }, { status: 400 })
+  }
+  const consentMeta =
+    typeof rawOrderConsent === 'boolean'
+      ? buildOrderNotificationConsentRecord(rawOrderConsent, { sourcePath: '/checkout' })
+      : undefined
   const updateBody: Record<string, unknown> = {
     shipping_address: shippingCheck.value,
     ...(!shippingOnly && { email: rawEmail, billing_address: billingValue }),
-    ...((attrCheck.value || orderNote !== undefined) && { metadata: {
+    ...((attrCheck.value || orderNote !== undefined || consentMeta !== undefined) && { metadata: {
       ...(attrCheck.value && { d4u_attribution_v1: attrCheck.value }),
       ...(typeof orderNote === 'string' && { checkout_note: orderNote.trim() }),
+      ...(consentMeta !== undefined && { order_notification_consent: consentMeta }),
     } }),
   }
 
@@ -4011,7 +4049,7 @@ function bindingForAttempt(
 }
 
 // A late return may still have its signed checkout while another bag is active.
-function completedReturnCleanup(
+export function completedReturnCleanup(
   request: Request, secret: string, secure: boolean, nowMs: number, paidCartId: string
 ): string[] {
   const cart = readSignedCartCookie(request, secret, nowMs).payload

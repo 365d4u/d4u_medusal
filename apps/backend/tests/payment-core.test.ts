@@ -82,6 +82,10 @@ test('Ocean notification and lookup terminal codes cannot substitute for each ot
   for(const auth of ['','1','2','unknown']) assert.equal(oceanFinality('query',{payment_results:'1',auth_status:auth,payment_authType:'2'}),'pending')
   assert.equal(oceanFinality('notification',{payment_status:'1',payment_authType:'2'}),'captured')
   assert.equal(oceanFinality('query',{payment_results:'1',auth_status:'3'}),'captured')
+  assert.equal(oceanFinality('query',{payment_results:'17',auth_status:''}),'declined')
+  assert.equal(oceanFinality('query',{payment_results:'17',auth_status:'0'}),'declined')
+  for(const auth of ['1','2','3','unknown']) assert.equal(oceanFinality('query',{payment_results:'17',auth_status:auth}),'pending')
+  assert.equal(oceanFinality('notification',{payment_status:'17',payment_authType:'0'}),'pending')
 })
 
 test('signed Ocean receipts fence pre-authorization, retain first success and reconcile extra and switched invoice debits',async t=>{
@@ -93,6 +97,10 @@ test('signed Ocean receipts fence pre-authorization, retain first success and re
   await pg.exec(`ALTER TABLE payment_session ADD COLUMN amount numeric DEFAULT 10, ADD COLUMN currency_code text DEFAULT 'usd';
     ALTER TABLE d4u_content_record ADD COLUMN created_at timestamptz, ADD COLUMN updated_at timestamptz;
     CREATE UNIQUE INDEX key_alive ON d4u_content_record(key) WHERE deleted_at IS NULL;
+    CREATE TABLE order_payment_collection(order_id text,payment_collection_id text,deleted_at timestamptz);
+    CREATE TABLE payment_collection(id text,amount numeric,captured_amount numeric,currency_code text,deleted_at timestamptz);
+    INSERT INTO order_payment_collection VALUES('ord','invoice_pc',null);
+    INSERT INTO payment_collection VALUES('invoice_pc',10,0,'usd',null);
     INSERT INTO d4u_content_record VALUES('inv','invoice:1','{"order_id":"ord","payment_collection_id":"invoice_pc"}')`)
   const binding={session_id:'payses_card',amount:'10.00',currency:'USD',method:'Credit Card'}
   const data={binding,seal:seal(binding,secret),invoice_number:1}
@@ -133,6 +141,10 @@ test('signed Ocean receipts fence pre-authorization, retain first success and re
   await anomalies(req,res)
   assert.equal(res.code,403)
   req.staff_grant.custom_order_role='finance'
+  const outstanding=(await anomalies(req,res) as any).anomalies
+  assert.equal(outstanding.length,3)
+  assert.equal(outstanding.find(r=>r.psp_transaction_id==='op1').status,'allocated_invoice_unsettled')
+  await pg.query('UPDATE payment_collection SET captured_amount=amount')
   assert.equal((await anomalies(req,res) as any).anomalies.length,2)
   options.webhook_id='webhook'
   const headers=Object.fromEntries(['auth-algo','cert-url','transmission-id','transmission-sig','transmission-time']

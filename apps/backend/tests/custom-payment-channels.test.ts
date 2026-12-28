@@ -92,22 +92,29 @@ for (const plan of plans) test(plan.method + ' card checkout binds the trade, te
   await assert.rejects(start('sandbox'), { code: 'PROVIDER_DISABLED' })
   config.ocean.environment = 'production'
   rt.oceanPolicy = async () => ({ enabled: true, threshold: 5.01, currency: 'usd' })
-  await assert.rejects(start('limited'), { code: 'OCEAN_LIMIT_EXCEEDED' })
   assert.equal(routes.length, 0)
-  rt.oceanPolicy = async () => ({ enabled: true, threshold: 6, currency: 'usd' })
   const {email,...payer} = billing
   const address = {...payer,city:'New York',postal_code:'10001'}
   const recipient = {...address,first_name:'Recipient',address_1:'2 Real Road',city:'Toronto',province:'ON',
-    country_code:'CA',postal_code:'M5V 2T6',phone:'4161234567'}
-  const v1 = await createPaymentIntent(rt,{actor:holder,id:issued.access_token,ip:'192.0.2.1',body:{
+    country_code:'CA',postal_code:'M5V 2T6',phone:'+14165552345'}
+  const separate = () => createPaymentIntent(rt,{actor:holder,id:issued.access_token,ip:'192.0.2.1',body:{
     payment_provider:provider,idempotency_key:'separate',selected_order_ids:[a.id],
     contact_version:1,email,same_address:false,billing_address:address,shipping_address:recipient,
   }})
+  const createSession=rt.intentGateway.createSession
+  rt.intentGateway.createSession=async()=>{ throw new Error('pre-dispatch failure') }
+  await assert.rejects(separate(),{code:'SESSION_FAILED'})
+  rt.intentGateway.createSession=createSession
+  assert.equal(routes.length,0)
+  assert.equal((await pg.query<Row>('SELECT failure_code FROM d4u_custom_payment_intent WHERE payment_card_id=$1',[issued.id])).rows[0].failure_code,'SESSION_LOCAL_FAILED')
+  const v1=await separate()
   const outbound = trades.get(v1.intent_no)!
-  assert.deepEqual([outbound.billing_firstName,outbound.billing_email,outbound.billing_country,outbound.billing_address,
-    outbound.ship_firstName,outbound.ship_country,outbound.ship_addr,outbound.ship_city,outbound.ship_phone,outbound.ship_zip],
-    ['Ada',email,'US',address.address_1,'Recipient','CA',recipient.address_1,'Toronto',recipient.phone,recipient.postal_code])
-  assert.equal((await pg.query<Row>('SELECT provider_id FROM d4u_payment_contact WHERE session_id=$1',[v1.intent_no])).rows[0].provider_id,provider)
+  assert.deepEqual([outbound.billing_firstName,outbound.billing_email,outbound.billing_country,outbound.billing_address],
+    ['Ada',email,'US',address.address_1])
+  assert.deepEqual(Object.keys(outbound).filter(k=>k.startsWith('ship_')),[])
+  const savedContact = (await pg.query<Row>('SELECT provider_id, contact_json FROM d4u_payment_contact WHERE session_id=$1',[v1.intent_no])).rows[0]
+  assert.equal(savedContact.provider_id,provider)
+  assert.equal(savedContact.contact_json.shipping_address.address_1,recipient.address_1)
   assert.equal((await confirm(v1.return_ref,true)).safe_to_retry,true)
   routes.length=0
   invalidRedirect = true
@@ -132,10 +139,10 @@ for (const plan of plans) test(plan.method + ' card checkout binds the trade, te
     assert.equal(result.status, 'cancelled')
     assert.equal(result.safe_to_retry, true)
   }
-  // A missing trade, a preauthorization, or a lost close reply cannot allow a new charge.
-  const approved=await newTrade('approved')
+  const absent=await newTrade('absent')
   queryResult='2'
-  assert.equal((await confirm(approved.return_ref,true)).safe_to_retry,false)
+  assert.equal((await confirm(absent.return_ref,true)).safe_to_retry,true)
+  const approved=await newTrade('approved')
   queryResult='1'
   authStatus='1'
   assert.equal((await confirm(approved.return_ref,true)).can_request_cancel,false)
@@ -143,11 +150,10 @@ for (const plan of plans) test(plan.method + ' card checkout binds the trade, te
   authStatus='0'
   assert.equal((await confirm(approved.return_ref,true)).safe_to_retry,false)
   assert.ok(!routes.includes('/gateway/service/auth'))
-  // Item 492 Wave B: an unconfirmed/lost BNPL close reply on an unpaid/unapproved trade still retires cleanly
-  // after re-verifying zero capture/authorization, while racing capture (duringClose below) settles safely.
+  // A lost close response retains the existing trade until an authoritative recheck.
   const lost=await newTrade('lost')
   lostClose=true
-  assert.equal((await confirm(lost.return_ref,true)).safe_to_retry,true)
+  assert.equal((await confirm(lost.return_ref,true)).safe_to_retry,false)
   assert.equal(routes.filter(p=>p==='/gateway/service/auth').length,1)
   lostClose=false
   queryResult='14'
@@ -189,9 +195,10 @@ for (const plan of plans) test(plan.method + ' card checkout binds the trade, te
   assert.deepEqual(await start('new'), intent)
   assert.equal(routes.length, issuedCount)
   const order = trades.get(intent.intent_no)!
-  assert.deepEqual([order.methods, order.order_currency, order.order_amount, order.billing_country, order.billing_email, order.ship_email,
-    order.ship_phone, order.ship_country, order.pay_website, order.pages, order.productName, order.productPrice],
-    [plan.method, 'USD', '5.01', 'US', billing.email, billing.email, billing.phone, 'US', storefront + '/', '0', 'Ring deposit', '5.01'])
+  assert.deepEqual([order.methods, order.order_currency, order.order_amount, order.billing_country, order.billing_email,
+    order.pay_website, order.pages, order.productName, order.productPrice],
+    [plan.method, 'USD', '5.01', 'US', billing.email, storefront + '/', '0', 'Ring deposit', '5.01'])
+  assert.deepEqual(Object.keys(order).filter(k => k.startsWith('ship_')), [])
   assert.equal(JSON.parse(order.itemList)[0].total_amount, '5.01')
   assert.equal(order.backUrl, storefront + '/pay/callback?target=card&ref=' + intent.return_ref)
   assert.equal(order.noticeUrl, backend + '/webhooks/oceanpayment')
@@ -215,12 +222,17 @@ for (const plan of plans) test(plan.method + ' card checkout binds the trade, te
     { code: 'UNVERIFIED_PAYMENT' })
   for (const change of [{ methods: 'Credit Card' }, { payment_id: 'other' }, { response_type: '0' }, { order_amount: '0.01' }, { terminal: 'card' }])
     await assert.rejects(notify(intent.intent_no, change), { code: 'UNVERIFIED_PAYMENT' })
-  await assert.rejects(notify(intent.intent_no, { payment_authType: '1' }), { code: 'PAYMENT_PENDING' })
+  await assert.rejects(notify(intent.intent_no, { payment_status:'-1',payment_authType:'1',payment_details:'80000:Approved' }), { code: 'PAYMENT_PENDING' })
   queryResult = '1'
   wrongTrade = true
   assert.equal((await confirm(intent.return_ref)).status_classification,'gateway_or_sig_error')
   wrongTrade = false
-  if (provider === 'klarna') await notify(intent.intent_no)
+  if (provider === 'klarna') {
+    await pg.query("UPDATE d4u_custom_payment_intent SET status='expired',expires_at=now()-interval '4 hours' WHERE id=$1",[intent.id])
+    await pg.query("UPDATE d4u_custom_payment_card SET status='expired',expires_at=now()-interval '4 hours' WHERE id=$1",[issued.id])
+    await notify(intent.intent_no,{payment_authType:'1',payment_dateTime:'2026-12-24 15:25:00'})
+    assert.equal(new Date((await getIntent(pg,intent.id)).captured_at!).toISOString(),'2026-12-24T07:25:00.000Z')
+  }
   const result = await confirm(intent.return_ref)
   assert.ok(result.status === 'settled')
   assert.equal(result.receipt.payment_method, provider)
@@ -238,7 +250,7 @@ for (const plan of plans) test(plan.method + ' card checkout binds the trade, te
   await assert.rejects(reverse(),disabledRefund)
   assert.ok(!routes.some(path=>/refund/i.test(path)))
   assert.deepEqual((await pg.query('SELECT gateway_family,allocation_status FROM d4u_payment_gateway_evidence WHERE session_id=$1',
-    [second.intent_no])).rows, [{ gateway_family: 'ocean', allocation_status: 'manual_resolution_required' }])
+    [second.intent_no])).rows, [{ gateway_family: 'ocean', allocation_status: 'unallocated_extra_capture' }])
   const query = { actor: finance, body: {} }
   const refunds = await listRefunds(rt, query)
   assert.deepEqual(refunds.refunds,[])

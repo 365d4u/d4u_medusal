@@ -43,6 +43,7 @@
     "fast-xml-parser": "5.3.6",
     "graphile-worker": "0.18.1",
     "ioredis": "6.1.1",
+    "libphonenumber-js": "1.13.19",
     "morgan": "1.12.1",
     "nodemailer": "^10.0.10",
     "pdfkit": "0.17.2",

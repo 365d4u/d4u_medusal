@@ -243,3 +243,28 @@ test('member email backfill respects an existing address and ownership',async t=
   assert.equal((await call('foreign')).code,409)
   assert.equal((await db.query("SELECT email FROM cart WHERE id='foreign'")).rows[0].email,null)
 })
+
+if (process.env.STOREFRONT_TEST_PG_URL) test('PG17 protects either side of a merge until a payment is safe to retry',async t=>{
+  const {call,db,calls}=await setup(t,true)
+  await db.query(`CREATE TABLE d4u_payment_intent(business_env text,target_type text,target_id text,status text);
+    CREATE TABLE d4u_payment_gateway_evidence(business_env text,target_type text,target_ref text,allocation_status text)`)
+  const env=process.env.BUSINESS_ENVIRONMENT || 'test'
+  for (const id of ['local','member']) {
+    for (const state of ['capturing','awaiting_clearing','captured_pending_fulfillment','manual_review_required']) {
+      await db.query("INSERT INTO d4u_payment_intent VALUES ($1,'cart',$2,$3)",[env,id,state])
+      const blocked=await call('local')
+      assert.equal(blocked.code,409)
+      assert.equal(blocked.body.code,'PAYMENT_IN_PROGRESS')
+      await db.query('DELETE FROM d4u_payment_intent')
+    }
+    for(const allocation of ['allocated','manual_resolution_required']) {
+      await db.query("INSERT INTO d4u_payment_gateway_evidence VALUES ($1,'storefront_checkout',$2,$3)",[env,id,allocation])
+      assert.equal((await call('local')).code,409)
+      await db.query('DELETE FROM d4u_payment_gateway_evidence')
+    }
+  }
+  assert.equal(calls.length,0)
+  await db.query("INSERT INTO d4u_payment_intent VALUES ($1,'cart','local','awaiting_customer'),($1,'cart','member','failed')",[env])
+  assert.equal((await call('local')).body.merged,true)
+  assert.equal(calls.length,1)
+})

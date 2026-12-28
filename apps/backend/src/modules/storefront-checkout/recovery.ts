@@ -1,8 +1,10 @@
+import { paymentAlert } from '../../lib/payment-alerts'
+import { checkoutOceanData } from '../oceanpayment/checkout-binding'
 import { randomUUID } from 'node:crypto'
 import type { Connection, Row } from '../customization/store'
 import type { AccountWork } from '../customer-account/database'
 import { businessEnvironment } from '../payment-shared/environment'
-import { equal, seal } from '../payment-shared/security'
+import { decimal, equal, seal } from '../payment-shared/security'
 import { minorUnits } from '../payment-shared/money-amount'
 import { recordEvidence } from '../payment-shared/evidence'
 import { oceanFinality } from '../payment-shared/ocean-finality'
@@ -16,14 +18,13 @@ const open = "state='captured_order_pending' AND order_id IS NULL AND recovery_s
 const maxRetries = 6
 
 // One statement commits the lease before any workflow, including on a pool.
-export async function claimRecoveries(db: Connection) {
+export async function claimRecoveries(db: Connection, attemptId?:string) {
   const {rows} = await db.query(`WITH due AS (
-    SELECT id FROM ${attempts} WHERE ${open}
+    SELECT id FROM ${attempts} WHERE ${open} AND ($2::text IS NULL OR id=$2)
       AND (next_recovery_at IS NULL OR next_recovery_at<=now())
       AND (recovery_lease_until IS NULL OR recovery_lease_until<=now())
     ORDER BY next_recovery_at NULLS FIRST,id LIMIT 10 FOR UPDATE SKIP LOCKED
-  ) UPDATE ${attempts} a SET recovery_lease_token=$1,recovery_lease_until=now()+interval '2 minutes',
-      recovery_attempts=a.recovery_attempts+1 FROM due WHERE a.id=due.id RETURNING a.*`,[randomUUID()])
+  ) UPDATE ${attempts} a SET recovery_lease_token=$1,recovery_lease_until=now()+interval '2 minutes' FROM due WHERE a.id=due.id RETURNING a.*`,[randomUUID(),attemptId ?? null])
   return rows
 }
 
@@ -53,11 +54,13 @@ async function verified(db: AccountWork, native: CheckoutNative, row: Row) {
     }
     evidence = await allocated(db,row)
   }
-  const binding = session?.data?.binding
-  if (!session || session.deleted_at || session.provider_id!==row.provider_id || session.payment_collection_id!==row.payment_collection_id ||
+  const original=(!session || session.deleted_at) && row.gateway_binding?.binding ? row.gateway_binding : session?.data
+  const saved=paypal ? original : checkoutOceanData(row,original,process.env.COOKIE_SECRET!)
+  const binding = saved?.binding
+  if ((session && (session.provider_id!==row.provider_id || session.payment_collection_id!==row.payment_collection_id)) ||
       !binding || binding.session_id!==row.payment_session_id || binding.attempt_ref!==row.attempt_ref ||
       binding.amount!==row.amount_major || binding.currency!==row.currency_code.toUpperCase() ||
-      !equal(session.data.seal ?? '',seal(binding,process.env.COOKIE_SECRET!)))
+      !equal(saved.seal ?? '',seal(binding,process.env.COOKIE_SECRET!)))
     throw new CheckoutError(409,'PAYMENT_SESSION_CHANGED')
   if (!evidence || evidence.gateway_family!==(paypal?'paypal':'ocean') ||
       BigInt(evidence.amount_minor)!==minorUnits(row.amount_major) || evidence.currency_code!==row.currency_code.toLowerCase())
@@ -76,6 +79,9 @@ async function closeAttempt(db: AccountWork, row: Row, orderId?: string, reason?
       [row.id,row.recovery_lease_token,orderId?'completed':manual?'manual_resolution_required':'pending',
         orderId ?? null,code,2**Math.min(row.recovery_attempts-1,5)])
     if (!result.rows.length) return
+    if (!orderId) paymentAlert(manual?'manual_resolution_required':'captured_order_pending',row.payment_session_id ?? row.id,{
+      session:row.payment_session_id,ref:row.cart_id,channel:row.provider_id,amount:row.amount_major,currency:row.currency_code,
+    })
     if (orderId) await settleCapturedHolds(tx,row.id)
     if (!manual) return
     await tx.query(`UPDATE d4u_payment_gateway_evidence SET allocation_status='manual_resolution_required',note=$4,updated_at=now()
@@ -87,8 +93,8 @@ async function closeAttempt(db: AccountWork, row: Row, orderId?: string, reason?
 }
 
 async function recover(db: AccountWork, native: CheckoutNative, claim: Row) {
-  const {rows:[row]} = await db.query(`SELECT * FROM ${attempts} WHERE id=$1 AND recovery_lease_token=$2
-    AND recovery_lease_until>now() AND ${open}`,[claim.id,claim.recovery_lease_token])
+  const {rows:[row]} = await db.query(`UPDATE ${attempts} SET recovery_attempts=recovery_attempts+1
+    WHERE id=$1 AND recovery_lease_token=$2 AND recovery_lease_until>now() AND ${open} RETURNING *`,[claim.id,claim.recovery_lease_token])
   if (!row) return
   // Check the native link even if the graph projection is temporarily unavailable.
   const linked = async () => (await db.query(`SELECT order_id FROM order_cart
@@ -99,11 +105,34 @@ async function recover(db: AccountWork, native: CheckoutNative, claim: Row) {
   try {
     await verified(db,native,row)
     const cart = await native.cart(row.cart_id)
-    const sessions = cart.payment_collection?.payment_sessions ?? []
+    let sessions = cart.payment_collection?.payment_sessions ?? []
     if (cart.completed_at || cartRevision(cart)!==row.cart_revision) throw new CheckoutError(409,'CART_CHANGED')
-    if (cart.payment_collection?.id!==row.payment_collection_id || sessions.length!==1 ||
-        sessions[0].id!==row.payment_session_id || sessions[0].provider_id!==row.provider_id)
-      throw new CheckoutError(409,'PAYMENT_SESSION_CHANGED')
+    if (cart.payment_collection?.id!==row.payment_collection_id) {
+      // A cart recalculation may replace its collection. Post the original
+      // evidence only to a linked collection for the same revision and amount.
+      if (row.provider_id==='pp_paypal_paypal' || !cart.payment_collection?.id ||
+          decimal(cart.payment_collection.amount)!==decimal(row.amount_major) || cart.currency_code!==row.currency_code ||
+          !(await db.query(`SELECT 1 FROM cart_payment_collection WHERE cart_id=$1 AND payment_collection_id=$2
+            AND deleted_at IS NULL`,[row.cart_id,cart.payment_collection.id])).rows.length)
+        throw new CheckoutError(409,'PAYMENT_SESSION_CHANGED')
+      row.payment_collection_id=cart.payment_collection.id
+    }
+    const matches=()=>sessions.length===1 && sessions[0].provider_id===row.provider_id &&
+      [row.payment_session_id,row.gateway_binding?.posting_session].includes(sessions[0].id)
+    if (!matches()) {
+      if (!row.gateway_binding?.binding) throw new CheckoutError(409,'PAYMENT_SESSION_CHANGED')
+      const alias=async()=> (await db.query(`SELECT id FROM payment_session WHERE payment_collection_id=$1
+        AND provider_id=$2 AND data#>>'{posting,session_id}'=$3 AND deleted_at IS NULL`,
+        [row.payment_collection_id,row.provider_id,row.payment_session_id])).rows[0]?.id
+      if (!await alias()) await native.restoreCapturedSession(row)
+      const posting=await alias()
+      if (!posting) throw new Error('Checkout posting session unavailable')
+      await db.query(`UPDATE ${attempts} SET gateway_binding=gateway_binding || jsonb_build_object('posting_session',$2::text)
+        WHERE id=$1 AND recovery_lease_token=$3`,[row.id,posting,row.recovery_lease_token])
+      row.gateway_binding.posting_session=posting
+      sessions=(await native.cart(row.cart_id)).payment_collection?.payment_sessions ?? []
+      if (!matches()) throw new Error('Checkout posting session changed')
+    }
     await db.transaction(async tx=>{
       await lockHeldSaleProducts(tx,row.attempt_ref)
       const owned = await tx.query(`SELECT id FROM ${attempts} WHERE id=$1 AND recovery_lease_token=$2
@@ -123,6 +152,13 @@ async function recover(db: AccountWork, native: CheckoutNative, claim: Row) {
   }
   const orderId = await linked()
   await closeAttempt(db,row,orderId,orderId?undefined:reason)
+}
+
+// The caller already holds the cart lock. Reuse the job's lease and
+// validation without claiming unrelated carts or acquiring the lock twice.
+export async function recoverCapturedAttempt(db:AccountWork,native:CheckoutNative,id:string) {
+  const [claim]=await claimRecoveries(db,id)
+  if (claim) await recover(db,native,claim)
 }
 
 export async function recoverStorefrontCheckouts(db: Connection, native: CheckoutNative, lock = withCartLock) {

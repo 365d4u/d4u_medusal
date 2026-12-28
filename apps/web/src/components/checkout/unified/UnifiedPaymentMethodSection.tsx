@@ -33,6 +33,7 @@ export interface UnifiedOceanEmbeddedConfig {
     inlineErrorMessage?: string | null
     fallbackCopy?: string
     onInlineCardChange: (control: InlineCardControl | null) => void
+    onSdkErrorChange?: (hasError: boolean) => void
     onBeforeDispatchError?: () => void
     onGatewayRedirect?: () => void
     onProcessingChange: (processing: boolean) => void
@@ -64,7 +65,6 @@ export interface UnifiedPaymentMethodSectionProps {
   disabled?: boolean
   isProcessing?: boolean
   topNotice?: ReactNode
-  limitNotice?: string | null
   fallbackNotice?: string | null
   fallbackNoticeTestId?: string
   emptyNotice?: ReactNode
@@ -92,7 +92,6 @@ export function UnifiedPaymentMethodSection({
   disabled = false,
   isProcessing = false,
   topNotice,
-  limitNotice,
   fallbackNotice,
   fallbackNoticeTestId,
   emptyNotice,
@@ -110,7 +109,7 @@ export function UnifiedPaymentMethodSection({
         const cardCfg = oceanEmbedded.card
         return (
           <div id={oceanEmbedded.panelId} tabIndex={-1} className="min-w-0">
-            <div className={oceanEmbedded.brandWrapperClassName ?? styles.brands}>
+            <div className={oceanEmbedded.brandWrapperClassName ?? 'mb-2.5'}>
               <InstallmentBadge provider={method.logoProvider} />
             </div>
             {cardCfg.inlineErrorMessage ? (
@@ -128,6 +127,7 @@ export function UnifiedPaymentMethodSection({
                 sandbox={cardCfg.sandbox}
                 fields={cardCfg.fields}
                 onInlineCardChange={cardCfg.onInlineCardChange}
+                onSdkErrorChange={cardCfg.onSdkErrorChange}
                 onBeforeDispatchError={cardCfg.onBeforeDispatchError}
                 onGatewayRedirect={cardCfg.onGatewayRedirect}
                 onProcessingChange={cardCfg.onProcessingChange}
@@ -161,7 +161,16 @@ export function UnifiedPaymentMethodSection({
       }
     }
     if (variant === 'button-radio') {
-      return <p className="m-0">{method.detailNote}</p>
+      return (
+        <>
+          {method.isCard ? (
+            <div className="mb-2.5">
+              <InstallmentBadge provider={method.logoProvider} />
+            </div>
+          ) : null}
+          <p className="m-0">{method.detailNote}</p>
+        </>
+      )
     }
     return (
       <>
@@ -181,7 +190,6 @@ export function UnifiedPaymentMethodSection({
 
       {topNotice}
 
-      {limitNotice ? <p className={styles.notice}>{limitNotice}</p> : null}
 
       {fallbackNotice ? (
         <div data-testid={fallbackNoticeTestId}>
@@ -245,6 +253,11 @@ export function UnifiedPaymentMethodSection({
                   />
                   <span className="flex-1 min-w-0 text-sm sm:text-base font-medium">
                     {method.label}
+                    {!method.available && method.unavailableReason ? (
+                      <small className="mt-0.5 block text-xs font-normal text-[#737373]">
+                        {method.unavailableReason}
+                      </small>
+                    ) : null}
                   </span>
                   {(!isCard || !selected) && (
                     <span className="flex shrink-0 justify-end" aria-hidden="true">
@@ -252,7 +265,7 @@ export function UnifiedPaymentMethodSection({
                     </span>
                   )}
                 </button>
-                {selected && (
+                {selected && method.available && (
                   <div className="min-w-0 px-2.5 pb-4 sm:px-4 sm:pb-4 sm:pl-11 text-sm text-[#595959] leading-5">
                     {renderDetailContent(method)}
                   </div>

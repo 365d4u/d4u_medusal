@@ -3,10 +3,12 @@
 import type { ReactNode } from 'react'
 import { Alert } from '@/components/ui/Alert'
 import type { StorefrontCartAddress } from '@/lib/cart-api'
-import type {
-  CheckoutAddressErrors,
-  CheckoutAddressFieldKey,
-  PostalRequiredMode,
+import {
+  PAYMENT_ADDRESS_MAX_LENGTHS,
+  PAYMENT_CONTACT_LIMITS,
+  type CheckoutAddressErrors,
+  type CheckoutAddressFieldKey,
+  type PostalRequiredMode,
 } from '@/lib/checkout-validation'
 import type {
   InvoiceAddressErrors,
@@ -14,6 +16,7 @@ import type {
 } from '@/lib/invoice-api'
 import { CheckoutAddress, CheckoutField } from '../CheckoutForm'
 import { SameBillingAddress, checkoutUI } from '../CheckoutLayout'
+import { OrderNotificationConsentField } from '../OrderNotificationConsentField'
 import {
   PaymentAddressFields,
   type PaymentAddressFieldMaxLengths,
@@ -24,6 +27,8 @@ interface BaseUnifiedContactProps {
   emailError?: string | null
   onEmailChange: (value: string) => void
   onEmailBlur?: (value: string) => void
+  orderNotificationConsent?: boolean
+  onOrderNotificationConsentChange?: (checked: boolean) => void
   sameAddress: boolean
   onSameAddressChange: (checked: boolean) => void
   disabled?: boolean
@@ -84,6 +89,8 @@ export function UnifiedContactAddressForm(props: UnifiedContactAddressFormProps)
       emailError,
       onEmailChange,
       onEmailBlur,
+      orderNotificationConsent = true,
+      onOrderNotificationConsentChange,
       contactAccessory,
       contactNotice,
       shipping,
@@ -106,7 +113,7 @@ export function UnifiedContactAddressForm(props: UnifiedContactAddressFormProps)
     } = props
 
     return (
-      <fieldset disabled={disabled} className="space-y-7 min-w-0">
+      <fieldset disabled={disabled} className="space-y-8 min-w-0">
         <section className="space-y-3">
           <div className="flex items-center justify-between gap-2">
             <h2 className={checkoutUI.heading}>Contact</h2>
@@ -117,6 +124,7 @@ export function UnifiedContactAddressForm(props: UnifiedContactAddressFormProps)
             label="Email address *"
             type="email"
             required
+            maxLength={PAYMENT_CONTACT_LIMITS.email}
             autoComplete="email"
             error={emailError}
             errorId="checkout-email-error"
@@ -138,11 +146,21 @@ export function UnifiedContactAddressForm(props: UnifiedContactAddressFormProps)
             onFieldBlur={onShippingFieldBlur}
             saved={savedShipping}
           />
-          <SameBillingAddress
-            checked={sameAddress}
-            onChange={onSameAddressChange}
-          />
-          {afterShippingToggleSlot}
+          <div className="space-y-3">
+            {onOrderNotificationConsentChange ? (
+              <OrderNotificationConsentField
+                id="checkout-order-notification-consent"
+                checked={orderNotificationConsent}
+                onChange={onOrderNotificationConsentChange}
+                disabled={disabled}
+              />
+            ) : null}
+            <SameBillingAddress
+              checked={sameAddress}
+              onChange={onSameAddressChange}
+            />
+            {afterShippingToggleSlot}
+          </div>
         </div>
 
         {!sameAddress && (
@@ -169,6 +187,8 @@ export function UnifiedContactAddressForm(props: UnifiedContactAddressFormProps)
     emailError,
     onEmailChange,
     onEmailBlur,
+    orderNotificationConsent = true,
+    onOrderNotificationConsentChange,
     shipping,
     shippingErrors,
     onShippingChange,
@@ -182,8 +202,8 @@ export function UnifiedContactAddressForm(props: UnifiedContactAddressFormProps)
     onBillingBlur,
     disabled = false,
     postalRequiredMode = 'us_ca',
-    emailMaxLength = 254,
-    fieldMaxLengths,
+    emailMaxLength = PAYMENT_CONTACT_LIMITS.email,
+    fieldMaxLengths = PAYMENT_ADDRESS_MAX_LENGTHS,
     afterBillingSlot,
   } = props
 
@@ -198,6 +218,8 @@ export function UnifiedContactAddressForm(props: UnifiedContactAddressFormProps)
         emailError={emailError}
         onEmail={onEmailChange}
         onEmailBlur={onEmailBlur}
+        orderNotificationConsent={orderNotificationConsent}
+        onOrderNotificationConsentChange={onOrderNotificationConsentChange}
         onChange={onShippingChange}
         onBlur={onShippingBlur}
         postalRequiredMode={postalRequiredMode}

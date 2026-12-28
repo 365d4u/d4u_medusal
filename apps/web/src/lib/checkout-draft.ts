@@ -17,6 +17,7 @@ export interface CheckoutDraftMeta {
   provider?: string
   orderNote?: string
   includeNote?: boolean
+  orderNotificationConsent?: boolean
   depositBrief?: DepositBriefDraft
 }
 
@@ -28,6 +29,7 @@ export interface CheckoutDraft {
   provider?: string
   orderNote?: string
   includeNote?: boolean
+  orderNotificationConsent?: boolean
   depositBrief?: DepositBriefDraft
 }
 
@@ -276,6 +278,10 @@ function sanitizeDraft(input: CheckoutDraft): CheckoutDraft {
       ? safeNoteString(input.orderNote, DRAFT_ORDER_NOTE_MAX_CODE_POINTS)
       : undefined
   const includeNote = typeof input.includeNote === 'boolean' ? input.includeNote : undefined
+  const orderNotificationConsent =
+    typeof input.orderNotificationConsent === 'boolean'
+      ? input.orderNotificationConsent
+      : undefined
   const depositBrief = sanitizeDepositBrief(input.depositBrief)
 
   return {
@@ -286,6 +292,7 @@ function sanitizeDraft(input: CheckoutDraft): CheckoutDraft {
     ...(provider ? { provider } : {}),
     ...(orderNote !== undefined ? { orderNote } : {}),
     ...(includeNote !== undefined ? { includeNote } : {}),
+    ...(orderNotificationConsent !== undefined ? { orderNotificationConsent } : {}),
     ...(depositBrief ? { depositBrief } : {}),
   }
 }
@@ -300,6 +307,9 @@ function extractMeta(draft: CheckoutDraft): CheckoutDraftMeta | undefined {
   }
   if (typeof draft.includeNote === 'boolean') {
     meta.includeNote = draft.includeNote
+  }
+  if (typeof draft.orderNotificationConsent === 'boolean') {
+    meta.orderNotificationConsent = draft.orderNotificationConsent
   }
   if (draft.depositBrief) {
     meta.depositBrief = draft.depositBrief
@@ -321,6 +331,7 @@ export function hasMeaningfulCheckoutDraft(form: CheckoutDraft): boolean {
   if (form.sameAddress === false) return true
   if (isAddressPopulated(form.billing)) return true
   if (form.includeNote === true || Boolean(form.orderNote?.trim())) return true
+  if (form.orderNotificationConsent === false) return true
   if (sanitizeDepositBrief(form.depositBrief)) return true
   if (typeof form.provider === 'string' && ALLOWED_DRAFT_PROVIDERS.has(form.provider)) return true
   return false
@@ -1223,6 +1234,9 @@ function parseServerDraftResponse(
     ...(typeof meta?.provider === 'string' ? { provider: meta.provider } : {}),
     ...(typeof meta?.orderNote === 'string' ? { orderNote: meta.orderNote } : {}),
     ...(typeof meta?.includeNote === 'boolean' ? { includeNote: meta.includeNote } : {}),
+    ...(typeof meta?.orderNotificationConsent === 'boolean'
+      ? { orderNotificationConsent: meta.orderNotificationConsent }
+      : {}),
     ...(meta?.depositBrief ? { depositBrief: sanitizeDepositBrief(meta.depositBrief) } : {}),
   })
   if (!hasMeaningfulCheckoutDraft(parsed)) return null

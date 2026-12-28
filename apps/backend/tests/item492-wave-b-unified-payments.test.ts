@@ -35,7 +35,7 @@ const contact = {
     province: 'WA',
     country_code: 'us',
     postal_code: '98101',
-    phone: '2065550100',
+    phone: '+12065552345',
   },
 }
 
@@ -241,7 +241,7 @@ test('Item 492 Wave B: /payit beginInvoicePayment allows editing contact and swi
     province: 'NY',
     postal_code: '10001',
     country_code: 'us',
-    phone: '+12125550100',
+    phone: '+12125552345',
   }
   const binding1 = {
     session_id: 'payses_pp_1',

@@ -268,9 +268,9 @@ describe('@d4u/contracts — Lifecycle, Artifact Dual-Channel Review, Payment & 
     assert.equal(proxyReview.crm_message_ref, 'respond_msg_9981')
   })
 
-  it('validates payment tranche with automatic >= $1,000 Ocean limit flag & idempotency key', () => {
+  it('validates payment tranche and idempotency without an Ocean waiver at $1,000', () => {
     assert.equal(requiresOceanLimitWaiver(99_999), false)
-    assert.equal(requiresOceanLimitWaiver(100_000), true)
+    assert.equal(requiresOceanLimitWaiver(100_000), false)
 
     const underLimit = assertRecordPaymentTrancheRequest({
       custom_order_id: 'co_1',
@@ -293,7 +293,7 @@ describe('@d4u/contracts — Lifecycle, Artifact Dual-Channel Review, Payment & 
       },
       idempotency_key: 'idem_002',
     })
-    assert.equal(atLimit.requires_ocean_limit_waiver, true)
+    assert.equal(atLimit.requires_ocean_limit_waiver, false)
 
     assert.throws(
       () =>

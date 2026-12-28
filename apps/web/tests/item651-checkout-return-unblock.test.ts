@@ -201,7 +201,7 @@ const SAMPLE_CART = {
     province: 'NY',
     postal_code: '10022',
     country_code: 'US',
-    phone: '+12125550194',
+    phone: '+12125552394',
   },
   billing_address: {
     first_name: 'Alex',
@@ -212,7 +212,7 @@ const SAMPLE_CART = {
     province: 'NY',
     postal_code: '10022',
     country_code: 'US',
-    phone: '+12125550194',
+    phone: '+12125552394',
   },
   item_count: 1,
   promotions: [],
@@ -564,7 +564,7 @@ describe('Item 651: Editable checkout during unconfirmed returns and protection 
       assert.ok(payBtn)
       assert.equal(payBtn.props.disabled, false, 'Pay button must stay enabled')
       const expressBtn = find(tree, (n) => n.props?.id === 'express-paypal')
-      assert.equal(expressBtn.props.disabled, false, 'Express PayPal must stay enabled')
+      assert.equal(expressBtn, undefined)
       const radios = findAll(tree, (n) => n.props?.role === 'radio')
       assert.equal(radios.length, 5)
       for (const radio of radios) {
@@ -741,7 +741,7 @@ describe('Item 651: Editable checkout during unconfirmed returns and protection 
       const payBtn = find(tree, (n) => n.props?.['data-testid'] === 'card-pay-button')
       assert.ok(payBtn)
       assert.equal(payBtn.props.disabled, false, '/pay/[token]: unconfirmed pending_attempt must NOT disable Pay button')
-      const radios = findAll(tree, (n) => n.type === 'input' && n.props?.type === 'radio')
+      const radios = findAll(tree, (n) => n.type === 'button' && n.props?.role === 'radio')
       assert.equal(radios.length, 5)
       for (const radio of radios) {
         assert.equal(radio.props.disabled, false, '/pay/[token]: unconfirmed pending_attempt must NOT disable payment radios')
@@ -855,7 +855,7 @@ describe('Item 651: Editable checkout during unconfirmed returns and protection 
     const payBtn = find(tree, (n) => n.props?.['data-testid'] === 'invoice-pay-button')
     assert.ok(payBtn)
     assert.equal(payBtn.props.disabled, false, '/payit: Pay button must stay enabled after unconfirmed verify failure')
-    const radios = findAll(tree, (n) => n.type === 'input' && n.props?.type === 'radio')
+    const radios = findAll(tree, (n) => n.type === 'button' && n.props?.role === 'radio')
     assert.equal(radios.length, 5)
     for (const radio of radios) {
       assert.equal(radio.props.disabled, false, '/payit: all 5 payment radios must stay enabled')
@@ -869,7 +869,7 @@ describe('Item 651: Editable checkout during unconfirmed returns and protection 
     assert.equal(find(checking, n => n.props?.['data-testid'] === 'invoice-pay-button').props.disabled, false)
     const klarna = find(checking, n => n.props?.['data-testid'] === 'invoice-method-pp_oceanpayment-klarna_oceanpayment')
     assert.equal(klarna.props.disabled, false)
-    klarna.props.onChange()
+    klarna.props.onClick()
     const switched = render({ token: 'inv_651', initialPaymentReturn: true })
     const submit = find(switched, n => n.type === 'form').props.onSubmit
     submit({ preventDefault() {} })

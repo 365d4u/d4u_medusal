@@ -109,7 +109,7 @@ export function legacyOrder(raw:any,zone='UTC'){
 export function nativeOrder(order:any,summary:any,invoice:any,payments:any[],key:string,baseUrl:string,zone='UTC'){
   const result=orderBase(Number(order.display_id)),meta=order.metadata||{}
   const payment=payments.find(p=>p.captured_at)||payments.find(p=>!p.canceled_at)||payments[0]
-  const provider=payment?.provider_id||'',data=payment?.data||{}
+  const provider=payment?.provider_id||(summary.status==='paid'?summary.installment_approved_provider:'')||'',data=payment?.data||{}
   const plan=installmentProvider(provider)
   const method=provider==='pp_paypal_paypal'?'ppcp-gateway':provider==='pp_oceanpayment_oceanpayment'?'oceancreditcardonepage':provider==='pp_oceanpayment-applepay_oceanpayment'?'oceanapplepay':plan?.woo||''
   const publicMeta=['is_respond_order','_respond','is_crm_order','_crm','_wc_order_attribution_source_type','source_type','cdNo','cd_no'].filter(k=>meta[k]!==undefined).map(key=>({key,value:meta[key]}))

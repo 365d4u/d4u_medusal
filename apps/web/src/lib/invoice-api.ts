@@ -1,7 +1,9 @@
+import { paymentFetch } from './payment-fetch.ts'
 import type { CheckoutDraft } from './checkout-draft.ts'
 import { SITE_CONTACT_CONFIG } from '../content/pages/contact-config.ts'
 import {
   ADDRESS_FIELD_ORDER,
+  normalizeCheckoutPhoneToE164,
   validateCheckoutAddress,
   validateCheckoutEmail,
   type ValidateCheckoutAddressOptions,
@@ -112,6 +114,7 @@ export interface InvoicePaymentPayload {
   shipping_address: InvoiceAddressFormState
   same_address: boolean
   billing_address?: InvoiceAddressFormState
+  order_notification_consent?: boolean
 }
 
 export type InvoiceAddressErrors = Partial<
@@ -252,6 +255,7 @@ export function invoiceAddressesDiffer(
 export function normalizeInvoiceAddressForSubmit(
   input: InvoiceAddressFormState
 ): InvoiceAddressFormState {
+  const countryCode = input.country_code.trim().toLowerCase()
   return {
     first_name: input.first_name.trim(),
     last_name: input.last_name.trim(),
@@ -260,8 +264,8 @@ export function normalizeInvoiceAddressForSubmit(
     city: input.city.trim(),
     province: input.province.trim(),
     postal_code: input.postal_code.trim(),
-    country_code: input.country_code.trim().toLowerCase(),
-    phone: input.phone.trim(),
+    country_code: countryCode,
+    phone: normalizeCheckoutPhoneToE164(input.phone, countryCode),
   }
 }
 
@@ -271,16 +275,6 @@ export function validateInvoiceAddressFields(
 ): InvoiceAddressErrors {
   return validateCheckoutAddress(input, {
     postalRequiredMode: 'us_ca',
-    limits: {
-      first_name: 200,
-      last_name: 200,
-      address_1: 200,
-      address_2: 200,
-      city: 200,
-      province: 200,
-      postal_code: 200,
-      phone: 200,
-    },
     ...options,
   })
 }
@@ -303,7 +297,7 @@ export interface ResolvedInvoiceMethodOption {
 
 /**
  * Resolves the selectable payment methods for an invoice strictly honoring
- * `payment_methods[].enabled`, `ocean_allowed`, `payment_config.applepay_enabled`,
+ * `payment_methods[].enabled`, `payment_config.applepay_enabled`,
  * and browser support when the Apple Pay session runs in this page.
  */
 export function resolveInvoicePaymentMethods(
@@ -311,12 +305,11 @@ export function resolveInvoicePaymentMethods(
   applePaySupported: boolean,
   billingCountry = invoice.billing_address?.country_code || invoice.shipping_address?.country_code || 'US'
 ): ResolvedInvoiceMethodOption[] {
-  if (!Array.isArray(invoice.payment_methods) || typeof invoice.ocean_allowed !== 'boolean') {
+  if (!Array.isArray(invoice.payment_methods)) {
     return []
   }
   const rawMethods = invoice.payment_methods
   const appleEnabledByStore = invoice.payment_config?.applepay_enabled === true
-  const oceanAllowed = invoice.ocean_allowed === true
   const out: ResolvedInvoiceMethodOption[] = []
 
   for (const m of rawMethods) {
@@ -326,7 +319,6 @@ export function resolveInvoicePaymentMethods(
 
     const plan = installmentMethod(id)
     if (plan) {
-      if (!oceanAllowed && invoice.payment_config?.legacy_installments !== true) continue
       if (!installmentMarket(billingCountry, invoice.currency_code)) continue
       out.push({ id, label: m.label || plan, available: true,
         subtitle: 'Pay in installments · Subject to approval' })
@@ -341,9 +333,8 @@ export function resolveInvoicePaymentMethods(
         label: hosted ? 'Apple Pay' : m.label || 'Apple Pay',
         subtitle: hosted ? 'Requires a compatible Apple device'
           : 'Express biometric checkout on Safari & Apple devices',
-        available: oceanAllowed,
-        badge: oceanAllowed ? 'Express' : undefined,
-        unavailableReason: oceanAllowed ? undefined : 'Over Card Limit',
+        available: true,
+        badge: 'Express',
       })
       continue
     }
@@ -353,8 +344,7 @@ export function resolveInvoicePaymentMethods(
         id,
         label: m.label || 'Credit or Debit Card',
         subtitle: 'Visa, Mastercard, American Express · Secure embedded card entry',
-        available: oceanAllowed,
-        unavailableReason: oceanAllowed ? undefined : 'Over Card Limit',
+        available: true,
       })
       continue
     }
@@ -362,9 +352,8 @@ export function resolveInvoicePaymentMethods(
     out.push({
       id: 'pp_paypal_paypal',
       label: m.label || 'PayPal',
-      subtitle: 'Express checkout · Pay in Full or Pay Later inside PayPal',
+      subtitle: 'Pay via PayPal.',
       available: true,
-      badge: !oceanAllowed ? 'Recommended' : 'Express',
     })
   }
 
@@ -423,7 +412,7 @@ export function describeInvoiceError(err: unknown): string {
       return 'This invoice is closed for payment. Please check the latest order status.'
     }
     if (/cancellation has not been confirmed/i.test(err.message)) {
-      return 'Cancellation has not been confirmed. Check the payment status before paying again.'
+      return 'We’re checking your previous payment. Please refresh in a moment.'
     }
     if (/payment method is no longer available/i.test(err.message)) {
       return 'This payment method is unavailable. Please select another method.'
@@ -451,7 +440,7 @@ async function invoiceBffRequest<T>(
     ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}),
   }
 
-  const response = await fetchImpl(path, {
+  const {response,rawText} = await paymentFetch(fetchImpl,path, {
     method,
     headers,
     credentials: 'omit',
@@ -459,7 +448,6 @@ async function invoiceBffRequest<T>(
     ...(method === 'POST' ? { body: JSON.stringify(body ?? {}) } : {}),
   })
 
-  const rawText = await response.text()
   let parsed: Record<string, unknown> = {}
   if (rawText) {
     try {
@@ -561,6 +549,9 @@ export async function beginInvoicePaymentSession(
         same_address: payload.same_address,
         ...(payload.same_address === false && billing
           ? { billing_address: billing }
+          : {}),
+        ...(payload.order_notification_consent !== undefined
+          ? { order_notification_consent: payload.order_notification_consent }
           : {}),
       },
       fetchImpl,

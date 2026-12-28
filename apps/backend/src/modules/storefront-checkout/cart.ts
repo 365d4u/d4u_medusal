@@ -25,13 +25,14 @@ export function cartRevision(cart: any) { return sha256(storefrontCartRevisionPa
 export function checkoutNative(scope: MedusaContainer) {
   const query = scope.resolve('query')
   return {
-    async cart(id: string) {
-      const {data:[row]} = await query.graph({entity:'cart',filters:{id},fields})
+    async cart(id: string, includePayment=true) {
+      const {data:[row]} = await query.graph({entity:'cart',filters:{id},
+        fields:includePayment?fields:fields.filter(field=>!field.startsWith('payment_collection.'))})
       if (!row) throw new CheckoutError(404,'CART_NOT_FOUND')
       if (row.metadata?.d4u_cart_merge_pending) throw new CheckoutError(409,'CART_REFRESH_REQUIRED')
       return row as any
     },
-    async validate(cart: any) {
+    async validate(cart: any, lockedVariants?:ReadonlySet<string>) {
       requirePaymentDetails(cart)
       if (!(Number(cart.total)>0) || !cart.items.length)
         throw new CheckoutError(409,'CART_INCOMPLETE')
@@ -45,7 +46,7 @@ export function checkoutNative(scope: MedusaContainer) {
           throw new CheckoutError(409,'ITEM_NOT_ELIGIBLE_FOR_STANDARD_CHECKOUT')
         item.variant = v
         if (item.product) Object.assign(item.product,pricing.get(item.product_id))
-        checkStandardItem(item,cart.currency_code)
+        checkStandardItem(item,cart.currency_code,lockedVariants?.has(item.variant_id))
         const n = (quantity.get(v.id) ?? 0)+Number(item.quantity)
         quantity.set(v.id,n)
         if (managed.includes(v.id) && n > Number(stock[v.id]?.availability ?? 0)) throw new CheckoutError(409,'ITEM_NOT_ELIGIBLE_FOR_STANDARD_CHECKOUT')
@@ -77,8 +78,14 @@ export function checkoutNative(scope: MedusaContainer) {
       await createPaymentSessionsWorkflow(scope).run({input:{provider_id:attempt.provider_id,payment_collection_id:attempt.payment_collection_id,
         ...(cart.customer?.has_account && {customer_id:cart.customer_id}),
         data:{...profile,return_profile:'next_storefront',profile_proof:seal(profile,secret),email:cart.email,
-          ...(installmentProvider(attempt.provider_id) && {installment_items:installmentItems(cart,true),shipping_address:cart.shipping_address}),
+          shipping_address:cart.shipping_address,installment_items:installmentItems(cart,true),
           ip_address:ip,billing_address:cart.billing_address ?? cart.shipping_address}}})
+    },
+    async restoreCapturedSession(attempt:any) {
+      const posting={attempt_ref:attempt.attempt_ref,session_id:attempt.payment_session_id}
+      await createPaymentSessionsWorkflow(scope).run({input:{provider_id:attempt.provider_id,
+        payment_collection_id:attempt.payment_collection_id,
+        data:{posting,posting_proof:seal(posting,process.env.COOKIE_SECRET!)}}})
     },
     async finish(id: string) {
       await scope.resolve(Modules.WORKFLOW_ENGINE).run(completeCartWorkflowId,{input:{id},throwOnError:false})

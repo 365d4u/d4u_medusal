@@ -98,11 +98,14 @@ export async function invoiceStaffDetail(scope:any,number:string,compactHistory=
   db().query('SELECT c.id,c.payment_id,c.amount,c.created_at FROM capture c JOIN payment p ON p.id=c.payment_id WHERE p.payment_collection_id=$1 AND c.deleted_at IS NULL ORDER BY c.created_at',[record.payment_collection_id])
  ])
  const receiptMap=new Map(receipts.rows.map(r=>[r.session_id,r.payload]))
+ const attempts=sessions.rows.map(p=>paymentDetails(p,receiptMap.get(p.id)))
+ const unified=order.invoice_protection?.attempt
+ if (unified && !unified.posting_session_id) attempts.unshift(paymentDetails(unified))
  const {rows:[names]}=await db().query("SELECT to_regprocedure('d4u_invoice_actor_name(text)') IS NOT NULL AS ready")
  const creator=names.ready ? await db().query('SELECT d4u_invoice_actor_name($1) AS first_name',[record.created_by]) : {rows:[]}
  return {invoice:{...invoiceView(record,order,true),shipping_address:address(order.shipping_address),billing_address:address(order.billing_address),paid_at:paid.rows[0]?.paid_at||null,creator_name:creator.rows[0]?.first_name||record.created_by,order_status:order.status},
   payments:payments.rows.map(p=>({...paymentDetails(p,receiptMap.get(p.payment_session_id||p.data?.binding?.session_id)),captures:captures.rows.filter(c=>c.payment_id===p.id)})),
-  attempts:sessions.rows.map(p=>paymentDetails(p,receiptMap.get(p.id))),
+  attempts,
   captured_amount:(order.payment_collections||[]).reduce((n:number,p:any)=>n+Number(p.captured_amount||0),0),
   refunded_amount:refunds.rows.reduce((n:number,r:any)=>n+Number(r.amount),0),refunds:refunds.rows,notifications:notifications.rows,history,time_zone:INVOICE_TIMEZONE}
 }

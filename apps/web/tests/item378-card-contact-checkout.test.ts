@@ -60,7 +60,7 @@ const VALID_US_SHIPPING: CardPaymentAddressFormState = {
   province: 'WA',
   postal_code: '98101',
   country_code: 'US',
-  phone: '2065550123',
+  phone: '2065552323',
 }
 
 const VALID_US_BILLING: CardPaymentAddressFormState = {
@@ -72,7 +72,7 @@ const VALID_US_BILLING: CardPaymentAddressFormState = {
   province: 'NY',
   postal_code: '10022-1234',
   country_code: 'US',
-  phone: '+12125550194',
+  phone: '+12125552394',
 }
 
 const VALID_CA_SHIPPING: CardPaymentAddressFormState = {
@@ -84,7 +84,7 @@ const VALID_CA_SHIPPING: CardPaymentAddressFormState = {
   province: 'ON',
   postal_code: 'M5V 3L9',
   country_code: 'CA',
-  phone: '+14165550101',
+  phone: '+14165552301',
 }
 
 const FIVE_CHANNEL_POLICY: PaymentCardPolicy = {
@@ -215,7 +215,7 @@ describe('Item 378 Wave 2A Unit: Card contact v1 validation, wire contract, fing
     assert.equal(validCa.firstError, null)
     assert.ok(validCa.normalized)
 
-    // Non-US/CA no-postal-code market (HK): optional on PayPal, strictly required on Ocean 4
+    // Non-US/CA no-postal-code market (HK): optional for both PayPal and Ocean
     const hkAddress: CardPaymentAddressFormState = {
       first_name: 'Mei',
       last_name: 'Chan',
@@ -248,57 +248,14 @@ describe('Item 378 Wave 2A Unit: Card contact v1 validation, wire contract, fing
       },
       'ocean_card'
     )
-    assert.ok(hkOcean.shippingErrors.postal_code)
-    assert.equal(hkOcean.normalized, null)
+    assert.equal(hkOcean.firstError, null)
+    assert.ok(hkOcean.normalized)
 
-    // Ocean stricter bounds: email > 50 or apostrophe in local part rejected on Ocean, allowed on PayPal
-    const longEmail = 'a'.repeat(45) + '@example.test' // 58 chars
-    assert.equal(
-      validateCardPaymentContact(
-        {
-          email: longEmail,
-          same_address: true,
-          shipping_address: VALID_US_SHIPPING,
-          billing_address: { ...EMPTY_CARD_PAYMENT_ADDRESS },
-        },
-        'paypal_ppcp'
-      ).firstError,
-      null
-    )
-    assert.ok(
-      validateCardPaymentContact(
-        {
-          email: longEmail,
-          same_address: true,
-          shipping_address: VALID_US_SHIPPING,
-          billing_address: { ...EMPTY_CARD_PAYMENT_ADDRESS },
-        },
-        'ocean_card'
-      ).emailError
-    )
-    assert.equal(
-      validateCardPaymentContact(
-        {
-          email: "o'connor@example.test",
-          same_address: true,
-          shipping_address: VALID_US_SHIPPING,
-          billing_address: { ...EMPTY_CARD_PAYMENT_ADDRESS },
-        },
-        'paypal_ppcp'
-      ).firstError,
-      null
-    )
-    assert.ok(
-      validateCardPaymentContact(
-        {
-          email: "o'connor@example.test",
-          same_address: true,
-          shipping_address: VALID_US_SHIPPING,
-          billing_address: { ...EMPTY_CARD_PAYMENT_ADDRESS },
-        },
-        'ocean_card'
-      ).emailError
-    )
+    for (const email of ["o'connor@example.test", 'a'.repeat(45) + '@example.test']) {
+      const input = { email, same_address:true, shipping_address:VALID_US_SHIPPING, billing_address:EMPTY_CARD_PAYMENT_ADDRESS }
+      assert.equal(validateCardPaymentContact(input,'paypal_ppcp').firstError,null)
+      assert.equal(validateCardPaymentContact(input,'ocean_card').firstError,null)
+    }
 
     // Ocean name/phone/postal/province/street/address_2 bounds
     assert.ok(
@@ -423,7 +380,7 @@ describe('Item 378 Wave 2A Unit: Card contact v1 validation, wire contract, fing
       province: 'WA',
       postal_code: '98101',
       country_code: 'us',
-      phone: '2065550123',
+      phone: '+12065552323',
     })
 
     // 2. same_address = false -> sends distinct shipping_address + 9-key billing_address without nested email
@@ -558,7 +515,7 @@ describe('Item 378 Wave 2A Unit: Card contact v1 validation, wire contract, fing
       '3 Main St',
       'Seattle',
       '98101',
-      '2065550123',
+      '2065552323',
       secretToken,
     ]) {
       assert.equal(fp1.includes(secret), false, `Fingerprint must not contain ${secret}`)
@@ -918,6 +875,7 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
       viewport: { width: 1440, height: 900 },
     })
     page = await context.newPage()
+    await page.addInitScript('window.ApplePaySession = { canMakePayments: () => true }')
     page.setDefaultTimeout(7000)
     page.on('pageerror', (err) => pageErrors.push(err.message))
     page.on('console', (msg) => {
@@ -980,7 +938,7 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
       city: 'Seattle',
       province: 'WA',
       postalCode: '98101',
-      phone: '2065550123',
+      phone: '2065552323',
       ...overrides,
     }
     await page.fill('#card-email', opts.email)
@@ -988,7 +946,12 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
     await page.fill('#card-shipping-first-name', opts.firstName)
     await page.fill('#card-shipping-last-name', opts.lastName)
     await page.fill('#card-shipping-address-1', opts.address1)
-    await page.fill('#card-shipping-address-2', opts.address2)
+    if (opts.address2) {
+      if ((await page.locator('#card-shipping-address-2').count()) === 0) {
+        await page.getByRole('button', { name: '+ Add apartment, suite, etc.' }).first().click()
+      }
+      await page.fill('#card-shipping-address-2', opts.address2)
+    }
     await page.fill('#card-shipping-city', opts.city)
     if (opts.country === 'US' || opts.country === 'CA') {
       await page.selectOption('#card-shipping-province', opts.province)
@@ -1019,7 +982,7 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
       city: 'New York',
       province: 'NY',
       postalCode: '10022',
-      phone: '+12125550194',
+      phone: '+12125552394',
       ...overrides,
     }
     await page.selectOption('#card-billing-country', opts.country)
@@ -1087,7 +1050,7 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
       return {
         summaryX: summary.getBoundingClientRect().x,
         formX: form.getBoundingClientRect().x,
-        summaryPosition: getComputedStyle(summary).position,
+        summaryPosition: getComputedStyle(summary.closest('aside') ?? summary).position,
         ys: [email, country, same, payment, terms, pay].map((el) =>
           Math.round(el.getBoundingClientRect().y)
         ),
@@ -1106,7 +1069,7 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
     assert.equal(desktopMetrics.overflowX, false)
     assert.equal(desktopMetrics.hasBackdropBlur, false)
 
-    // Minimal luxury form copy (zero verbose helper blurbs), Terms checked by default with 3 policy links, required * markers
+    // Minimal luxury form copy (zero verbose helper blurbs), Terms notice with 3 policy links, required * markers
     const formText = await page.getByTestId('card-checkout-form').innerText()
     assert.doesNotMatch(
       formText,
@@ -1121,7 +1084,7 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
     assert.match(formText, /State \*/)
     assert.match(formText, /ZIP Code \*/)
     assert.match(formText, /Phone \*/)
-    assert.equal(await page.locator('#card-terms').isChecked(), true)
+    assert.equal(await page.locator('input#card-terms').count(), 0)
     assert.equal(await page.locator('a[href="/terms-conditions"]').count() >= 1, true)
     assert.equal(await page.locator('a[href="/privacy-policy"]').count() >= 1, true)
     assert.equal(await page.locator('a[href="/refund_returns"]').count() >= 1, true)
@@ -1131,7 +1094,8 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
       await page.getByTestId('card-summary-subcopy').innerText(),
       /Custom piece amount is 100% credited/
     )
-    assert.match(await page.getByTestId('card-pay-button').innerText(), /Pay \$165\.00 Securely/)
+    assert.equal((await page.getByTestId('card-summary-total').innerText()).trim(), '$165.00')
+    assert.equal((await page.getByTestId('card-pay-button').innerText()).trim(), 'Proceed to PayPal')
     await page
       .getByTestId(`card-item-${optionalCustom.custom_order_id}`)
       .locator('input[type="checkbox"]')
@@ -1140,7 +1104,8 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
       await page.getByTestId('card-summary-subcopy').innerText(),
       /^Covers shipping & delivery arrangements only\.$/
     )
-    assert.match(await page.getByTestId('card-pay-button').innerText(), /Pay \$65\.00 Securely/)
+    assert.equal((await page.getByTestId('card-summary-total').innerText()).trim(), '$65.00')
+    assert.equal((await page.getByTestId('card-pay-button').innerText()).trim(), 'Proceed to PayPal')
 
     // 390px mobile: Order summary sits ABOVE form (DOM order matching /payit), zero horizontal overflow
     await page.setViewportSize({ width: 390, height: 844 })
@@ -1157,7 +1122,7 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
     assert.equal(mobileMetrics.overflowX, false)
   })
 
-  it('checks guest contact against the public mask and handles a same-mask mismatch without probing an account', async () => {
+  it('accepts a guest correction even when an older card advertises an email mask', async () => {
     const token = 'tok_item472_guest'
     state.cards.set(token, {
       card_no: 'CC-472-GUEST', status: 'open', effective_status: 'open', currency_code: 'usd',
@@ -1167,18 +1132,14 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
       ocean_over_limit: false, ocean_exempt: false, payment_policy: FIVE_CHANNEL_POLICY,
       items: [DEPOSIT_ITEM],
     })
-    state.intentReplies.set(token, [{ status: 400, body: { code: 'DEPOSIT_EMAIL_MISMATCH', message: 'Invalid email' } }])
+    state.intentReplies.set(token, [{ status: 400, body: { code: 'INVALID_INTENT', message: 'Invalid input' } }])
     await page.goto(`/pay/${token}`)
     const pay = page.getByTestId('card-pay-button')
     await pay.waitFor()
     await fillDelivery({ email: 'another@example.test' })
     await pay.click()
-    assert.match(await page.locator('#card-email-error').innerText(), /same email you entered for your deposit/)
-    assert.equal(state.intentCalls.length, 0)
-
-    await page.fill('#card-email', 'guess@example.test')
-    await pay.click()
-    assert.match(await page.locator('#card-error-message').innerText(), /start again from the product page/)
+    await page.locator('#card-error-message').waitFor()
+    assert.equal(state.intentCalls[0].body.email, 'another@example.test')
     assert.equal(state.intentCalls.length, 1)
     assert.deepEqual(consoleErrors, ['Failed to load resource: the server responded with a status of 400 (Bad Request)'])
     consoleErrors.length = 0
@@ -1281,16 +1242,7 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
     assert.equal(await page.getByTestId('card-validation-summary').count(), 0)
     assert.equal(await pay.isDisabled(), false)
 
-    // 4. Unchecking Terms blocks Pay and focuses #card-terms on Pay click
-    await page.locator('#card-terms').uncheck()
-    await pay.click()
-    await page.waitForFunction(() => document.activeElement?.id === 'card-terms')
-    assert.equal(await page.locator('#card-terms').getAttribute('aria-invalid'), 'true')
-    assert.equal(state.intentCalls.length, 0)
-    await page.locator('#card-terms').check()
-    assert.equal(await pay.isDisabled(), false)
-
-    // 5. Non-US/CA market (HK) with blank postal code: allowed on PayPal, gated on Ocean Card until postal provided
+    // A missing postal code in Hong Kong is valid on both PayPal and card.
     await fillDelivery({
       country: 'HK',
       city: 'Central',
@@ -1299,12 +1251,6 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
     })
     assert.equal(await pay.isDisabled(), false, 'HK without postal code allowed on PayPal')
     await page.getByTestId('card-payment-method-ocean_card').click()
-    await pay.click()
-    await page.waitForFunction(
-      () => document.activeElement?.id === 'card-shipping-postal-code'
-    )
-    assert.equal(state.intentCalls.length, 0)
-    await page.fill('#card-shipping-postal-code', '999077')
     assert.equal(await page.locator('#card-shipping-postal-code-error').count(), 0)
     assert.equal(await pay.isDisabled(), false)
 
@@ -1332,7 +1278,7 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
       province: 'WA',
       postal_code: '98101',
       country_code: 'us',
-      phone: '2065550123',
+      phone: '+12065552323',
     })
   })
 
@@ -1475,8 +1421,8 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
     const cookie = (await page.context().cookies()).find(c => c.name.includes('checkout_draft'))
     assert.ok(cookie?.httpOnly && cookie.secure && cookie.sameSite === 'Lax')
     assert.equal(cookie.path, '/pay/api/checkout-draft')
-    assert.doesNotMatch(cookie.value, /Casey|payer|Seattle|Fifth|2065550123/)
-    await inspectDraft(page, origin, /payer\.378@|Seattle|Casey|2065550123|3 Main St|Morgan|725 Fifth|4111111111111111|cvv/i)
+    assert.doesNotMatch(cookie.value, /Casey|payer|Seattle|Fifth|2065552323/)
+    await inspectDraft(page, origin, /payer\.378@|Seattle|Casey|2065552323|3 Main St|Morgan|725 Fifth|4111111111111111|cvv/i)
     const other = await page.context().newPage()
     await other.goto(link)
     assert.equal(await other.inputValue('#card-email'), '')
@@ -1484,7 +1430,7 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
     await page.goto(link)
     assert.equal(await page.inputValue('#card-email'), 'payer.378@example.test')
     assert.equal(await page.inputValue('#card-shipping-first-name'), 'Casey')
-    assert.equal(await page.inputValue('#card-shipping-phone'), '2065550123')
+    assert.equal(await page.inputValue('#card-shipping-phone'), '2065552323')
     assert.equal(await page.inputValue('#card-shipping-address-1'), '3 Main St')
     assert.equal(await page.inputValue('#card-billing-address-1'), '725 Fifth Avenue')
     assert.equal(await page.inputValue('#card-billing-first-name'), 'Morgan')
@@ -1492,8 +1438,8 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
     // with zero plaintext PII in Web Storage until terminal/logout.
     await page.reload()
     assert.equal(await page.inputValue('#card-email'), 'payer.378@example.test')
-    assert.equal(await page.inputValue('#card-shipping-phone'), '2065550123')
-    await inspectDraft(page, origin, /payer\.378@|Seattle|Casey|2065550123|3 Main St|Morgan|725 Fifth|4111111111111111|cvv/i)
+    assert.equal(await page.inputValue('#card-shipping-phone'), '2065552323')
+    await inspectDraft(page, origin, /payer\.378@|Seattle|Casey|2065552323|3 Main St|Morgan|725 Fifth|4111111111111111|cvv/i)
     state.cards.set(token, {
       ...state.cards.get(token)!,
       status: 'paid',

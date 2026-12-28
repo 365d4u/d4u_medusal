@@ -3,24 +3,15 @@ import { attachCardShipping } from '../../adapters/medusa-customization-acl'
 import type { CardPaymentAddress } from '../../shared/contracts'
 import { enqueueDepositNotice, enqueueReceipt } from '../../modules/customization/outbox'
 import { sha256 } from '../../modules/payment-shared/security'
-import { oceanAllowed } from '../../lib/payment-policy'
-import { assertRecordPaymentTrancheRequest, formatCentsToMajorString, type CustomOrderDomainWebhookEvent, type PaymentProviderCode } from '../../shared/contracts'
+import { assertRecordPaymentTrancheRequest, type CustomOrderDomainWebhookEvent, type PaymentProviderCode } from '../../shared/contracts'
 import { evaluateAutoReleases, evaluateOrderProgress } from '../../shared/customization-core'
 import { assertMutable, conflict, CustomizationError, insert, newId, update,
-  type Actor, type CustomOrder, type CustomizationRuntime, type Row, type Transaction } from '../../modules/customization/store'
+  type Actor, type CustomOrder, type Row, type Transaction } from '../../modules/customization/store'
 import { progressInput, publicOrder } from '../../modules/customization/queries'
 import { domainEvent, stageEvent } from '../../modules/customization/events'
 
-type OceanPolicy = Awaited<ReturnType<NonNullable<CustomizationRuntime['oceanPolicy']>>>
 const oceanProviders: PaymentProviderCode[] = ['ocean_card','ocean_applepay','klarna','afterpay']
 export const isOcean = (provider: PaymentProviderCode) => oceanProviders.includes(provider)
-export function oceanOverLimit(amount: number, currency: string, policy?: OceanPolicy) {
-  return !oceanAllowed(formatCentsToMajorString(amount), currency, false, policy)
-}
-export function enforceOcean(provider: PaymentProviderCode, overLimit: boolean, exempt = false) {
-  if (isOcean(provider) && overLimit && !exempt)
-    throw new CustomizationError(422, 'OCEAN_LIMIT_EXCEEDED', 'Select another payment provider')
-}
 
 export async function claimCapture(tx: Transaction, provider: PaymentProviderCode, reference: string | null, ownIntent?: string) {
   if (!reference) return

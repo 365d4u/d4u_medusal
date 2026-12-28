@@ -31,6 +31,10 @@ test('Medusa invoice routes resolve both link formats without consulting custome
     CREATE TABLE d4u_content_record(key text PRIMARY KEY, payload jsonb, deleted_at timestamptz, updated_at timestamptz);
     CREATE TABLE d4u_invoice_audit(invoice_number text, source text, operation text, actor text, after_value jsonb);
     CREATE TABLE "order"(id text,metadata jsonb,deleted_at timestamptz);
+    CREATE TABLE payment_collection(id text,deleted_at timestamptz);
+    CREATE TABLE payment_session(id text,provider_id text,payment_collection_id text,deleted_at timestamptz);
+    INSERT INTO payment_collection VALUES ('pc_a');
+    INSERT INTO payment_session VALUES ('payses_2','pp_paypal_paypal','pc_a');
     CREATE TABLE d4u_custom_order(medusa_order_id text);
     CREATE TABLE d4u_order_action(order_id text,business_env text,state text,action text,result jsonb);
     CREATE TABLE d4u_payment_gateway_evidence(business_env text,target_type text,target_ref text,allocation_status text,session_id text);
@@ -44,13 +48,14 @@ test('Medusa invoice routes resolve both link formats without consulting custome
   }
   const config = configManager.loadConfig({ projectConfig: { projectConfig: { http: { jwtSecret:'fixture', cookieSecret:'fixture',
     adminCors:'http://localhost',storeCors:'http://localhost',authCors:'http://localhost' } } }, baseDir:process.cwd() })
-  let captured = 0, identityReads = 0
+  let graphReads=0, captured = 0, identityReads = 0
   const sessions: any[] = [], updates: any[] = [], attempts: any[] = []
   const scope = createMedusaContainer()
   scope.register('configModule',asValue(config))
   scope.register('logger',asValue({ debug() {},info() {},warn() {},error() {} }))
   scope.register('query',asValue({ async graph({entity,filters}) {
     if (entity === 'api_key') return { data: filters.token === 'pk_test' ? [{token:'pk_test',sales_channels_link:[]}] : [] }
+    graphReads++
     assert.equal(entity,'order')
     assert.deepEqual(filters,{id:record.order_id})
     return { data:[{ id:record.order_id, display_id:record.display_id, status:'pending', total:record.amount, currency_code:'usd',
@@ -122,7 +127,7 @@ test('Medusa invoice routes resolve both link formats without consulting custome
   await t.test('Both routes use server amounts, version fencing, provider paths, payer IP and payment-link audits', async () => {
     const paypal = 'pp_paypal_paypal', ocean = 'pp_oceanpayment_oceanpayment'
     const payment = { provider_id:paypal, payment_version:0, email:'buyer@example.test', ip_address:'192.0.2.33',terms_accepted:true,
-      shipping_address:{first_name:'Ada',last_name:'Test',address_1:'Main',city:'LA',country_code:'US',province:'CA',postal_code:'90001',phone:'123456'},
+      shipping_address:{first_name:'Ada',last_name:'Test',address_1:'Main',city:'LA',country_code:'US',province:'CA',postal_code:'90001',phone:'+12125552345'},
       customer_id:'unrelated',amount:1 }
     for (const missing of [
       {email:''}, {email:'a@b@c.test'}, {email:['buyer@example.test']}, {shipping_address:{}},
@@ -139,7 +144,8 @@ test('Medusa invoice routes resolve both link formats without consulting custome
     const selected = await request(path + '/method',200,{provider_id:ocean,payment_version:0})
     assert.deepEqual(selected.invoice.payment_choice,{provider_id:ocean,version:1})
     await request(path + '/payment',400,payment)
-    const oceanSession = await request(old + '/payment',200,{...payment,provider_id:ocean,payment_version:1},key(keys[0]))
+    const oceanSession = await request(old + '/payment',200,{...payment,provider_id:ocean,payment_version:1},
+      {...key(keys[0]),'x-forwarded-for':'203.0.113.9'})
     assert.equal(oceanSession.session.provider_id,ocean)
     const switched = await request(old + '/method',200,{provider_id:paypal,payment_version:1},key(keys[1]))
     assert.equal(switched.invoice.payment_choice.version,2)
@@ -150,12 +156,17 @@ test('Medusa invoice routes resolve both link formats without consulting custome
     assert.doesNotMatch(JSON.stringify([sessions,paypalSession]),/192\.0\.2\.67|Invoice browser|payer_client/)
     assert.equal(paypalSession.session.provider_id,paypal)
     assert.equal(sessions.length,2)
+    assert.equal(sessions[0].data.ip_address,'203.0.113.9')
+    assert.equal(sessions[1].data.ip_address,'')
     for (const {amount,data} of sessions) {
       assert.equal(amount,record.amount)
-      assert.equal(data.ip_address,payment.ip_address)
-      assert.equal(data.return_path,'/pay/' + token + '?payment_return=1')
-      assert.equal(data.cancel_path,'/pay/' + token)
+      assert.match(data.cancel_path,/^\/pay\/irt_/)
+      assert.equal(data.return_path,data.cancel_path+'?payment_return=1')
+      assert.ok(!data.return_path.includes(token))
       assert.equal(data.back_path,data.return_path)
+      const returned=await request('by-token/'+data.cancel_path.slice('/pay/'.length),200)
+      assert.equal(returned.invoice.payment_path,data.cancel_path)
+      assert.ok(!JSON.stringify(returned).includes(token))
     }
     assert.deepEqual(updates,[])
     assert.deepEqual((await db.query('SELECT payment_version FROM d4u_payment_contact ORDER BY session_id')).rows,
@@ -194,6 +205,11 @@ test('Medusa invoice routes resolve both link formats without consulting custome
       return text
     }
     assert.match(await readUntil('"echeck"'), /event: payment-status\ndata: {"status":"on_hold","payment_reason":"echeck"}/)
+    const reads=graphReads
+    context.mock.timers.tick(15000)
+    await readUntil('keep-alive')
+    await db.query('SELECT 1')
+    assert.equal(graphReads,reads)
     await db.query('UPDATE d4u_content_record SET payload=$2 WHERE key=$1', [receipt,{status:'failed'}])
     context.mock.timers.tick(15000)
     assert.match(await readUntil('"failed"'), /event: payment-status\ndata: {"status":"failed"}/)

@@ -1,3 +1,4 @@
+import { postingContext } from '../unified-payment/posting'
 import { assertCatalogSession, standardCartItemsEligible } from '../../lib/catalog-checkout'
 import type { MedusaContainer } from '@medusajs/framework/types'
 import { MedusaError } from '@medusajs/framework/utils'
@@ -10,15 +11,29 @@ import { CheckoutError } from './database'
 export async function validateCheckoutHolds(cart: any, scope: MedusaContainer) {
   const db = database(process.env.DATABASE_URL!)
   const sessions = (cart.payment_collection?.payment_sessions ?? []).map(s=>s.id)
+  const posting=postingContext.getStore()
+  if (posting) {
+    const {row}=posting
+    const live=await checkoutNative(scope).cart(cart.id)
+    const {rows:holds}=await db.query(`SELECT *,status='converted' AND updated_at<=expires_at AS converted_in_time
+      FROM d4u_catalog_sale_hold WHERE attempt_id=$1 AND deleted_at IS NULL`,[row.id])
+    if (row.target_type!=='cart' || row.target_id!==cart.id || row.target_revision!==cartRevision(live) ||
+        sessions.length!==1 || !(await db.query(`SELECT 1 FROM d4u_payment_intent WHERE id=$1 AND posting_session_id=$2
+          AND status='captured_pending_fulfillment' AND recovery_lease_token=$3 AND recovery_lease_until>now()`,
+          [row.id,sessions[0],row.recovery_lease_token])).rows.length)
+      throw new MedusaError(MedusaError.Types.CONFLICT,'POSTING_CART_CHANGED')
+    validateAllocatedLines(live,live.items,holds,true)
+    return
+  }
   const {rows:[attempt]} = await db.query(`SELECT * FROM d4u_storefront_checkout_attempt WHERE cart_id=$1 AND deleted_at IS NULL
     AND (payment_session_id=ANY($2::text[]) OR state IN ('initiating','awaiting_provider','verifying','captured_order_pending'))
-    ORDER BY (payment_session_id=ANY($2::text[])) DESC NULLS LAST,created_at DESC LIMIT 1`,[cart.id,sessions])
+    ORDER BY (state='captured_order_pending') DESC,(payment_session_id=ANY($2::text[])) DESC NULLS LAST,created_at DESC LIMIT 1`,[cart.id,sessions])
   let standardLines: any[] = []
   const paid = attempt?.state === 'captured_order_pending'
   if (attempt) {
     if (attempt.recovery_status==='manual_resolution_required')
       throw new MedusaError(MedusaError.Types.CONFLICT,'MANUAL_RESOLUTION_REQUIRED')
-    if (sessions.length !== 1 || sessions[0] !== attempt.payment_session_id)
+    if (sessions.length !== 1 || (sessions[0] !== attempt.payment_session_id && (!paid || sessions[0]!==attempt.gateway_binding?.posting_session)))
       throw new MedusaError(MedusaError.Types.CONFLICT,'PAYMENT_SESSION_CHANGED')
     const native = checkoutNative(scope)
     const current = await native.cart(cart.id)

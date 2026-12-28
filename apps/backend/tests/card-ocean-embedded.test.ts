@@ -14,7 +14,7 @@ import { finance, fixture } from './customization-fixture'
 
 const actor = {type:'card' as const,id:'holder'}
 const shipping = {first_name:'Recipient',last_name:'Lee',address_1:'1 Ship St',city:'Seattle',province:'WA',
-  country_code:'us',postal_code:'98101',phone:'2065550100'}
+  country_code:'us',postal_code:'98101',phone:'+12065552345'}
 const billing = {...shipping,first_name:'Payer',address_1:'2 Bill St',city:'Toronto',province:'ON',country_code:'ca',postal_code:'M5V 1A1'}
 const contact = {contact_version:1,email:'payer@example.test',shipping_address:shipping,same_address:false,billing_address:billing}
 const ip = '192.0.2.12'
@@ -35,11 +35,11 @@ async function setup(t:TestContext) {
 }
 
 test('card embedded fields are identical to invoice fields, with distinct billing, immutable snapshot and no secret',async t=>{
-  const {pg,start,psp,issue} = await setup(t)
+  const {pg,start,psp,issue,order} = await setup(t)
   const i = await start('first')
   const input = {id:i.intent_no,method:'Credit Card',amount:'75.00',currency_code:'usd',email:contact.email,ip,address:billing,
     storefront,backUrl:storefront+'/pay/callback?target=card&ref='+i.return_ref,noticeUrl:backend+'/webhooks/oceanpayment',
-    publicKey:'embedded-card-key'}
+    publicKey:'embedded-card-key',shipping,items:[{type:'1',sku:order.order_no,title:order.order_no}]}
   const credentials = {account:'100000',terminal:'card-1',code:'c-1'}
   const fields = oceanSessionFields(credentials,input)
   assert.deepEqual(i.session,{mode:'embedded',method:'Credit Card',sandbox:true,fields})
@@ -57,7 +57,7 @@ test('card embedded fields are identical to invoice fields, with distinct billin
   for (const patch of [{ocean_card_mode:'hosted'},{shipping_address:{...shipping,city:'Renton'}},{selected_order_ids:['different']}])
     await assert.rejects(start('first',patch),{httpStatus:409})
   await assert.rejects(start('changed',{shipping_address:{...shipping,city:'Renton'}}),{code:'PAYMENT_PENDING'})
-  await assert.rejects(start('limit',{},(await issue(100000)).access_token),{code:'OCEAN_LIMIT_EXCEEDED'})
+  await assert.rejects(start('same-order',{},(await issue(100000)).access_token),{code:'PAYMENT_PENDING'})
 })
 
 test('omitted, explicit hosted and missing-key modes preserve the signed hosted checkout. Apple Pay follows the invoice switch',async t=>{
@@ -79,6 +79,8 @@ test('omitted, explicit hosted and missing-key modes preserve the signed hosted 
     const fields = oceanHostedSessionFields({account:'acct',terminal:'card',code:'card-secret'},{id:i.intent_no,method:'Credit Card',
       amount:'75.00',currency_code:'usd',email:contact.email,ip,address:billing,storefront,
       backUrl:storefront+'/pay/return?ref='+i.return_ref,noticeUrl:backend+'/webhooks/oceanpayment'})
+    assert.deepEqual(Object.keys(fields).filter(k=>k.startsWith('ship_')),[])
+    assert.equal(fields.productName,'365D4U Jewelry')
     assert.deepEqual(i.session,{mode:'hosted',action_url:'https://test-secure.oceanpayment.com/gateway/service/pay',fields,sandbox:true,method:'Credit Card'})
   }
   const wallet = {payment_provider:'ocean_applepay',ocean_card_mode:undefined}

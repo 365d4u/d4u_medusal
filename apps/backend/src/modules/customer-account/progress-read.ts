@@ -1,4 +1,5 @@
 import { nativePrefix, progressItems, progressLinks } from './native-progress'
+import { protectedCardSQL } from '../payment-shared/custom-protection'
 import { flowTransitionCapabilities } from '../../lib/flow-transition-guards'
 import { CustomizationError, type Connection } from '../customization/store'
 import { sha256 } from '../payment-shared/security'
@@ -48,14 +49,15 @@ export async function readLink(db:Connection,token:string,lock=false) {
     WHERE r.key=$1 AND r.deleted_at IS NULL ${lock?'FOR UPDATE OF r':''}`,[nativePrefix+sha256(token)])).rows[0]
 }
 export async function readItems(db:Connection,ids:string[],lock=false) {
+  const {sql,params}=await protectedCardSQL(db,2,false)
   return (await db.query<LinkItem>(`SELECT i.*,i.paid_at_issue::text AS paid_at_issue,
     coalesce(i.issued_amount_cents,i.next_amount_cents) AS issued_amount_cents,
     coalesce(i.card_paid_cents,i.paid_at_issue)::text AS card_paid_cents,coalesce(i.paid_at,c.paid_at) AS paid_at,
     c.status='paid' OR i.paid_at IS NOT NULL AS settled,
-    c.status='open' AND c.access_token=i.payment_card_token AND (c.expires_at IS NULL OR c.expires_at>clock_timestamp()) AS payable
+    c.status='open' AND NOT ${sql} AND c.access_token=i.payment_card_token AND (c.expires_at IS NULL OR c.expires_at>clock_timestamp()) AS payable
     FROM ${lock?'public.d4u_order_progress_link_item':progressItems(true)} i
     LEFT JOIN public.d4u_custom_payment_card c ON c.id=i.payment_card_id AND c.deleted_at IS NULL
-    WHERE i.link_id=ANY($1::text[]) ORDER BY i.link_id,i.sort_order,i.id ${lock?'FOR UPDATE OF i':''}`,[ids])).rows
+    WHERE i.link_id=ANY($1::text[]) ORDER BY i.link_id,i.sort_order,i.id ${lock?'FOR UPDATE OF i':''}`,[ids,...params])).rows
 }
 export async function currentOrders(db:Connection,link:Link,items:LinkItem[],lock=false) {
   if (items.some(i=>i.milestone_label!==null && !progressMilestoneLabels.includes(i.milestone_label)))
