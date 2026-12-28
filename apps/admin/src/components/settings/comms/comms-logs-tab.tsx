@@ -63,6 +63,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import { EmailLogPanel } from '@/components/settings/email-log-panel'
 
 const PAGE_LIMIT = 25
 
@@ -92,6 +93,7 @@ interface CommsLogsTabProps {
 
 export function CommsLogsTab({ canManage, refreshTick, onMutated }: CommsLogsTabProps) {
   const { locale, t } = useAdminI18n()
+  const [logView, setLogView] = React.useState<'unified' | 'legacy'>('unified')
 
   // Delivery Logs State
   const [channelFilter, setChannelFilter] = React.useState<'all' | CommsChannel>('all')
@@ -269,26 +271,63 @@ export function CommsLogsTab({ canManage, refreshTick, onMutated }: CommsLogsTab
               </CardTitle>
               <CardDescription className="text-xs">
                 {t(
-                  '集中检索邮件与短信投递状态；收件人已自动脱敏展示，仅安全可重发的失败记录提供重发按钮。',
-                  'Search email and SMS delivery records. Recipients are masked for privacy; only eligible failed deliveries can be resent.'
+                  '集中检索邮件与短信投递状态（含历史邮件归档记录）；收件人已自动脱敏展示，仅安全可重发的失败记录提供重发按钮。',
+                  'Search email and SMS delivery records including historical email logs. Recipients are masked; only eligible failed deliveries can be resent.'
                 )}
               </CardDescription>
             </div>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={logsStatus === 'loading'}
-              onClick={() => void loadLogs()}
-              data-testid="comms-logs-refresh-btn"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${logsStatus === 'loading' ? 'animate-spin' : ''}`} />
-              {t('刷新', 'Refresh')}
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <div
+                className="inline-flex items-center rounded-lg border border-[#E5E2DC] bg-[#FFFFFF] p-0.5 dark:border-zinc-800 dark:bg-zinc-950"
+                data-testid="comms-logs-view-switcher"
+              >
+                <button
+                  type="button"
+                  onClick={() => setLogView('unified')}
+                  data-testid="comms-logs-view-unified"
+                  className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
+                    logView === 'unified'
+                      ? 'bg-[#0B0B0B] text-white dark:bg-white dark:text-black'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  {t('统一发送记录', 'Unified Logs')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLogView('legacy')}
+                  data-testid="comms-logs-view-legacy"
+                  className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
+                    logView === 'legacy'
+                      ? 'bg-[#0B0B0B] text-white dark:bg-white dark:text-black'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  {t('历史邮件详情', 'Legacy Email Archive')}
+                </button>
+              </div>
+              {logView === 'unified' && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={logsStatus === 'loading'}
+                  onClick={() => void loadLogs()}
+                  data-testid="comms-logs-refresh-btn"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${logsStatus === 'loading' ? 'animate-spin' : ''}`} />
+                  {t('刷新', 'Refresh')}
+                </Button>
+              )}
+            </div>
           </div>
         </CardHeader>
 
         <CardContent className="space-y-4">
+          {logView === 'legacy' ? (
+            <EmailLogPanel />
+          ) : (
+            <>
           {/* Filter Toolbar */}
           <form
             onSubmit={e => {
@@ -444,6 +483,11 @@ export function CommsLogsTab({ canManage, refreshTick, onMutated }: CommsLogsTab
                                 {t('测试', 'Test')}
                               </Badge>
                             )}
+                            {entry.provider === 'smtp_legacy' && (
+                              <Badge variant="muted" className="px-1.5 py-0 text-[10px]">
+                                {t('历史归档', 'Archive')}
+                              </Badge>
+                            )}
                           </div>
                         </TableCell>
                         <TableCell className="font-mono text-xs text-foreground">
@@ -536,6 +580,8 @@ export function CommsLogsTab({ canManage, refreshTick, onMutated }: CommsLogsTab
               </div>
             )}
           </div>
+            </>
+          )}
         </CardContent>
       </Card>
 

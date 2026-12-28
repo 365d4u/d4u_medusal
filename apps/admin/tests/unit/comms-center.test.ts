@@ -379,4 +379,12 @@ test('Static UI guardrails: Comms Center files contain zero backdrop-blur and ze
       `${rel} must not expose forbidden engineering jargon`
     )
   }
+
+  // Verify /settings/store no longer duplicates Email Templates / Email Log tab and redirects legacy bookmarks
+  const storePageSrc = readFileSync(
+    path.join(ADMIN_SRC_DIR, 'app/(console)/settings/store/page.tsx'),
+    'utf8'
+  )
+  assert.equal(/EmailTemplatesPanel|EmailLogPanel|store-tab-email/.test(storePageSrc), false)
+  assert.match(storePageSrc, /\/settings\/comms/)
 })
