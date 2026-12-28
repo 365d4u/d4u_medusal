@@ -1,3 +1,4 @@
+import { recordRuleEvent } from './rules'
 import { storefrontOrigin } from './adapter'
 import { trackingPageUrl } from '../../shared/contracts'
 import { trackingClient } from './client'
@@ -110,8 +111,12 @@ async function resolveViewedCard(db: TrackingDatabase, metadata: Record<string,s
 }
 
 export const storeEvent = store(async (req,res,actor)=>{
-  const event = parseStoreTrackingEvent(req.body)
   const origin = storefrontOrigin(process.env.ANALYTICS_STOREFRONT_ORIGIN)?.origin ?? 'https://www.365d4u.com'
+  if (req.body && typeof req.body==='object' && 'rule_id' in req.body) {
+    const receipt = await recordRuleEvent(req.scope.resolve<TrackingService>('tracking').db,req.body,origin)
+    return res.status(202).json(receipt)
+  }
+  const event = parseStoreTrackingEvent(req.body)
   const page = trackingPageUrl(event.page_url,origin)
   if (page) event.page_url = page
   else delete event.page_url

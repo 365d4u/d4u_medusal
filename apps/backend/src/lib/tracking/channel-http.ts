@@ -1,3 +1,4 @@
+import { publishedRules } from './rules'
 import { randomUUID } from 'node:crypto'
 import type { MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
 import type TrackingService from '../../modules/tracking/service'
@@ -17,7 +18,8 @@ import { directAdapter, deliveryChannels } from './runtime'
 
 export async function storeTrackingConfig(req:MedusaRequest,res:MedusaResponse) {
   const db = req.scope.resolve<TrackingService>('tracking').db
-  const config = storeConfig(await channelRows(db))
+  const [rows,rules] = await Promise.all([channelRows(db),publishedRules(db)])
+  const config = {...storeConfig(rows),...rules}
   res.setHeader('Cache-Control','public, max-age=60, stale-while-revalidate=300')
   return res.json(config)
 }
@@ -53,7 +55,7 @@ export const channels = admin(async (_req,res,db)=>{
   })})
 })
 
-function aiActor(req:MedusaRequest) {
+export function aiActor(req:MedusaRequest) {
   return String(req.headers?.['x-d4u-actor-mode'] ?? '').split(',').some(s=>/^ai(?:_assisted)?$/i.test(s.trim())) ||
     hubActor(req)?.actor_mode==='ai_assisted'
 }

@@ -90,6 +90,7 @@ async function request<T>(url: string, path: string, data?: unknown, token?: str
   if (!response.ok || !payload) {
     const domain = path.split('/')[3]
     const fallback = ['landing','storefront','catalog'].includes(domain) ? ''
+      : domain === 'tracking' ? 'tracking / tracking-manage'
       : domain === 'high-custom-pins' ? 'content-read / category-edit / category-publish'
       : domain === 'reviews' ? 'reviews'
       : path === '/admin/catalog-cli/products/publish' ? 'products and products-publish' : 'products'

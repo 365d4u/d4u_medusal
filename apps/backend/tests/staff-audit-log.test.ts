@@ -167,3 +167,17 @@ test('idempotent up, append, retry deduplication and non-destructive down',async
   assert.equal(saved.rows.length,1)
   assert.doesNotMatch(JSON.stringify(saved.rows),/secret@example|13800000000|private street/)
 })
+
+test('CLI tracking rule commands and route templates are audited without raw payloads',t=>{
+  const rows:StaffAuditLog[] = []
+  t.mock.method(auditQueue,'add',(row:StaffAuditLog)=>rows.push(row))
+  for (const [cmd,method,path] of [
+    ['schema','GET','schema'],['audit','GET','audit'],['rules list','GET','rules'],['rules set','PUT','rules'],
+    ...['validate','preview','publish','rollback'].map(name=>['rules '+name,'POST','rules/'+name]),
+  ]) {
+    request('/admin/catalog-cli/tracking/'+path,method,200,'0.14.0','tracking '+cmd)
+    assert.equal(rows.at(-1)?.cli_command,'tracking '+cmd)
+    assert.equal(rows.at(-1)?.route_template,'/admin/catalog-cli/tracking/'+path)
+  }
+  assert(!JSON.stringify(rows).includes(sensitive))
+})

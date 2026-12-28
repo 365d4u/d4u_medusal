@@ -167,7 +167,7 @@ test('catalog rejects old or missing versions before IAM and reports the configu
     const res = await call('whoami', {}, {}, '', version)
     assert.equal(res.code, 426)
     assert.deepEqual(res.data, {
-      code: 'CLI_UPGRADE_REQUIRED', current_version: version, min_version: '0.13.0', latest_version: '0.13.0',
+      code: 'CLI_UPGRADE_REQUIRED', current_version: version, min_version: '0.13.0', latest_version: '0.14.0',
       message: '当前 d4u CLI 版本过低（需 >= 0.13.0），请先运行 d4u upgrade 升级后再继续操作。', upgrade_command: 'd4u upgrade',
     })
   }
@@ -622,7 +622,7 @@ test('live per-method CLI domains include active staff with no grants and deny u
     const me = await call('whoami')
     assert.equal(me.code, 200)
     assert.deepEqual(me.data.cli_domains, expected)
-    assert.equal(me.headers['x-d4u-cli-latest-version'], '0.13.0')
+    assert.equal(me.headers['x-d4u-cli-latest-version'], '0.14.0')
     for (const [domain, path] of [['catalog','products/publish'], ['daily','daily/publish'], ['reviews','reviews/moderate']] as const) {
       assert.equal((await call(path)).code, expected.includes(domain) && (domain !== 'catalog' || permission==='super_admin') ? 400 : 403)
       assert.equal((await call(path, {}, {}, '')).code, 401)
@@ -823,6 +823,14 @@ test('landing and public catalog enforce exact methods, live grants and no write
     'GET tracking/feeds/audit':['tracking','tracking-manage'],
     'GET tracking/feeds/sample':['tracking','tracking-manage'],
     'POST tracking/feeds/refresh':['tracking-manage'],
+    'GET tracking/schema':['tracking','tracking-manage'],
+    'GET tracking/audit':['tracking','tracking-manage'],
+    'GET tracking/rules':['tracking','tracking-manage'],
+    'PUT tracking/rules':['tracking-manage'],
+    'POST tracking/rules/validate':['tracking','tracking-manage'],
+    'POST tracking/rules/preview':['tracking','tracking-manage'],
+    'POST tracking/rules/publish':['tracking-manage'],
+    'POST tracking/rules/rollback':['tracking-manage'],
     'GET tracking/channels':['tracking','tracking-manage'],
     'PUT tracking/channels/meta':['tracking-manage'],
     'PUT tracking/channels/meta/secret':['tracking-manage'],

@@ -200,6 +200,13 @@ export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:stri
     return method==='GET' ? has('email-log') || has('email-manage') :
       ['POST','PUT','DELETE'].includes(method) && has('email-manage')
   if (method==='POST' && clean==='/admin/email-management') return has('email-manage')
+  if (/^\/admin\/tracking\/(?:schema|rules|audit)(?:\/|$)/.test(clean)) {
+    const read = has('tracking') || has('tracking-manage')
+    if (method==='GET') return read && /^\/admin\/tracking\/(?:schema|rules|audit)$/.test(clean)
+    if (method==='POST' && /^\/admin\/tracking\/rules\/(?:validate|preview)$/.test(clean)) return read
+    return has('tracking-manage') && ((method==='PUT' && clean==='/admin/tracking/rules') ||
+      (method==='POST' && /^\/admin\/tracking\/rules\/(?:publish|rollback)$/.test(clean)))
+  }
   if (method==='PUT' && /^\/admin\/tracking\/channels\/[a-z0-9_]+(?:\/secret)?$/.test(clean)) return has('tracking-manage')
   if (method==='POST' && /^\/admin\/tracking\/(?:dispatch|feeds\/refresh|events\/[\w.:-]{1,200}\/replay|channels\/[a-z0-9_]+\/test-event)$/.test(clean)) return has('tracking-manage')
   if (method==='POST' && clean==='/admin/order-center/events/replay') return grant.custom_order_role==='admin'
