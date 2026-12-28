@@ -25,6 +25,8 @@ function fixture(t) {
         if (process.env.FAIL) return Response.json({message:body.access_token},{status:400})
         return Response.json({has_secret:true,secret_hint:'••••-key',unexpected:body.access_token})
       }
+      if (path.endsWith('/rules') && init.method==='GET')
+        return Response.json({revision:'a'.repeat(64),draft:{version:4},published:{version:2},history:[]})
       if (path.endsWith('/channels')) return Response.json({channels:[{channel:'site_verifications',version:3,
         public_config:[{name:'p:domain_verify',content:'verify-token'}]}]})
       return Response.json({path,query:new URL(url).search,method:init.method,command:init.headers['X-D4U-CLI-Command'],body})
@@ -74,4 +76,68 @@ test('stdin sends credentials over HTTPS only and suppresses reflected errors, m
   assert.match(run(args,1,input,{D4U_API_URL:'http://localhost'}).error,/HTTPS_REQUIRED/)
   assert.match(run(args,1,'sensitive-test-key').error,/JSON/)
   for (const flag of ['--secret','--token']) assert.match(run([...args,flag+'=sensitive-test-key'],1).error,/stdin/)
+})
+
+const customRule = {id:'case-click',name:'Case click',enabled:true,trigger:{type:'click',track_id:'case_item'},
+  emit:{event_name:'case_click',targets:['first_party']}}
+
+test('tracking schema and audit use read routes and bound hours',t=>{
+  const {run} = fixture(t)
+  const schema = run(['schema'])
+  assert.equal(schema.path,'/admin/catalog-cli/tracking/schema')
+  assert.equal(schema.command,'tracking schema')
+  assert.equal(schema.method,'GET')
+  const audit = run(['audit'])
+  assert.equal(audit.query,'?hours=24')
+  assert.equal(audit.command,'tracking audit')
+  assert.equal(run(['audit','--hours','48']).query,'?hours=48')
+  assert.match(run(['audit','--hours','0'],1).error,/integer/)
+})
+
+test('tracking rules list selects a state, set supports replace, upsert and explicit revisions',t=>{
+  const {run,file} = fixture(t)
+  assert.deepEqual(run(['rules','list','--state','draft']),{revision:'a'.repeat(64),draft:{version:4}})
+  assert.equal(run(['rules','list','--state','published']).published.version,2)
+  assert.deepEqual(run(['rules','list']).history,[])
+  const set = ['rules','set','--file',file]
+  writeFileSync(file,JSON.stringify([customRule]))
+  const result = run(set)
+  assert.equal(result.command,'tracking rules set')
+  assert.equal(result.method,'PUT')
+  assert.deepEqual(result.body,{expected_revision:'a'.repeat(64),rules:[customRule]})
+  assert.deepEqual(run([...set,'--rule-id',customRule.id]).body.upsert,customRule)
+  writeFileSync(file,JSON.stringify(customRule))
+  assert.deepEqual(run([...set,'--expected-revision','b'.repeat(64)]).body,{expected_revision:'b'.repeat(64),upsert:customRule})
+  assert.match(run([...set,'--rule-id','wrong'],1).error,/rule-id/)
+})
+
+test('tracking rules validate locally or on draft and preview with safe campaign overrides',t=>{
+  const {run,file} = fixture(t)
+  const validate = ['rules','validate']
+  assert.equal(run(validate).command,'tracking rules validate')
+  writeFileSync(file,JSON.stringify([customRule]))
+  assert.deepEqual(run([...validate,'--file',file]),{valid:true,warnings:[],errors:[]})
+  const args = ['rules','preview','--url','https://www.365d4u.com/products/ring?secret=hidden&utm_source=meta',
+    '--ad-id','ad7','--campaign-id','id8','--utm-campaign','spring','--file',file]
+  const preview = run(args)
+  assert.equal(preview.command,'tracking rules preview')
+  assert.deepEqual(preview.body,{url:'/products/ring?utm_source=meta',ad_id:'ad7',campaign_id:'id8',utm_campaign:'spring',rules:[customRule]})
+  writeFileSync(file,JSON.stringify({...customRule,emit:{event_name:'purchase'}}))
+  assert.equal(run([...validate,'--file',file],1).valid,false)
+  assert.match(run(['rules','preview','--url','/sms-consent'],1).error,/Restricted/)
+})
+
+test('tracking rules publish and rollback require human confirmation and preserve --version',t=>{
+  const {run} = fixture(t)
+  for (const action of ['publish','rollback']) {
+    const args = ['rules',action]
+    assert.match(run(args,1).error,/confirm-production/)
+    assert.match(run([...args,'--confirm-production'],1,'',{D4U_ACTOR_MODE:'ai'}).error,/AI_PRODUCTION/)
+    const result = run([...args,'--confirm-production',...(action==='rollback' ? ['--version','2'] : ['--note','approved'])])
+    assert.equal(result.method,'POST')
+    assert.equal(result.command,'tracking rules '+action)
+    assert.equal(result.path,'/admin/catalog-cli/tracking/rules/'+action)
+    assert.deepEqual(result.body,{confirm_production:true,expected_revision:'a'.repeat(64),
+      ...(action==='rollback' ? {target_version:2} : {note:'approved'})})
+  }
 })

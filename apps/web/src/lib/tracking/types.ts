@@ -40,8 +40,25 @@ import {
   type StoreTrackingEventRequest,
   type StoreTrackingEventResponse,
   type StoreTrackingPublicConfig,
+  type StoreTrackingRuleEventRequest,
   type TrackingItem,
 } from '../../../../../packages/contracts/src/tracking.ts'
+import {
+  TRACKING_AD_KEYS,
+  TRACKING_COMPONENT_REGISTRY,
+  TRACKING_PARAM_PLACEHOLDERS,
+  TRACKING_RESTRICTED_PATHS,
+  TRACKING_RULE_TARGETS,
+  TRACKING_TRIGGER_TYPES,
+  isTrackingPublicPath,
+  parsePublishedTrackingRules,
+  trackingRuleContext,
+  trackingRuleMismatch,
+  trackingRuleParams,
+  type PublishedTrackingRule,
+  type TrackingRule,
+  type TrackingRuleQuery,
+} from '../../../../../packages/contracts/src/tracking-rules.ts'
 
 export {
   CONTACT_CHANNELS, CONTACT_PLACEMENTS, type ContactPlacement, trackingPageUrl,
@@ -85,7 +102,22 @@ export {
   type StoreTrackingEventRequest,
   type StoreTrackingEventResponse,
   type StoreTrackingPublicConfig,
+  type StoreTrackingRuleEventRequest,
   type TrackingItem,
+  TRACKING_AD_KEYS,
+  TRACKING_COMPONENT_REGISTRY,
+  TRACKING_PARAM_PLACEHOLDERS,
+  TRACKING_RESTRICTED_PATHS,
+  TRACKING_RULE_TARGETS,
+  TRACKING_TRIGGER_TYPES,
+  isTrackingPublicPath,
+  parsePublishedTrackingRules,
+  trackingRuleContext,
+  trackingRuleMismatch,
+  trackingRuleParams,
+  type PublishedTrackingRule,
+  type TrackingRule,
+  type TrackingRuleQuery,
 }
 
 export type StoreTrackingEventName = (typeof STORE_TRACKING_EVENTS)[number]
@@ -384,12 +416,15 @@ const RUNTIME_CONFIG_SYMBOL = Symbol.for('d4u.web.tracking.runtimeConfig')
 
 interface RuntimeConfigHolder {
   config: StoreTrackingPublicConfig | null
+  listeners: Set<(config: StoreTrackingPublicConfig | null) => void>
 }
 
 function getRuntimeConfigHolder(): RuntimeConfigHolder {
   const g = globalThis as Record<symbol, RuntimeConfigHolder | undefined>
   if (!g[RUNTIME_CONFIG_SYMBOL]) {
-    g[RUNTIME_CONFIG_SYMBOL] = { config: null }
+    g[RUNTIME_CONFIG_SYMBOL] = { config: null, listeners: new Set() }
+  } else if (!g[RUNTIME_CONFIG_SYMBOL]!.listeners) {
+    g[RUNTIME_CONFIG_SYMBOL]!.listeners = new Set()
   }
   return g[RUNTIME_CONFIG_SYMBOL]!
 }
@@ -397,7 +432,25 @@ function getRuntimeConfigHolder(): RuntimeConfigHolder {
 export function setRuntimeTrackingConfig(
   config: StoreTrackingPublicConfig | null | undefined
 ): void {
-  getRuntimeConfigHolder().config = config ?? null
+  const holder = getRuntimeConfigHolder()
+  holder.config = config ?? null
+  for (const listener of holder.listeners) {
+    try {
+      listener(holder.config)
+    } catch {
+      // Isolate subscriber errors from runtime config updates.
+    }
+  }
+}
+
+export function subscribeRuntimeTrackingConfig(
+  listener: (config: StoreTrackingPublicConfig | null) => void
+): () => void {
+  const holder = getRuntimeConfigHolder()
+  holder.listeners.add(listener)
+  return () => {
+    holder.listeners.delete(listener)
+  }
 }
 
 export function getRuntimeTrackingConfig(): StoreTrackingPublicConfig | null {
@@ -405,7 +458,9 @@ export function getRuntimeTrackingConfig(): StoreTrackingPublicConfig | null {
 }
 
 export function resetRuntimeTrackingConfigForTests(): void {
-  getRuntimeConfigHolder().config = null
+  const holder = getRuntimeConfigHolder()
+  holder.config = null
+  holder.listeners.clear()
 }
 
 export function resolveRuntimeChannelState(

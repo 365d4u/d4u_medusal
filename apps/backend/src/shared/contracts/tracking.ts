@@ -1,4 +1,5 @@
 // AUTO-GENERATED from packages/*/src — DO NOT EDIT DIRECTLY
+import type { PublishedTrackingRule, TrackingRuleQuery } from './tracking-rules'
 import { isUnifiedInvoiceToken } from './invoice-token'
 
 export const STORE_TRACKING_EVENTS = [
@@ -103,6 +104,19 @@ export interface StoreTrackingEventRequest {
   currency?: string
   value_cents?: number
 }
+// Rule reports are separate from standard commerce envelopes. The server must
+// bind them to the current publication before accepting any client parameters.
+export interface StoreTrackingRuleEventRequest {
+  rule_id:string
+  event_name:string
+  event_id:string
+  source:'web'
+  page_url:string
+  event_time?:string|number
+  query?:TrackingRuleQuery
+  params?:Record<string,string|number|boolean>
+}
+export type StoreTrackingEventInput = StoreTrackingEventRequest | StoreTrackingRuleEventRequest
 export interface StoreTrackingEventResponse { event_id: string; queued: boolean }
 export interface TrackingPage { limit: number; offset: number }
 export interface AdminTrackingEventsQuery extends Partial<TrackingPage> {
@@ -484,6 +498,20 @@ function storeEventAttribution(value: unknown, paymentLink: boolean): StoreAttri
   return {anonymous_id}
 }
 
+export function parseStoreTrackingRuleEvent(value:unknown,rule:PublishedTrackingRule,
+  expected:Record<string,string|number|boolean>) {
+  const input = trackingObject(value,['rule_id','event_name','source','page_url','event_id','event_time','query','params'])
+  if (!rule.enabled || !rule.emit.targets.includes('first_party') || input.rule_id!==rule.id ||
+      input.source!=='web' || input.event_name!==rule.emit.event_name || TRACKING_EVENTS.some(e=>e===input.event_name) ||
+      !/^[a-z][a-z0-9_]{1,47}$/.test(rule.emit.event_name)) invalid('rule')
+  const event_id = trackingId(input.event_id)
+  if (/^(std_pay|cst_pay|inv_pay|cust_reg|ref)_/i.test(event_id)) invalid('reserved event_id')
+  const supplied = trackingObject(input.params===undefined ? {} : input.params,Object.keys(expected))
+  if (Object.entries(supplied).some(([key,v])=>v!==expected[key])) invalid('params')
+  return {rule_id:rule.id,event_name:rule.emit.event_name,event_id,source:'web' as const,
+    event_time:storeEventTime(input.event_time),params:expected}
+}
+
 export function parseStoreTrackingEvent(value: unknown): StandardTrackingEvent {
   const input = trackingObject(value,['page_url','event_id','event_name','source','event_time','attribution','metadata','items','currency','value_cents'])
   const event_name = trackingOption(input.event_name,STORE_TRACKING_EVENTS)
@@ -562,6 +590,8 @@ export const SITE_VERIFICATION_NAMES = ['p:domain_verify','facebook-domain-verif
   'msvalidate.01','tiktok-developers-site-verification'] as const
 const labelKeys = ['purchase','lead','begin_checkout','add_to_cart','sign_up'] as const
 export interface StoreTrackingPublicConfig {
+  rules_version?: number
+  rules?: PublishedTrackingRule[]
   version: number
   updated_at: string | null
   environment: 'development' | 'test' | 'production'

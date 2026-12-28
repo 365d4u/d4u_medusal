@@ -22,6 +22,14 @@ const usage = [
   'd4u feeds audit [--platform google|meta|pinterest] [--include-custom] [--limit 50]',
   'd4u feeds sample <google|meta|pinterest> [--include-custom] [--limit 5]',
   'd4u feeds refresh',
+  'd4u tracking schema',
+  'd4u tracking rules list [--state draft|published|all]',
+  'd4u tracking rules set --file <rules.json> [--rule-id <id>] [--expected-revision <rev>]',
+  'd4u tracking rules validate [--file <rules.json>]',
+  'd4u tracking rules preview --url <url> [--utm-campaign <name>] [--ad-id <id>] [--campaign-id <id>] [--file <rules.json>]',
+  'd4u tracking rules publish [--note <text>] --confirm-production',
+  'd4u tracking rules rollback [--version <n>] --confirm-production',
+  'd4u tracking audit [--hours 24]',
   'd4u tracking channels list',
   'd4u tracking channel set <channel> --public-json <file> [--mode disabled|dry_run|test|production] [--engine direct|zernio] [--test-code <code>] [--expected-version <n>] [--confirm-production]',
   'd4u tracking secret set <channel> [--stdin]',
@@ -124,12 +132,14 @@ async function main() {
     throw Error('Credentials must be entered privately or via --stdin')
   const { values, positionals: [command, ...args] } = parseArgs({
     allowPositionals: true,
-    args: raw.slice(0,3).join(' ') === 'category page rollback' || ['stories rollback','pins rollback'].includes(raw.slice(0,2).join(' '))
+    args: ['category page rollback','tracking rules rollback'].includes(raw.slice(0,3).join(' ')) || ['stories rollback','pins rollback'].includes(raw.slice(0,2).join(' '))
       ? process.argv.slice(2).map(arg => arg.replace(/^--version(?==|$)/,'--release-version')) : process.argv.slice(2),
     options: {
       'public-json':{type:'string'}, mode:{type:'string'}, engine:{type:'string'}, 'test-code':{type:'string'},
       platform:{type:'string'}, 'include-custom':{type:'boolean'},
       'expected-version':{type:'string'}, 'confirm-production':{type:'boolean'}, stdin:{type:'boolean'},
+      state:{type:'string'}, 'rule-id':{type:'string'}, hours:{type:'string'}, note:{type:'string'},
+      'utm-campaign':{type:'string'}, 'ad-id':{type:'string'}, 'campaign-id':{type:'string'},
       event:{type:'string'},channel:{type:'string'},
       placement:{type:'string'}, draft:{type:'boolean'}, video:{type:'string'}, poster:{type:'string'},
       id:{type:'string'}, 'no-compress':{type:'boolean'}, publish:{type:'boolean'}, 'idempotency-key':{type:'string'},
@@ -188,7 +198,7 @@ async function main() {
     allowed[domain + ' list'] = ['q', 'limit', 'offset', ...filters, ...extra]
     allowed[domain + ' get'] = extra
   }
-  const key = command === 'tracking' ? 'tracking '+args.slice(0,['test-event','replay'].includes(args[0]) ? 1 : 2).join(' ')
+  const key = command === 'tracking' ? 'tracking '+args.slice(0,['test-event','replay','schema','audit'].includes(args[0]) ? 1 : 2).join(' ')
     : command === 'stories' && args[0] === 'media' ? 'stories '+args.slice(0,2).join(' ')
     : command === 'category' && ['page','media'].includes(args[0]) ? 'category '+args.slice(0,2).join(' ')
     : ['config', ...domains, 'skill', 'media'].includes(command) ? command + ' ' + args[0] : command
@@ -251,7 +261,8 @@ main().catch(error => {
     return
   }
   process.exitCode = 1
-  if (asJson && ['category','stories','pins'].includes(raw[0]) && error instanceof ApiError)
+  if (asJson && (['category','stories','pins'].includes(raw[0]) ||
+    (raw[0]==='tracking' && ['rules','schema','audit'].includes(raw[1]))) && error instanceof ApiError)
     console.log(JSON.stringify({ ...error.details,status:error.status,error:error.message }))
   else if (asJson) console.log(JSON.stringify({ error: error.message }))
   else console.error(error.message)

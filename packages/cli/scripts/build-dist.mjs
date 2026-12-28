@@ -13,7 +13,7 @@ const { values } = parseArgs({ options: {
   'base-url': { type: 'string', default: 'https://madmin.365d4u.com/cli' },
   'out-dir': { type: 'string', default: join(root, '../../artifacts/cli-dist') },
   'min-version': { type: 'string', default: defaultMinimum },
-  'upgrade-message': { type: 'string', default: 'v0.13.0 支持 Google / Meta / Pinterest 三平台商品目录 Feed 体检与刷新（feeds）。' },
+  'upgrade-message': { type: 'string', default: 'v0.14.0 支持按页面和广告配置埋点规则、预览、发布、回滚与体检。' },
 } })
 const url = new URL(values['base-url'])
 const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
@@ -53,7 +53,7 @@ try {
   if (!existsSync(join(pkg, 'skills/d4u-lp/SKILL.md'))) throw new Error('Missing d4u-lp Skill')
   const readme = readFileSync(join(root, 'README.md'), 'utf8').replaceAll('\r\n', '\n').split(/^## /m)
   writeFileSync(join(pkg, 'README.md'), readme.filter((part, i) =>
-    !i || /^(Pins|Stories|分类页|一分钟上手|升级与 Codex Skills)\n/.test(part)).join('## '))
+    !i || /^(埋点规则|Pins|Stories|分类页|一分钟上手|升级与 Codex Skills)\n/.test(part)).join('## '))
   npm('pack', pkg, '--ignore-scripts', '--pack-destination', stage)
   const packed = join(stage, '365d4u-cli-' + version + '.tgz')
   const sha256 = hash(packed)

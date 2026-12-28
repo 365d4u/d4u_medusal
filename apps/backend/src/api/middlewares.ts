@@ -206,6 +206,8 @@ export default defineMiddlewares({
   ] },
   { matcher: '/store/staff/*', middlewares: [authenticate('invoice_staff',['bearer']),requireFeishuAccess] },
   { matcher: '/admin/catalog-cli/*', middlewares: [requireCliStaffAuth, catalogAccess] },
+  { matcher: /^\/admin\/(?:catalog-cli\/)?tracking\/rules(?:\/(?:validate|preview|publish|rollback))?\/?$/,
+    method: ['PUT','POST'], bodyParser: { sizeLimit: '256kb' } },
   { matcher: '/admin/catalog-cli/high-custom-pins/*', method: ['POST','PUT'], bodyParser: { sizeLimit: '1mb' } },
   { matcher: '/admin/catalog-cli/stories/*', method: ['POST','PUT'], bodyParser: { sizeLimit: '2mb' } },
   { matcher: '/admin/catalog-cli/categories/*', method: 'POST', bodyParser: { sizeLimit: '256kb' } },

@@ -90,6 +90,7 @@ function QuoteLink({
       aria-label={`Request a quote for ${title}`}
       aria-haspopup={previewMode ? undefined : 'dialog'}
       data-floating-contact-external-trigger={previewMode ? undefined : 'true'}
+      data-track-id="get_price_cta"
       data-card-price-primary={secondary ? undefined : 'true'}
       data-card-price-secondary={secondary ? 'true' : undefined}
       className="relative mt-1 flex h-6 w-fit max-w-full items-center gap-1 rounded-full border border-[#dfd4bf] bg-[#faf7f1] px-2 text-[11px] font-medium leading-none text-[#674d26] no-underline transition-colors hover:border-[#ad9369] hover:bg-[#f3ecdf] focus-visible:outline-2 focus-visible:outline-offset-1 sm:gap-1.5 sm:px-2.5 sm:text-[12px]"
@@ -714,6 +715,7 @@ export function WaterfallProductCard({
     <div
       ref={cardRef}
       data-waterfall-card={product.id}
+      data-track-id="product_card"
       data-has-cover-video={hasCoverVideo ? 'true' : undefined}
       data-has-video={hasVideo ? 'true' : 'false'}
       data-has-hover-image={hoverImageUrl ? 'true' : undefined}

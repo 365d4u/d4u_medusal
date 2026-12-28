@@ -305,6 +305,7 @@ test('PG17 channel mutations, IAM audit, gated tests and hot Graphile configurat
   const migration = new Migration20261223054600(null,null)
   await migration.up()
   for (const sql of migration.getQueries()) await db.query(String(sql))
+  await db.query('CREATE TABLE d4u_content_record (key text, payload jsonb, deleted_at timestamptz)')
   const requests = [], refreshes = []
   const origin = 'https://store.test/revalidate'
   Object.assign(process.env,{TRACKING_CONFIG_ENCRYPTION_KEY:randomBytes(32).toString('hex'),

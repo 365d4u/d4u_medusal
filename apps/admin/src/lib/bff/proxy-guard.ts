@@ -598,6 +598,8 @@ export function validateAdminProxySegments(
       normalized[1] === 'channels' &&
       TRACKING_TEST_EVENT_CHANNEL_RE.test(normalized[2]) &&
       normalized[3] === 'test-event'
+    const isRuleRoute = (len === 2 && ['schema', 'rules', 'audit'].includes(normalized[1])) ||
+      (len === 3 && normalized[1] === 'rules' && ['validate', 'preview', 'publish', 'rollback'].includes(normalized[2]))
     const isCatalogFeeds =
       len === 3 &&
       normalized[1] === 'feeds' &&
@@ -617,6 +619,7 @@ export function validateAdminProxySegments(
       !isChannelUpdate &&
       !isChannelSecret &&
       !isChannelTestEvent &&
+      !isRuleRoute &&
       !isCatalogFeeds
     ) {
       return {
@@ -1092,11 +1095,18 @@ export function validateAdminProxyMethod(
 
   if (prefix === 'tracking') {
     const rest = adminPath.slice('/admin/tracking'.length)
+    if (rest === '/rules') {
+      if (method === 'GET' || method === 'PUT') return { ok: true }
+      return { ok: false, status: 405, code: 'METHOD_NOT_ALLOWED', allow: 'GET, PUT',
+        message: '仅支持 GET 或 PUT / Only GET or PUT is allowed.' }
+    }
     if (
       rest === '/overview' ||
       rest === '/events' ||
       rest === '/attributions' ||
       rest === '/channels' ||
+      rest === '/schema' ||
+      rest === '/audit' ||
       rest === '/feeds/status' ||
       rest === '/feeds/audit' ||
       rest === '/feeds/sample' ||
@@ -1115,6 +1125,7 @@ export function validateAdminProxyMethod(
     }
     if (
       rest === '/dispatch' ||
+      /^\/rules\/(?:validate|preview|publish|rollback)$/.test(rest) ||
       rest === '/feeds/refresh' ||
       /^\/events\/[A-Za-z0-9_.:-]{1,128}\/replay$/.test(rest) ||
       /^\/channels\/(?:meta|pinterest|ga4)\/test-event$/.test(rest)

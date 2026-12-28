@@ -192,6 +192,7 @@ export default function RingLookbookFilterIsland() {
                   data-d4u-cta={`ring_lookbook_${card.id}`}
                   data-d4u-event="lead"
                   data-d4u-placement="pdp_custom_cta"
+                  data-track-id="lp_primary_cta"
                   className="inline-flex items-center gap-1 rounded-full bg-[#0B0B0B] px-4 py-2 text-[12px] font-medium text-white hover:bg-[#262626] transition-colors no-underline whitespace-nowrap"
                 >
                   <span>Customize</span>

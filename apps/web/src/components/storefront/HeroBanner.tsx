@@ -299,6 +299,7 @@ export function HeroBanner({ slides }: HeroBannerProps) {
                     tabIndex={isActive ? undefined : -1}
                     aria-label={slideLabel}
                     aria-haspopup={isContactTrigger ? 'dialog' : undefined}
+                    data-track-id="hero_cta"
                     {...(isContactTrigger
                       ? { [FLOATING_CONTACT_EXTERNAL_TRIGGER_ATTR]: 'true' }
                       : {})}

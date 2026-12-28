@@ -57,7 +57,7 @@ export default function CustomJewelryProcessPage() {
       ]}
     >
       {/* 10-Step Craftsmanship Timeline */}
-      <section aria-label="10-Step Bespoke Process">
+      <section aria-label="10-Step Bespoke Process" data-track-id="custom_process_section">
         <div className="mb-6 flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
           <div>
             <p className="m-0 text-[11px] font-semibold uppercase tracking-[0.12em] text-[#737373]">
@@ -103,7 +103,7 @@ export default function CustomJewelryProcessPage() {
       </section>
 
       {/* Verified R2 Setting Craftsmanship Strip */}
-      <section aria-label="Signature Stone Setting Techniques" className="mt-14">
+      <section aria-label="Signature Stone Setting Techniques" data-track-id="case_gallery" className="mt-14">
         <div className="mb-6">
           <p className="m-0 text-[11px] font-semibold uppercase tracking-[0.12em] text-[#737373]">
             Studio Craftsmanship
@@ -124,6 +124,7 @@ export default function CustomJewelryProcessPage() {
             return (
               <figure
                 key={item.name}
+                data-track-id="case_item"
                 className="m-0 overflow-hidden rounded-2xl border border-[#E5E5E5] bg-[#F8F9FA]"
               >
                 <div className="aspect-square w-full overflow-hidden bg-white p-3 flex items-center justify-center">
@@ -173,6 +174,7 @@ export default function CustomJewelryProcessPage() {
               <Link
                 href="/contact"
                 prefetch={false}
+                data-track-id="get_price_cta"
                 className="inline-flex items-center gap-2 rounded-full bg-white px-5 py-2.5 text-[14px] font-semibold text-[#0B0B0B] no-underline hover:bg-[#F2F2F2] transition-colors"
               >
                 <MessageCircle aria-hidden="true" className="h-4 w-4" />

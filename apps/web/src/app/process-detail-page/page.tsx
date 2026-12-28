@@ -24,7 +24,7 @@ export default function ProcessDetailPage() {
         { label: 'Process Details' },
       ]}
     >
-      <section aria-label="Payment and Production Plans">
+      <section aria-label="Payment and Production Plans" data-track-id="custom_process_section">
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
           {PROCESS_PAYMENT_PLANS.map((plan) => (
             <div
@@ -86,6 +86,7 @@ export default function ProcessDetailPage() {
             <Link
               href="/contact"
               prefetch={false}
+              data-track-id="get_price_cta"
               className="inline-flex items-center gap-1.5 rounded-full bg-[#0B0B0B] px-4 py-2 text-[13.5px] font-medium text-white no-underline hover:bg-[#262626] transition-colors"
             >
               <MessageCircle aria-hidden="true" className="h-3.5 w-3.5" />

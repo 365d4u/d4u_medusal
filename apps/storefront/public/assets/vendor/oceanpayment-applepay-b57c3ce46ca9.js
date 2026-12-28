@@ -1,8 +1,9 @@
-(function () {
 var ipAddressApplePay = "https://secure.oceanpayment.com";
-window.onePageApplePay = {
+var onePageApplePay = {
     init : function($isSandBox,$param) {
-        ipAddressApplePay = $isSandBox === true ? "https://test-secure.oceanpayment.com" : "https://secure.oceanpayment.com";
+        if($isSandBox){
+            ipAddressApplePay = "https://test-secure.oceanpayment.com";
+        }
         if ($param.openLoading === '' || $param.openLoading === undefined || $param.openLoading) {
             document.getElementById("oceanpayment-applepayelement").innerHTML = '<iframe id="oceanpayment-iframe-applepay" allow="payment" name="oceanpayment-iframe-applepay" width="100%" style="overflow-x : hidden;overflow-y : hidden;vertical-align: top;" src="' + ipAddressApplePay + '/gateway/direct/checkpage?quickPay=5&language=' + $param.language + '" frameborder="0" seamless></iframe>';
             //获取iframe元素
@@ -11,7 +12,7 @@ window.onePageApplePay = {
             var childDomain = ipAddressApplePay;
             iframe.onload = function(){
                 //发送消息到iframe网页
-                iframe.contentWindow.postMessage({'methodType':'init','cssUrl':$param.cssUrl,'backUrl':window.parent.location.origin,
+                iframe.contentWindow.postMessage({'methodType':'init','cssUrl':$param.cssUrl,'backUrl':window.parent.location.href,
                     'applePayParam':$param.param, 'transactionInfo': $param.transactionInfo, 'buttonStyle': $param.buttonStyle, 'terminal': $param.terminal, 'mode': $param.mode}, childDomain);
             };
         }
@@ -46,7 +47,7 @@ window.onePageApplePay = {
     }
 }
 window.addEventListener('message',function(e) {
-    if (e.origin === ipAddressApplePay && e.source === document.getElementById("oceanpayment-iframe-applepay")?.contentWindow && e.data) {
+    if (e.origin == "https://secure.oceanpayment.com" || e.origin == "https://test-secure.oceanpayment.com") {
         let code = e.data.code;
         let method = e.data.method;
         let modifiedXml;
@@ -69,7 +70,7 @@ window.addEventListener('message',function(e) {
             reinitIframeApplePay(e.data.height);
         }
         //只有code不为1 时才会给商户发送消息
-        if (code != 1 && (method == 'ApplePay' || method == 'ApplePayCreate')) {
+        if (code != 1 && method == 'ApplePay' || method == 'ApplePayCreate') {
             delete e.data.height;
             if (method == 'ApplePayCreate') {
                 oceanpaymentApplePayCallBack(modifiedXml);
@@ -92,4 +93,3 @@ function reinitIframeApplePay(heightData) {
         iframe.height = 70;
     }
 }
-})();

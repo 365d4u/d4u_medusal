@@ -395,7 +395,7 @@ export function CardCoverVideo({
     .trim()
 
   return (
-    <div ref={containerRef} className="relative h-full w-full overflow-hidden">
+    <div ref={containerRef} data-track-id="product_video" className="relative h-full w-full overflow-hidden">
       <SafeMediaImage
         key={posterKey}
         src={posterUrl}

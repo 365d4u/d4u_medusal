@@ -11,16 +11,33 @@ interface Props extends ComponentPropsWithRef<'a'>, Omit<ContactInput, 'channel'
 export function TrackedContactLink({
   channel, placement, productId, productHandle, pageType, onClick, href, ...rest
 }: Props) {
+  const inferredChannel =
+    channel ??
+    (typeof contactChannelForHref === 'function' ? contactChannelForHref(href) : undefined) ??
+    (placement === 'livestream_widget' ? 'live_chat' : undefined)
+  const inferredTrackId =
+    inferredChannel === 'whatsapp'
+      ? 'whatsapp_cta'
+      : inferredChannel === 'sms' || inferredChannel === 'imessage'
+        ? 'sms_cta'
+        : inferredChannel === 'live_chat'
+          ? 'live_chat_cta'
+          : undefined
+
   return (
     <a
       data-contact-placement={placement}
+      data-track-id={inferredTrackId}
       href={href}
       {...rest}
       onClick={(event) => {
-        const resolved = channel ?? contactChannelForHref(href) ?? (placement === 'livestream_widget' ? 'live_chat' : undefined)
+        const resolved =
+          channel ??
+          (typeof contactChannelForHref === 'function' ? contactChannelForHref(href) : undefined) ??
+          (placement === 'livestream_widget' ? 'live_chat' : undefined)
         if (resolved) {
           const social = ['instagram', 'facebook', 'youtube', 'tiktok'].includes(resolved)
-          trackContact({ channel: social ? 'social' : resolved, placement, pageType, productId, productHandle })
+          trackContact?.({ channel: social ? 'social' : resolved, placement, pageType, productId, productHandle })
         }
         onClick?.(event)
       }}
