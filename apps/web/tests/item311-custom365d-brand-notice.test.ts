@@ -291,6 +291,9 @@ describe('Item 311: Official Custom365D -> 365D4U brand notice page (/custom365d
       '@/components/layout/NewsletterForm': {
         NewsletterForm: () => React.createElement('form'),
       },
+      '@/components/payments/PaymentBrandBadges': loadTsxModule(
+        'src/components/payments/PaymentBrandBadges.tsx'
+      ),
       '@/lib/payment-methods-registry': paymentMethodsRegistry,
       '@/lib/site-header-layout': siteHeaderLayout,
       '@/content/pages/contact-config': contactConfig,
