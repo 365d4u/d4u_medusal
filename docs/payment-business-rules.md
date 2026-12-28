@@ -53,7 +53,7 @@ PayPal 待清算（包括 eCheck）或钱海分期等待确认时，使用付款
 
 | 环境 | 邮件收件人 | RabbitMQ routing key |
 |---|---|---|
-| test | zsc@365d4u.com | order_paid_test |
+| test | zsc@365d4u.top | order_paid_test |
 | production | salted_fish@qq.com | order_paid |
 
 环境由 `BUSINESS_ENVIRONMENT` 指定，不能用 `NODE_ENV=production` 判断业务环境。生产通知额外校验正式站域名，避免测试站配置错误向生产队列投递。
@@ -118,7 +118,7 @@ PayPal 待清算（包括 eCheck）或钱海分期等待确认时，使用付款
 
 `INVOICE_EMAIL_ENABLED=true` 在测试环境启用。创建或编辑未付账单时设置 Email 会建立发送任务；同一账单、邮箱及通道以唯一键防止普通重复投递。修改 Note 不重发已经成功的邮件；尚未发送的任务使用最新保存的备注。更换 Email 时取消旧邮箱尚未投递的任务，新地址建立独立任务。发送前再次检查账单未取消、未足额付款、客户收件人仍有效。
 
-客户邮件包含旧站品牌模板、明细、金额、Note 和短付款链接。内部副本在客户邮件发送成功后才处理：测试地址 `zsc@365d4u.com`，生产规则保留原账单插件的 `salted_fish@foxmail.com`（本次未部署生产，且与付款成功通知的 QQ 邮箱是不同规则）。
+客户邮件包含旧站品牌模板、明细、金额、Note 和短付款链接。内部副本在客户邮件发送成功后才处理：测试地址 `zsc@365d4u.top`，生产规则保留原账单插件的 `salted_fish@foxmail.com`（本次未部署生产，且与付款成功通知的 QQ 邮箱是不同规则）。
 
 队列存于 `d4u_content_record` 的 `invoice-mail:` 记录，每分钟处理和补漏。只处理新功能明确启用的账单，不向历史订单自动补发。复用 `PAID_SMTP_*` 配置，SMTP 接受才标记 sent，明确失败后间隔 1 小时仅自动重试 1 次。客户邮件与内部副本独立记录，失败不影响账单创建或收款。使用固定 Message-ID。投递结果不确定时停止自动重试，内部收款补发工具不处理账单邀请或客户邮件。
 

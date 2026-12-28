@@ -23,7 +23,7 @@ try{
  const failed=await db.query("SELECT payload FROM d4u_content_record WHERE key LIKE 'invoice-mail:%' AND payload->>'invoice_number'=$1 AND payload->>'channel'='customer'",[number]);assert.equal(failed.rows[0].payload.state,'retry')
  await db.query("UPDATE d4u_content_record SET payload=payload||jsonb_build_object('next_at',now()-interval '1 minute') WHERE key LIKE 'invoice-mail:%' AND payload->>'invoice_number'=$1",[number])
  const deliver=async value=>{assert.equal(value.invoice_number,number);sent.push(value.channel+':'+value.recipient)}
- await drainInvoiceEmails(deliver,number);assert.deepEqual(sent,['customer:recipient@example.invalid','admin_copy:zsc@365d4u.com'])
+ await drainInvoiceEmails(deliver,number);assert.deepEqual(sent,['customer:recipient@example.invalid','admin_copy:zsc@365d4u.top'])
  await enqueueInvoiceEmail(record,{...invoice,customer_note:'Note changed only'});await drainInvoiceEmails(deliver,number);assert.equal(sent.length,2)
  const second={...record,email:'new@example.invalid',invoice_email_recipient:'new@example.invalid'}
  await db.query('UPDATE d4u_content_record SET payload=$2 WHERE key=$1',['invoice:'+number,JSON.stringify(second)])

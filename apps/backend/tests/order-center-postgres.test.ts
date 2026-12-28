@@ -323,7 +323,7 @@ if (process.env.ORDER_CENTER_TEST_PG_DIR) test('PG17 Medusa capture finality and
     assert.deepEqual(await reconcileInvoiceEmails(scope),{scanned:100,failures:100})
     assert.equal(sent.length,0)
     assert.deepEqual(await reconcileInvoiceEmails(scope),{scanned:1,failures:0})
-    assert.deepEqual(sent,[recipient,'zsc@365d4u.com'])
+    assert.deepEqual(sent,[recipient,'zsc@365d4u.top'])
     assert.deepEqual(await reconcileInvoiceEmails(scope),{scanned:0,failures:0})
     assert.equal((await db.query("SELECT 1 FROM d4u_notification_review WHERE job='invoice' AND state='quarantined'")).rows.length,100)
     assert.equal(sent.length,2)

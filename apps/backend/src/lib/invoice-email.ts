@@ -15,7 +15,7 @@ const db=()=>database(process.env.DATABASE_URL!)
 export function invoiceEmailSettings(env:NodeJS.ProcessEnv=process.env){
  const origin=new URL(env.STOREFRONT_URL||'http://invalid'),environment=env.BUSINESS_ENVIRONMENT
  if(environment==='test'&&origin.hostname!=='testmedusa.365d4u.com'||environment==='production'&&!['medusa.365d4u.com','www.365d4u.com','365d4u.com'].includes(origin.hostname)||!['test','production'].includes(environment||''))throw Error('Invalid invoice email environment')
- return {environment,origin:origin.origin,copy_to:environment==='production'?'salted_fish@foxmail.com':'zsc@365d4u.com'}
+ return {environment,origin:origin.origin,copy_to:environment==='production'?'salted_fish@foxmail.com':'zsc@365d4u.top'}
 }
 export function invoiceMailKey(environment:string,number:string|number,recipient:string,channel='customer'){
  return `invoice-mail:${environment}:${number}:${channel}:${createHash('sha256').update(recipient.toLowerCase()).digest('hex')}`

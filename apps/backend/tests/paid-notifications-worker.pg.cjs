@@ -54,7 +54,7 @@ test('paid notification ledger and worker',async t=>{
     DELETE FROM payment WHERE id<>'i';
     UPDATE payment SET amount=150,data='{"capture_id":"fixture-capture"}';
     UPDATE d4u_content_record SET payload=payload||jsonb_build_object('token',repeat('a',64)) WHERE key='invoice:17'`)
-  const payer='payer@example.test',buyer='buyer@example.test',staff='zsc@365d4u.com'
+  const payer='payer@example.test',buyer='buyer@example.test',staff='zsc@365d4u.top'
   const address={address_1:'Private street',city:'Boston',country_code:'us'}
   const contact=(session_id,provider_id)=>freezePaymentContact(db,{session_id,provider_id,collection_id:'invoice',
     target_type:'invoice',target_id:'bill',payment_version:'0',customer_id:'cus_b',owner_email:payer,email:buyer,
