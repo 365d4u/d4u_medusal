@@ -38,6 +38,7 @@ test('isolated PG17 PDS Graphile pipeline',async t=>{
   assert.equal(parseCronItems(pdsCron())[0].options.priority,80)
   const digest = (s,alg='sha256')=>createHash(alg).update(s).digest('hex')
   const files = [], jobs = new Map(), dirs = new Map(), searches = new Set()
+  let filterWindow=false
   let polls=0,heads=0,submitError=0,requests=0
   const main = 'CD26DEC0983'
   const media = order=>sql('SELECT * FROM d4u_order_stage_media WHERE order_no=$1 ORDER BY id',[order])
@@ -64,9 +65,15 @@ test('isolated PG17 PDS Graphile pipeline',async t=>{
     if (url.hostname==='bj21063.api.aliyunfile.com') {
       assert.equal(init.headers.Authorization,'Bearer '+process.env.PDS_API_KEY)
       if (url.pathname.endsWith('/search')) {
-        assert.match(data.query,/(created_at|updated_at) >= "[0-9-]+T[0-9:]+"$/)
-        searches.add(data.query.split(' and ').pop().split(' ')[0])
-        return Response.json({items:files.filter(f=>f.drive_id===data.drive_id)})
+        assert.equal(data.order_by,'updated_at ASC')
+        const [,from] = data.query.match(/\(updated_at >= "([0-9-]+T[0-9:]+)" or created_at >= "\1"\)$/)
+        searches.add(data.drive_id)
+        const since = Date.parse(from+'Z')
+        const matches = files.filter(f=>f.drive_id===data.drive_id &&
+          (!filterWindow || Date.parse(f.updated_at)>=since || Date.parse(f.created_at)>=since))
+          .sort((a,b)=>Date.parse(a.updated_at)-Date.parse(b.updated_at))
+        const start=Number(data.marker), end=start+data.limit
+        return Response.json({items:matches.slice(start,end),next_marker:end<matches.length?String(end):''})
       }
       if (url.pathname.endsWith('/get')) return Response.json(dirs.get(data.file_id) || files.find(f=>f.file_id===data.file_id))
       assert.ok(url.pathname.endsWith('/get_download_url'))
@@ -289,5 +296,39 @@ test('isolated PG17 PDS Graphile pipeline',async t=>{
       assert.deepEqual(row,attempt===10?{status:'failed',last_error:'remote_failed'}:{status:'pending',last_error:null})
     }
     assert.equal((await sql("SELECT * FROM graphile_worker.jobs WHERE task_identifier='pds.commit_stage'")).length,1)
+  })
+  await t.test('each drive catches up independently across old pages and identical timestamps',async()=>{
+    files.length=0
+    const existing=new Set((await queued()).map(j=>j.id))
+    filterWindow=true
+    process.env.PDS_AUTO_SYNC_MAX_FILES_PER_SCAN='100'
+    process.env.PDS_AUTO_SYNC_LOOKBACK_MINUTES='90'
+    const base=Date.now()-4*3600000
+    await sql('UPDATE d4u_pds_sync_state SET last_scanned_at=$1',[new Date(base-60000)])
+    await order('TE13')
+    await order('CD26MAR0282')
+    dirs.set('CD26MAR0282',{name:'CD26MAR0282',parent_file_id:'daily'})
+    for (let i=204;i>=0;i--) {
+      add('CD26MAR0282','ship'+i,'出货',new Date(base).toISOString(),'1040')
+      add('TE13','draft'+i,'初稿',new Date(base+i*1000).toISOString())
+    }
+    const scan=()=>tasks['pds.scan_recent']({}, {job:{attempts:1,max_attempts:10}})
+    const states=()=>sql('SELECT drive_id,status,last_scanned_at FROM d4u_pds_sync_state ORDER BY drive_id')
+    const counts=async()=> (await sql(`SELECT drive_id,count(*)::int AS n FROM d4u_pds_media_file
+      WHERE order_no IN ('TE13','CD26MAR0282') GROUP BY drive_id ORDER BY drive_id`)).map(r=>r.n)
+    for (const n of [100,200]) {
+      await scan()
+      assert.deepEqual(await counts(),[n,n])
+      assert.deepEqual(await states(),[
+        {drive_id:'1040',status:'capped',last_scanned_at:new Date(base)},
+        {drive_id:'1070',status:'capped',last_scanned_at:new Date(base+(n-1)*1000)}])
+    }
+    const start=Date.now()
+    await scan()
+    assert.deepEqual(await counts(),[205,205])
+    assert.ok((await states()).every(r=>r.status==='idle' && +r.last_scanned_at>=start))
+    const pending=(await queued()).filter(j=>!existing.has(j.id))
+    assert.equal(pending.length,410)
+    assert.deepEqual(new Set(pending.map(j=>j.key)),new Set(files.map(f=>'pds_process:'+f.drive_id+':'+f.file_id)))
   })
 })
