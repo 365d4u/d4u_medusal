@@ -1114,7 +1114,7 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
     const checkoutConsentBox = await checkoutConsent.boundingBox()
     assert.ok(checkoutPhoneBox && checkoutConsentBox && checkoutConsentBox.y > checkoutPhoneBox.y)
     assert.ok(await page.locator('#checkout-order-notification-consent-disclosure').isVisible())
-    await checkoutConsent.uncheck()
+    await page.locator('label[for="checkout-order-notification-consent"]').click()
     assert.equal(await checkoutConsent.isChecked(), false)
     assert.equal(await page.getByTestId('checkout-pay-button').isDisabled(), false)
 
@@ -1128,7 +1128,7 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
     const cardConsentBox = await cardConsent.boundingBox()
     assert.ok(cardPhoneBox && cardConsentBox && cardConsentBox.y > cardPhoneBox.y)
     assert.ok(await page.locator('#card-order-notification-consent-disclosure').isVisible())
-    await cardConsent.uncheck()
+    await page.locator('label[for="card-order-notification-consent"]').click()
     assert.equal(await cardConsent.isChecked(), false)
     assert.equal(await cardPay.isDisabled(), false)
 
@@ -1142,7 +1142,7 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
     const invoiceConsentBox = await invoiceConsent.boundingBox()
     assert.ok(invoicePhoneBox && invoiceConsentBox && invoiceConsentBox.y > invoicePhoneBox.y)
     assert.ok(await page.locator('#invoice-order-notification-consent-disclosure').isVisible())
-    await invoiceConsent.uncheck()
+    await page.locator('label[for="invoice-order-notification-consent"]').click()
     assert.equal(await invoiceConsent.isChecked(), false)
     assert.equal(await invoicePay.isDisabled(), false)
   })
