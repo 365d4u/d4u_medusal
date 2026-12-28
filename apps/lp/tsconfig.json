@@ -9,6 +9,7 @@
     "noUncheckedIndexedAccess": true,
     "baseUrl": ".",
     "paths": {
+      "zod": ["./node_modules/zod"],
       "@kit/*": ["src/kit/*"],
       "@components/*": ["src/components/*"],
       "@d4u/contracts": ["../../packages/contracts/src/index.ts"],
