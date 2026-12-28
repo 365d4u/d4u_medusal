@@ -81,6 +81,13 @@ async function decision(db:Connection, {id,email}:Actor, candidate?:string) {
   return {local:local ?? null, scope:JSON.stringify([root?.root_customer_no,root?.version,family,local])}
 }
 
+// A signed CRM callback supplies the candidate directly. Still apply the
+// same local identity, merged-family, and mirror vetoes as the chat reader.
+export async function matchesCrmOwner(db:Connection, actor:Actor, crmId:string) {
+  const owner = await decision(db,actor,crmId)
+  return !!owner && (!owner.local || owner.local===crmId)
+}
+
 export async function chatOwner(db:AccountDatabase, actor:Actor, flow:(email:string)=>Promise<string|null>) {
   // Never keep a database connection across the remote lookup or CRM read.
   const check = (candidate?:string) => db.run(work=>work.transaction(async tx=>{

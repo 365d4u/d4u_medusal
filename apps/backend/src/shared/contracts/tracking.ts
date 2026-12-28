@@ -1,6 +1,7 @@
 // AUTO-GENERATED from packages/*/src — DO NOT EDIT DIRECTLY
 import type { PublishedTrackingRule, TrackingRuleQuery } from './tracking-rules'
 import { isUnifiedInvoiceToken } from './invoice-token'
+import { z } from 'zod'
 
 export const STORE_TRACKING_EVENTS = [
   'page_view','view_item','search','add_to_wishlist','contact','open_contact_widget','lead','add_to_cart','begin_checkout','add_payment_info','payment_card_viewed',
@@ -32,6 +33,7 @@ export const STORE_METADATA_KEYS = [
 ] as const
 export const SERVER_TRACKING_EVENTS = [
   'complete_registration','purchase','custom_payment_received','order_refunded',
+  'crm_inquiry_contacted','crm_inquiry_qualified',
 ] as const
 export const TRACKING_EVENTS = [...STORE_TRACKING_EVENTS,...SERVER_TRACKING_EVENTS] as const
 export const TRACKING_ENTITIES = ['cart','order','custom_order','invoice','customer','session'] as const
@@ -59,6 +61,34 @@ export const TOUCH_LIMITS = {
   ga_client_id:41, ga_session_id:16,
 } as const
 export type AttributionTouch = Partial<Record<keyof typeof TOUCH_LIMITS,string | null>>
+
+// Explicit wire allowlist. Neither CRM contact details nor arbitrary metadata
+// belong in this callback. Keep decimal identifiers lossless across runtimes.
+const crmDecimal = z.string().regex(/^\d+$/)
+const crmText = (max:number) => z.string().min(1).max(max).regex(/^[^@\x00-\x1f\x7f]+$/)
+  .refine(s=>!!s.trim() && !/%40|\+\d(?:[ .()-]*\d){7,14}\b/i.test(s))
+const crmField = (max:number) => crmText(max).nullish()
+const crmPage = z.string().max(8192).nullish()
+export const CrmInquiryAttributionSchema = z.strictObject({
+  anonymousId:crmField(200),utmSource:crmField(128),utmMedium:crmField(128),utmCampaign:crmField(256),
+  utmContent:crmField(256),utmTerm:crmField(256),adId:crmField(128),adsetId:crmField(128),
+  campaignId:crmField(128),adAccountId:crmField(128),platform:crmField(64),
+  fbclid:crmField(512),gclid:crmField(512),gbraid:crmField(512),wbraid:crmField(512),ttclid:crmField(512),
+  epik:crmField(512),fbp:crmField(256),fbc:crmField(532),ttp:crmField(256),
+  landingPage:crmPage,referrer:crmPage,capturedAt:z.iso.datetime().nullish(),
+})
+export const CrmInquiryWebhookSchema = z.strictObject({
+  eventId:crmText(128),eventType:z.enum(['inquiry.contacted','inquiry.qualified']),
+  dedupKey:crmText(128).refine(id=>!/^(?:std_pay|cst_pay|inv_pay|cust_reg|ref)_|^\d{7,15}$/i.test(id)),
+  occurredAt:z.iso.datetime(),workspaceId:crmDecimal,crmCustomerId:crmDecimal,
+  medusaCustomerId:crmField(200),conversationId:crmDecimal,messageId:z.string().nullish(),
+  channel:crmText(64),qualificationSource:z.enum(['agent','ai']).nullish(),
+  qualificationReason:z.string().max(128).nullish(),valueCents:z.int().nonnegative().nullish(),
+  currency:z.string().regex(/^[a-z]{3}$/i).nullish(),
+  attribution:CrmInquiryAttributionSchema.optional(),firstTouchAttribution:CrmInquiryAttributionSchema.optional(),
+})
+export type CrmInquiryWebhook = z.infer<typeof CrmInquiryWebhookSchema>
+export type CrmInquiryAttribution = z.infer<typeof CrmInquiryAttributionSchema>
 export type TrackingAttributionTouch = AttributionTouch
 const adFields = ['epik','platform','ad_account_id','ad_id','adset_id','campaign_id'] as const
 export interface AttributionSnapshot extends Pick<AttributionTouch,typeof adFields[number]> {
@@ -201,7 +231,7 @@ export type TrackingAdapterCard =
       implemented: true; covers: ['meta_capi_relay']; missing_env: string[]; note: string }
   | { key: 'ga4_mp'; status: 'active' | 'dry_run' | 'test' | 'unconfigured' | 'disabled'; mode: TrackingMode
       enabled: boolean; implemented: true; measurement_id?: string
-      supported_events: ['purchase'] | ['purchase','sign_up','refund']; missing_env: string[] }
+      supported_events: ['purchase'] | ['purchase','sign_up','refund'] | ['purchase','sign_up','refund','contact','generate_lead']; missing_env: string[] }
   | { key: 'meta_capi'; status: 'delegated'; delegated_to: 'zernio'; implemented: false; enabled: false; note: string }
 
 export interface AdminTrackingOverviewResponse {
@@ -516,7 +546,7 @@ export function parseStoreTrackingEvent(value: unknown): StandardTrackingEvent {
   const input = trackingObject(value,['page_url','event_id','event_name','source','event_time','attribution','metadata','items','currency','value_cents'])
   const event_name = trackingOption(input.event_name,STORE_TRACKING_EVENTS)
   const event_id = trackingId(input.event_id)
-  if (/^(std_pay|cst_pay|inv_pay|cust_reg|ref)_/i.test(event_id)) invalid('reserved event_id')
+  if (/^(std_pay|cst_pay|inv_pay|cust_reg|ref|crm_contact|crm_lead)_/i.test(event_id)) invalid('reserved event_id')
   const items = input.items ?? []
   if (!Array.isArray(items) || items.length > 100) invalid('items')
   const metadata = trackingObject(input.metadata ?? {},STORE_METADATA_KEYS)

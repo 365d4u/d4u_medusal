@@ -5,9 +5,10 @@ import type { TrackingClient, TrackingPayload } from '../../modules/tracking/ser
 import { trackingPageUrl, isContactWidgetMetadata, parseAttributionTouch, freshMetaFbc, metaProductContentId, trackingMetadataValue, TRACKING_MODES, trackingObject, trackingUnixSeconds,
   type StandardTrackingEvent, type StandardTrackingEventName, type TrackingAdapterCard, type TrackingMode } from '../../shared/contracts'
 import { validInvoiceEmail } from '../invoice-note'
-import { prodAllowed, retryAfter, storefrontOrigin, type Delivery, type Identity, type TrackingDestinationAdapter } from './adapter'
+import { isCrmInquiry, prodAllowed, retryAfter, storefrontOrigin, type Delivery, type Identity, type TrackingDestinationAdapter } from './adapter'
 
-const names: Record<StandardTrackingEventName,string> = {
+const names: Record<StandardTrackingEventName,string | undefined> = {
+  crm_inquiry_contacted:undefined,crm_inquiry_qualified:undefined,
   page_view:'PageView',view_item:'ViewContent',search:'Search',add_to_wishlist:'AddToWishlist',
   contact:'Contact',open_contact_widget:'OpenContactWidget',lead:'Lead',add_to_cart:'AddToCart',begin_checkout:'InitiateCheckout',add_payment_info:'AddPaymentInfo',
   payment_card_viewed:'PaymentCardViewed',
@@ -100,6 +101,8 @@ export function eventSourceUrl(event: TrackingPayload, identity: Identity, origi
     case 'begin_checkout': return storefront+'/checkout'
     case 'complete_registration': return storefront+'/account/login'
     case 'open_contact_widget':
+    case 'crm_inquiry_contacted':
+    case 'crm_inquiry_qualified':
     case 'contact':
     case 'lead': return storefront+'/contact'
     default: return storefront+'/shop'
@@ -205,6 +208,8 @@ export class ZernioTrackingAdapter implements TrackingDestinationAdapter {
   }
 
   async deliver(event: TrackingPayload, identity: Identity = {}): Promise<Delivery> {
+    // This relay uses plaintext match fields. CRM conversions are direct-only.
+    if (isCrmInquiry(event.event_name)) return unsupported('direct_only')
     if (event.event_name==='open_contact_widget' && (event.source!=='web' || !isContactWidgetMetadata(event.metadata)))
       return unsupported('invalid_contact_widget')
     // Privacy-page views remain first-party only, even for historical outbox rows.

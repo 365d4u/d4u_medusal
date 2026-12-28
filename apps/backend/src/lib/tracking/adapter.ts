@@ -38,8 +38,13 @@ export interface TrackingDestinationAdapter {
   deliver(event: StandardTrackingEvent, identity: Identity): Promise<Delivery>
 }
 
+export function isCrmInquiry(name:StandardTrackingEvent['event_name']) {
+  return name==='crm_inquiry_contacted' || name==='crm_inquiry_qualified'
+}
+
 export function isGa4Conversion(event: StandardTrackingEvent) {
   return event.source==='server' && (event.event_name==='complete_registration' ||
+    isCrmInquiry(event.event_name) ||
     event.event_name==='purchase' || event.event_name==='order_refunded' ||
     (event.event_name==='custom_payment_received' && !!event.metadata.payment_card_id))
 }

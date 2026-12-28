@@ -57,7 +57,7 @@ export const overview = admin(async (_req,res,db)=>{
         status:a.mode==='production' ? 'active' as const : a.mode,note:'Direct CAPI delivery.'}] : []) :
       [zernio.card,ga4_mp.card,{key:'meta_capi',status:'delegated',delegated_to:'zernio',
       implemented:false,enabled:false,note:'Meta CAPI uses the Zernio relay. Direct Graph delivery is disabled to avoid duplicates.'}],
-    browser_tracking_note:'Browser tags are configured separately on the storefront. GA4 server delivery covers sign-ups, purchases and refunds.',
+    browser_tracking_note:'Browser tags are configured separately on the storefront. GA4 server delivery covers sign-ups, purchases, refunds and CRM inquiries.',
     counts:counts as AdminTrackingOverviewResponse['counts'],warnings:[...adapters.flatMap(a=>a.warnings ?? []),
       ...(mode==='dry_run' ? ['Dry run only. No network delivery.'] : []),
       ...(mode==='production' ? ['Production mode can send real conversions.'] : [])],

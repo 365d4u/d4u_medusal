@@ -88,6 +88,11 @@ const protectCustomOrderFields: express.RequestHandler = (req, res, next) => {
 const defaultError = errorHandler()
 export default defineMiddlewares({
   errorHandler(error,req,res,next) {
+    // JSON parser errors can include fragments of the unsigned request.
+    if (/^\/webhooks\/tracking\/crm-inquiry\/?$/i.test(req.originalUrl.split('?')[0])) {
+      res.status(!process.env.MEDUSA_TRACKING_WEBHOOK_SECRET?.trim() ? 401 : error.status===413 ? 413 : 400).json({ok:false})
+      return
+    }
     if (!hubPath.test(req.originalUrl.split('?')[0])) return void defaultError(error,req,res,next)
     // Parser errors precede route middleware and may carry the entire original body.
     staffAudit(req,res,()=>{})
@@ -100,6 +105,7 @@ export default defineMiddlewares({
   },
   routes: [
   { matcher: '/webhooks/comms/telnyx', method:'POST', bodyParser:{preserveRawBody:true,sizeLimit:'128kb'} },
+  { matcher: '/webhooks/tracking/crm-inquiry', method:'POST', bodyParser:{preserveRawBody:true,sizeLimit:'128kb'} },
   { matcher: hubPath, method:['POST','PUT','DELETE','GET'], bodyParser:{preserveRawBody:true,sizeLimit:'1mb'} },
   { matcher: hubPath, middlewares:[requireMarketingHubAuth] },
   { matcher: /^\/(?:store\/(?:payment-cards|custom-orders|invoices|checkout|payment-collections)|hooks\/payment|webhooks)(?:\/|$)/i,
