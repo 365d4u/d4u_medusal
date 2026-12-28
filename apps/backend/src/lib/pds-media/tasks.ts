@@ -43,39 +43,49 @@ async function scan(db:Pool) {
     const since = new Date(+(state.last_scanned_at ?? start)-60000*setting('LOOKBACK_MINUTES',90))
     let scanned = 0
     try {
-      const {files,truncated} = await recent(drive,since,({file,kind,stage,order,review,hint})=>{
+      const {files,truncated} = await recent(drive,since,async ({file,kind,stage,order,review,hint})=>{
         scanned++
-        return websiteTransaction(db,async tx=>{
+        const queued = await websiteTransaction(db,async tx=>{
           const {rows:[prev]} = await tx.query(`SELECT * FROM d4u_pds_media_file
             WHERE drive_id=$1 AND pds_file_id=$2 FOR UPDATE`,[drive,file.file_id])
           if (prev && prev.source_updated_at > new Date(file.updated_at)) return false
-          if (prev && (prev.order_no!==order || prev.stage_bucket!==stage || prev.media_kind!==kind)) {
+          const moved = prev && (prev.order_no!==order || prev.stage_bucket!==stage || prev.media_kind!==kind)
+          if (!moved && prev?.pds_sha1===file.content_hash && !['skipped_ineligible','skipped_protected'].includes(prev.status)) return false
+          // Shared backfill receipts can be committed without a unique stage_media_id.
+          // Keep them frozen even after the first scan changes committed to needs_review.
+          const published = prev && (prev.stage_media_id!=null || prev.status==='committed' || prev.committed_url!=null)
+          const state = moved && published ? undefined : (await loadStages(tx,[order]))(order,stage)
+          const status = review || (prev?.stage_media_id && !state?.media.some(m=>m.id===prev.stage_media_id))
+            ? 'needs_review' : guard(state) ?? 'pending'
+          if (moved && (published || status!=='pending')) {
             await tx.query("UPDATE d4u_pds_media_file SET status='needs_review',last_error='source_moved',updated_at=now() WHERE generation=$1",[prev.generation])
             await queueCommit(tx,prev)
             return false
           }
-          if (prev?.pds_sha1===file.content_hash && !['skipped_ineligible','skipped_protected'].includes(prev.status)) return false
-          const state = (await loadStages(tx,[order]))(order,stage)
-          const status = review || (prev?.stage_media_id && !state?.media.some(m=>m.id===prev.stage_media_id))
-            ? 'needs_review' : guard(state) ?? 'pending'
           const {rows:[row]} = await tx.query(`INSERT INTO d4u_pds_media_file
             (drive_id,pds_file_id,order_no,stage_bucket,pds_revision_id,pds_sha1,original_name,version_hint,
              source_created_at,source_updated_at,media_kind,status)
             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
             ON CONFLICT(drive_id,pds_file_id) DO UPDATE SET
+              order_no=excluded.order_no,stage_bucket=excluded.stage_bucket,media_kind=excluded.media_kind,
               pds_revision_id=excluded.pds_revision_id,pds_sha1=excluded.pds_sha1,original_name=excluded.original_name,
               version_hint=excluded.version_hint,source_created_at=excluded.source_created_at,source_updated_at=excluded.source_updated_at,
               status=excluded.status,generation=excluded.generation,updated_at=now(),last_error=null,
               retries=0,processor_job_id=null,processor_slot=null,r2_key=null,r2_sha256=null,bytes=null,width=null,height=null,duration_ms=null
+            WHERE d4u_pds_media_file.generation=$13
             RETURNING generation`,[drive,file.file_id,order,stage,file.revision_id,file.content_hash,file.name,hint,
-              file.created_at,file.updated_at,kind,status])
+              file.created_at,file.updated_at,kind,status,prev?.generation])
+          if (!row) throw Error('Concurrent PDS insert')
           if (status!=='pending') {
             if (prev && ['pending','processing'].includes(prev.status)) await queueCommit(tx,prev)
             return false
           }
+          if (moved) await queueCommit(tx,prev)
           await queueFile(tx,{drive:drive as Ref['drive'],id:file.file_id,generation:row.generation,count:0,busyCount:0})
-          return true
+          return moved ? 'rebound' : 'queued'
         })
+        if (queued==='rebound') log('pds_uncommitted_source_moved_rebind')
+        return !!queued
       })
       const last = files.at(-1)
       const watermark = truncated

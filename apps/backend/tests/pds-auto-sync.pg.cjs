@@ -280,6 +280,115 @@ test('isolated PG17 PDS Graphile pipeline',async t=>{
     await cycle()
     assert.equal((await media('TE12')).length,1)
   })
+  const runTask=(name,payload={})=>tasks['pds.'+name](payload,{job:{attempts:1,max_attempts:10}})
+  const receipt=async id=>(await sql('SELECT * FROM d4u_pds_media_file WHERE pds_file_id=$1',[id]))[0]
+  const moveStart=files.length
+  const originalOrder='CD26SEP0388', correctedOrder='CD26MAR0283'
+  await t.test('unpublished moves invalidate old jobs, recover source_moved and release processed siblings',async t=>{
+    for (const no of [originalOrder,correctedOrder]) {
+      await order(no)
+      dirs.set(no,{name:no,parent_file_id:'daily'})
+    }
+    const ids=['ready','running','frozen','failed','pending1','pending2','pending3']
+    for (const id of ['sibling',...ids]) add(originalOrder,id,'出货',undefined,'1040')
+    await runTask('scan_recent')
+    const refs=new Map()
+    for (const id of ['sibling',...ids]) {
+      const ref={drive:'1040',id,generation:(await receipt(id)).generation}
+      refs.set(id,ref)
+      if (['sibling','ready','running'].includes(id)) await runTask('process_file',ref)
+      if (['sibling','ready'].includes(id)) for (let i=0;i<3;i++) await runTask('poll_file',ref)
+    }
+    await sql("UPDATE d4u_pds_media_file SET status='needs_review',last_error='source_moved' WHERE pds_file_id='frozen'")
+    await sql("UPDATE d4u_pds_media_file SET status='failed',last_error='remote_failed',retries=2 WHERE pds_file_id='failed'")
+    await runOnce({...options,preset:runnerPreset(),noHandleSignals:true,concurrency:1,
+      taskList:{'pds.commit_stage':tasks['pds.commit_stage']}})
+    const oldCommit=()=>sql("SELECT id FROM graphile_worker.jobs WHERE key=$1",['pds_commit:'+originalOrder+':finished'])
+    assert.equal((await oldCommit()).length,0)
+    assert.equal((await receipt('sibling')).status,'processed')
+    assert.equal((await receipt('ready')).status,'processed')
+    assert.equal((await receipt('running')).status,'processing')
+    for (const f of files.filter(f=>ids.includes(f.file_id))) f.parent_file_id=correctedOrder
+    const events=[]
+    const logger=t.mock.method(console,'log',line=>events.push(line))
+    await runTask('scan_recent')
+    logger.mock.restore()
+    assert.deepEqual(events,ids.map(()=>JSON.stringify({service:'d4u-medusa-worker',event:'pds_uncommitted_source_moved_rebind',level:'info'})))
+    assert.equal((await oldCommit()).length,1)
+    const generations=[]
+    for (const id of ids) {
+      const r=await receipt(id)
+      assert.equal(r.order_no,correctedOrder)
+      assert.equal(r.status,'pending')
+      assert.notEqual(r.generation,refs.get(id).generation)
+      generations.push(r.generation)
+      assert.equal(r.retries,0)
+      for (const field of ['stage_media_id','processor_slot','processor_job_id','last_error','r2_key','r2_sha256','bytes','width','height','duration_ms'])
+        assert.equal(r[field],null)
+    }
+    const before=requests
+    await runTask('process_file',refs.get('pending1'))
+    await runTask('poll_file',refs.get('running'))
+    assert.equal(requests,before)
+    await cycle()
+    assert.deepEqual((await media(originalOrder)).map(m=>m.id),[(await receipt('sibling')).stage_media_id])
+    const rebound=await Promise.all(ids.map(receipt))
+    assert.deepEqual(rebound.map(r=>r.generation),generations)
+    assert.ok(rebound.every(r=>r.status==='committed'))
+    assert.deepEqual((await media(correctedOrder)).map(m=>m.id),rebound.map(r=>r.stage_media_id).sort())
+  })
+  await t.test('a committed move stays frozen on repeated scans without changing either gallery',async()=>{
+    const before=await Promise.all([originalOrder,correctedOrder].map(media))
+    const original=await receipt('sibling')
+    files.find(f=>f.file_id==='sibling').parent_file_id=correctedOrder
+    await cycle()
+    await cycle()
+    const frozen=await receipt('sibling')
+    assert.equal(frozen.status,'needs_review')
+    assert.equal(frozen.last_error,'source_moved')
+    assert.equal(frozen.order_no,originalOrder)
+    assert.equal(frozen.stage_media_id,original.stage_media_id)
+    assert.equal(frozen.generation,original.generation)
+    assert.deepEqual(await Promise.all([originalOrder,correctedOrder].map(media)),before)
+  })
+  await t.test('protected destinations cannot receive unpublished moves',async()=>{
+    await order('TE14')
+    add('TE14','protected-move')
+    await runTask('scan_recent')
+    const before=await media('TE1')
+    files.find(f=>f.file_id==='protected-move').parent_file_id='TE1'
+    await cycle()
+    const r=await receipt('protected-move')
+    assert.equal(r.order_no,'TE14')
+    assert.equal(r.last_error,'source_moved')
+    assert.deepEqual(await media('TE1'),before)
+    assert.deepEqual(await media('TE14'),[])
+  })
+  await t.test('a shared committed receipt without a unique media link stays frozen',async()=>{
+    const before=await Promise.all([originalOrder,correctedOrder].map(media))
+    await sql("UPDATE d4u_pds_media_file SET stage_media_id=null WHERE pds_file_id='ready'")
+    files.find(f=>f.file_id==='ready').parent_file_id=originalOrder
+    await cycle()
+    await cycle()
+    const r=await receipt('ready')
+    assert.equal(r.order_no,correctedOrder)
+    assert.equal(r.last_error,'source_moved')
+    assert.deepEqual(await Promise.all([originalOrder,correctedOrder].map(media)),before)
+  })
+  await t.test('rebound files still obey the target version capacity',async()=>{
+    await order('TE15')
+    await order('TE16')
+    for (let i=0;i<10;i++) add('TE15','overflow'+i)
+    await runTask('scan_recent')
+    for (const f of files.filter(f=>f.parent_file_id==='TE15')) f.parent_file_id='TE16'
+    await cycle()
+    assert.deepEqual(await media('TE15'),[])
+    assert.deepEqual(await media('TE16'),[])
+    const rows=await sql("SELECT status,last_error FROM d4u_pds_media_file WHERE order_no='TE16'")
+    assert.equal(rows.length,10)
+    assert.ok(rows.every(r=>r.status==='needs_review' && r.last_error==='needs_review_capacity'))
+  })
+  files.splice(moveStart)
   await t.test('500 consumes real attempts and fails the pending row on attempt ten',async()=>{
     await order('TE11')
     add('TE11','down')
