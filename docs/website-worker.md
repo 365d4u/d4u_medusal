@@ -37,9 +37,9 @@
 | `PDS_BASE_URL` | `https://bj21063.api.aliyunfile.com` |
 | `PDS_API_KEY` | 仅网站 Worker 持有，需有目标盘搜索、文件元数据和获取下载链接权限 |
 | `PDS_AUTO_SYNC_INTERVAL_MINUTES` | 默认 10，Graphile 分钟字段步长 1–59，建议选 60 的约数 |
-| `PDS_AUTO_SYNC_LOOKBACK_MINUTES` | 默认 90，从上次扫描开始时刻向前重叠，首次只取最近窗口 |
+| `PDS_AUTO_SYNC_LOOKBACK_MINUTES` | 默认 90，从各盘水位向前重叠，首次只取最近窗口 |
 | `PDS_AUTO_SYNC_DRIVES` | 默认 `1070,1040`，分别负责前四阶段与 B每日出货成品 |
-| `PDS_AUTO_SYNC_MAX_FILES_PER_SCAN` | 默认 100，限制每轮新增加工任务数，达到上限时保留水位 |
+| `PDS_AUTO_SYNC_MAX_FILES_PER_SCAN` | 默认每盘每轮 500 个新增加工任务。按更新时间升序扫描，截断时水位只推进到最后入队文件的更新时间（不超过扫描开始时间），回看中已入队的相同内容不占配额 |
 | `MEDIA_PROCESSOR_URL` | HTTPS 服务根地址，如 `https://d4u-media-processor.team-gpt.workers.dev` |
 | `MEDIA_PROCESSOR_HMAC_SECRET` | 与 Cloudflare Worker 配置相同的签名密钥 |
 | `MEDIA_PROCESSOR_KEY_PREFIX` | 默认 `c365/order-media`。POC 键隔离到复核，绝不发布为订单媒体 |

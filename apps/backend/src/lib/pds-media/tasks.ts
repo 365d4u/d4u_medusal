@@ -33,7 +33,6 @@ async function queueCommit(tx:PoolClient,row:Record<string,any>) {
 
 async function scan(db:Pool) {
   // Commit tasks share the scan lane so no stage is published halfway through a page.
-  let remaining = setting('MAX_FILES_PER_SCAN',100,2500)
   const drives = [...new Set((process.env.PDS_AUTO_SYNC_DRIVES || '1070,1040').split(',').map(s=>s.trim()))]
   for (const drive of drives) {
     if (!['1070','1040'].includes(drive)) throw Error()
@@ -44,9 +43,9 @@ async function scan(db:Pool) {
     const since = new Date(+(state.last_scanned_at ?? start)-60000*setting('LOOKBACK_MINUTES',90))
     let scanned = 0
     try {
-      for await (const {file,kind,stage,order,review,hint} of recent(drive,since)) {
+      const {files,truncated} = await recent(drive,since,({file,kind,stage,order,review,hint})=>{
         scanned++
-        const queued = await websiteTransaction(db,async tx=>{
+        return websiteTransaction(db,async tx=>{
           const {rows:[prev]} = await tx.query(`SELECT * FROM d4u_pds_media_file
             WHERE drive_id=$1 AND pds_file_id=$2 FOR UPDATE`,[drive,file.file_id])
           if (prev && prev.source_updated_at > new Date(file.updated_at)) return false
@@ -77,13 +76,14 @@ async function scan(db:Pool) {
           await queueFile(tx,{drive:drive as Ref['drive'],id:file.file_id,generation:row.generation,count:0,busyCount:0})
           return true
         })
-        if (queued && --remaining===0) break
-      }
-      // Keep the watermark on a capped pass. Unchanged identities are free on the next scan.
+      })
+      const last = files.at(-1)
+      const watermark = truncated
+        ? last && new Date(Math.min(+start,Math.max(+(state.last_scanned_at ?? 0),Date.parse(last.file.updated_at))))
+        : start
       await db.query(`UPDATE d4u_pds_sync_state SET status=$2,last_scanned_at=coalesce($3,last_scanned_at),
         scanned_count=$4,last_error=null,updated_at=now() WHERE drive_id=$1`,
-        [drive,remaining?'idle':'capped',remaining?start:(state.last_scanned_at ?? start),scanned])
-      if (!remaining) break
+        [drive,truncated?'capped':'idle',watermark,scanned])
     } catch {
       await db.query("UPDATE d4u_pds_sync_state SET status='failed',last_error='scan_failed',updated_at=now() WHERE drive_id=$1",[drive])
       throw Error()
