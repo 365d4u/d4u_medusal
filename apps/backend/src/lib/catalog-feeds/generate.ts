@@ -23,8 +23,7 @@ const fields = [
 
 function itemXml(item:CatalogFeedSampleItem) {
   return '<item>'+fields.map(k=>item[k] ? field(k,item[k]) : '').join('')+
-    item.additional_image_links.map(url=>field('additional_image_link',url)).join('')+
-    '<g:shipping>'+field('country',item.shipping.country)+field('price',item.shipping.price)+'</g:shipping></item>'
+    item.additional_image_links.map(url=>field('additional_image_link',url)).join('')+'</item>'
 }
 
 export const sampleLimit = 100

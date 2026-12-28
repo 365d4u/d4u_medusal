@@ -34,7 +34,7 @@ function fixture(custom=false,now=1) {
   return catalog.finish(now)
 }
 
-test('valid deterministic RSS with exact variant/group and purchase IDs, escaping, labels and shipping',()=>{
+test('valid deterministic RSS with exact variant/group and purchase IDs, escaping, labels and no item shipping',()=>{
   const {xml,stats,sample} = fixture()
   assert.equal(XMLValidator.validate(xml),true)
   assert.equal(fixture(false,2).stats.etag,stats.etag)
@@ -42,7 +42,7 @@ test('valid deterministic RSS with exact variant/group and purchase IDs, escapin
   assert.match(xml,/xmlns:g="http:\/\/base.google.com\/ns\/1.0"/)
   assert.match(xml,/Gold &amp; &quot;Rose&quot;/)
   assert.match(xml,/O&apos;Brien &amp; Co\./)
-  assert.doesNotMatch(xml,/unsafe|SKU-01|\x00|\.mp4|metadata|deposit/)
+  assert.doesNotMatch(xml,/unsafe|SKU-01|\x00|\.mp4|metadata|deposit|<g:shipping\b/i)
   const items = new XMLParser().parse(xml).rss.channel.item
   const ids = items.map(i=>i['g:id'])
   assert.deepEqual(ids,['variant_one','variant_two'])
@@ -55,7 +55,7 @@ test('valid deterministic RSS with exact variant/group and purchase IDs, escapin
   assert.equal(items[0]['g:item_group_id'],product.id)
   assert.equal(items[0]['g:additional_image_link'].length,10)
   assert.equal(items[0]['g:image_link'],image+'0.webp')
-  assert.deepEqual(items[0]['g:shipping'],{'g:country':'US','g:price':'35.00 USD'})
+  assert.equal(items[0]['g:shipping'],undefined)
   assert.equal(items[0]['g:price'],'450.00 USD')
   assert.equal(items[0]['g:sale_price'],'299.99 USD')
   assert.deepEqual([0,1,2,3,4].map(i=>items[0]['g:custom_label_'+i]),['ready_to_ship','chains','under_300','on_sale','standard'])
@@ -103,7 +103,7 @@ test('quotes are product-scoped and never use a deposit, standard stock and pric
       {...variant,...stock,calculated_price:{calculated_amount:300}}],1).items
     assert.equal(item.availability,'in_stock')
     assert.equal(item.custom_label_2,'300_to_1000')
-    assert.equal(item.shipping.price,'0.00 USD')
+    assert.equal('shipping' in item,false)
     assert.equal([...item.title].length,150)
     assert.equal([...item.description].length,5000)
   }
@@ -208,16 +208,18 @@ test('database projection, public conditional GET, IAM audit and restricted refr
   assert.match(google.body,/<g:id>vp1<\/g:id>/)
   assert.match(google.body,/https:\/\/shop.example.test\/product\/p1/)
   assert.match(google.body,/Jewelry &gt; Rings/)
-  assert.doesNotMatch(google.body,/private|admin@|metadata|575\.00|7\.00 USD|p11/)
+  assert.doesNotMatch(google.body,/private|admin@|metadata|575\.00|7\.00 USD|p11|<g:shipping\b/i)
   const conditional = await call(GET,'google',{},[],'"old", W/'+google.headers.ETag)
   assert.equal(conditional.code,304)
   assert.equal(conditional.body,undefined)
   for (const platform of ['meta','pinterest']) {
-    assert.equal((await call(GET,platform)).body,google.body)
+    const standardXml = (await call(GET,platform)).body
+    assert.equal(standardXml,google.body)
+    assert.doesNotMatch(standardXml,/<g:shipping\b/i)
     const xml = (await call(GET,platform+'.xml',{include_custom:'1'})).body
     assert.match(xml,/<g:id>p2<\/g:id>/)
     assert.match(xml,/575\.00 USD/)
-    assert.doesNotMatch(xml,/private|admin@|metadata|>7\.00 USD|<g:id>p3</)
+    assert.doesNotMatch(xml,/private|admin@|metadata|>7\.00 USD|<g:id>p3|<g:shipping\b/i)
   }
   assert.ok(!reads.prices.includes('set-vp2'))
   const summary = (await call(status,'status')).body.platforms
