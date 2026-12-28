@@ -24,3 +24,7 @@ export function revalidateTrackingConfig() {
   void revalidateStorefront({tags:['tracking-config'],paths:[]})
     .then(result=>{ if (result.status!=='succeeded') warn() },warn)
 }
+
+export function revalidateCatalogFeeds() {
+  return revalidateStorefront({tags:['catalog-feeds'],paths:[]})
+}

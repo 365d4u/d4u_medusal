@@ -819,6 +819,10 @@ test('landing and public catalog enforce exact methods, live grants and no write
   setup(t)
   t.after(()=>grant(['products']))
   const rules = {
+    'GET tracking/feeds/status':['tracking','tracking-manage'],
+    'GET tracking/feeds/audit':['tracking','tracking-manage'],
+    'GET tracking/feeds/sample':['tracking','tracking-manage'],
+    'POST tracking/feeds/refresh':['tracking-manage'],
     'GET tracking/channels':['tracking','tracking-manage'],
     'PUT tracking/channels/meta':['tracking-manage'],
     'PUT tracking/channels/meta/secret':['tracking-manage'],

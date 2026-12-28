@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { feedsCommand, feedFlags } from './commands/feeds'
 import { trackingCommand, trackingFlags } from './commands/tracking'
 import { pinsCommand, pinsFlags } from './commands/pins'
 import { storiesCommand, storiesFlags } from './commands/stories'
@@ -17,6 +18,10 @@ import { landingCommand, landingFlags, landingError } from './commands/landing'
 import { lpCommand, lpFlags, LpCommandError } from './commands/lp'
 
 const usage = [
+  'd4u feeds status',
+  'd4u feeds audit [--platform google|meta|pinterest] [--include-custom] [--limit 50]',
+  'd4u feeds sample <google|meta|pinterest> [--include-custom] [--limit 5]',
+  'd4u feeds refresh',
   'd4u tracking channels list',
   'd4u tracking channel set <channel> --public-json <file> [--mode disabled|dry_run|test|production] [--engine direct|zernio] [--test-code <code>] [--expected-version <n>] [--confirm-production]',
   'd4u tracking secret set <channel> [--stdin]',
@@ -123,6 +128,7 @@ async function main() {
       ? process.argv.slice(2).map(arg => arg.replace(/^--version(?==|$)/,'--release-version')) : process.argv.slice(2),
     options: {
       'public-json':{type:'string'}, mode:{type:'string'}, engine:{type:'string'}, 'test-code':{type:'string'},
+      platform:{type:'string'}, 'include-custom':{type:'boolean'},
       'expected-version':{type:'string'}, 'confirm-production':{type:'boolean'}, stdin:{type:'boolean'},
       event:{type:'string'},channel:{type:'string'},
       placement:{type:'string'}, draft:{type:'boolean'}, video:{type:'string'}, poster:{type:'string'},
@@ -155,7 +161,7 @@ async function main() {
   if (!command || values.help) return output({ usage }, () => console.log(usage.join('\n')))
   const pushFlags = ['dry-run','concurrency','force-compress','require-prebuilt']
   const allowed: Record<string, string[]> = {
-    ...trackingFlags, ...pinsFlags, ...storiesFlags, ...categoryFlags, ...landingFlags, ...lpFlags, version: [], upgrade: ['url', 'check', 'force'], 'skill list': [], 'skill sync': ['target'],
+    ...feedFlags, ...trackingFlags, ...pinsFlags, ...storiesFlags, ...categoryFlags, ...landingFlags, ...lpFlags, version: [], upgrade: ['url', 'check', 'force'], 'skill list': [], 'skill sync': ['target'],
     'config set': ['url'], 'config show': [], whoami: [], login: ['url','no-open'], logout: [],
     'media compress': ['profile','slot','out','recursive','manifest','force','dry-run'],
     'reviews policy': ['from', 'yes'],
@@ -170,7 +176,7 @@ async function main() {
     for (const action of domain === 'reviews' ? ['approve','hide','trash'] : ['publish','unpublish'])
       allowed[domain + ' ' + action] = ['from','yes']
   }
-  const domains = ['tracking','pins','stories','storefront','landing','lp',...Object.keys(readFilters)]
+  const domains = ['feeds','tracking','pins','stories','storefront','landing','lp',...Object.keys(readFilters)]
   // Explicit management filters and native product IDs keep the 0.5.1 aliases.
   // Unqualified catalog reads use public projections and never retry with a broader scope.
   const management = command === 'catalog' && (values.management ||
@@ -203,6 +209,7 @@ async function main() {
   if (!landingMode && Object.hasOwn(readFilters, command) && ['list', 'get'].includes(args[0]))
     return readCommand(command, args, values)
   if (!asJson && !values.offline && !values['dry-run'] && process.stderr.isTTY) scheduleUpdateCheck()
+  if (command === 'feeds') return feedsCommand(args[0],args.slice(1),values)
   if (command === 'tracking') return trackingCommand(key,args.slice(key.split(' ').length-1),values)
   if (command === 'pins') return pinsCommand(args[0],args.slice(1),values)
   if (command === 'stories') return storiesCommand(key,args.slice(key.split(' ').length-1),values)
