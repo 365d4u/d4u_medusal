@@ -89,9 +89,9 @@ test('bidirectional edit and recall over isolated PostgreSQL, Graphile, Redis an
     const type = 'customer.visible_message.'+action
     return ingest(pool,streams,decodeEvent(c,'workspace.2.'+type,Buffer.from(JSON.stringify({type,data}))))
   }
-  const stream = async()=>{
+  const stream = async(authorization=owner)=>{
     const controller = new AbortController()
-    const res = await fetch(base+'/v1/chat/stream',{headers:{authorization:owner},signal:controller.signal})
+    const res = await fetch(base+'/v1/chat/stream?read_version=1',{headers:{authorization},signal:controller.signal})
     const reader = res.body.getReader()
     let buf = ''
     const next = async type=>{
@@ -115,6 +115,65 @@ test('bidirectional edit and recall over isolated PostgreSQL, Graphile, Redis an
   }
   const inbound = {canonical_crm_id:'123',crm_conversation_id:'conv',channel:'live_chat',
     direction:'outbound',kind:'text',status:'sent',text:'original',occurred_at:new Date().toISOString(),crm_message_id:'agent1'}
+  await t.test('flat workspace 2 CRM edit and 12-field deletion redact the message and clear unread over SSE',async()=>{
+    const deleted = {
+      schema_version:1,event_type:'customer.visible_message.deleted',workspace_id:'2',revision:85,
+      channel:'live_chat',crm_message_id:'7220787',crm_conversation_id:'241021',
+      external_message_id:'wlc_out_e2f759e4-dacd-489f-a37b-4536375de806',canonical_crm_id:'237125',
+      medusa_customer_id:'cus_demo_phase4_01',cus_code:null,deleted_at:'2026-12-28T15:12:51.199Z',
+    }
+    const agent = {...inbound,...deleted,event_type:'customer.visible_message.upserted',revision:83,
+      crm_message_id:7220787,occurred_at:'2026-12-28T15:12:20.000Z',
+      attachments:[{type:'image',url:'https://img.3654u.top/original.jpg'}],
+      reactions:[{actor_role:'customer',emoji:'👍',reacted_at:'2026-12-28T15:12:30.000Z'}]}
+    delete agent.deleted_at
+    const decode = payload=>decodeEvent(c,'workspace.2.'+payload.event_type,Buffer.from(JSON.stringify(payload)))
+    const authorization = auth(deleted.medusa_customer_id,deleted.canonical_crm_id)
+    const connection = await stream(authorization)
+    try {
+      await ingest(pool,streams,decode(agent))
+      const {message} = await connection.next('message.upserted')
+      assert.equal((await connection.next('unread.updated')).unreadCount,1)
+      const edited = decode({...agent,revision:84,is_edited:true,edited_at:'2026-12-28T15:12:40.000Z',
+        text:'updated caption',future_metadata:{staff:'private'},sender:{email:'private@example.test'},operator_id:'private'})
+      assert.doesNotMatch(JSON.stringify(edited),/private|operator_id|future_metadata/)
+      await ingest(pool,streams,edited)
+      const {message:changed} = await connection.next('message.upserted')
+      assert.equal(changed.id,message.id)
+      assert.equal(changed.text,'updated caption')
+      assert.equal(changed.isEdited,true)
+      assert.equal(changed.editedAt,edited.data.edited_at)
+      const before = await connection.next('unread.updated')
+      assert.equal(before.unreadCount,1)
+      const prior = await saved(message)
+      assert.equal(prior.crm_revision,'84')
+      assert.equal(prior.text,'updated caption')
+      assert.equal(prior.is_edited,true)
+      assert.equal(prior.edited_at.toISOString(),edited.data.edited_at)
+      assert.equal(prior.attachments_json.length,1)
+      assert.equal(prior.reactions_json.length,1)
+      await assert.rejects(ingest(pool,streams,decode({...deleted,channel:'whatsapp'})),/CHAT_BINDING_CONFLICT/)
+      await assert.rejects(ingest(pool,streams,decode({...deleted,medusa_customer_id:'other'})),/CHAT_BINDING_CONFLICT/)
+      assert.throws(()=>decode({...deleted,account_id:'365d4u.com'}),/ACCOUNT_MISMATCH/)
+      await ingest(pool,streams,decode(deleted))
+      assert.deepEqual(await connection.next('message.deleted'),{
+        type:'message.deleted',id:message.id,isDeleted:true,recalledAt:deleted.deleted_at,
+      })
+      const after = await connection.next('unread.updated')
+      assert.equal(after.unreadCount,0)
+      assert.ok(BigInt(after.version)>BigInt(before.version))
+      const row = await saved(message)
+      assert.equal(row.is_deleted,true)
+      assert.equal(row.recalled_at.toISOString(),deleted.deleted_at)
+      assert.equal(row.crm_revision,'85')
+      assert.equal(row.text,null)
+      assert.deepEqual(row.attachments_json,[])
+      assert.deepEqual(row.reactions_json,[])
+      const [placeholder] = (await req('GET','messages',undefined,200,authorization)).messages
+      assert.equal(placeholder.isDeleted,true)
+      assert.equal(placeholder.text,null)
+    } finally { connection.close() }
+  })
   await t.test('feature defaults off, support edits and deletes still synchronize with terminal redaction',async()=>{
     const boot = chatBootstrap.parse(await req('GET','bootstrap'))
     assert.deepEqual(boot.editRecall,{enabled:false,editWindowSeconds:900,recallWindowSeconds:120,maxEditChars:2000})
