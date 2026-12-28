@@ -570,6 +570,8 @@ export const PERMISSION_PREREQUISITES: Partial<Record<StaffPermission, StaffPerm
   'stories-edit': 'stories-read',
   'stories-publish': 'stories-read',
   'landing-edit': 'landing-preview',
+  'pay-cli-create': 'pay-cli-read',
+  'pay-cli-manage': 'pay-cli-read',
 }
 
 // Apply only explicit edits. Loading or saving unrelated legacy grants must never expand access.
@@ -867,6 +869,30 @@ export const STAFF_PERMISSION_META: Record<StaffPermission, PermissionMeta> = {
     en: 'Landing Draft Edit',
     zhDesc: '读取站点配置，创建、编辑、刷新及撤销落地页草稿与预览链接',
     enDesc: 'Read storefront settings and create, edit, refresh, or revoke landing drafts and preview links',
+  },
+  'pay-cli-read': {
+    code: 'pay-cli-read',
+    group: 'cli_workflows',
+    zh: '收款账单 CLI 查看',
+    en: 'Pay CLI Read',
+    zhDesc: '仅用于命令行工具，不开放运营台登录；查看本人创建的手工收款账单列表、详情与可分享长链接',
+    enDesc: 'CLI-only without admin console access. View your own manual payment bills, details, and shareable payment links.',
+  },
+  'pay-cli-create': {
+    code: 'pay-cli-create',
+    group: 'cli_workflows',
+    zh: '收款账单 CLI 开单与分发',
+    en: 'Pay CLI Create & Share',
+    zhDesc: '仅用于命令行工具，不开放运营台登录；开具本人手工收款账单并签发收款短链（隐含查看权限）',
+    enDesc: 'CLI-only without admin console access. Create your own manual payment bills and issue short links (implies read).',
+  },
+  'pay-cli-manage': {
+    code: 'pay-cli-manage',
+    group: 'cli_workflows',
+    zh: '收款账单 CLI 管理',
+    en: 'Pay CLI Manage',
+    zhDesc: '仅用于命令行工具，不开放运营台登录；重发账单邀请邮件与作废本人未付手工账单（隐含查看权限，不含退款或限额豁免）',
+    enDesc: 'CLI-only without admin console access. Resend invoice emails and void your own unpaid manual bills (implies read; excludes refunds or limit overrides).',
   },
 }
 

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { hubPath, requireMarketingHubAuth } from '../lib/marketing-hub/auth'
 import { errorHandler } from '@medusajs/framework/http'
 import { withGatewayBudget } from '../modules/payment-shared/gateway-budget'
@@ -97,6 +98,18 @@ export default defineMiddlewares({
       const status = error.status>=400 && error.status<500 ? error.status : 500
       res.status(status).json({code:status===403 ? 'FORBIDDEN' : status===401 ? 'AUTH_REQUIRED' :
         status===500 ? 'TRACKING_UNAVAILABLE' : req.method==='GET' ? 'UNSUPPORTED_FILTER' : 'INVALID_BEHAVIOR'})
+      return
+    }
+    if (/^\/admin\/catalog-cli\/pay(?:\/|$)/i.test(req.originalUrl.split('?')[0])) {
+      staffAudit(req,res,()=>{})
+      const status = error.status===413 ? 413 : error.status>=400 && error.status<500 ? 400 : 500
+      res.status(status).json({
+        ok:false, request_id:randomUUID(),
+        code:status===413 ? 'PAYLOAD_TOO_LARGE' : status===500 ? 'INTERNAL_ERROR' : 'INVALID_BODY',
+        message:status===413 ? 'Request payload exceeds 64kb limit.' : status===500 ? 'Pay CLI request failed.' : 'Invalid JSON request body.',
+        retryable:status===500,
+        next_action:status===500 ? 'Retry or verify state with d4u pay get.' : 'Fix the request payload and retry.',
+      })
       return
     }
     if (!hubPath.test(req.originalUrl.split('?')[0])) return void defaultError(error,req,res,next)
@@ -219,6 +232,7 @@ export default defineMiddlewares({
   ] },
   { matcher: '/store/staff/*', middlewares: [authenticate('invoice_staff',['bearer']),requireFeishuAccess] },
   { matcher: '/admin/catalog-cli/*', middlewares: [requireCliStaffAuth, catalogAccess] },
+  { matcher: '/admin/catalog-cli/pay/*', method: ['POST'], bodyParser: { sizeLimit: '64kb' } },
   { matcher: /^\/admin\/(?:catalog-cli\/)?tracking\/rules(?:\/(?:validate|preview|publish|rollback))?\/?$/,
     method: ['PUT','POST'], bodyParser: { sizeLimit: '256kb' } },
   { matcher: '/admin/catalog-cli/high-custom-pins/*', method: ['POST','PUT'], bodyParser: { sizeLimit: '1mb' } },
