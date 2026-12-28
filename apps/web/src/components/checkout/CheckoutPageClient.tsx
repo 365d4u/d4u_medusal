@@ -93,6 +93,7 @@ import {
   addressFieldDomId,
   buildAddressErrorMap,
   buildOrderedAddressIds,
+  normalizeCheckoutPhoneToE164,
   pickAddressVisibleErrors,
   sanitizeCardFrameMessage,
   scrollAndFocusField,
@@ -1861,13 +1862,21 @@ export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof us
     setActiveAttempt(null)
 
     try {
+      const normalizedShippingPhone = normalizeCheckoutPhoneToE164(
+        shipping.phone,
+        shipping.country_code
+      )
+      const normalizedBillingPhone = normalizeCheckoutPhoneToE164(
+        billing.phone,
+        billing.country_code
+      )
       const res = await saveCheckoutAddress({
         email: email.trim(),
         order_note: includeNote ? note : '',
         order_notification_consent: orderNotificationConsent,
-        shipping_address: shipping,
+        shipping_address: { ...shipping, phone: normalizedShippingPhone },
         same_as_shipping: sameAsShipping,
-        ...(sameAsShipping ? {} : { billing_address: billing }),
+        ...(sameAsShipping ? {} : { billing_address: { ...billing, phone: normalizedBillingPhone } }),
         attribution: readBrowserAttribution(),
       })
       if (sessionChanged(epoch, identityVersion)) return
@@ -1889,7 +1898,7 @@ export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof us
             province: shipping.province || undefined,
             postal_code: shipping.postal_code || undefined,
             country_code: shipping.country_code,
-            phone: shipping.phone,
+            phone: normalizedShippingPhone,
           })
           if (sessionChanged(epoch, identityVersion)) return
           setSavedAddresses((prev) => [created.address, ...prev])

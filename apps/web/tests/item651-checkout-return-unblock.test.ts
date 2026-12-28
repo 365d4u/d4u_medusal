@@ -201,7 +201,7 @@ const SAMPLE_CART = {
     province: 'NY',
     postal_code: '10022',
     country_code: 'US',
-    phone: '+12125550194',
+    phone: '+12125552394',
   },
   billing_address: {
     first_name: 'Alex',
@@ -212,7 +212,7 @@ const SAMPLE_CART = {
     province: 'NY',
     postal_code: '10022',
     country_code: 'US',
-    phone: '+12125550194',
+    phone: '+12125552394',
   },
   item_count: 1,
   promotions: [],

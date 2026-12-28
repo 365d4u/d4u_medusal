@@ -1,6 +1,7 @@
 import {
   buildOrderNotificationConsentRecord,
   codePointLength,
+  normalizePaymentPhoneToE164,
   validatePaymentAddress,
   validatePaymentCity,
   validatePaymentCountryCode,
@@ -3042,19 +3043,23 @@ function validateCheckoutAddressInput(
     return { ok: false, message: firstError }
   }
 
+  const normalizedCountry = trimStr('country_code').toLowerCase()
+  const rawPhone = trimStr('phone')
+  const normalizedPhone = normalizePaymentPhoneToE164(rawPhone, normalizedCountry) ?? rawPhone
+
   return {
     ok: true,
     value: {
       city: trimStr('city'),
       province: trimStr('province'),
       postal_code: trimStr('postal_code'),
-      country_code: trimStr('country_code').toLowerCase(),
+      country_code: normalizedCountry,
       first_name: trimStr('first_name'),
       last_name: trimStr('last_name'),
       company: trimStr('company'),
       address_1: trimStr('address_1'),
       address_2: trimStr('address_2'),
-      phone: trimStr('phone'),
+      phone: normalizedPhone,
     },
   }
 }

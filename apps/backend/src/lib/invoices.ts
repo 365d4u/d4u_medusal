@@ -4,7 +4,7 @@ import type { TrackingClient } from '../modules/tracking/service'
 import { blockedByUnified, hasUnifiedPayments, invoiceKey, lockTarget, withLegacyClaim } from '../modules/payment-shared/target'
 import { capturedSessions, freezePaymentContact, invoiceReceiptView } from '../modules/payment-shared/payment-contact'
 import { recordCheckoutSmsConsentAudit } from '../modules/payment-shared/order-notification-consent'
-import { buildOrderNotificationConsentRecord } from '../shared/contracts'
+import { buildOrderNotificationConsentRecord, parseAndNormalizePaymentPhone } from '../shared/contracts'
 import { accountDatabase } from '../modules/customer-account/database'
 import { installmentItems, installmentProvider, plans } from '../modules/oceanpayment/installments'
 import { cancelOceanCheckout, retiredOcean } from '../modules/oceanpayment/cancel-checkout'
@@ -235,6 +235,9 @@ export function cleanInvoiceAddress(input:any){
   if(!/^[a-z]{2}$/.test(address.country_code))throw invalid("Select a valid country.")
   if(['us','ca'].includes(address.country_code)&&(!address.province||!address.postal_code))
     throw invalid('Please complete the state or province and postal code.')
+  const parsedPhone=parseAndNormalizePaymentPhone(address.phone,address.country_code)
+  if(!parsedPhone.ok)throw invalid(parsedPhone.error)
+  address.phone=parsedPhone.value.e164
   return address
 }
 export function invoicePaymentChoice(record:any,order:any){

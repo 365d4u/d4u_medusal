@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import type { Connection } from '../customization/store'
 import {
-  normalizeSmsConsentPhone,
+  normalizePaymentPhoneToE164,
   ORDER_NOTIFICATION_CONSENT_COPY,
   ORDER_NOTIFICATION_CONSENT_COPY_VERSION,
   ORDER_NOTIFICATION_CONSENT_DISCLOSURE,
@@ -14,16 +14,16 @@ const FULL_CONSENT_COPY = [
 
 const DEDUP_WINDOW_MINUTES = 30
 
-function normalizeAuditPhone(raw: unknown): { phone: string | null; phoneNormalized: string | null } {
+function normalizeAuditPhone(
+  raw: unknown,
+  countryCode?: unknown
+): { phone: string | null; phoneNormalized: string | null } {
   if (typeof raw !== 'string') return { phone: null, phoneNormalized: null }
   const trimmed = raw.trim()
   if (!trimmed) return { phone: null, phoneNormalized: null }
-  const standard = normalizeSmsConsentPhone(trimmed)
-  if (standard) return { phone: trimmed, phoneNormalized: standard }
-  const stripped = trimmed.replace(/(?:ext\.?|x)\s*\d+$/i, '').replace(/[^\d+]/g, '')
-  if (/^\+?\d{7,20}$/.test(stripped)) {
-    return { phone: trimmed.slice(0, 50), phoneNormalized: stripped.slice(0, 32) }
-  }
+  const cc = typeof countryCode === 'string' && countryCode.trim() ? countryCode.trim() : undefined
+  const e164 = normalizePaymentPhoneToE164(trimmed, cc)
+  if (e164) return { phone: e164, phoneNormalized: e164 }
   return { phone: null, phoneNormalized: null }
 }
 
@@ -39,6 +39,7 @@ export interface CheckoutSmsConsentAuditInput {
   last_name?: unknown
   email?: unknown
   phone?: unknown
+  country_code?: unknown
   source_url?: string | null
   ip_address?: string | null
   user_agent?: string | null
@@ -54,7 +55,7 @@ export async function recordCheckoutSmsConsentAudit(
   input: CheckoutSmsConsentAuditInput
 ): Promise<boolean> {
   const email = typeof input.email === 'string' ? input.email.trim().toLowerCase() : ''
-  const { phone, phoneNormalized } = normalizeAuditPhone(input.phone)
+  const { phone, phoneNormalized } = normalizeAuditPhone(input.phone, input.country_code)
   if (!email && !phoneNormalized) return false
 
   const firstName =

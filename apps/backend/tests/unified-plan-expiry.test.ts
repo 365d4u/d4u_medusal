@@ -34,7 +34,7 @@ for (const channel of ['klarna','afterpay'] as const) test(channel+' unissued sa
   t.mock.method(console,'warn',(...args)=>logs.push(args.join(' ')))
   const requests:{url:string;fields:Record<string,string>}[]=[]
   let scenario='2',issue=false
-  const privateText='customer@example.test 5551234567 '+code
+  const privateText='customer@example.test +12125552345 '+code
   const transport:typeof fetch=async(url,init)=>{
     const f=Object.fromEntries(init?.body as URLSearchParams)
     requests.push({url:String(url),fields:f})
@@ -59,7 +59,7 @@ for (const channel of ['klarna','afterpay'] as const) test(channel+' unissued sa
   const gateway=new UnifiedPspGateway('8.8.8.8',createCustomPaymentGateway({transport,assertEnabled:async()=>{},
     connections:async()=>environmentConnections(),storefront:'https://shop.example.test',backend:'https://api.example.test'}))
   gateway.channels=async()=>[channel]
-  const address={first_name:'Test',last_name:'Buyer',country_code:'us',city:'New York',province:'NY',postal_code:'10001',address_1:'Road',phone:'5551234567'}
+  const address={first_name:'Test',last_name:'Buyer',country_code:'us',city:'New York',province:'NY',postal_code:'10001',address_1:'Road',phone:'+12125552345'}
   const q:Quote={type:'cart',id:'cart_test',display:'Cart',revision:'r1',cents:39900,currency:'usd',plan:{},resources:['cart:cart_test'],
     contact:{email:'customer@example.test',billing_address:address,shipping_address:address,same_address:true}}
   const core=new UnifiedPaymentCore({pool,secret:'cookie-secret',gateway,publish:async()=>{},
@@ -105,7 +105,7 @@ for (const channel of ['klarna','afterpay'] as const) test(channel+' unissued sa
     logs.length=0
     assert.equal((await create('sweep')).status,'created')
     assert.equal(logs.length,1)
-    assert.doesNotMatch(logs[0],/secret-|5551234567|customer@|plan-account|plan-klarna|plan-afterpay|d4u_pi_/)
+    assert.doesNotMatch(logs[0],/secret-|2125552345|customer@|plan-account|plan-klarna|plan-afterpay|d4u_pi_/)
     const log=JSON.parse(logs[0])
     assert.equal(log.event,'unified_payment_inspect_uncertain')
     assert.equal(log.environment,'sandbox')
@@ -230,7 +230,7 @@ test('signed Ocean payment_results=17 with payment_id releases inspect, cancel a
   const gateway=new UnifiedPspGateway('8.8.8.8',createCustomPaymentGateway({transport,assertEnabled:async()=>{},
     connections:async()=>environmentConnections(),storefront:'https://shop.example.test',backend:'https://api.example.test'}))
   gateway.channels=async()=>['klarna']
-  const address={first_name:'Test',last_name:'Buyer',country_code:'us',city:'New York',province:'NY',postal_code:'10001',address_1:'Road',phone:'5551234567'}
+  const address={first_name:'Test',last_name:'Buyer',country_code:'us',city:'New York',province:'NY',postal_code:'10001',address_1:'Road',phone:'+12125552345'}
   const q:Quote={type:'cart',id:'cart_17',display:'Cart',revision:'r1',cents:39900,currency:'usd',plan:{},resources:['cart:cart_17'],
     contact:{email:'customer@example.test',billing_address:address,shipping_address:address,same_address:true}}
   const core=new UnifiedPaymentCore({pool,secret:'cookie-secret',gateway,publish:async()=>{},
@@ -384,7 +384,7 @@ test('B1/B2/B3: unconfirmed Ocean 40016/-1, sandbox card/ApplePay, PayPal transi
   const gateway=new UnifiedPspGateway('8.8.8.8',createCustomPaymentGateway({transport,assertEnabled:async()=>{},
     connections:async()=>environmentConnections(),storefront:'https://shop.example.test',backend:'https://api.example.test'}))
   gateway.channels=async()=>['klarna','paypal','ocean_card','applepay_hosted']
-  const address={first_name:'Test',last_name:'Buyer',country_code:'us',city:'New York',province:'NY',postal_code:'10001',address_1:'Road',phone:'5551234567'}
+  const address={first_name:'Test',last_name:'Buyer',country_code:'us',city:'New York',province:'NY',postal_code:'10001',address_1:'Road',phone:'+12125552345'}
   const q:Quote={type:'cart',id:'cart_b1',display:'Cart',revision:'r1',cents:39900,currency:'usd',plan:{},resources:['cart:cart_b1'],
     contact:{email:'customer@example.test',billing_address:address,shipping_address:address,same_address:true}}
   let fulfilledOrderCount=0
@@ -555,7 +555,7 @@ test('FP-1/FP-2/FP-3: Ocean customer cancel webhooks, code 15, PayPal VOIDED, an
   const gateway=new UnifiedPspGateway('8.8.8.8',createCustomPaymentGateway({transport,assertEnabled:async()=>{},
     connections:async()=>environmentConnections(),storefront:'https://shop.example.test',backend:'https://api.example.test'}))
   gateway.channels=async()=>['afterpay','paypal']
-  const address={first_name:'Test',last_name:'Buyer',country_code:'us',city:'New York',province:'NY',postal_code:'10001',address_1:'Road',phone:'5551234567'}
+  const address={first_name:'Test',last_name:'Buyer',country_code:'us',city:'New York',province:'NY',postal_code:'10001',address_1:'Road',phone:'+12125552345'}
   const q:Quote={type:'cart',id:'cart_fp',display:'Cart',revision:'r1',cents:39900,currency:'usd',plan:{},resources:['cart:cart_fp'],
     contact:{email:'buyer@example.test',billing_address:address,shipping_address:address,same_address:true}}
   const core=new UnifiedPaymentCore({pool,secret:'cookie-secret',gateway,publish:async()=>{},

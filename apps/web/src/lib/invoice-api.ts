@@ -3,6 +3,7 @@ import type { CheckoutDraft } from './checkout-draft.ts'
 import { SITE_CONTACT_CONFIG } from '../content/pages/contact-config.ts'
 import {
   ADDRESS_FIELD_ORDER,
+  normalizeCheckoutPhoneToE164,
   validateCheckoutAddress,
   validateCheckoutEmail,
   type ValidateCheckoutAddressOptions,
@@ -254,6 +255,7 @@ export function invoiceAddressesDiffer(
 export function normalizeInvoiceAddressForSubmit(
   input: InvoiceAddressFormState
 ): InvoiceAddressFormState {
+  const countryCode = input.country_code.trim().toLowerCase()
   return {
     first_name: input.first_name.trim(),
     last_name: input.last_name.trim(),
@@ -262,8 +264,8 @@ export function normalizeInvoiceAddressForSubmit(
     city: input.city.trim(),
     province: input.province.trim(),
     postal_code: input.postal_code.trim(),
-    country_code: input.country_code.trim().toLowerCase(),
-    phone: input.phone.trim(),
+    country_code: countryCode,
+    phone: normalizeCheckoutPhoneToE164(input.phone, countryCode),
   }
 }
 

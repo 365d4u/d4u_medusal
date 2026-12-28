@@ -116,7 +116,7 @@ const SAMPLE_DRAFT: CheckoutDraft = {
     province: 'NY',
     postal_code: '10022',
     country_code: 'US',
-    phone: '+12125550194',
+    phone: '+12125552394',
   },
   sameAddress: true,
   provider: 'paypal_ppcp',
@@ -358,7 +358,7 @@ describe('Item 641 Phase 6B: UnifiedCheckoutEngine state machine, draft persiste
       province: 'MA',
       postal_code: '02110',
       country_code: 'us',
-      phone: '+16175550100',
+      phone: '+16175552300',
     })
     assert.equal(server.country_code, 'US')
 

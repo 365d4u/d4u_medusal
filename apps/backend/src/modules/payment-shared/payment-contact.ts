@@ -6,12 +6,16 @@ import type { Connection, Row } from '../customization/store'
 import { businessEnvironment } from './environment'
 import { decimal } from './money-amount'
 import { sha256 } from './security'
-import { assertStoredCardPaymentContact, formatCentsToMajorString, type CardOceanMode, type CardPaymentChannel, type CardPaymentContactV1, type OrderNotificationConsentRecord } from '../../shared/contracts'
+import { assertStoredCardPaymentContact, formatCentsToMajorString, normalizePaymentPhoneToE164, type CardOceanMode, type CardPaymentChannel, type CardPaymentContactV1, type OrderNotificationConsentRecord } from '../../shared/contracts'
 
 const email = (value:unknown) => String(value ?? '').trim().toLowerCase()
 function address(input: Row) {
   const keys=['first_name','last_name','company','address_1','address_2','city','province','postal_code','country_code','phone']
-  return Object.fromEntries(keys.map(k=>[k,String(input?.[k]??'').trim()]))
+  const out = Object.fromEntries(keys.map(k=>[k,String(input?.[k]??'').trim()]))
+  if (out.phone) {
+    out.phone = normalizePaymentPhoneToE164(out.phone, out.country_code || undefined) ?? out.phone
+  }
+  return out
 }
 
 type Contact = {

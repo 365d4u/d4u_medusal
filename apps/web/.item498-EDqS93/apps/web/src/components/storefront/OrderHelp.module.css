@@ -1,0 +1,148 @@
+/* The storefront dock already follows sticky product actions, filters and safe areas. */
+.compact, .expanded {
+  position: absolute;
+  bottom: 0;
+  pointer-events: auto;
+  color: #111;
+  line-height: 1.4;
+}
+
+.compact { right: 188px; }
+.trigger:not([hidden]) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+  gap: 8px;
+  min-height: 46px;
+  padding: 0 19px;
+  background: #111;
+  color: white;
+  border-radius: 32px;
+  box-shadow: 0 3px 14px #0002;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.expanded {
+  right: 0;
+  bottom: var(--order-offset);
+  width: min(356px, 100%);
+}
+.panel {
+  background: #ffffff;
+  border: 1px solid #e5e2dc;
+  border-radius: 20px;
+  padding: 23px 22px 15px;
+  box-shadow: 0 9px 45px #1112, 0 1px 5px #00000008;
+  overflow: auto;
+  overscroll-behavior: contain;
+  max-height: calc(100dvh - 156px - env(safe-area-inset-bottom, 0px));
+  text-align: left;
+}
+.panel h2 {
+  margin: 0 27px 0 0;
+  font-size: 21px;
+  line-height: 1.22;
+  font-weight: 700;
+  letter-spacing: -.04em;
+  text-wrap: balance;
+}
+.close {
+  position: absolute;
+  right: 6px;
+  top: 9px;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: white;
+  cursor: pointer;
+}
+.panel p {
+  margin: 10px 0 18px;
+  font-size: 15px;
+  line-height: 1.42;
+  color: #515151;
+  letter-spacing: -.01em;
+}
+.panel strong { color: #111; font-weight: 600; }
+.actions { display: flex; gap: 9px; }
+.actions a {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1;
+  border-radius: 26px;
+  min-height: 45px;
+  font-size: 14px;
+  border: 1px solid #d2d2d2;
+  font-weight: 600;
+  text-decoration: none;
+  text-align: center;
+}
+.actions a:first-child { border-color: #111; background: #111; color: white; }
+.trigger:hover, .actions a:first-child:hover { background: #333; }
+.actions a:last-child:hover, .close:hover { background: #f5f5f5; }
+.support { font-size: 13px; color: #555; text-align: center; margin-top: 10px; }
+.support a {
+  display: inline-block;
+  padding: 6px 0;
+  color: #111;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.trigger:focus-visible, .panel :focus-visible { outline: 2px solid #333; outline-offset: 3px; }
+
+/* Desktop (>= 768px): stack above DailyShipmentsToast without shifting links when shipments load. */
+@media (min-width: 768px) and (min-height: 600px) {
+  .expanded {
+    bottom: calc(var(--order-offset) + 84px);
+  }
+  .panel {
+    max-height: calc(100dvh - 180px - env(safe-area-inset-bottom, 0px));
+  }
+}
+@media (min-width: 768px) and (max-height: 599px) {
+  .expanded {
+    bottom: var(--order-offset);
+  }
+  .dock:has(> .expanded) > [data-footer-hidden] {
+    visibility: hidden;
+  }
+}
+/* Narrow / mobile (< 768px): Daily toast is hidden; keep expanded card cleanly above bottom bar
+   (Livestream / Official update pill on left + Contact us button on right). Never hide Contact us! */
+@media (max-width: 767px) {
+  .expanded {
+    left: 0;
+    right: 0;
+    bottom: var(--order-offset);
+    width: min(360px, 100%);
+    margin-inline: auto;
+  }
+}
+@media (min-width: 520px) and (max-width: 767px) {
+  .expanded {
+    left: auto;
+    right: 0;
+    width: min(356px, 100%);
+    margin-inline: 0;
+  }
+}
+@media (max-width: 639px) {
+  /* At 320px the left update pill and right chat button leave just 120px. */
+  .compact { right: max(60px, 50% - 98px); }
+}
+@media (max-width: 380px) {
+  .trigger:not([hidden]) { font-size: 13px; padding: 0 14px; gap: 6px; }
+  .panel { padding: 20px 16px 12px; }
+  .panel h2 { font-size: 19px; }
+  .panel p { font-size: 14px; }
+}
+@media (max-width: 350px) {
+  .trigger svg { display: none; }
+  .panel h2 { font-size: 18px; }
+}

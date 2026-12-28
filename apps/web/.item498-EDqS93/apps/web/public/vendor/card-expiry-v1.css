@@ -1,0 +1,25 @@
+/* Loaded by the card provider inside its own frame. Preserve the original
+   label, input and validation. Keep the native hint if :has is unavailable. */
+@supports selector(:has(*)) {
+  .expiration_date .field__input-wrapper:has(> #checkout_expiration_date:placeholder-shown) {
+    position: relative;
+  }
+
+  .expiration_date .field__input-wrapper > #checkout_expiration_date::placeholder {
+    color: transparent;
+    opacity: 0;
+  }
+
+  .expiration_date .field__input-wrapper:has(> #checkout_expiration_date:placeholder-shown)::before {
+    content: "MM/YY";
+    position: absolute;
+    z-index: 1;
+    top: 50%;
+    left: 12px;
+    transform: translateY(-50%);
+    color: #737373;
+    font: 14px/1.2 Arial, sans-serif;
+    white-space: nowrap;
+    pointer-events: none;
+  }
+}
