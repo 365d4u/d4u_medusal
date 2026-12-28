@@ -1865,9 +1865,11 @@ test('Admin Console Phase 3 R2 E2E Suite (All 3 P0 + 9 P1 + 4 P2 Regressions)', 
       await page.waitForSelector('[data-testid="store-connections-error"]')
       assert.equal(state.capturedConnectionsPosts.length, 0, 'P2-2: masked secret must be blocked')
 
-      // P1-6: Email Log 503 hides empty state & stale totals
+      // P1-6: Email Log 503 hides empty state & stale totals (now merged into /settings/comms?tab=logs -> legacy archive)
       state.failEmailLog503 = true
-      await page.click('[data-testid="store-tab-email"]')
+      await page.goto(`${baseUrl}/settings/store?tab=email-log`, { waitUntil: 'networkidle' })
+      await page.waitForURL(u => u.pathname.endsWith('/settings/comms'))
+      await page.click('[data-testid="comms-logs-view-legacy"]')
       await page.waitForSelector('[data-testid="email-log-error-state"]')
       assert.equal(await page.locator('[data-testid="email-log-footer-count"]').count(), 0)
       assert.equal(await page.locator('[data-testid="email-log-empty"]').count(), 0)

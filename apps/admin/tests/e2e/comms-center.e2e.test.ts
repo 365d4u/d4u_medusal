@@ -195,6 +195,23 @@ function createCommsMockMedusa() {
       updated_at: '2026-12-28T04:30:00.000Z',
       can_retry: false,
     },
+    {
+      id: '55555555-5555-4555-a555-555555555555',
+      channel: 'email',
+      template_key: 'invoice',
+      recipient_masked: 'l***@example.com',
+      order_no: '190088',
+      provider: 'smtp_legacy',
+      provider_message_id: 'legacy-msg-190088',
+      status: 'delivered',
+      error_code: null,
+      error_message: null,
+      segment_count: null,
+      is_test: false,
+      created_at: '2026-12-20T04:30:00.000Z',
+      updated_at: '2026-12-20T04:30:00.000Z',
+      can_retry: false,
+    },
   ]
 
   const suppressions: SmsSuppression[] = [
@@ -291,9 +308,26 @@ function createCommsMockMedusa() {
       })
     }
 
-    // Legacy store settings email-management GET so /settings/store email tab loads cleanly
+    // Legacy email-management GET for legacy archive sub-view in Tab 3
     if (pathname === '/admin/email-management' && method === 'GET') {
-      return sendJson(200, { emails: [], count: 0, limit: 25, offset: 0 })
+      return sendJson(200, {
+        emails: [
+          {
+            id: 'legacy_eml_190088',
+            type: 'Invoice',
+            recipient: 'legacy@example.com',
+            order_number: '190088',
+            state: 'delivered',
+            attempts: '1',
+            created_at: '2026-12-20T04:30:00.000Z',
+            sent_at: '2026-12-20T04:30:02.000Z',
+            mail: { subject: 'Legacy Invoice #190088', html: '<p>Legacy invoice</p>' },
+          },
+        ],
+        count: 1,
+        limit: 25,
+        offset: 0,
+      })
     }
     if (pathname === '/admin/store-management/website' && method === 'GET') {
       return sendJson(200, { settings: {}, revision: 'rev_1' })
@@ -632,12 +666,23 @@ test('Item 899 Stage 2 Comms Center E2E: 3 tabs, SMS phone/host/segment checks, 
 
     await loginAs(page, baseUrl, 'manager@365d4u.com')
 
-    // Smooth compatibility check on /settings/store email tab
+    // Verify /settings/store no longer has duplicate email tab, and legacy bookmarks redirect to /settings/comms
     await page.goto(`${baseUrl}/settings/store`, { waitUntil: 'networkidle' })
-    await page.click('[data-testid="store-tab-email"]')
-    await page.waitForSelector('[data-testid="store-email-comms-banner"]')
-    await page.click('[data-testid="store-email-goto-comms-btn"]')
-    await page.waitForURL(url => url.pathname.endsWith('/settings/comms'))
+    await page.waitForSelector('[data-testid="store-settings-page"]')
+    assert.equal(await page.locator('[data-testid="store-tab-email"]').count(), 0)
+    assert.equal(await page.locator('[data-testid="email-log-panel"]').count(), 0)
+
+    await page.goto(`${baseUrl}/settings/store?tab=email-log`, { waitUntil: 'networkidle' })
+    await page.waitForURL(url => url.pathname.endsWith('/settings/comms') && url.searchParams.get('tab') === 'logs')
+    await page.waitForSelector('[data-testid="comms-logs-tab"]')
+    // Verify merged legacy archive row appears in unified logs AND legacy detail sub-view works
+    await page.waitForSelector('[data-testid="comms-log-row-55555555-5555-4555-a555-555555555555"]')
+    await page.click('[data-testid="comms-logs-view-legacy"]')
+    await page.waitForSelector('[data-testid="email-log-row-legacy_eml_190088"]')
+    await page.click('[data-testid="comms-logs-view-unified"]')
+
+    await page.goto(`${baseUrl}/settings/store?tab=email`, { waitUntil: 'networkidle' })
+    await page.waitForURL(url => url.pathname.endsWith('/settings/comms') && !url.searchParams.get('tab'))
     await page.waitForSelector('[data-testid="comms-center-workbench"]')
 
     // Tab 1: Email template preview + 409 optimistic lock conflict + retry save + reset
