@@ -1,5 +1,6 @@
 import type { AuthenticatedMedusaRequest, MedusaResponse } from '@medusajs/framework/http'
 import { Modules } from '@medusajs/framework/utils'
+import { readOptionLibraryBestEffort } from '../../../../lib/admin-option-governance'
 import { listProductOptionSuggestions } from '../../../../lib/admin-product-options'
 import type { StaffGrant } from '../../../../lib/staff-access'
 import { iamEnabled } from '../../../../modules/staff-iam/config'
@@ -26,8 +27,10 @@ export async function GET(
   const rawTitle = typeof req.query?.title === 'string' ? req.query.title : ''
   const rawLimit = typeof req.query?.limit === 'string' ? Number.parseInt(req.query.limit, 10) : undefined
   const products = req.scope.resolve(Modules.PRODUCT)
+  const library = await readOptionLibraryBestEffort()
   const result = await listProductOptionSuggestions(products, rawTitle, {
     limit: rawLimit !== undefined && Number.isFinite(rawLimit) ? rawLimit : undefined,
+    library,
   })
   return res.json(result)
 }

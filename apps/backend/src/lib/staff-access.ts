@@ -207,6 +207,15 @@ export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:stri
   if (method==='POST' && /^\/admin\/customers\/cus_[\w-]+$/.test(clean)) return has('customers')
   if (method==='POST' && /^\/admin\/orders\/order_[\w-]+\/(?:cancel|fulfillments(?:\/[\w-]+\/(?:shipments|mark-as-delivered))?)$/.test(clean)) return has('orders')
   if (method==='GET' && clean==='/admin/stock-locations' && (has('orders') || has('products'))) return true
+  if (clean === '/admin/products/option-governance' || clean.startsWith('/admin/products/option-governance/')) {
+    if (!has('products')) return false
+    if (method === 'GET') {
+      return clean === '/admin/products/option-governance' || clean === '/admin/products/option-governance/products'
+    }
+    if (method === 'PUT') return clean === '/admin/products/option-governance/library'
+    if (method === 'POST') return /^\/admin\/products\/option-governance\/merge\/(?:preview|apply)$/.test(clean)
+    return false
+  }
   if (has('products')) {
     if (method==='GET' && /^\/admin\/sales-channels\/[\w-]+$/.test(clean)) return true
     if (method==='POST' && /^\/admin\/(?:uploads|product-tags|product-categories(?:\/pcat_[\w-]+)?|product-options\/opt_[\w-]+)$/.test(clean)) return true

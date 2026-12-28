@@ -695,7 +695,21 @@ export function OptionValuesCombobox({
                           : 'bg-stone-50 text-[#0b0b0b] hover:bg-stone-100 dark:bg-zinc-900 dark:text-zinc-50 dark:hover:bg-zinc-800'
                       }`}
                     >
-                      <span className="font-semibold truncate">{item.value}</span>
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <span className="font-semibold truncate">{item.value}</span>
+                        {item.isStandard && (
+                          <span
+                            data-testid={`option-combobox-standard-badge-${item.value}`}
+                            className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                              isActive
+                                ? 'bg-white/20 text-white dark:bg-black/20 dark:text-[#0b0b0b]'
+                                : 'bg-[#0b0b0b] text-white dark:bg-zinc-100 dark:text-[#0b0b0b]'
+                            }`}
+                          >
+                            {t('标准', 'Standard')}
+                          </span>
+                        )}
+                      </span>
                       <span
                         className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] tabular-nums ${
                           isActive
@@ -703,10 +717,12 @@ export function OptionValuesCombobox({
                             : 'bg-stone-200 text-stone-800 dark:bg-zinc-800 dark:text-zinc-200'
                         }`}
                       >
-                        {t(
-                          `复用已有标准值（${item.count} 件商品在用）`,
-                          `Reuse standard (${item.count} products)`
-                        )}
+                        {item.isStandard && item.count === 0
+                          ? t('复用标准预设', 'Reuse preset standard')
+                          : t(
+                              `复用已有标准值（${item.count} 件商品在用）`,
+                              `Reuse standard (${item.count} products)`
+                            )}
                       </span>
                     </button>
                   )
@@ -783,9 +799,21 @@ export function OptionValuesCombobox({
                         : 'text-[#0b0b0b] hover:bg-stone-50 dark:text-zinc-100 dark:hover:bg-zinc-900'
                     }`}
                   >
-                    <span className="truncate font-medium">{item.value}</span>
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <span className="truncate font-medium">{item.value}</span>
+                      {item.isStandard && (
+                        <span
+                          data-testid={`option-combobox-standard-badge-${item.value}`}
+                          className="shrink-0 rounded bg-[#0b0b0b] px-1.5 py-0.5 text-[10px] font-medium text-white dark:bg-zinc-100 dark:text-[#0b0b0b]"
+                        >
+                          {t('标准', 'Standard')}
+                        </span>
+                      )}
+                    </span>
                     <span className="shrink-0 text-[11px] text-stone-500 tabular-nums dark:text-zinc-400">
-                      {t(`${item.count} 件商品在用`, `${item.count} products`)}
+                      {item.isStandard && item.count === 0
+                        ? t('标准预设', 'Standard preset')
+                        : t(`${item.count} 件商品在用`, `${item.count} products`)}
                     </span>
                   </button>
                 )

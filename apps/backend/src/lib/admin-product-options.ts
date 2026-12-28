@@ -6,8 +6,11 @@ import {
 } from '@medusajs/medusa/core-flows'
 import {
   findNormalizedDuplicateOptionValues,
+  normalizeOptionTitleKey,
   normalizeOptionValueKey,
   pickCanonicalOptionSpelling,
+  replaceVariantTitleOptionSegments,
+  type ProductOptionLibraryDocument,
   type ProductOptionSuggestionsResponse,
   type ProductOptionSyncConflict,
   type ProductOptionSyncDuplicateConflict,
@@ -64,7 +67,7 @@ type ProductOptionSyncService = Pick<IProductModuleService, 'retrieveProduct'>
 export async function listProductOptionSuggestions(
   productsService: ProductOptionListService,
   rawTitle: string,
-  options: { limit?: number } = {}
+  options: { limit?: number; library?: ProductOptionLibraryDocument | null } = {}
 ): Promise<ProductOptionSuggestionsResponse> {
   const cleanTitle = typeof rawTitle === 'string' ? rawTitle.trim() : ''
   if (!cleanTitle) {
@@ -77,7 +80,7 @@ export async function listProductOptionSuggestions(
       : DEFAULT_SUGGESTIONS_LIMIT
   const limit = Math.max(1, Math.min(MAX_SUGGESTIONS_LIMIT, requestedLimit))
 
-  const targetLower = cleanTitle.toLowerCase()
+  const targetLower = normalizeOptionTitleKey(cleanTitle)
   const groups = new Map<
     string,
     {
@@ -103,7 +106,7 @@ export async function listProductOptionSuggestions(
       if (internalProduct(product)) continue
 
       for (const opt of product.options ?? []) {
-        if ((opt.title ?? '').trim().toLowerCase() !== targetLower) continue
+        if (normalizeOptionTitleKey(opt.title ?? '') !== targetLower) continue
         for (const val of opt.values ?? []) {
           const trimmedVal = (val.value ?? '').trim()
           if (!trimmedVal) continue
@@ -133,16 +136,66 @@ export async function listProductOptionSuggestions(
     }
   }
 
-  const suggestions: ProductOptionValueSuggestion[] = []
-  for (const [normalizedKey, group] of groups.entries()) {
-    const rawEntries = Array.from(group.rawProductIds.entries()).map(([value, pids]) => ({
-      value,
-      count: pids.size,
-    }))
-    const canonical = pickCanonicalOptionSpelling(rawEntries)
+  const standardByKey = new Map<
+    string,
+    { value: string; sort_order: number; aliases: string[] }
+  >()
+  if (options.library?.groups?.length) {
+    const libGroup = options.library.groups.find(
+      g => normalizeOptionTitleKey(g.title) === targetLower
+    )
+    if (libGroup) {
+      for (const lv of libGroup.values) {
+        if (lv.status !== 'active') continue
+        const key = lv.normalized_key || normalizeOptionValueKey(lv.value)
+        if (!key || standardByKey.has(key)) continue
+        standardByKey.set(key, {
+          value: lv.value.trim(),
+          sort_order: lv.sort_order,
+          aliases: lv.aliases ?? [],
+        })
+      }
+    }
+  }
+
+  const allKeys = new Set<string>([...groups.keys(), ...standardByKey.keys()])
+  const ranked: Array<{
+    suggestion: ProductOptionValueSuggestion
+    isStandard: boolean
+    sortOrder: number
+  }> = []
+
+  for (const normalizedKey of allKeys) {
+    const group = groups.get(normalizedKey)
+    const std = standardByKey.get(normalizedKey)
+    const rawEntries = group
+      ? Array.from(group.rawProductIds.entries()).map(([value, pids]) => ({
+          value,
+          count: pids.size,
+        }))
+      : []
+
+    const canonical = std?.value || pickCanonicalOptionSpelling(rawEntries)
     if (!canonical) continue
 
-    const variants = rawEntries
+    const variantSet = new Map<string, number>()
+    for (const entry of rawEntries) {
+      variantSet.set(entry.value, entry.count)
+    }
+    if (std) {
+      if (!variantSet.has(canonical)) {
+        variantSet.set(canonical, 0)
+      }
+      for (const alias of std.aliases) {
+        const cleanAlias = alias.trim()
+        if (cleanAlias && !variantSet.has(cleanAlias)) {
+          variantSet.set(cleanAlias, 0)
+        }
+      }
+    }
+
+    const variants = Array.from(variantSet.entries())
+      .map(([value, count]) => ({ value, count }))
       .sort((a, b) => {
         if (a.value === canonical && b.value !== canonical) return -1
         if (b.value === canonical && a.value !== canonical) return 1
@@ -151,22 +204,35 @@ export async function listProductOptionSuggestions(
       })
       .map(entry => entry.value)
 
-    suggestions.push({
+    const suggestion: ProductOptionValueSuggestion = {
       canonical,
-      count: group.productIds.size,
+      count: group ? group.productIds.size : 0,
       normalizedKey,
       variants,
+      ...(std ? { is_standard: true, library_status: 'active' as const } : {}),
+    }
+
+    ranked.push({
+      suggestion,
+      isStandard: Boolean(std),
+      sortOrder: std ? std.sort_order : Number.MAX_SAFE_INTEGER,
     })
   }
 
-  suggestions.sort((a, b) => {
-    if (a.count !== b.count) return b.count - a.count
-    return a.canonical.localeCompare(b.canonical)
+  ranked.sort((a, b) => {
+    if (a.isStandard !== b.isStandard) return a.isStandard ? -1 : 1
+    if (a.isStandard && b.isStandard && a.sortOrder !== b.sortOrder) {
+      return a.sortOrder - b.sortOrder
+    }
+    if (a.suggestion.count !== b.suggestion.count) {
+      return b.suggestion.count - a.suggestion.count
+    }
+    return a.suggestion.canonical.localeCompare(b.suggestion.canonical)
   })
 
   return {
     title: cleanTitle,
-    suggestions: suggestions.slice(0, limit),
+    suggestions: ranked.slice(0, limit).map(entry => entry.suggestion),
   }
 }
 
@@ -174,6 +240,7 @@ interface ParsedSyncPayload {
   title: string
   values: string[]
   renames: ProductOptionValueRename[]
+  syncVariantTitles: boolean
 }
 
 function parseSyncPayload(rawBody: unknown): ParsedSyncPayload {
@@ -182,7 +249,7 @@ function parseSyncPayload(rawBody: unknown): ParsedSyncPayload {
   }
 
   const body = rawBody as Record<string, unknown>
-  const allowedKeys = new Set(['title', 'values', 'renames'])
+  const allowedKeys = new Set(['title', 'values', 'renames', 'sync_variant_titles'])
   for (const key of Object.keys(body)) {
     if (!allowedKeys.has(key)) {
       throw new ProductOptionAdminError(
@@ -289,7 +356,16 @@ function parseSyncPayload(rawBody: unknown): ParsedSyncPayload {
     }
   }
 
-  return { title, values, renames }
+  if (body.sync_variant_titles !== undefined && typeof body.sync_variant_titles !== 'boolean') {
+    throw new ProductOptionAdminError(400, 'INVALID_BODY', '同步变体标题开关必须为布尔值。')
+  }
+
+  return {
+    title,
+    values,
+    renames,
+    syncVariantTitles: body.sync_variant_titles === true,
+  }
 }
 
 function extractVariantOptionPairs(
@@ -323,10 +399,12 @@ export async function syncProductOptionAndVariants(
     productId: string
     optionId: string
     body: unknown
+    syncVariantTitles?: boolean
   }
 ): Promise<{
   product: ProductDTO
   updated_variant_count: number
+  updated_variant_title_count: number
   applied_renames: ProductOptionValueRename[]
 }> {
   const { productId, optionId, body } = params
@@ -335,6 +413,8 @@ export async function syncProductOptionAndVariants(
   }
 
   const parsed = parseSyncPayload(body)
+  const shouldSyncVariantTitles =
+    params.syncVariantTitles !== undefined ? params.syncVariantTitles : parsed.syncVariantTitles
   const flows: ProductOptionWorkflowFlows = {
     ...defaultProductOptionFlows,
     ...deps.flows,
@@ -431,7 +511,9 @@ export async function syncProductOptionAndVariants(
     variantId: string
     variantTitle: string
     nextOptionsByTitle: Record<string, string>
+    nextVariantTitle?: string
   }> = []
+  let updatedVariantTitleCount = 0
   const resultingCombinations = new Map<
     string,
     { display: string; variants: Array<{ id: string; title: string }> }
@@ -443,6 +525,8 @@ export async function syncProductOptionAndVariants(
     const targetPair = pairs.find(p => p.optionId === optionId)
 
     let changed = false
+    let matchedRenameFrom: string | null = null
+    let matchedRenameTo: string | null = null
     const nextPairs = pairs.map(pair => {
       if (pair.optionId !== optionId) return pair
       if (purelyDeletedValues.has(pair.value)) {
@@ -454,6 +538,8 @@ export async function syncProductOptionAndVariants(
       const renamedTo = renameMap.get(pair.value)
       if (renamedTo !== undefined && renamedTo !== pair.value) {
         changed = true
+        matchedRenameFrom = pair.value
+        matchedRenameTo = renamedTo
         return { ...pair, value: renamedTo }
       }
       return pair
@@ -464,10 +550,23 @@ export async function syncProductOptionAndVariants(
       for (const pair of nextPairs) {
         nextOptionsByTitle[pair.optionTitle] = pair.value
       }
+      let nextVariantTitle: string | undefined
+      if (shouldSyncVariantTitles && matchedRenameFrom && matchedRenameTo && typeof variant.title === 'string') {
+        const replaced = replaceVariantTitleOptionSegments(
+          variant.title,
+          [matchedRenameFrom],
+          matchedRenameTo
+        )
+        if (replaced.changed) {
+          nextVariantTitle = replaced.title
+          updatedVariantTitleCount += 1
+        }
+      }
       variantsToUpdate.push({
         variantId: variant.id,
         variantTitle,
         nextOptionsByTitle,
+        ...(nextVariantTitle !== undefined ? { nextVariantTitle } : {}),
       })
     }
 
@@ -562,6 +661,7 @@ export async function syncProductOptionAndVariants(
           product_variants: variantsToUpdate.map(v => ({
             id: v.variantId,
             options: v.nextOptionsByTitle,
+            ...(v.nextVariantTitle !== undefined ? { title: v.nextVariantTitle } : {}),
           })),
         },
       })
@@ -624,6 +724,7 @@ export async function syncProductOptionAndVariants(
   return {
     product: updatedProduct,
     updated_variant_count: variantsToUpdate.length,
+    updated_variant_title_count: updatedVariantTitleCount,
     applied_renames: parsed.renames,
   }
 }
