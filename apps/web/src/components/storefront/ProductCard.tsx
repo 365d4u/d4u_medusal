@@ -405,6 +405,7 @@ export function ProductCard({
     return (
       <div
         {...sharedCardInteractionProps}
+        data-track-id="product_card"
         className={`group relative block bg-white rounded-[12px] overflow-hidden text-inherit transition-transform duration-150 active:scale-[0.992] motion-reduce:active:scale-100 ${linkLayoutClasses}`}
       >
         <Link
@@ -430,6 +431,7 @@ export function ProductCard({
                 aria-haspopup="dialog"
                 data-floating-contact-external-trigger="true"
                 data-card-custom-quote-trigger="true"
+                data-track-id="get_price_cta"
                 onClick={handleCustomQuoteClick}
                 className="group/quote relative z-10 block w-full cursor-pointer text-inherit no-underline rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 focus-visible:ring-offset-white"
               >
@@ -522,6 +524,7 @@ export function ProductCard({
       href={product.href}
       prefetch={false}
       {...sharedCardInteractionProps}
+      data-track-id="product_card"
       className={`group relative block bg-white rounded-[12px] overflow-hidden text-inherit no-underline transition-transform duration-150 active:scale-[0.992] motion-reduce:active:scale-100 ${linkLayoutClasses} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2`}
     >
       <CardNavigationFeedback />

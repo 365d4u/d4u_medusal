@@ -1589,6 +1589,7 @@ export function ProductDetailClient({
           >
             {activeMedia?.type === 'video' ? (
               <DeferredVideo
+                data-track-id="product_video"
                 onPlay={() => trackProductInteraction({ event: 'watch_video_click' })}
                 key={activeMedia.url}
                 src={activeMedia.url}
@@ -1823,6 +1824,7 @@ export function ProductDetailClient({
           {priceState.kind === 'custom_quote' ? (
             <div
               className="flex flex-col gap-3 pt-0.5 min-w-0"
+              data-track-id="price_section"
               data-custom-pricing-kind={priceState.customPricingDisplay?.kind ?? 'quote_only'}
             >
               <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
@@ -1872,7 +1874,7 @@ export function ProductDetailClient({
               ) : null}
             </div>
           ) : priceState.kind === 'unavailable' ? (
-            <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 pt-0.5">
+            <div data-track-id="price_section" className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 pt-0.5">
               <span
                 data-testid="pdp-price"
                 className="text-[24px] sm:text-[26px] font-semibold tracking-[-0.015em] text-[#737373]"
@@ -1884,7 +1886,7 @@ export function ProductDetailClient({
               </span>
             </div>
           ) : (
-            <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1.5 pt-0.5">
+            <div data-track-id="price_section" className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1.5 pt-0.5">
               <div className="flex flex-wrap items-baseline gap-2.5 tabular-nums">
                 <span
                   data-testid="pdp-price"
@@ -1934,6 +1936,7 @@ export function ProductDetailClient({
                 aria-expanded={customQuoteMenuOpen}
                 aria-controls={customQuoteMenuOpen ? customQuotePanelId : undefined}
                 data-testid="pdp-custom-quote-cta"
+                data-track-id="get_price_cta"
                 onClick={() => {
                   if (customQuoteMenuOpen) {
                     closeCustomQuoteMenu(true)
@@ -1995,6 +1998,7 @@ export function ProductDetailClient({
             <section
               aria-label="How custom orders work"
               data-testid="pdp-custom-process-strip"
+              data-track-id="custom_process_section"
               className="bg-[#F7F6F3] border border-[#E5E2DC] rounded-xl px-4 py-3.5 sm:px-5 sm:py-4 flex flex-col gap-3 sm:gap-3.5"
             >
               <div className="flex items-center justify-between gap-3">
@@ -2242,6 +2246,7 @@ export function ProductDetailClient({
                 <button
                   type="button"
                   data-testid="pdp-add-to-bag"
+                  data-track-id="add_to_cart_cta"
                   disabled={
                     addingToBag ||
                     priceState.kind !== 'priced' ||

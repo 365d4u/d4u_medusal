@@ -53,6 +53,7 @@ export function VideoShowcaseSection({ videos }: VideoShowcaseSectionProps) {
               <div
                 key={v.id}
                 title={v.title}
+                data-track-id="product_video"
                 className="relative cursor-pointer shrink-0 flex-[0_0_100%] md:flex-auto snap-start aspect-square overflow-hidden rounded-none md:rounded-[16px] bg-black"
               >
                 {v.posterUrl ? (

@@ -2,7 +2,7 @@
 import * as z from 'zod'
 import { SERVER_TRACKING_EVENTS, STORE_TRACKING_EVENTS, trackingText, TrackingInputError } from './tracking'
 
-export const TRACKING_TRIGGER_TYPES = ['click','view','dwell','scroll','product_depth','video_play'] as const
+export const TRACKING_TRIGGER_TYPES = ['click','view','dwell','scroll','product_depth','page_depth','video_play'] as const
 export const TRACKING_RESTRICTED_PATHS = [
   '/checkout','/pay','/payit','/account','/auth','/reset-password','/preview','/invoices',
   '/payment-cards','/share-collection','/track','/sms-consent',
@@ -91,6 +91,7 @@ const trigger = z.discriminatedUnion('type',[
   z.strictObject({type:z.literal('dwell'),seconds:z.number().min(5).max(600),once_per_session}),
   z.strictObject({type:z.literal('scroll'),percent:z.number().min(10).max(100),once_per_page}),
   z.strictObject({type:z.literal('product_depth'),min_products:z.int().min(2).max(20),once_per_session}),
+  z.strictObject({type:z.literal('page_depth'),min_pages:z.int().min(2).max(20),once_per_session}),
   z.strictObject({type:z.literal('video_play'),track_id,milestone_percent:z.number().min(0).max(100).optional(),once_per_page}),
 ])
 const forbiddenKey = /email|phone|password|token|card|cvv|address|ssn|secret|apikey|firstname|lastname|fullname|ipaddress|customerid|userid|mobile|birth|cookie|constructor|prototype/i
@@ -119,9 +120,29 @@ export const trackingRuleSchema = z.strictObject({
   scope:scope.prefault({}),trigger,emit,
 })
 export const trackingRulesSchema = z.array(trackingRuleSchema).max(200)
+export const publishedTrackingRuleSchema = z.strictObject({
+  id:trackingRuleSchema.shape.id,
+  enabled:z.literal(true),
+  scope:scope.prefault({}),
+  trigger,
+  emit,
+})
 export type TrackingRule = z.output<typeof trackingRuleSchema>
 export type TrackingRuleInput = z.input<typeof trackingRuleSchema>
-export type PublishedTrackingRule = Pick<TrackingRule,'id'|'scope'|'trigger'|'emit'> & {enabled:true}
+export type PublishedTrackingRule = z.output<typeof publishedTrackingRuleSchema>
+export function parsePublishedTrackingRules(input:unknown): PublishedTrackingRule[] {
+  if (!Array.isArray(input)) return []
+  const out:PublishedTrackingRule[] = []
+  const seen = new Set<string>()
+  for (const item of input) {
+    if (out.length>=200) break
+    const parsed = publishedTrackingRuleSchema.safeParse(item)
+    if (!parsed.success || seen.has(parsed.data.id)) continue
+    seen.add(parsed.data.id)
+    out.push(parsed.data)
+  }
+  return out
+}
 export interface TrackingRulesSnapshot {
   version:number; published_at:string; published_by:string; note?:string; rules:TrackingRule[]
 }
@@ -176,7 +197,7 @@ export function trackingRuleMismatch(rule:TrackingRule|PublishedTrackingRule,{pa
 export function trackingRuleParams(rule:TrackingRule|PublishedTrackingRule,{path,ads}:Context) {
   const substitutions:Record<string,string|undefined> = {
     '{{track_id}}':'track_id' in rule.trigger ? rule.trigger.track_id : undefined,
-    '{{page_path}}':path,'{{product_handle}}':/^\/products\/([^/]+)\/?$/.exec(path)?.[1],
+    '{{page_path}}':path,'{{product_handle}}':/^\/products?\/([^/]+)\/?$/.exec(path)?.[1],
     '{{utm_campaign}}':ads.utm_campaign,'{{ad_id}}':ads.ad_id,
   }
   const result:Record<string,string|number|boolean> = {}

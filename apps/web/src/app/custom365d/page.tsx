@@ -19,6 +19,7 @@ export default function Custom365dNoticePage() {
     <main id="main-content" className="w-full flex-1 bg-white text-[#343438]">
       <section
         aria-labelledby="title"
+        data-track-id="custom_process_section"
         className="mx-auto max-w-[960px] px-5 pt-7 pb-10 text-center text-[#111] md:pt-10 md:pb-14"
       >
         <h1

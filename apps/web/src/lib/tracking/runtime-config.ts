@@ -3,28 +3,33 @@ import {
   parseTrackingPublicConfig,
   type StoreTrackingPublicConfig,
 } from '../../../../../packages/contracts/src/tracking.ts'
+import { parsePublishedTrackingRules } from '../../../../../packages/contracts/src/tracking-rules.ts'
 import { readBoundedJson } from '../bounded-json.ts'
 import {
   getRuntimeTrackingConfig,
   resetRuntimeTrackingConfigForTests,
   resolveRuntimeChannelState,
   setRuntimeTrackingConfig as setRawRuntimeTrackingConfig,
+  subscribeRuntimeTrackingConfig,
 } from './types.ts'
 
 export {
   getRuntimeTrackingConfig,
   resetRuntimeTrackingConfigForTests,
   resolveRuntimeChannelState,
+  subscribeRuntimeTrackingConfig,
 }
 
 export const TRACKING_CONFIG_REVALIDATE_TAG = 'tracking-config'
 export const TRACKING_CONFIG_REVALIDATE_SECONDS = 60
-const MAX_TRACKING_CONFIG_BYTES = 64 * 1024
+const MAX_TRACKING_CONFIG_BYTES = 320 * 1024
 const DEFAULT_FETCH_TIMEOUT_MS = 1_500
 
 export function createEmptyStoreTrackingPublicConfig(): StoreTrackingPublicConfig {
   return {
     version: 0,
+    rules_version: 0,
+    rules: [],
     updated_at: null,
     environment: 'development',
     channels: {
@@ -110,8 +115,19 @@ export function sanitizeStoreTrackingPublicConfig(
       ? obj.environment
       : 'development'
 
+  const rulesVersion =
+    typeof obj.rules_version === 'number' &&
+    Number.isSafeInteger(obj.rules_version) &&
+    obj.rules_version >= 0
+      ? obj.rules_version
+      : 0
+
+  const rules = parsePublishedTrackingRules(obj.rules)
+
   return {
     version,
+    rules_version: rulesVersion,
+    rules,
     updated_at: updatedAt,
     environment,
     channels: {

@@ -257,6 +257,7 @@ export default function PendantEstimatorIsland() {
                 data-d4u-cta="pendant_estimator_quote"
                 data-d4u-event="lead"
                 data-d4u-placement="pdp_custom_quote"
+                data-track-id="lp_primary_cta"
                 className="w-full inline-flex items-center justify-center gap-2 rounded-full bg-[#0B0B0B] px-6 py-3.5 text-[14px] font-medium text-white hover:bg-[#262626] transition-colors no-underline"
               >
                 <span>Request Exact 3D Quote</span>
@@ -267,6 +268,7 @@ export default function PendantEstimatorIsland() {
                 data-d4u-cta="pendant_estimator_browse"
                 data-d4u-event="view_item"
                 data-d4u-placement="pdp_custom_cta"
+                data-track-id="lp_secondary_cta"
                 className="w-full inline-flex items-center justify-center rounded-full border border-[#0B0B0B] bg-[#FFFFFF] px-6 py-3 text-[14px] font-medium text-[#0B0B0B] hover:bg-[#0B0B0B] hover:text-white transition-colors no-underline"
               >
                 Explore High Custom Collection
@@ -277,7 +279,7 @@ export default function PendantEstimatorIsland() {
       </div>
 
       {/* Collapsible FAQ Accordion */}
-      <div className="max-w-3xl mx-auto">
+      <div data-track-id="lp_faq_section" className="max-w-3xl mx-auto">
         <div className="text-center mb-8">
           <p className="m-0 text-[12px] font-semibold uppercase tracking-[0.14em] text-[#737373]">
             Bespoke Questions

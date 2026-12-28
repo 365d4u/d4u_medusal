@@ -749,6 +749,7 @@ export function ProductStickyActionBar({
               aria-expanded={quoteMenuOpen}
               aria-controls={quoteMenuOpen ? quotePopoverId : undefined}
               data-pdp-sticky-cta="true"
+              data-track-id="get_price_cta"
               className="inline-flex h-11 items-center justify-center gap-2 rounded-full bg-[#111111] px-6 text-[14px] font-semibold text-white whitespace-nowrap hover:bg-[#222222] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 transition-colors cursor-pointer"
             >
               <span>{customQuoteCtaLabel ?? action.desktopLabel}</span>
@@ -769,6 +770,7 @@ export function ProductStickyActionBar({
               type="button"
               tabIndex={tabIndex}
               data-pdp-sticky-cta="true"
+              data-track-id="add_to_cart_cta"
               disabled={action.disabled}
               onClick={handleAddClick}
               className="inline-flex h-11 items-center justify-center gap-2 rounded-full bg-[#111111] px-6 text-[14px] font-semibold text-white whitespace-nowrap hover:bg-[#222222] disabled:bg-[#a3a3a3] disabled:cursor-not-allowed transition-colors cursor-pointer tabular-nums"
@@ -934,6 +936,7 @@ export function ProductStickyActionBar({
               aria-expanded={quoteMenuOpen}
               aria-controls={quoteMenuOpen ? quotePopoverId : undefined}
               data-pdp-sticky-cta-mobile="true"
+              data-track-id="get_price_cta"
               className="inline-flex min-h-[44px] items-center justify-center rounded-full bg-[#111111] px-5 text-[13.5px] font-medium text-white whitespace-nowrap hover:bg-[#222222] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 transition-colors cursor-pointer"
             >
               {customQuoteCtaLabel ?? action.mobileLabel}
@@ -953,6 +956,7 @@ export function ProductStickyActionBar({
               type="button"
               tabIndex={tabIndex}
               data-pdp-sticky-cta-mobile="true"
+              data-track-id="add_to_cart_cta"
               disabled={action.disabled}
               onClick={handleAddClick}
               className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-full bg-[#111111] px-5 text-[13.5px] font-medium text-white whitespace-nowrap hover:bg-[#222222] disabled:bg-[#a3a3a3] disabled:cursor-not-allowed transition-colors cursor-pointer"

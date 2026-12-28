@@ -3,9 +3,19 @@ import {
   parseStoreTrackingAttribution,
   parseStoreTrackingEvent,
   SERVER_TRACKING_EVENTS,
+  TRACKING_EVENTS,
+  trackingId,
+  trackingIsoTime,
+  trackingObject,
   TrackingInputError,
   type StoreTrackingEventRequest,
+  type StoreTrackingRuleEventRequest,
 } from '../../../../../packages/contracts/src/tracking.ts'
+import {
+  TRACKING_AD_KEYS,
+  trackingRuleContext,
+  type TrackingRuleQuery,
+} from '../../../../../packages/contracts/src/tracking-rules.ts'
 import {
   executeAuthenticatedMedusa,
   visitorHeaders,
@@ -428,6 +438,136 @@ export async function handleTrackingEventsPost(
         message: 'Reserved server event_id prefixes are not allowed from web clients.',
       },
       { status: 403 }
+    )
+  }
+
+  if ('rule_id' in rawBody) {
+    let ruleWirePayload: StoreTrackingRuleEventRequest
+    try {
+      const input = trackingObject(rawBody, [
+        'rule_id',
+        'event_name',
+        'event_id',
+        'source',
+        'page_url',
+        'event_time',
+        'query',
+        'params',
+      ])
+      const ruleId = trackingId(input.rule_id)
+      const eventName = typeof input.event_name === 'string' ? input.event_name.trim() : ''
+      if (
+        !/^[a-z][a-z0-9_]{1,47}$/.test(eventName) ||
+        TRACKING_EVENTS.some((name) => name === eventName)
+      ) {
+        throw new TrackingInputError('Invalid rule event_name')
+      }
+      const eventId = trackingId(input.event_id)
+      if (hasReservedServerEventIdPrefix(eventId)) {
+        throw new TrackingInputError('Reserved event_id')
+      }
+      if (input.source !== 'web') {
+        throw new TrackingInputError('Invalid source')
+      }
+      if (typeof input.page_url !== 'string' || !/^https?:\/\//i.test(input.page_url)) {
+        throw new TrackingInputError('Invalid page_url')
+      }
+
+      const rawQuery =
+        input.query === undefined
+          ? {}
+          : trackingObject(input.query, TRACKING_AD_KEYS)
+      const cleanQuery: TrackingRuleQuery = {}
+      for (const [k, v] of Object.entries(rawQuery)) {
+        if (typeof v !== 'string') throw new TrackingInputError('Invalid query')
+        cleanQuery[k as keyof TrackingRuleQuery] = v
+      }
+
+      // Enforces restricted path denylist (/checkout, /pay, /sms-consent, etc.)
+      trackingRuleContext(input.page_url, cleanQuery)
+      const parsedUrl = new URL(input.page_url)
+      for (const key of TRACKING_AD_KEYS) {
+        if (
+          cleanQuery[key] !== undefined &&
+          parsedUrl.searchParams.has(key) &&
+          (cleanQuery[key] !== parsedUrl.searchParams.get(key) ||
+            parsedUrl.searchParams.getAll(key).length > 1)
+        ) {
+          throw new TrackingInputError('Conflicting query')
+        }
+      }
+
+      let cleanParams: Record<string, string | number | boolean> | undefined
+      if (input.params !== undefined) {
+        if (
+          !input.params ||
+          typeof input.params !== 'object' ||
+          Array.isArray(input.params) ||
+          ![Object.prototype, null].includes(Object.getPrototypeOf(input.params)) ||
+          Object.prototype.hasOwnProperty.call(input.params, '__proto__')
+        ) {
+          throw new TrackingInputError('Invalid params')
+        }
+        const entries = Object.entries(input.params as Record<string, unknown>)
+        if (entries.length > 16) throw new TrackingInputError('Too many params')
+        cleanParams = {}
+        for (const [key, val] of entries) {
+          if (!/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(key)) {
+            throw new TrackingInputError('Invalid param key')
+          }
+          if (typeof val === 'boolean') {
+            cleanParams[key] = val
+          } else if (typeof val === 'number' && Number.isFinite(val) && Math.abs(val) < 1e6) {
+            cleanParams[key] = val
+          } else if (
+            typeof val === 'string' &&
+            val.length <= 256 &&
+            !/[\x00-\x1f\x7f-\x9f<>\\@]/.test(val)
+          ) {
+            cleanParams[key] = val
+          } else {
+            throw new TrackingInputError('Invalid param value')
+          }
+        }
+      }
+
+      let eventTime: string | undefined
+      if (input.event_time !== undefined) {
+        if (typeof input.event_time !== 'string' && typeof input.event_time !== 'number') {
+          throw new TrackingInputError('Invalid event_time')
+        }
+        eventTime = trackingIsoTime(input.event_time)
+      }
+
+      ruleWirePayload = {
+        rule_id: ruleId,
+        event_name: eventName,
+        event_id: eventId,
+        source: 'web',
+        page_url: input.page_url,
+        ...(eventTime ? { event_time: eventTime } : {}),
+        ...(Object.keys(cleanQuery).length > 0 ? { query: cleanQuery } : {}),
+        ...(cleanParams && Object.keys(cleanParams).length > 0 ? { params: cleanParams } : {}),
+      }
+    } catch (err) {
+      if (err instanceof TrackingInputError) {
+        return jsonBffResponse(
+          { code: 'INVALID_TRACKING_INPUT', message: err.message },
+          { status: 400 }
+        )
+      }
+      return jsonBffResponse(
+        { code: 'INVALID_TRACKING_INPUT', message: 'Invalid tracking rule event payload.' },
+        { status: 400 }
+      )
+    }
+
+    return forwardTrackingPostWithOptionalAuth(
+      request,
+      '/store/tracking/events',
+      ruleWirePayload as unknown as Record<string, unknown>,
+      isValidEventUpstreamBody,
+      { ...options, forceAnonymous: true }
     )
   }
 

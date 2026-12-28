@@ -21,6 +21,7 @@ export {
   safeTrackPaymentSubmit,
 } from './payment-analytics.ts'
 export * from './navigation.ts'
+export * from './rules-engine.ts'
 export {
   ALLOWED_GA4_PAGE_TYPES,
   GA4_ALLOWED_QUERY_PARAMS,
@@ -33,6 +34,7 @@ export {
   GA4_REDACTED_SHARE_COLLECTION_PATH,
   GA4_SCRIPT_ORIGIN,
   centsToGa4Amount,
+  dispatchGa4RuleEvent,
   isValidGa4MeasurementId,
   mapWebEventToGa4,
   resetGa4RuntimeForTests,
@@ -43,6 +45,7 @@ export {
   sanitizeSafePaymentCardRef,
   type Ga4EcommerceItem,
   type Ga4MappedEvent,
+  type Ga4RuleEventInput,
   type Ga4RuntimeOverrides,
   type GtagFunction,
 } from './ga4.ts'
@@ -78,6 +81,7 @@ import { trackTikTokConfirmedPurchases } from './tiktok.ts'
 
 export {
   ISOLATED_PURCHASE_ACK_TIMEOUT_MS,
+  dispatchMetaRuleEvent,
   resetMetaPixelStateForTests,
 } from './meta-pixel.ts'
 
@@ -112,11 +116,13 @@ export {
   sanitizeSiteVerifications,
   sanitizeStoreTrackingPublicConfig,
   setRuntimeTrackingConfig,
+  subscribeRuntimeTrackingConfig,
   type FetchStoreTrackingConfigOptions,
 } from './runtime-config.ts'
 export {
   PINTEREST_CSP_ALLOWLIST,
   PINTEREST_SCRIPT_URL,
+  dispatchPinterestRuleEvent,
   isPinterestBlockedRoute,
   isValidPinterestTagId,
   mapWebEventToPinterest,

@@ -10,7 +10,9 @@
     "baseUrl": ".",
     "paths": {
       "@kit/*": ["src/kit/*"],
-      "@components/*": ["src/components/*"]
+      "@components/*": ["src/components/*"],
+      "@d4u/contracts": ["../../packages/contracts/src/index.ts"],
+      "@d4u/contracts/*": ["../../packages/contracts/src/*"]
     }
   }
 }

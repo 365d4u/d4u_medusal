@@ -1656,6 +1656,7 @@ export function CustomProductDetailClient({
                   }
                 }}
                 data-testid="custom-pdp-theater-video"
+                data-track-id="product_video"
                 className="h-full w-full object-contain bg-[#060606] block"
               />
             ) : (
@@ -1894,6 +1895,7 @@ export function CustomProductDetailClient({
           <div
             data-custom-pricing-kind={customPricingDisplay?.kind ?? 'quote_only'}
             data-pdp-quote-protected-zone="true"
+            data-track-id="price_section"
             className="w-full md:w-auto md:min-w-[310px] flex flex-col items-start md:items-end text-left md:text-right min-w-0"
           >
             <div
@@ -1987,6 +1989,7 @@ export function CustomProductDetailClient({
                     customQuoteMenuOpen ? customQuotePanelId : undefined
                   }
                   data-testid="pdp-custom-quote-cta"
+                  data-track-id="get_price_cta"
                   onClick={(event) => {
                     const pointerType =
                       typeof (event.nativeEvent as PointerEvent).pointerType ===

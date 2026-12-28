@@ -1058,6 +1058,7 @@ export function HighCustomHotCatalogView({
               role="group"
               aria-label="Custom jewelry category"
               data-testid="high-custom-subcategory-pills"
+              data-track-id="collection_filter"
             >
               <button
                 type="button"
@@ -1107,6 +1108,7 @@ export function HighCustomHotCatalogView({
               aria-expanded={filterDrawerOpen}
               aria-haspopup="dialog"
               data-testid="high-custom-filter-trigger"
+              data-track-id="collection_filter"
               onClick={() => setFilterDrawerOpen(true)}
             >
               <HotTuneIcon className="hc-icon-svg" />
@@ -1170,6 +1172,7 @@ export function HighCustomHotCatalogView({
 
           <div
             data-testid="high-custom-feed-region"
+            data-track-id="case_gallery"
             aria-busy={isFeedBusy}
           >
             <WaterfallVideoProvider suspended={storyOpen}>

@@ -341,6 +341,7 @@ export function CatalogToolbarClient({
         {onOpenFilterDrawer ? (
           <button
             type="button"
+            data-track-id="collection_filter"
             onClick={onOpenFilterDrawer}
             className="inline-flex items-center gap-1.5 rounded-full border border-[#d4d4d4] bg-white px-3.5 py-1.5 text-[12.5px] font-medium text-[#111111] hover:border-[#111111] transition-colors cursor-pointer"
           >
@@ -366,6 +367,7 @@ export function CatalogToolbarClient({
             <select
               id="catalog-sort-select"
               aria-label="Sort products"
+              data-track-id="collection_filter"
               value={params.sort}
               onChange={(e) => handleSortChange(e.target.value)}
               className="appearance-none rounded-full border border-[#d4d4d4] bg-white pl-3.5 pr-9 py-1.5 text-[13px] font-medium text-[#111111] hover:border-[#111111] focus:border-[#111111] focus:outline-none transition-colors cursor-pointer"

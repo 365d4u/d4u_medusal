@@ -1662,6 +1662,7 @@ export function CustomProductCommunityClient({
           <section
             aria-label="How custom orders work"
             data-testid="pdp-custom-process-strip"
+            data-track-id="custom_process_section"
             className="rounded-2xl border border-[#E5E2DC] bg-[#F7F6F3] p-4 sm:p-5 space-y-4"
           >
             <div className="flex items-center justify-between gap-3">

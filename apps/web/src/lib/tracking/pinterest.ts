@@ -487,6 +487,40 @@ export function trackPinterestConfirmedPurchases(
   }
 }
 
+export function dispatchPinterestRuleEvent(
+  input: {
+    eventName: string
+    eventId: string
+    params?: Record<string, string | number | boolean>
+    value?: number
+    currency?: string
+  },
+  config: PinterestAdapterConfig = {},
+  runtime: PinterestRuntimeOverrides = {}
+): boolean {
+  try {
+    const cfg = resolvePinterestConfig(config)
+    if (!cfg.enabled || !cfg.tagId) return false
+    const win = (runtime.getWindow ?? getDefaultWindow)()
+    const doc = (runtime.getDocument ?? getDefaultDocument)()
+    if (!win || !doc) return false
+    if (!isPinterestSafeContext(win, doc)) return false
+
+    const pintrk = ensurePinterestBootstrapped(win, doc, cfg.tagId)
+    if (!pintrk) return false
+    pintrk('track', input.eventName, {
+      event_id: input.eventId,
+      ...(input.params ?? {}),
+      ...(input.value !== undefined
+        ? { value: input.value, currency: input.currency ?? 'USD' }
+        : {}),
+    })
+    return true
+  } catch {
+    return false
+  }
+}
+
 export function resetPinterestRuntimeForTests(win?: PinterestBrowserWindow | null): void {
   submittedPinterestPurchases.clear()
   const target = win ?? getDefaultWindow()

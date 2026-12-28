@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   TRACKING_RESTRICTED_PATHS, TRACKING_COMPONENT_REGISTRY, TRACKING_TRIGGER_TYPES, SERVER_TRACKING_EVENTS,
-  STORE_TRACKING_EVENTS, trackingRuleSchema, trackingRuleContext, trackingRuleMismatch, trackingRuleParams, validateTrackingRules,
+  STORE_TRACKING_EVENTS, trackingRuleSchema, trackingRuleContext, trackingRuleMismatch, trackingRuleParams,
+  validateTrackingRules, parsePublishedTrackingRules,
 } from '../src'
 
 const click = {id:'ad-1',name:'Ad action',enabled:true,trigger:{type:'click',track_id:'hero_cta'},
@@ -17,12 +18,13 @@ test('component IDs, defaults and all trigger boundaries',()=>{
   assert.deepEqual(rule.emit.targets,['ga4','meta'])
   const triggers = [click.trigger,{type:'view',track_id:'price_section',threshold:0.1,min_ms:60000},
     {type:'dwell',seconds:600},{type:'scroll',percent:10},{type:'product_depth',min_products:2},
-    {type:'video_play',track_id:'lp_video_player',milestone_percent:0}]
+    {type:'page_depth',min_pages:2},{type:'video_play',track_id:'lp_video_player',milestone_percent:0}]
   assert.deepEqual(triggers.map(t=>t.type),TRACKING_TRIGGER_TYPES)
   for (const trigger of triggers) assert(accepts({trigger}))
   for (const trigger of [{...click.trigger,track_id:'unknown'}, {...triggers[1],threshold:0.09},
     {...triggers[1],min_ms:60001},{type:'dwell',seconds:4},{type:'scroll',percent:101},
-    {type:'product_depth',min_products:21},{...triggers[5],milestone_percent:-1}]) assert(!accepts({trigger}))
+    {type:'product_depth',min_products:21},{type:'page_depth',min_pages:1},{type:'page_depth',min_pages:21},
+    {type:'page_depth',min_pages:2.5},{...triggers[6],milestone_percent:-1}]) assert(!accepts({trigger}))
   assert(!accepts({trigger:{...click.trigger,script:'alert(1)'}}))
   assert(!accepts({scope:{path_patterns:[]}}))
   assert(!accepts({scope:{ad_match:{}}}))
@@ -76,6 +78,14 @@ test('campaign dimensions combine with AND and resolve only safe placeholders',(
   const context = trackingRuleContext(url,ads)
   assert.equal(trackingRuleMismatch(rule,context),undefined)
   assert.deepEqual(trackingRuleParams(rule,context),{product:'pendant',path:'/products/pendant',campaign:'spring'})
+  assert.deepEqual(trackingRuleParams(rule,trackingRuleContext('/product/iced-pendant',ads)),
+    {product:'iced-pendant',path:'/product/iced-pendant',campaign:'spring'})
+  const parsedPub = parsePublishedTrackingRules([
+    {id:'pub-1',enabled:true,scope:{surfaces:['web']},trigger:{type:'page_depth',min_pages:2,once_per_session:true},emit:{event_name:'next_page',targets:['ga4']}},
+    {id:'bad-off',enabled:false,scope:{surfaces:['web']},trigger:{type:'dwell',seconds:30},emit:{event_name:'engaged_time',targets:['ga4']}},
+    {id:'bad-path',enabled:true,scope:{surfaces:['web'],path_patterns:['/sms-consent']},trigger:{type:'dwell',seconds:30},emit:{event_name:'engaged_time',targets:['ga4']}},
+  ])
+  assert.deepEqual(parsedPub.map(r=>r.id),['pub-1'])
   for (const key of Object.keys(ads))
     assert.equal(trackingRuleMismatch(rule,trackingRuleContext(url,{...ads,[key]:'mismatch'})),key)
   assert(!accepts({scope:{ad_match:{ad_ids:['sk_live_test']}}}))

@@ -62,12 +62,14 @@ const metalComparison = [
               data-d4u-cta="ring_hero_primary"
               data-d4u-event="lead"
               data-d4u-placement="pdp_custom_cta"
+              data-track-id="lp_primary_cta"
               class="w-full sm:w-auto inline-flex items-center justify-center rounded-full bg-[#0B0B0B] px-7 py-3.5 text-[14px] font-medium text-white hover:bg-[#262626] transition-colors no-underline"
             >
               Design Your Custom Ring
             </a>
             <a
               href="#ring-lookbook"
+              data-track-id="lp_secondary_cta"
               class="w-full sm:w-auto inline-flex items-center justify-center rounded-full border border-[#0B0B0B] bg-[#FFFFFF] px-7 py-3.5 text-[14px] font-medium text-[#0B0B0B] hover:bg-[#F6F6F6] transition-colors no-underline"
             >
               Browse Visual Archive
@@ -91,7 +93,7 @@ const metalComparison = [
         </div>
 
         <div class="lg:col-span-5">
-          <div class="rounded-xl border border-[#E5E5E5] bg-[#0B0B0B] overflow-hidden">
+          <div data-track-id="lp_video_player" class="rounded-xl border border-[#E5E5E5] bg-[#0B0B0B] overflow-hidden">
             <img
               src="/lp/images/ring-hero.svg"
               alt="365D4U bespoke custom architectural signet ring editorial plate"
@@ -194,6 +196,7 @@ const metalComparison = [
                 data-d4u-cta={`ring_metal_${idx + 1}`}
                 data-d4u-event="lead"
                 data-d4u-placement="pdp_custom_quote"
+                data-track-id="lp_secondary_cta"
                 class={`inline-flex items-center justify-center rounded-full px-4 py-2 text-[12px] font-medium transition-colors no-underline ${
                   idx === 1
                     ? 'bg-[#FFFFFF] text-[#0B0B0B] hover:bg-[#E5E5E5]'
@@ -274,6 +277,7 @@ const metalComparison = [
             data-d4u-cta="ring_footer_primary"
             data-d4u-event="lead"
             data-d4u-placement="pdp_custom_cta"
+            data-track-id="lp_primary_cta"
             class="w-full sm:w-auto inline-flex items-center justify-center rounded-full bg-[#0B0B0B] px-8 py-3.5 text-[14px] font-medium text-white hover:bg-[#262626] transition-colors no-underline"
           >
             Start Custom Ring Brief
@@ -284,6 +288,7 @@ const metalComparison = [
             data-d4u-event="contact"
             data-d4u-placement="contact_page"
             data-d4u-channel="email"
+            data-track-id="lp_secondary_cta"
             class="w-full sm:w-auto inline-flex items-center justify-center rounded-full border border-[#0B0B0B] bg-[#FFFFFF] px-8 py-3.5 text-[14px] font-medium text-[#0B0B0B] hover:bg-[#0B0B0B] hover:text-white transition-colors no-underline"
           >
             Send Your Inspiration

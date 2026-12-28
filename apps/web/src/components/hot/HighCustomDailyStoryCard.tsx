@@ -169,6 +169,7 @@ export const HighCustomDailyStoryCard = memo(function HighCustomDailyStoryCard({
     <article
       className="hc-tile"
       data-testid="high-custom-daily-story-card"
+      data-track-id="case_item"
       data-pin-id={story.pin_id}
       data-daily-story-id={story.id}
       onMouseEnter={() => setHovered(true)}
@@ -267,6 +268,7 @@ export const HighCustomDailyStoryCard = memo(function HighCustomDailyStoryCard({
           data-floating-contact-external-trigger="true"
           data-card-price-primary="true"
           data-testid="daily-story-quote-cta"
+          data-track-id="get_price_cta"
           className="relative mt-1.5 flex h-6 w-fit max-w-full items-center gap-1 rounded-full border border-[#dfd4bf] bg-[#faf7f1] px-2 text-[11px] font-medium leading-none text-[#674d26] no-underline transition-colors hover:border-[#ad9369] hover:bg-[#f3ecdf] focus-visible:outline-2 focus-visible:outline-offset-1 sm:gap-1.5 sm:px-2.5 sm:text-[12px]"
           onClick={(event) => {
             if (

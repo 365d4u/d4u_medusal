@@ -72,7 +72,16 @@ test('rules RBAC, strict 400 rejection, validation and ad-scoped draft preview w
   }
   assert.equal((await call('publish',confirmed,undefined,true)).status,403)
   assert.equal((await call('rollback',confirmed,undefined,true)).status,403)
-  assert.equal((await call('schema')).data.components.length,18)
+  const schemaPayload = (await call('schema')).data
+  assert.equal(schemaPayload.components.length,18)
+  assert(schemaPayload.trigger_types.includes('page_depth'))
+  const nextPageRule = {
+    id:'next-page',enabled:true,name:'Second distinct page',
+    trigger:{type:'page_depth',min_pages:2,once_per_session:true},
+    scope:{surfaces:['web'],path_patterns:['/custom365d','/product-category/high-custom*']},
+    emit:{event_name:'next_page',targets:['ga4','meta','first_party'],params:{path:'{{page_path}}'}},
+  }
+  assert.equal((await call('preview',{url:'https://www.365d4u.com/custom365d',rules:[nextPageRule]})).data.matched.length,1)
   assert.equal((await call('save',{rules:[rule]})).status,400)
   for (const patch of [
     ...TRACKING_RESTRICTED_PATHS.map(p=>({scope:{path_patterns:[p+'*']}})),
