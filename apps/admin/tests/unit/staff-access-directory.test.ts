@@ -654,5 +654,5 @@ test('Console actions use the same permission as their navigation entry', () => 
   assert.match(reviews, /canWritePolicy = settingsSection === 'reviews' \? canWriteStore : canWriteProduct/)
   assert.match(src('components/settings/store-settings-panel'), /canWriteWebsite && <DailySyncPanel/)
   assert.match(src('components/tracking/tracking-workbench'), /canManageTracking && replayable/)
-  assert.match(src('app/(console)/settings/store/page'), /EmailTemplatesPanel canEdit=\{permissions\.canManageEmail\}/)
+  assert.match(src('components/settings/comms/comms-center-workbench'), /const canManage = canManageComms\(session\)/)
 })

@@ -31,7 +31,7 @@
 
 ## 短信运行方式
 
-先应用 Migration20261228141500 和现有 Graphile Worker 迁移，再启动 Worker。启动时检测通讯中心日志表并注册 `comms.send_sms`。运行时按任务读取模式、模板和密钥。默认通道 disabled，四个短信模板均关闭。启用测试时将通道设为 dry_run 并开启对应模板。业务接入点为 `sms/service.ts` 的 `enqueueSms`，要求稳定的 idempotency_key。此阶段不自动触发物流短信。
+先应用 `src/modules/legacy-content/migrations/Migration20261228141500.ts`（随 `npx medusa db:migrate` 自动发现，全表幂等）和现有 Graphile Worker 迁移，再启动 Worker。启动时检测通讯中心日志表并注册 `comms.send_sms`。运行时按任务读取模式、模板和密钥。默认通道 disabled，四个短信模板均关闭。启用测试时将通道设为 dry_run 并开启对应模板。业务接入点为 `sms/service.ts` 的 `enqueueSms`，要求稳定的 idempotency_key。此阶段不自动触发物流短信。
 
 测试环境强制 dry_run，仅 COMMS_TEST_SMS_ALLOWLIST 中逗号分隔的 E.164 号码可显式实发。默认限制 +1 十位本地号码。每个号码 60 秒最多一次发送。嵌入电话、超过 10 段、未备案域名均拦截，发货模板只允许官网域名内的 TRACKING_URL。CRM Gateway 和 Zernio 为占位实现。Telnyx 的 campaign_id 用于后台记录，实际发送通过号码或 messaging_profile_id 关联。webhook_secret 填写 Telnyx 的 Base64 Ed25519 验签公钥。开启 webhook_enabled 后将回调指向 `POST /webhooks/comms/telnyx`，验签窗口为五分钟。STOP 等关键词只写退订，HELP 只识别。
 

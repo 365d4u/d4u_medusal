@@ -4,6 +4,7 @@ import * as React from 'react'
 import { ShieldAlert } from 'lucide-react'
 import { useAdminI18n } from '@/lib/i18n'
 import { registerCommsUnauthorizedHandler } from '@/lib/comms-api'
+import { registerPhase3UnauthorizedHandler } from '@/lib/phase3-api'
 import { canReadComms } from '@/lib/permissions'
 import { useStaffSession } from '@/lib/session-context'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -15,10 +16,15 @@ export default function CommsCenterPage() {
   const { session, loading, refreshSession } = useStaffSession()
 
   React.useEffect(() => {
-    registerCommsUnauthorizedHandler(() => {
+    const onUnauthorized = () => {
       void refreshSession()
-    })
-    return () => registerCommsUnauthorizedHandler(null)
+    }
+    registerCommsUnauthorizedHandler(onUnauthorized)
+    registerPhase3UnauthorizedHandler(onUnauthorized)
+    return () => {
+      registerCommsUnauthorizedHandler(null)
+      registerPhase3UnauthorizedHandler(null)
+    }
   }, [refreshSession])
 
   const hasReadAccess = canReadComms(session)

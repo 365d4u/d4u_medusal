@@ -6,7 +6,7 @@ const { generateKeyPairSync, randomBytes, randomUUID, sign } = require('node:cry
 const { mkdtempSync, rmSync } = require('node:fs')
 const { setTimeout: wait } = require('node:timers/promises')
 const { runMigrations, run } = require('graphile-worker')
-const { Migration20261228141500 } = require('../src/migrations/Migration20261228141500')
+const { Migration20261228141500 } = require('../src/modules/legacy-content/migrations/Migration20261228141500')
 const { database } = require('../src/modules/payment-shared/security')
 const { commsTasks } = require('../src/worker/registry')
 const { workerOptions, runnerPreset } = require('../src/worker/runtime')
@@ -308,6 +308,31 @@ test('test send and retry are limited to known failures with safe inputs', async
   assert.equal(CommsLogs.parse(result).count, 4)
   assert.ok(!JSON.stringify(result).includes(body.recipient))
   assert.ok((await http(admin.overview, 'GET', 'overview')).stats_7d.length)
+})
+test('GET /logs merges legacy d4u_content_record email logs with masking and deduplication', async () => {
+  await db.query(
+    `INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at) VALUES
+    ('legacy_inv_1','invoice-mail:test:7788:customer:abc','{"invoice_number":"7788","recipient":"legacy-buyer@example.test","state":"sent","message_id":"legacy-msg-7788"}',now()-interval '2 days',now()-interval '2 days'),
+    ('legacy_paid_1','paid-notification:test:7789:customer_email','{"order_no":"7789","recipient":"vip-buyer@example.test","channel":"customer_email","state":"delivered","message_id":"legacy-msg-7789"}',now()-interval '1 day',now()-interval '1 day')`,
+  )
+  const byOrder = await http(admin.deliveryLogs, 'GET', 'logs', {}, {}, ['email-log'], 200, {
+    channel: 'email',
+    order_no: '7788',
+  })
+  const parsedOrder = CommsLogs.parse(byOrder)
+  assert.equal(parsedOrder.count, 1)
+  assert.equal(parsedOrder.logs[0].template_key, 'invoice')
+  assert.equal(parsedOrder.logs[0].provider, 'smtp_legacy')
+  assert.equal(parsedOrder.logs[0].can_retry, false)
+  assert.ok(!JSON.stringify(parsedOrder).includes('legacy-buyer@example.test'))
+
+  const byPaid = await http(admin.deliveryLogs, 'GET', 'logs', {}, {}, ['email-log'], 200, {
+    q: '7789',
+  })
+  const parsedPaid = CommsLogs.parse(byPaid)
+  assert.equal(parsedPaid.count, 1)
+  assert.equal(parsedPaid.logs[0].template_key, 'customer_processing_order')
+  assert.equal(parsedPaid.logs[0].status, 'delivered')
 })
 test('all nine live email send paths, default routing, per-scene overrides, disabling and isolated log failures', async (t) => {
   const messages = []

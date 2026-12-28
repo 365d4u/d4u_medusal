@@ -94,7 +94,7 @@ function resolveBreadcrumbs(
   if (pathname === '/settings/staff') return [{ label: t('系统设置', 'Settings') }, { label: t('员工与权限', 'Staff & Roles') }]
   if (pathname === '/settings/contact-channels') return [{ label: t('系统设置', 'Settings') }, { label: t('联系渠道', 'Contact Channels') }]
   if (pathname === '/settings/comms') return [{ label: t('系统设置', 'Settings') }, { label: t('短信与邮件中心', 'SMS & Email Center') }]
-  if (pathname === '/settings/store') return [{ label: t('系统设置', 'Settings') }, { label: t('店铺设置与邮件日志', 'Store & Email Log') }]
+  if (pathname === '/settings/store') return [{ label: t('系统设置', 'Settings') }, { label: t('店铺设置', 'Store Settings') }]
   return [{ label: t('运营台', 'Console') }]
 }
 
@@ -400,13 +400,13 @@ function AdminSidebarBody() {
                 <SidebarMenuItem>
                   <SidebarMenuButton
                     active={pathname === '/settings/store'}
-                    tooltip={t('店铺设置与邮件日志', 'Store & Email Log')}
+                    tooltip={t('店铺设置', 'Store Settings')}
                     onClick={() => navigate('/settings/store')}
                     data-testid="nav-settings-store"
                   >
                     <Settings className="h-4 w-4 shrink-0" />
                     {open && (
-                      <span className="truncate">{t('店铺设置与邮件日志', 'Store & Email')}</span>
+                      <span className="truncate">{t('店铺设置', 'Store Settings')}</span>
                     )}
                   </SidebarMenuButton>
                 </SidebarMenuItem>
