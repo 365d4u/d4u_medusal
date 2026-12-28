@@ -22,6 +22,7 @@ export {
 } from './payment-analytics.ts'
 export * from './navigation.ts'
 export * from './rules-engine.ts'
+export * from './behavior.ts'
 export {
   ALLOWED_GA4_PAGE_TYPES,
   GA4_ALLOWED_QUERY_PARAMS,

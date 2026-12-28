@@ -1,5 +1,6 @@
 import type { ResolvedContactChannelsView } from '../contact-channels.ts'
 import { PROTECTED_CONTACT_CONFIG } from '../../content/pages/contact-config.ts'
+import { recordCopyContactBehavior } from './behavior.ts'
 import { trackContact } from './events.ts'
 import { CONTACT_PLACEMENTS, trackingPageUrl } from './types.ts'
 
@@ -28,7 +29,10 @@ export function contactCopyListener(view: ResolvedContactChannelsView) {
           /policy|refund_returns|intellectual-property/.test(path) ? 'policy' : 'contact_page')
       const selected = selection.toString().trim()
       if (selected && (values.has(selected) || (['policy','sms_consent','contact_page'].includes(placement) &&
-          protectedValues.has(selected)))) trackContact({ channel: 'copy_contact', placement })
+          protectedValues.has(selected)))) {
+        recordCopyContactBehavior({ placement, domEvent: event })
+        trackContact({ channel: 'copy_contact', placement })
+      }
     } catch { /* Copy must work even when the DOM or selection is unavailable. */ }
   }
 }

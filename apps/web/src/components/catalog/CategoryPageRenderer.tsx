@@ -159,9 +159,23 @@ export function CategoryPageRenderer({
 
   const firstHeroIndex = config.sections.findIndex((s) => s.type === 'hero_banner')
   const hasStories = Array.isArray(stories) && stories.length > 0
+  const firstScreenTarget = headerVisible
+    ? 'header'
+    : firstHeroIndex === 0
+      ? 'hero'
+      : hasStories
+        ? 'stories'
+        : 'collection'
   const storiesRailBlock = hasStories ? (
     <div
       data-category-stories-rail="true"
+      data-behavior-module={
+        previewMode
+          ? undefined
+          : firstScreenTarget === 'stories'
+            ? 'first_screen'
+            : 'category_stories_rail'
+      }
       className="mx-auto max-w-[1340px] px-4 sm:px-5"
     >
       <HighCustomHotStoriesRail
@@ -198,6 +212,11 @@ export function CategoryPageRenderer({
         <div className="pt-3 pb-[calc(112px+env(safe-area-inset-bottom,0px))] sm:pt-5 md:pb-28 space-y-5 sm:space-y-6">
           {headerVisible ? (
             <header
+              data-behavior-module={
+                previewMode || firstScreenTarget !== 'header'
+                  ? undefined
+                  : 'first_screen'
+              }
               className={`mx-auto max-w-[1340px] px-4 sm:px-5 ${headerAlignClass}`}
             >
               <h1 className="m-0 text-[24px] sm:text-[32px] font-semibold tracking-[-0.02em] leading-[1.15] text-[#111111] min-w-0 truncate">
@@ -217,11 +236,22 @@ export function CategoryPageRenderer({
                   previewMode={previewMode}
                 />
               )
+              const heroBehaviorModule =
+                previewMode
+                  ? undefined
+                  : idx === firstHeroIndex && firstScreenTarget === 'hero'
+                    ? 'first_screen'
+                    : `category_hero_${idx}`
               const wrappedBanner =
                 section.width_mode === 'full_bleed' ? (
-                  <div className="w-full">{bannerEl}</div>
+                  <div className="w-full" data-behavior-module={heroBehaviorModule}>
+                    {bannerEl}
+                  </div>
                 ) : (
-                  <div className="mx-auto max-w-[1340px] px-4 sm:px-5">
+                  <div
+                    className="mx-auto max-w-[1340px] px-4 sm:px-5"
+                    data-behavior-module={heroBehaviorModule}
+                  >
                     {bannerEl}
                   </div>
                 )
@@ -284,7 +314,13 @@ export function CategoryPageRenderer({
               const items = getFeaturedCarouselProducts(featuredCarousels, section.id)
               if (items.length === 0) return null
               return (
-                <div key={section.id} className="mx-auto max-w-[1340px] px-4 sm:px-5">
+                <div
+                  key={section.id}
+                  data-behavior-module={
+                    previewMode ? undefined : `category_featured_${idx}`
+                  }
+                  className="mx-auto max-w-[1340px] px-4 sm:px-5"
+                >
                   <CategoryFeaturedCarousel
                     section={section}
                     products={items}
@@ -300,6 +336,13 @@ export function CategoryPageRenderer({
               <div
                 key={section.id}
                 data-category-collection={section.id}
+                data-behavior-module={
+                  previewMode
+                    ? undefined
+                    : firstScreenTarget === 'collection'
+                      ? 'first_screen'
+                      : 'category_product_grid'
+                }
                 className="mx-auto max-w-[1340px] px-4 sm:px-5"
               >
                 <CatalogToolbarClient

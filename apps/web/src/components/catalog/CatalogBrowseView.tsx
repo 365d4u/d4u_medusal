@@ -158,45 +158,47 @@ export function CatalogBrowseView({
           />
         ) : null}
 
-        {/* Minimalist Compact Page Header */}
-        <header className="mb-2.5 sm:mb-4">
-          <h1 className="m-0 text-[24px] sm:text-[32px] font-semibold tracking-[-0.02em] leading-[1.15] text-[#111111] min-w-0 truncate">
-            {title}
-          </h1>
-        </header>
+        <div data-behavior-module={previewMode ? undefined : 'first_screen'}>
+          {/* Minimalist Compact Page Header */}
+          <header className="mb-2.5 sm:mb-4">
+            <h1 className="m-0 text-[24px] sm:text-[32px] font-semibold tracking-[-0.02em] leading-[1.15] text-[#111111] min-w-0 truncate">
+              {title}
+            </h1>
+          </header>
 
-        {topSlot ? <div className="mb-3 sm:mb-4">{topSlot}</div> : null}
+          {topSlot ? <div className="mb-3 sm:mb-4">{topSlot}</div> : null}
 
-        {/* Subcategory Quick-Pills (Category Pages) */}
-        {subcategories.length > 0 ? (
-          <div className="mb-2.5 sm:mb-3.5 flex flex-wrap items-center gap-1.5 sm:gap-2">
-            {subcategories.map((child) => (
-              <Link
-                key={child.id}
-                href={child.href}
-                prefetch={false}
-                className="inline-flex items-center gap-1.5 rounded-full border border-[#e5e5e5] bg-[#f8f9fa] px-3.5 py-1 sm:px-4 sm:py-1.5 text-[12.5px] sm:text-[13px] font-medium text-[#111111] no-underline hover:border-[#111111] hover:bg-white transition-colors"
-              >
-                <span>{child.name}</span>
-                {child.count !== null && child.count > 0 ? (
-                  <span className="text-[11.5px] text-[#737373] tabular-nums">
-                    ({child.count})
-                  </span>
-                ) : null}
-              </Link>
-            ))}
-          </div>
-        ) : null}
+          {/* Subcategory Quick-Pills (Category Pages) */}
+          {subcategories.length > 0 ? (
+            <div className="mb-2.5 sm:mb-3.5 flex flex-wrap items-center gap-1.5 sm:gap-2">
+              {subcategories.map((child) => (
+                <Link
+                  key={child.id}
+                  href={child.href}
+                  prefetch={false}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-[#e5e5e5] bg-[#f8f9fa] px-3.5 py-1 sm:px-4 sm:py-1.5 text-[12.5px] sm:text-[13px] font-medium text-[#111111] no-underline hover:border-[#111111] hover:bg-white transition-colors"
+                >
+                  <span>{child.name}</span>
+                  {child.count !== null && child.count > 0 ? (
+                    <span className="text-[11.5px] text-[#737373] tabular-nums">
+                      ({child.count})
+                    </span>
+                  ) : null}
+                </Link>
+              ))}
+            </div>
+          ) : null}
 
-        {/* Slim Piece-Count + Sort Utility Bar */}
-        <CatalogToolbarClient
-          basePath={basePath}
-          params={params}
-          totalCount={result.count}
-          showPieceCount={filterConfig?.show_piece_count ?? true}
-          showSortDropdown={filterConfig?.show_sort_dropdown ?? true}
-          allowedSorts={filterConfig?.allowed_sorts}
-        />
+          {/* Slim Piece-Count + Sort Utility Bar */}
+          <CatalogToolbarClient
+            basePath={basePath}
+            params={params}
+            totalCount={result.count}
+            showPieceCount={filterConfig?.show_piece_count ?? true}
+            showSortDropdown={filterConfig?.show_sort_dropdown ?? true}
+            allowedSorts={filterConfig?.allowed_sorts}
+          />
+        </div>
 
         {/* Active Filter Chips */}
         {activeChips.length > 0 ? (
@@ -225,7 +227,10 @@ export function CatalogBrowseView({
         ) : null}
 
         {/* Full-Width Masonry Waterfall Canvas */}
-        <div className="mt-3.5 sm:mt-5 min-w-0">
+        <div
+          data-behavior-module={previewMode ? undefined : 'category_product_grid'}
+          className="mt-3.5 sm:mt-5 min-w-0"
+        >
           {result.products.length > 0 ? (
             <CategoryWaterfallGrid
               key={`${basePath}:${categoryId ?? ''}:${params.sort}:${params.tag ?? ''}:${params.collection ?? ''}:${params.feed ?? ''}:${params.q ?? ''}:${result.page}`}
