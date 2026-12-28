@@ -16,8 +16,15 @@ import { enforceCachedMinimum, notifyUpdate, scheduleUpdateCheck, upgrade } from
 import { UpgradeRequired, version } from './version'
 import { landingCommand, landingFlags, landingError } from './commands/landing'
 import { lpCommand, lpFlags, LpCommandError } from './commands/lp'
+import { payCommand, payFlags, handlePayModeError } from './pay'
 
 const usage = [
+  'd4u pay create (--title <t> --amount <usd> | --file <items.json>) [--email <e>] [--note <n>] [--short | --no-short] [--dry-run] [--yes | --confirm] [--idempotency-key <uuid>] [--json]',
+  'd4u pay list [--status unpaid|paid|void] [--email <e>] [--q <query>] [--limit <1..100>] [--offset <n>] [--json]',
+  'd4u pay get <bill_no> [--json]',
+  'd4u pay link <bill_no> [--short | --no-short] [--json]',
+  'd4u pay resend <bill_no> [--idempotency-key <uuid>] [--json]',
+  'd4u pay void <bill_no> [--yes | --confirm] [--json]',
   'd4u feeds status',
   'd4u feeds audit [--platform google|meta|pinterest] [--include-custom] [--limit 50]',
   'd4u feeds sample <google|meta|pinterest> [--include-custom] [--limit 5]',
@@ -127,6 +134,7 @@ const usage = [
 // Keep parseArgs failures machine-readable even before command dispatch.
 const raw = process.argv.slice(2).filter(arg => arg !== '--json')
 const inquiryMode = raw[0]==='tracking' && ['summary','preview'].includes(raw[1])
+const payMode = raw[0] === 'pay'
 let landingMode = ['landing','storefront'].includes(raw[0]) || Object.hasOwn(landingFlags, raw.slice(0,2).join(' '))
 
 async function main() {
@@ -174,13 +182,15 @@ async function main() {
       'source-platform': { type: 'string' },
       'dry-run': { type: 'boolean' }, concurrency: { type: 'string' }, from: { type: 'string' }, yes: { type: 'boolean' },
       template: { type: 'string' }, confirm: { type: 'boolean' }, to: { type: 'string' }, 'static-only': { type: 'boolean' },
+      title: { type: 'string' }, amount: { type: 'string' }, email: { type: 'string' },
+      short: { type: 'boolean' }, 'no-short': { type: 'boolean' },
     },
   })
   if (values.version) return output({ version }, () => console.log(version))
   if (!command || values.help) return output({ usage }, () => console.log(usage.join('\n')))
   const pushFlags = ['dry-run','concurrency','force-compress','require-prebuilt']
   const allowed: Record<string, string[]> = {
-    ...feedFlags, ...trackingFlags, ...pinsFlags, ...storiesFlags, ...categoryFlags, ...landingFlags, ...lpFlags, version: [], upgrade: ['url', 'check', 'force'], 'skill list': [], 'skill sync': ['target'],
+    ...payFlags, ...feedFlags, ...trackingFlags, ...pinsFlags, ...storiesFlags, ...categoryFlags, ...landingFlags, ...lpFlags, version: [], upgrade: ['url', 'check', 'force'], 'skill list': [], 'skill sync': ['target'],
     'config set': ['url'], 'config show': [], whoami: [], login: ['url','no-open'], logout: [],
     'media compress': ['profile','slot','out','recursive','manifest','force','dry-run'],
     'reviews policy': ['from', 'yes'],
@@ -195,7 +205,7 @@ async function main() {
     for (const action of domain === 'reviews' ? ['approve','hide','trash'] : ['publish','unpublish'])
       allowed[domain + ' ' + action] = ['from','yes']
   }
-  const domains = ['feeds','tracking','pins','stories','storefront','landing','lp',...Object.keys(readFilters)]
+  const domains = ['pay','feeds','tracking','pins','stories','storefront','landing','lp',...Object.keys(readFilters)]
   // Explicit management filters and native product IDs keep the 0.5.1 aliases.
   // Unqualified catalog reads use public projections and never retry with a broader scope.
   const management = command === 'catalog' && (values.management ||
@@ -229,6 +239,7 @@ async function main() {
   if (!landingMode && Object.hasOwn(readFilters, command) && ['list', 'get'].includes(args[0]))
     return readCommand(command, args, values)
   if (!asJson && !values.offline && !values['dry-run'] && process.stderr.isTTY) scheduleUpdateCheck()
+  if (command === 'pay') return payCommand(args[0], args.slice(1), values)
   if (command === 'feeds') return feedsCommand(args[0],args.slice(1),values)
   if (command === 'tracking') return trackingCommand(key,args.slice(key.split(' ').length-1),values)
   if (command === 'pins') return pinsCommand(args[0],args.slice(1),values)
@@ -247,6 +258,10 @@ async function main() {
 }
 
 main().catch(error => {
+  if (payMode) {
+    handlePayModeError(error)
+    return
+  }
   if (inquiryMode) {
     process.exitCode = error instanceof UpgradeRequired ? 42 : 1
     const code = raw[1]==='preview' ? 'INVALID_PREVIEW' : error instanceof UpgradeRequired ? 'CLI_UPGRADE_REQUIRED' :

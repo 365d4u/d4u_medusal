@@ -13,6 +13,7 @@ import { Migration20261214210000 as Lifetime } from '../src/modules/staff-iam/mi
 import { Migration20261216210000 as Console } from '../src/modules/staff-iam/migrations/Migration20261216210000'
 import { Migration20261220180000 as Directory } from '../src/modules/staff-iam/migrations/Migration20261220180000'
 import { database, sha256 } from '../src/modules/payment-shared/security'
+import { D4U_CLI_LATEST_VERSION } from '../src/shared/contracts'
 import { iamConfig } from '../src/modules/staff-iam/config'
 import { iamClient } from '../src/modules/staff-iam/client'
 import { cliBearer } from '../src/modules/staff-iam/cli'
@@ -167,7 +168,7 @@ test('catalog rejects old or missing versions before IAM and reports the configu
     const res = await call('whoami', {}, {}, '', version)
     assert.equal(res.code, 426)
     assert.deepEqual(res.data, {
-      code: 'CLI_UPGRADE_REQUIRED', current_version: version, min_version: '0.13.0', latest_version: '0.14.0',
+      code: 'CLI_UPGRADE_REQUIRED', current_version: version, min_version: '0.13.0', latest_version: D4U_CLI_LATEST_VERSION,
       message: '当前 d4u CLI 版本过低（需 >= 0.13.0），请先运行 d4u upgrade 升级后再继续操作。', upgrade_command: 'd4u upgrade',
     })
   }
@@ -622,7 +623,7 @@ test('live per-method CLI domains include active staff with no grants and deny u
     const me = await call('whoami')
     assert.equal(me.code, 200)
     assert.deepEqual(me.data.cli_domains, expected)
-    assert.equal(me.headers['x-d4u-cli-latest-version'], '0.14.0')
+    assert.equal(me.headers['x-d4u-cli-latest-version'], D4U_CLI_LATEST_VERSION)
     for (const [domain, path] of [['catalog','products/publish'], ['daily','daily/publish'], ['reviews','reviews/moderate']] as const) {
       assert.equal((await call(path)).code, expected.includes(domain) && (domain !== 'catalog' || permission==='super_admin') ? 400 : 403)
       assert.equal((await call(path, {}, {}, '')).code, 401)

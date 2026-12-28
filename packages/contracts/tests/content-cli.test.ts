@@ -11,7 +11,7 @@ const daily = { source_id: 'shipment-4', product_code: 'Order #A / B+7',
   completed_at: '2026-12-21T10:00:00+08:00', media: [image] }
 
 test('0.13.0 requires dimension-aware uploads', () => {
-  assert.equal(DEFAULT_CLI_LATEST_VERSION, '0.15.0')
+  assert.equal(DEFAULT_CLI_LATEST_VERSION, '0.16.0')
   assert.equal(DEFAULT_CLI_MIN_VERSION, '0.13.0')
   assert.ok(compareSemver('0.2.0', DEFAULT_CLI_MIN_VERSION) < 0)
 })
