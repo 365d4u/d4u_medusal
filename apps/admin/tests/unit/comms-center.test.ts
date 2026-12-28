@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { CommsTestSend, SmsChannelWrite } from '@d4u/contracts'
 import type { StaffGrant, StaffSession } from '../../src/lib/admin-types.ts'
 import {
   validateAdminProxyMethod,
@@ -17,6 +18,7 @@ import {
 import {
   CommsApiError,
   DEFAULT_SMS_HOSTS,
+  DEFAULT_ZERNIO_API_BASE_URL,
   buildInternalRecipientsWritePayload,
   buildLocalEmailReadOnlyPreview,
   buildLocalSmsPreview,
@@ -28,6 +30,9 @@ import {
   isCarrierProtectedSuppression,
   isCommsVersionConflict,
   parseAllowedLinkHosts,
+  resolveLogRouteBadge,
+  resolveSmsTestRoutePreview,
+  type CommsDeliveryLogEntry,
   type InternalRecipientsRead,
   type SmsChannelRead,
 } from '../../src/lib/comms-api.ts'
@@ -206,32 +211,172 @@ test('SMS channel payload builder preserves secrets when blank, blocks masked ec
     us_ca_only: true,
     allowed_link_hosts: ['www.365d4u.com', 's.365d4u.com'],
     webhook_enabled: true,
+    crm_api_base_url: 'https://crm.365d4u.com',
+    crm_token_url: 'https://crm.365d4u.com/auth/token',
+    crm_client_id: 'client_web',
+    zernio_api_base_url: DEFAULT_ZERNIO_API_BASE_URL,
+    zernio_account_id: 'acc_zernio_1',
+    routing_policy: {
+      default_provider: 'telnyx',
+      default_channel_account_id: 'acc_tel_default',
+      fallback_provider: 'zernio',
+      fallback_channel_account_id: 'acc_zer_fb',
+      template_overrides: {
+        sms_order_shipped: {
+          provider: 'zernio',
+          channel_account_id: 'acc_zer_ship',
+          fallback_provider: null,
+        },
+      },
+    },
     has_api_key: true,
     api_key_masked: '••••9a2f',
     has_webhook_secret: true,
+    has_crm_client_secret: true,
+    crm_client_secret_masked: '••••cs01',
+    has_crm_bearer_token: true,
+    crm_bearer_token_masked: '••••bt02',
+    has_crm_webhook_secret: true,
+    crm_webhook_secret_masked: '••••wh03',
+    has_zernio_api_key: true,
+    zernio_api_key_masked: '••••zk04',
     updated_at: '2026-12-28T00:00:00.000Z',
     updated_by: 'usr_1',
   }
 
-  // Blank secret inputs -> OMITTED so existing secrets are preserved
+  // Blank secret inputs -> ALL 6 secrets OMITTED so existing secrets are preserved
   const draftKeep = createSmsChannelDraft(existing)
   const payloadKeep = buildSmsChannelWritePayload(draftKeep, existing.version)
-  assert.equal('api_key' in payloadKeep, false)
-  assert.equal('webhook_secret' in payloadKeep, false)
+  for (const key of [
+    'api_key',
+    'webhook_secret',
+    'crm_client_secret',
+    'crm_bearer_token',
+    'crm_webhook_secret',
+    'zernio_api_key',
+  ]) {
+    assert.equal(key in payloadKeep, false, `Expected ${key} to be omitted when blank`)
+  }
   assert.equal(payloadKeep.version, 3)
   assert.equal(payloadKeep.webhook_enabled, true)
+  const parsedKeep = SmsChannelWrite.parse(payloadKeep)
+  assert.equal(parsedKeep.routing_policy.default_provider, 'telnyx')
+  assert.equal(parsedKeep.routing_policy.fallback_provider, 'zernio')
+  assert.equal(
+    parsedKeep.routing_policy.template_overrides.sms_order_shipped?.fallback_provider,
+    null
+  )
 
   // Masked value typed/pasted -> ignored (never echoed back as raw secret)
-  const draftMasked = { ...draftKeep, api_key_input: '••••9a2f', webhook_secret_input: '••••abcd' }
+  const draftMasked = {
+    ...draftKeep,
+    api_key_input: '••••9a2f',
+    webhook_secret_input: '••••abcd',
+    crm_client_secret_input: '••••cs01',
+    crm_bearer_token_input: '••••bt02',
+    crm_webhook_secret_input: '••••wh03',
+    zernio_api_key_input: '••••zk04',
+  }
   const payloadMasked = buildSmsChannelWritePayload(draftMasked, 3)
-  assert.equal('api_key' in payloadMasked, false)
-  assert.equal('webhook_secret' in payloadMasked, false)
+  for (const key of [
+    'api_key',
+    'webhook_secret',
+    'crm_client_secret',
+    'crm_bearer_token',
+    'crm_webhook_secret',
+    'zernio_api_key',
+  ]) {
+    assert.equal(key in payloadMasked, false, `Expected masked ${key} not to be echoed`)
+  }
 
-  // Explicit clear -> sends null
-  const draftClear = { ...draftKeep, clear_api_key: true, clear_webhook_secret: true }
+  // Explicit clear -> sends null for all selected secrets
+  const draftClear = {
+    ...draftKeep,
+    clear_api_key: true,
+    clear_webhook_secret: true,
+    clear_crm_client_secret: true,
+    clear_crm_bearer_token: true,
+    clear_crm_webhook_secret: true,
+    clear_zernio_api_key: true,
+  }
   const payloadClear = buildSmsChannelWritePayload(draftClear, 3)
   assert.equal(payloadClear.api_key, null)
   assert.equal(payloadClear.webhook_secret, null)
+  assert.equal(payloadClear.crm_client_secret, null)
+  assert.equal(payloadClear.crm_bearer_token, null)
+  assert.equal(payloadClear.crm_webhook_secret, null)
+  assert.equal(payloadClear.zernio_api_key, null)
+  assert.doesNotThrow(() => SmsChannelWrite.parse(payloadClear))
+
+  // CRM Outbox mode with routing policy + per-template inherit/none/explicit fallback + Zernio default URL
+  const draftCrm = {
+    ...draftKeep,
+    provider_mode: 'crm_gateway' as const,
+    crm_api_base_url: 'https://crm.365d4u.com',
+    crm_token_url: '',
+    crm_bearer_token_input: 'crm_bearer_token_9999',
+    zernio_api_base_url: '',
+    routing_default_provider: 'zernio' as const,
+    routing_default_channel_account_id: 'acc_zer_main',
+    routing_fallback_enabled: true,
+    routing_fallback_provider: 'telnyx' as const,
+    routing_fallback_channel_account_id: 'acc_tel_backup',
+    routing_template_overrides: {
+      sms_order_shipped: {
+        mode: 'telnyx' as const,
+        channel_account_id: 'acc_tel_ship',
+        fallback_mode: 'none' as const,
+        fallback_channel_account_id: '',
+      },
+      sms_order_delivered: {
+        mode: 'zernio' as const,
+        channel_account_id: '',
+        fallback_mode: 'inherit' as const,
+        fallback_channel_account_id: '',
+      },
+      sms_customer_support_reply: {
+        mode: 'telnyx' as const,
+        channel_account_id: 'acc_tel_cs',
+        fallback_mode: 'zernio' as const,
+        fallback_channel_account_id: 'acc_zer_cs_fb',
+      },
+      sms_custom_update: {
+        mode: 'default' as const,
+        channel_account_id: 'ignored_when_default',
+        fallback_mode: 'inherit' as const,
+        fallback_channel_account_id: '',
+      },
+    },
+  }
+  const payloadCrm = buildSmsChannelWritePayload(draftCrm, 4)
+  const parsedCrm = SmsChannelWrite.parse(payloadCrm)
+  assert.equal(parsedCrm.provider_mode, 'crm_gateway')
+  assert.equal(parsedCrm.crm_token_url, null)
+  assert.equal(parsedCrm.crm_bearer_token, 'crm_bearer_token_9999')
+  assert.equal(parsedCrm.zernio_api_base_url, DEFAULT_ZERNIO_API_BASE_URL)
+  assert.equal(parsedCrm.webhook_enabled, false)
+  assert.deepEqual(parsedCrm.routing_policy, {
+    default_provider: 'zernio',
+    default_channel_account_id: 'acc_zer_main',
+    fallback_provider: 'telnyx',
+    fallback_channel_account_id: 'acc_tel_backup',
+    template_overrides: {
+      sms_order_shipped: {
+        provider: 'telnyx',
+        channel_account_id: 'acc_tel_ship',
+        fallback_provider: null,
+      },
+      sms_order_delivered: {
+        provider: 'zernio',
+      },
+      sms_customer_support_reply: {
+        provider: 'telnyx',
+        channel_account_id: 'acc_tel_cs',
+        fallback_provider: 'zernio',
+        fallback_channel_account_id: 'acc_zer_cs_fb',
+      },
+    },
+  })
 
   // Explicit replacement + mode switch away from telnyx disables webhook_enabled
   const draftReplace = {
@@ -248,6 +393,118 @@ test('SMS channel payload builder preserves secrets when blank, blocks masked ec
     'www.365d4u.com',
     '365d4u.com',
   ])
+})
+
+test('SMS test route preview and Tab 3 delivery log route badges align with Stage 1 routing & meta_json', () => {
+  const policy = {
+    default_provider: 'telnyx' as const,
+    default_channel_account_id: 'acc_tel_main',
+    fallback_provider: 'zernio' as const,
+    fallback_channel_account_id: 'acc_zer_fb',
+    template_overrides: {
+      sms_order_shipped: {
+        provider: 'zernio' as const,
+        channel_account_id: 'acc_zer_ship',
+        fallback_provider: null,
+      },
+    },
+  }
+
+  // Global policy route
+  assert.deepEqual(resolveSmsTestRoutePreview('crm_gateway', policy, 'sms_custom_update'), {
+    primaryProvider: 'telnyx',
+    primaryAccountId: 'acc_tel_main',
+    fallbackProvider: 'zernio',
+    fallbackAccountId: 'acc_zer_fb',
+    source: 'global_policy',
+  })
+
+  // Template override disables fallback
+  assert.deepEqual(resolveSmsTestRoutePreview('crm_gateway', policy, 'sms_order_shipped'), {
+    primaryProvider: 'zernio',
+    primaryAccountId: 'acc_zer_ship',
+    fallbackProvider: null,
+    fallbackAccountId: null,
+    source: 'template_override',
+  })
+
+  // Explicit single-provider override probes only that provider with no fallback
+  assert.deepEqual(
+    resolveSmsTestRoutePreview('crm_gateway', policy, 'sms_order_shipped', 'telnyx'),
+    {
+      primaryProvider: 'telnyx',
+      primaryAccountId: 'acc_tel_main',
+      fallbackProvider: null,
+      fallbackAccountId: null,
+      source: 'override',
+    }
+  )
+
+  // Contract validates SMS test send with provider_override
+  assert.equal(
+    CommsTestSend.parse({
+      channel: 'sms',
+      template_key: 'sms_order_shipped',
+      recipient: '+14155550199',
+      dry_run: true,
+      provider_override: 'zernio',
+    }).channel,
+    'sms'
+  )
+
+  // Tab 3 log badges: CRM + failover meta_json, CRM primary meta_json, direct Zernio, email
+  const baseLog: CommsDeliveryLogEntry = {
+    id: '11111111-1111-4111-8111-111111111111',
+    channel: 'sms',
+    template_key: 'sms_order_shipped',
+    recipient_masked: '+1***0199',
+    order_no: '200101',
+    provider: 'crm_gateway',
+    provider_message_id: 'msg_1',
+    status: 'delivered',
+    error_code: null,
+    error_message: null,
+    segment_count: 1,
+    is_test: false,
+    created_at: '2026-12-28T05:00:00.000Z',
+    updated_at: '2026-12-28T05:00:00.000Z',
+    can_retry: false,
+  }
+
+  const fbBadge = resolveLogRouteBadge(
+    {
+      ...baseLog,
+      meta_json: {
+        via: 'crm_gateway',
+        provider: 'zernio',
+        primaryProvider: 'telnyx',
+        fallbackReason: 'provider_unavailable',
+      },
+    },
+    'zh-CN'
+  )
+  assert.equal(fbBadge?.label, 'CRM · Zernio')
+  assert.equal(fbBadge?.isFallback, true)
+  assert.equal(fbBadge?.fallbackLabel, '已回退')
+
+  const primaryBadge = resolveLogRouteBadge(
+    {
+      ...baseLog,
+      meta_json: { via: 'crm_gateway', provider: 'telnyx', primaryProvider: 'telnyx' },
+    },
+    'en'
+  )
+  assert.equal(primaryBadge?.label, 'CRM · Telnyx')
+  assert.equal(primaryBadge?.isFallback, false)
+
+  const directZernioBadge = resolveLogRouteBadge({ ...baseLog, provider: 'zernio' }, 'zh-CN')
+  assert.equal(directZernioBadge?.label, 'Zernio')
+  assert.equal(directZernioBadge?.isFallback, false)
+
+  assert.equal(
+    resolveLogRouteBadge({ ...baseLog, channel: 'email', provider: 'smtp' }, 'zh-CN'),
+    null
+  )
 })
 
 test('Internal recipients payload builder normalizes comma/newline email lists and preserves blank defaults', () => {
@@ -363,7 +620,8 @@ test('Static UI guardrails: Comms Center files contain zero backdrop-blur and ze
     'components/settings/comms/comms-test-send-dialog.tsx',
   ]
 
-  const forbiddenJargon = /\b(?:JSONB|AES-256|Graphile|BFF|R2|Webhook Secret|Ed25519)\b/i
+  const forbiddenJargon =
+    /\b(?:JSONB|AES-256|Graphile|BFF|R2|Webhook Secret|Ed25519|OAuth2|HMAC|client_credentials)\b/i
 
   for (const rel of files) {
     const full = path.join(ADMIN_SRC_DIR, rel)

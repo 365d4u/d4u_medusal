@@ -23,13 +23,14 @@ import {
   formatCommsError,
   isCarrierProtectedSuppression,
   normalizeSmsNumber,
+  resolveLogRouteBadge,
   translateCommsChannel,
   translateCommsStatus,
   translateDeliveryErrorCode,
   translateSuppressionReason,
   translateTemplateName,
   type CommsChannel,
-  type CommsDeliveryLog,
+  type CommsDeliveryLogEntry,
   type CommsStatus,
   type SmsSuppression,
 } from '@/lib/comms-api'
@@ -102,7 +103,7 @@ export function CommsLogsTab({ canManage, refreshTick, onMutated }: CommsLogsTab
   const [appliedLogQuery, setAppliedLogQuery] = React.useState('')
   const [logOffset, setLogOffset] = React.useState(0)
 
-  const [logs, setLogs] = React.useState<CommsDeliveryLog[]>([])
+  const [logs, setLogs] = React.useState<CommsDeliveryLogEntry[]>([])
   const [logCount, setLogCount] = React.useState<number | null>(null)
   const [logsStatus, setLogsStatus] = React.useState<'loading' | 'loaded' | 'error'>('loading')
   const [logsError, setLogsError] = React.useState<unknown>(null)
@@ -185,7 +186,7 @@ export function CommsLogsTab({ canManage, refreshTick, onMutated }: CommsLogsTab
     void loadSuppressions()
   }, [loadSuppressions, refreshTick])
 
-  const handleRetryLog = async (log: CommsDeliveryLog) => {
+  const handleRetryLog = async (log: CommsDeliveryLogEntry) => {
     if (!canManage || !log.can_retry || retryingId) return
     setRetryingId(log.id)
     try {
@@ -462,6 +463,7 @@ export function CommsLogsTab({ canManage, refreshTick, onMutated }: CommsLogsTab
                 <TableBody>
                   {logs.map(entry => {
                     const friendlyError = translateDeliveryErrorCode(entry.error_code, locale)
+                    const routeBadge = resolveLogRouteBadge(entry, locale)
                     return (
                       <TableRow key={entry.id} data-testid={`comms-log-row-${entry.id}`}>
                         <TableCell className="whitespace-nowrap font-mono text-xs text-muted-foreground tabular-nums">
@@ -478,6 +480,26 @@ export function CommsLogsTab({ canManage, refreshTick, onMutated }: CommsLogsTab
                             <span className="text-xs font-medium text-foreground">
                               {translateTemplateName(entry.template_key, entry.template_key, locale)}
                             </span>
+                            {routeBadge && (
+                              <Badge
+                                variant="muted"
+                                className="px-1.5 py-0 text-[10px]"
+                                title={routeBadge.tooltip ?? undefined}
+                                data-testid={`comms-log-route-${entry.id}`}
+                              >
+                                {routeBadge.label}
+                              </Badge>
+                            )}
+                            {routeBadge?.isFallback && routeBadge.fallbackLabel && (
+                              <Badge
+                                variant="muted"
+                                className="px-1.5 py-0 text-[10px]"
+                                title={routeBadge.tooltip ?? undefined}
+                                data-testid={`comms-log-fallback-${entry.id}`}
+                              >
+                                {routeBadge.fallbackLabel}
+                              </Badge>
+                            )}
                             {entry.is_test && (
                               <Badge variant="muted" className="px-1.5 py-0 text-[10px]">
                                 {t('测试', 'Test')}

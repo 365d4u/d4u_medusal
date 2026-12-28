@@ -34,6 +34,7 @@ import {
   type CommsChannel,
   type CommsTemplate,
   type SmsProviderMode,
+  type SmsRoutingPolicy,
 } from '@/lib/comms-api'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -85,6 +86,7 @@ interface CommsTemplatesTabProps {
   canManage: boolean
   allowedLinkHosts: readonly string[]
   smsProviderMode: SmsProviderMode
+  smsRoutingPolicy?: SmsRoutingPolicy
   onReloadTemplates: () => Promise<void>
   onTemplateSaved: (updated: CommsTemplate) => void
   onSwitchToLogs: () => void
@@ -97,6 +99,7 @@ export function CommsTemplatesTab({
   canManage,
   allowedLinkHosts,
   smsProviderMode,
+  smsRoutingPolicy,
   onReloadTemplates,
   onTemplateSaved,
   onSwitchToLogs,
@@ -1084,6 +1087,7 @@ export function CommsTemplatesTab({
           templates={templates}
           initialTemplateKey={selectedTemplate.template_key}
           smsProviderMode={smsProviderMode}
+          smsRoutingPolicy={smsRoutingPolicy}
           onViewLogs={onSwitchToLogs}
         />
       )}

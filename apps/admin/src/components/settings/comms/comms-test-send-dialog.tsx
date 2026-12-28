@@ -15,14 +15,20 @@ import {
   commsApi,
   formatCommsError,
   normalizeSmsNumber,
+  resolveSmsTestRoutePreview,
   translateCommsStatus,
   translateDeliveryErrorCode,
+  translateSmsProvider,
   translateSmsProviderMode,
+  translateSmsProviderShort,
   translateTemplateName,
   type CommsChannel,
   type CommsSendResult,
   type CommsTemplate,
+  type SmsProvider,
   type SmsProviderMode,
+  type SmsRoutingPolicy,
+  type SmsTestRoutePreview,
 } from '@/lib/comms-api'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -52,8 +58,17 @@ interface CommsTestSendDialogProps {
   templates: CommsTemplate[]
   initialTemplateKey?: string
   smsProviderMode: SmsProviderMode
+  smsRoutingPolicy?: SmsRoutingPolicy
   onSent?: (result: CommsSendResult) => void
   onViewLogs?: () => void
+}
+
+type ProviderOverrideSelection = 'policy' | SmsProvider
+
+interface SubmittedTestContext {
+  requestedDryRun: boolean
+  mode: SmsProviderMode
+  routePreview: SmsTestRoutePreview
 }
 
 export function CommsTestSendDialog({
@@ -63,6 +78,7 @@ export function CommsTestSendDialog({
   templates,
   initialTemplateKey,
   smsProviderMode,
+  smsRoutingPolicy,
   onSent,
   onViewLogs,
 }: CommsTestSendDialogProps) {
@@ -76,10 +92,13 @@ export function CommsTestSendDialog({
   const [templateKey, setTemplateKey] = React.useState(initialTemplateKey || '')
   const [recipient, setRecipient] = React.useState('')
   const [dryRun, setDryRun] = React.useState(true)
+  const [providerOverride, setProviderOverride] =
+    React.useState<ProviderOverrideSelection>('policy')
   const [sampleMessage, setSampleMessage] = React.useState('We have received your request.')
   const [submitting, setSubmitting] = React.useState(false)
   const [errorText, setErrorText] = React.useState<string | null>(null)
   const [result, setResult] = React.useState<CommsSendResult | null>(null)
+  const [submittedContext, setSubmittedContext] = React.useState<SubmittedTestContext | null>(null)
 
   React.useEffect(() => {
     if (!open) return
@@ -89,13 +108,75 @@ export function CommsTestSendDialog({
         : channelTemplates[0]?.template_key || ''
     setTemplateKey(fallbackKey)
     setDryRun(true)
+    setProviderOverride('policy')
     setErrorText(null)
     setResult(null)
+    setSubmittedContext(null)
   }, [open, initialTemplateKey, channelTemplates])
+
+  React.useEffect(() => {
+    if (smsProviderMode !== 'crm_gateway') {
+      setProviderOverride('policy')
+    }
+  }, [smsProviderMode])
 
   const selectedTemplate = React.useMemo(
     () => channelTemplates.find(item => item.template_key === templateKey) || null,
     [channelTemplates, templateKey]
+  )
+
+  const activeOverride: SmsProvider | undefined =
+    channel === 'sms' && smsProviderMode === 'crm_gateway' && providerOverride !== 'policy'
+      ? providerOverride
+      : undefined
+
+  const currentRoutePreview = React.useMemo(
+    () =>
+      resolveSmsTestRoutePreview(
+        smsProviderMode,
+        smsRoutingPolicy,
+        templateKey,
+        activeOverride
+      ),
+    [smsProviderMode, smsRoutingPolicy, templateKey, activeOverride]
+  )
+
+  const formatRouteHitLabel = React.useCallback(
+    (preview: SmsTestRoutePreview): string => {
+      if (preview.source === 'disabled') {
+        return t('通道未启用', 'SMS Disabled')
+      }
+      if (preview.source === 'dry_run') {
+        return t('模拟测试通道', 'Simulation Channel')
+      }
+      if (preview.source === 'direct' && preview.primaryProvider) {
+        return preview.primaryProvider === 'telnyx'
+          ? t('直连 Telnyx', 'Direct Telnyx')
+          : t('Zernio 独立号', 'Zernio Direct')
+      }
+      if (preview.primaryProvider) {
+        const providerShort = translateSmsProviderShort(preview.primaryProvider)
+        const accountSuffix = preview.primaryAccountId ? ` (${preview.primaryAccountId})` : ''
+        if (preview.source === 'override') {
+          return t(
+            `CRM Outbox · ${providerShort}${accountSuffix}（指定单通道测试）`,
+            `CRM Outbox · ${providerShort}${accountSuffix} (Single-channel override)`
+          )
+        }
+        if (preview.source === 'template_override') {
+          return t(
+            `CRM Outbox · ${providerShort}${accountSuffix}（按模板单独指定）`,
+            `CRM Outbox · ${providerShort}${accountSuffix} (Template override)`
+          )
+        }
+        return t(
+          `CRM Outbox · ${providerShort}${accountSuffix}（按全局默认策略）`,
+          `CRM Outbox · ${providerShort}${accountSuffix} (Global default policy)`
+        )
+      }
+      return translateSmsProviderMode(smsProviderMode, locale).label
+    },
+    [locale, smsProviderMode, t]
   )
 
   const needsSupportMessage =
@@ -125,6 +206,12 @@ export function CommsTestSendDialog({
       variables.MESSAGE = sampleMessage.trim()
     }
 
+    const snapshot: SubmittedTestContext = {
+      requestedDryRun: dryRun,
+      mode: smsProviderMode,
+      routePreview: currentRoutePreview,
+    }
+
     setSubmitting(true)
     try {
       const res = await commsApi.testSend(
@@ -142,9 +229,11 @@ export function CommsTestSendDialog({
               recipient: formattedRecipient,
               variables,
               dry_run: dryRun,
+              ...(activeOverride ? { provider_override: activeOverride } : {}),
             }
       )
       setResult(res)
+      setSubmittedContext(snapshot)
       onSent?.(res)
       toast.success(
         dryRun
@@ -241,6 +330,68 @@ export function CommsTestSendDialog({
                 onChange={e => setSampleMessage(e.target.value)}
                 data-testid="comms-test-sample-message-input"
               />
+            </div>
+          )}
+
+          {/* Optional SMS Test Channel Override */}
+          {channel === 'sms' && (
+            <div className="space-y-1.5">
+              <Label htmlFor="comms-test-provider-override">
+                {t('指定测试通道（可选）', 'Target Test Channel (Optional)')}
+              </Label>
+              <Select
+                value={providerOverride}
+                disabled={smsProviderMode !== 'crm_gateway'}
+                onValueChange={val => setProviderOverride(val as ProviderOverrideSelection)}
+              >
+                <SelectTrigger
+                  id="comms-test-provider-override"
+                  data-testid="comms-test-provider-override-select"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="policy" data-testid="comms-test-provider-option-policy">
+                    {t('按当前路由策略', 'Follow Current Routing Policy')}
+                  </SelectItem>
+                  {smsProviderMode === 'crm_gateway' && (
+                    <>
+                      <SelectItem value="telnyx" data-testid="comms-test-provider-option-telnyx">
+                        {t('仅测试 Telnyx 通道', 'Test Telnyx Channel Only')}
+                      </SelectItem>
+                      <SelectItem value="zernio" data-testid="comms-test-provider-option-zernio">
+                        {t('仅测试 Zernio 通道', 'Test Zernio Channel Only')}
+                      </SelectItem>
+                    </>
+                  )}
+                </SelectContent>
+              </Select>
+              <p
+                className="text-[11px] leading-relaxed text-muted-foreground"
+                data-testid="comms-test-route-preview"
+              >
+                {smsProviderMode === 'crm_gateway'
+                  ? activeOverride
+                    ? t(
+                        `本次仅经 CRM Outbox 测试 ${translateSmsProvider(activeOverride, locale)}，不会自动切换备用通道。`,
+                        `Probes ${translateSmsProvider(activeOverride, locale)} via CRM Outbox only; failover is skipped.`
+                      )
+                    : currentRoutePreview.primaryProvider
+                      ? currentRoutePreview.fallbackProvider
+                        ? t(
+                            `预计命中：${translateSmsProvider(currentRoutePreview.primaryProvider, locale)}（故障回退：${translateSmsProvider(currentRoutePreview.fallbackProvider, locale)}）。`,
+                            `Resolved route: ${translateSmsProvider(currentRoutePreview.primaryProvider, locale)} (failover: ${translateSmsProvider(currentRoutePreview.fallbackProvider, locale)}).`
+                          )
+                        : t(
+                            `预计命中：${translateSmsProvider(currentRoutePreview.primaryProvider, locale)}（未开启故障回退）。`,
+                            `Resolved route: ${translateSmsProvider(currentRoutePreview.primaryProvider, locale)} (no failover).`
+                          )
+                      : t('按当前已保存的路由策略执行。', 'Uses the saved routing policy.')
+                  : t(
+                      `当前为「${smsModeLabel}」模式；切换为「经 CRM Outbox 统一发送」后可单独指定 Telnyx 或 Zernio 测试通道。`,
+                      `Current mode: ${smsModeLabel}. Switch to Via CRM Outbox to probe Telnyx or Zernio individually.`
+                    )}
+              </p>
             </div>
           )}
 
@@ -341,19 +492,47 @@ export function CommsTestSendDialog({
                   )}
                   <span>{t('测试结果', 'Test Result')}</span>
                 </div>
-                <Badge
-                  variant={
-                    result.status === 'failed' || result.status === 'suppressed'
-                      ? 'destructive'
-                      : result.status === 'skipped'
-                        ? 'warning'
-                        : 'success'
-                  }
-                >
-                  {translateCommsStatus(result.status, locale)}
-                </Badge>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {submittedContext && (
+                    <Badge
+                      variant={
+                        result.status === 'dry_run' || submittedContext.requestedDryRun
+                          ? 'info'
+                          : 'warning'
+                      }
+                      className="text-[10px]"
+                      data-testid="comms-test-send-mode-badge"
+                    >
+                      {result.status === 'dry_run' || submittedContext.requestedDryRun
+                        ? t('模拟测试', 'Simulated')
+                        : t('真实发送', 'Live Send')}
+                    </Badge>
+                  )}
+                  <Badge
+                    variant={
+                      result.status === 'failed' || result.status === 'suppressed'
+                        ? 'destructive'
+                        : result.status === 'skipped'
+                          ? 'warning'
+                          : 'success'
+                    }
+                    data-testid="comms-test-send-status-badge"
+                  >
+                    {translateCommsStatus(result.status, locale)}
+                  </Badge>
+                </div>
               </div>
               <div className="mt-2 space-y-1 text-[11px] text-muted-foreground">
+                {channel === 'sms' && submittedContext && (
+                  <div className="text-foreground" data-testid="comms-test-send-channel-hit">
+                    <span className="text-muted-foreground">
+                      {t('命中通道', 'Matched Channel')}:{' '}
+                    </span>
+                    <span className="font-medium">
+                      {formatRouteHitLabel(submittedContext.routePreview)}
+                    </span>
+                  </div>
+                )}
                 <div className="font-mono tabular-nums">
                   {t('记录编号', 'Delivery ID')}: {result.id}
                 </div>

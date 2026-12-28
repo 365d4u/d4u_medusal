@@ -21,7 +21,9 @@ import {
   type SmsBlock,
   type SmsChannelRead,
   type SmsChannelWrite,
+  type SmsProvider,
   type SmsProviderMode,
+  type SmsRoutingPolicy,
   type SmsSuppression,
   type SmsSuppressions,
 } from '@d4u/contracts'
@@ -68,9 +70,33 @@ export {
   type SmsBlock,
   type SmsChannelRead,
   type SmsChannelWrite,
+  type SmsProvider,
   type SmsProviderMode,
+  type SmsRoutingPolicy,
   type SmsSuppression,
   type SmsSuppressions,
+}
+
+export const SMS_PROVIDERS: readonly SmsProvider[] = ['telnyx', 'zernio']
+export const DEFAULT_ZERNIO_API_BASE_URL = 'https://api.zernio.com'
+export const DEFAULT_SMS_TEMPLATE_KEYS = [
+  'sms_order_shipped',
+  'sms_order_delivered',
+  'sms_customer_support_reply',
+  'sms_custom_update',
+] as const
+
+export interface CommsDeliveryLogMeta {
+  via?: string | null
+  provider?: string | null
+  primaryProvider?: string | null
+  fallbackReason?: string | null
+  channelAccountId?: string | null
+  provider_override?: string | null
+}
+
+export type CommsDeliveryLogEntry = CommsDeliveryLog & {
+  meta_json?: CommsDeliveryLogMeta | Record<string, unknown> | null
 }
 
 export const COMMS_STATUS_OPTIONS: readonly CommsStatus[] = [
@@ -421,9 +447,32 @@ export function formatCommsError(err: unknown, locale: AdminLocale): string {
           ? 'Messages to the same number are limited to once per minute. Please try again shortly.'
           : '同一号码发送过于频繁（每分钟限发 1 次），请稍后再试。'
       case 'suppressed':
+      case 'sms_suppressed':
+      case 'carrier_opt_out':
+      case 'OUTBOUND_RECIPIENT_OPTED_OUT':
         return isEn
           ? 'This number is on the opt-out or block list, so delivery was blocked.'
           : '该号码在退订或拦截名单中，系统已自动拦截发送。'
+      case 'SMS_EMBEDDED_PHONE_DISALLOWED':
+        return isEn
+          ? 'Phone numbers are not allowed inside SMS body text. Remove the phone number and try again.'
+          : '短信正文不允许包含电话号码，请移除后再试。'
+      case 'SEND_TARGET_AMBIGUOUS':
+        return isEn
+          ? 'Multiple sender accounts matched. Specify a Channel Account ID in routing settings.'
+          : '目标通道存在多个可用发信号段，请在发送策略中指定号段账号编号。'
+      case 'channel_disabled':
+        return isEn
+          ? 'SMS channel is currently disabled, so delivery was skipped.'
+          : '短信通道当前处于停用状态，系统已跳过发送。'
+      case 'non_us_ca_number':
+        return isEn
+          ? 'Recipient is outside the US/Canada (+1) restriction.'
+          : '接收号码不在美国与加拿大（+1）范围内，已按规则跳过。'
+      case 'delivery_failed':
+        return isEn
+          ? 'Carrier reported delivery failure.'
+          : '运营商回执显示短信送达失败。'
       case 'provider_not_configured':
         return isEn
           ? 'SMS channel is not configured for live sending yet.'
@@ -562,17 +611,204 @@ export function translateSmsProviderMode(mode: SmsProviderMode, locale: AdminLoc
       en: ['Direct Telnyx', 'Send live SMS directly through Telnyx with delivery and opt-out sync.'],
     },
     crm_gateway: {
-      zh: ['经 CRM 出口', '通过 CRM 统一出口通道转发短信（预留通道配置）。'],
-      en: ['Via CRM Gateway', 'Route SMS through the unified CRM outbound gateway (reserved).'],
+      zh: ['经 CRM Outbox 统一发送', '由 CRM 统一出口代发，网站自主控制 Telnyx 与 Zernio 通道分配及故障回退。'],
+      en: ['Via CRM Outbox', 'Route SMS through the unified CRM outbox with website-controlled Telnyx/Zernio routing and failover.'],
     },
     zernio: {
-      zh: ['Zernio 独立号', '通过 Zernio 独立业务号码发送短信（预留通道配置）。'],
-      en: ['Zernio Dedicated Number', 'Send SMS via a Zernio dedicated business number (reserved).'],
+      zh: ['Zernio 独立号', '通过 Zernio 独立业务号码直发正式短信，不经 CRM 路由转发。'],
+      en: ['Zernio Dedicated Number', 'Send live SMS directly via a Zernio dedicated business number without CRM routing.'],
     },
   }
   const entry = map[mode]
   const pair = locale === 'en' ? entry.en : entry.zh
   return { label: pair[0], description: pair[1] }
+}
+
+export function translateSmsProvider(provider: SmsProvider, locale: AdminLocale): string {
+  if (provider === 'telnyx') return locale === 'en' ? 'Telnyx SMS' : 'Telnyx 短信'
+  return locale === 'en' ? 'Zernio SMS' : 'Zernio 短信'
+}
+
+export function translateSmsProviderShort(provider: SmsProvider): string {
+  return provider === 'telnyx' ? 'Telnyx' : 'Zernio'
+}
+
+export function getAlternateSmsProvider(provider: SmsProvider): SmsProvider {
+  return provider === 'telnyx' ? 'zernio' : 'telnyx'
+}
+
+export interface LogRouteBadgeInfo {
+  providerKey: string
+  label: string
+  isFallback: boolean
+  fallbackLabel: string | null
+  tooltip: string | null
+}
+
+function normalizeRouteProvider(raw: unknown): SmsProvider | null {
+  return raw === 'telnyx' || raw === 'zernio' ? raw : null
+}
+
+export function resolveLogRouteBadge(
+  entry: CommsDeliveryLogEntry,
+  locale: AdminLocale
+): LogRouteBadgeInfo | null {
+  if (entry.channel !== 'sms') return null
+
+  const meta =
+    entry.meta_json && typeof entry.meta_json === 'object' && !Array.isArray(entry.meta_json)
+      ? (entry.meta_json as CommsDeliveryLogMeta)
+      : null
+
+  const metaProvider =
+    normalizeRouteProvider(meta?.provider) ?? normalizeRouteProvider(meta?.provider_override)
+  const primaryProvider = normalizeRouteProvider(meta?.primaryProvider)
+  const viaCrm = meta?.via === 'crm_gateway' || entry.provider === 'crm_gateway'
+  const isFallback = Boolean(
+    meta?.fallbackReason || (primaryProvider && metaProvider && primaryProvider !== metaProvider)
+  )
+  const fallbackLabel = isFallback ? (locale === 'en' ? 'Fallback' : '已回退') : null
+
+  if (metaProvider) {
+    const shortName = translateSmsProviderShort(metaProvider)
+    const label = viaCrm ? `CRM · ${shortName}` : shortName
+    const tooltip = isFallback
+      ? primaryProvider && primaryProvider !== metaProvider
+        ? locale === 'en'
+          ? `Switched from ${translateSmsProviderShort(primaryProvider)} to ${shortName}`
+          : `由 ${translateSmsProviderShort(primaryProvider)} 故障回退至 ${shortName}`
+        : locale === 'en'
+          ? `Delivered via backup channel ${shortName}`
+          : `经备用通道 ${shortName} 回退发送`
+      : null
+    return {
+      providerKey: metaProvider,
+      label,
+      isFallback,
+      fallbackLabel,
+      tooltip,
+    }
+  }
+
+  if (entry.provider === 'telnyx' || entry.provider === 'zernio') {
+    return {
+      providerKey: entry.provider,
+      label: translateSmsProviderShort(entry.provider),
+      isFallback: false,
+      fallbackLabel: null,
+      tooltip: null,
+    }
+  }
+
+  if (entry.provider === 'crm_gateway') {
+    return {
+      providerKey: 'crm_gateway',
+      label: locale === 'en' ? 'CRM Outbox' : 'CRM 通道',
+      isFallback: false,
+      fallbackLabel: null,
+      tooltip: null,
+    }
+  }
+
+  return null
+}
+
+export interface SmsTestRoutePreview {
+  primaryProvider: SmsProvider | null
+  primaryAccountId: string | null
+  fallbackProvider: SmsProvider | null
+  fallbackAccountId: string | null
+  source: 'override' | 'template_override' | 'global_policy' | 'direct' | 'dry_run' | 'disabled'
+}
+
+export function resolveSmsTestRoutePreview(
+  mode: SmsProviderMode,
+  policy: SmsRoutingPolicy | null | undefined,
+  templateKey: string,
+  providerOverride?: SmsProvider
+): SmsTestRoutePreview {
+  if (mode === 'disabled') {
+    return {
+      primaryProvider: null,
+      primaryAccountId: null,
+      fallbackProvider: null,
+      fallbackAccountId: null,
+      source: 'disabled',
+    }
+  }
+  if (mode === 'dry_run') {
+    return {
+      primaryProvider: null,
+      primaryAccountId: null,
+      fallbackProvider: null,
+      fallbackAccountId: null,
+      source: 'dry_run',
+    }
+  }
+  if (mode === 'telnyx' || mode === 'zernio') {
+    return {
+      primaryProvider: mode,
+      primaryAccountId: null,
+      fallbackProvider: null,
+      fallbackAccountId: null,
+      source: 'direct',
+    }
+  }
+
+  const effectivePolicy: SmsRoutingPolicy = policy ?? {
+    default_provider: 'telnyx',
+    default_channel_account_id: null,
+    fallback_provider: null,
+    fallback_channel_account_id: null,
+    template_overrides: {},
+  }
+
+  const override = Object.prototype.hasOwnProperty.call(
+    effectivePolicy.template_overrides,
+    templateKey
+  )
+    ? effectivePolicy.template_overrides[templateKey]
+    : undefined
+
+  const primary = override?.provider ?? effectivePolicy.default_provider
+  const primaryAccount =
+    (override ? override.channel_account_id : effectivePolicy.default_channel_account_id) ?? null
+  const fallback =
+    override?.fallback_provider === undefined
+      ? effectivePolicy.fallback_provider
+      : override.fallback_provider
+  const fallbackAccount =
+    (override?.fallback_channel_account_id === undefined &&
+    fallback === effectivePolicy.fallback_provider
+      ? effectivePolicy.fallback_channel_account_id
+      : override?.fallback_channel_account_id) ?? null
+
+  if (providerOverride) {
+    let account: string | null = null
+    if (providerOverride === primary) account = primaryAccount
+    else if (providerOverride === fallback) account = fallbackAccount
+    else if (providerOverride === effectivePolicy.default_provider) {
+      account = effectivePolicy.default_channel_account_id ?? null
+    } else if (providerOverride === effectivePolicy.fallback_provider) {
+      account = effectivePolicy.fallback_channel_account_id ?? null
+    }
+    return {
+      primaryProvider: providerOverride,
+      primaryAccountId: account,
+      fallbackProvider: null,
+      fallbackAccountId: null,
+      source: 'override',
+    }
+  }
+
+  const effectiveFallback = fallback && fallback !== primary ? fallback : null
+  return {
+    primaryProvider: primary,
+    primaryAccountId: primaryAccount,
+    fallbackProvider: effectiveFallback,
+    fallbackAccountId: effectiveFallback ? fallbackAccount : null,
+    source: override ? 'template_override' : 'global_policy',
+  }
 }
 
 export function translateSuppressionReason(
@@ -652,6 +888,16 @@ export function translateDeliveryErrorCode(
 // Form Payload Builders & Local Preview Helpers
 // ============================================================================
 
+export type TemplateOverrideMode = 'default' | SmsProvider
+export type TemplateFallbackMode = 'inherit' | 'none' | SmsProvider
+
+export interface TemplateRouteOverrideDraft {
+  mode: TemplateOverrideMode
+  channel_account_id: string
+  fallback_mode: TemplateFallbackMode
+  fallback_channel_account_id: string
+}
+
 export interface SmsChannelDraft {
   provider_mode: SmsProviderMode
   from_number: string
@@ -664,9 +910,59 @@ export interface SmsChannelDraft {
   clear_api_key: boolean
   webhook_secret_input: string
   clear_webhook_secret: boolean
+  crm_api_base_url: string
+  crm_token_url: string
+  crm_client_id: string
+  crm_client_secret_input: string
+  clear_crm_client_secret: boolean
+  crm_bearer_token_input: string
+  clear_crm_bearer_token: boolean
+  crm_webhook_secret_input: string
+  clear_crm_webhook_secret: boolean
+  zernio_api_base_url: string
+  zernio_account_id: string
+  zernio_api_key_input: string
+  clear_zernio_api_key: boolean
+  routing_default_provider: SmsProvider
+  routing_default_channel_account_id: string
+  routing_fallback_enabled: boolean
+  routing_fallback_provider: SmsProvider
+  routing_fallback_channel_account_id: string
+  routing_template_overrides: Record<string, TemplateRouteOverrideDraft>
 }
 
 export function createSmsChannelDraft(config: SmsChannelRead): SmsChannelDraft {
+  const policy = config.routing_policy ?? {
+    default_provider: 'telnyx' as const,
+    default_channel_account_id: null,
+    fallback_provider: null,
+    fallback_channel_account_id: null,
+    template_overrides: {},
+  }
+  const defaultProvider: SmsProvider = policy.default_provider ?? 'telnyx'
+  const fallbackEnabled = Boolean(
+    policy.fallback_provider && policy.fallback_provider !== defaultProvider
+  )
+  const fallbackProvider: SmsProvider =
+    fallbackEnabled && policy.fallback_provider
+      ? policy.fallback_provider
+      : getAlternateSmsProvider(defaultProvider)
+
+  const templateOverrides: Record<string, TemplateRouteOverrideDraft> = {}
+  for (const [key, item] of Object.entries(policy.template_overrides ?? {})) {
+    templateOverrides[key] = {
+      mode: item.provider,
+      channel_account_id: item.channel_account_id ?? '',
+      fallback_mode:
+        item.fallback_provider === undefined
+          ? 'inherit'
+          : item.fallback_provider === null
+            ? 'none'
+            : item.fallback_provider,
+      fallback_channel_account_id: item.fallback_channel_account_id ?? '',
+    }
+  }
+
   return {
     provider_mode: config.provider_mode,
     from_number: config.from_number ?? '',
@@ -682,6 +978,25 @@ export function createSmsChannelDraft(config: SmsChannelRead): SmsChannelDraft {
     clear_api_key: false,
     webhook_secret_input: '',
     clear_webhook_secret: false,
+    crm_api_base_url: config.crm_api_base_url ?? '',
+    crm_token_url: config.crm_token_url ?? '',
+    crm_client_id: config.crm_client_id ?? '',
+    crm_client_secret_input: '',
+    clear_crm_client_secret: false,
+    crm_bearer_token_input: '',
+    clear_crm_bearer_token: false,
+    crm_webhook_secret_input: '',
+    clear_crm_webhook_secret: false,
+    zernio_api_base_url: config.zernio_api_base_url || DEFAULT_ZERNIO_API_BASE_URL,
+    zernio_account_id: config.zernio_account_id ?? '',
+    zernio_api_key_input: '',
+    clear_zernio_api_key: false,
+    routing_default_provider: defaultProvider,
+    routing_default_channel_account_id: policy.default_channel_account_id ?? '',
+    routing_fallback_enabled: fallbackEnabled,
+    routing_fallback_provider: fallbackProvider,
+    routing_fallback_channel_account_id: policy.fallback_channel_account_id ?? '',
+    routing_template_overrides: templateOverrides,
   }
 }
 
@@ -691,6 +1006,23 @@ export function parseAllowedLinkHosts(raw: string): string[] {
     .map(s => s.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, ''))
     .filter(Boolean)
   return [...new Set(items)]
+}
+
+function applyOptionalSecretField<
+  K extends
+    | 'api_key'
+    | 'webhook_secret'
+    | 'crm_client_secret'
+    | 'crm_bearer_token'
+    | 'crm_webhook_secret'
+    | 'zernio_api_key',
+>(payload: SmsChannelWrite, key: K, rawInput: string, clear: boolean) {
+  const trimmed = rawInput.trim()
+  if (clear) {
+    payload[key] = null
+  } else if (trimmed && !trimmed.startsWith('••••')) {
+    payload[key] = trimmed
+  }
 }
 
 /**
@@ -706,6 +1038,39 @@ export function buildSmsChannelWritePayload(
   const fromNormalized = fromTrimmed ? normalizeSmsNumber(fromTrimmed) : null
   const hosts = parseAllowedLinkHosts(draft.allowed_link_hosts_text)
 
+  const defaultProvider = draft.routing_default_provider
+  const fallbackProvider: SmsProvider | null = draft.routing_fallback_enabled
+    ? draft.routing_fallback_provider !== defaultProvider
+      ? draft.routing_fallback_provider
+      : getAlternateSmsProvider(defaultProvider)
+    : null
+
+  const templateOverrides: NonNullable<SmsChannelWrite['routing_policy']>['template_overrides'] = {}
+  for (const [key, item] of Object.entries(draft.routing_template_overrides)) {
+    if (item.mode === 'default') continue
+    const override: {
+      provider: SmsProvider
+      channel_account_id?: string | null
+      fallback_provider?: SmsProvider | null
+      fallback_channel_account_id?: string | null
+    } = { provider: item.mode }
+
+    const accountId = item.channel_account_id.trim()
+    if (accountId) override.channel_account_id = accountId
+
+    if (item.fallback_mode === 'none') {
+      override.fallback_provider = null
+    } else if (item.fallback_mode === 'telnyx' || item.fallback_mode === 'zernio') {
+      if (item.fallback_mode !== item.mode) {
+        override.fallback_provider = item.fallback_mode
+        const fbAccountId = item.fallback_channel_account_id.trim()
+        if (fbAccountId) override.fallback_channel_account_id = fbAccountId
+      }
+    }
+
+    templateOverrides[key] = override
+  }
+
   const payload: SmsChannelWrite = {
     version,
     provider_mode: draft.provider_mode,
@@ -715,21 +1080,53 @@ export function buildSmsChannelWritePayload(
     us_ca_only: draft.us_ca_only,
     allowed_link_hosts: hosts.length > 0 ? hosts : [...DEFAULT_SMS_HOSTS],
     webhook_enabled: draft.provider_mode === 'telnyx' ? draft.webhook_enabled : false,
+    crm_api_base_url: draft.crm_api_base_url.trim() || null,
+    crm_token_url: draft.crm_token_url.trim() || null,
+    crm_client_id: draft.crm_client_id.trim() || null,
+    zernio_api_base_url: draft.zernio_api_base_url.trim() || DEFAULT_ZERNIO_API_BASE_URL,
+    zernio_account_id: draft.zernio_account_id.trim() || null,
+    routing_policy: {
+      default_provider: defaultProvider,
+      default_channel_account_id: draft.routing_default_channel_account_id.trim() || null,
+      fallback_provider: fallbackProvider,
+      fallback_channel_account_id: fallbackProvider
+        ? draft.routing_fallback_channel_account_id.trim() || null
+        : null,
+      template_overrides: templateOverrides,
+    },
   }
 
-  const trimmedApiKey = draft.api_key_input.trim()
-  if (draft.clear_api_key) {
-    payload.api_key = null
-  } else if (trimmedApiKey && !trimmedApiKey.startsWith('••••')) {
-    payload.api_key = trimmedApiKey
-  }
-
-  const trimmedWebhookSecret = draft.webhook_secret_input.trim()
-  if (draft.clear_webhook_secret) {
-    payload.webhook_secret = null
-  } else if (trimmedWebhookSecret && !trimmedWebhookSecret.startsWith('••••')) {
-    payload.webhook_secret = trimmedWebhookSecret
-  }
+  applyOptionalSecretField(payload, 'api_key', draft.api_key_input, draft.clear_api_key)
+  applyOptionalSecretField(
+    payload,
+    'webhook_secret',
+    draft.webhook_secret_input,
+    draft.clear_webhook_secret
+  )
+  applyOptionalSecretField(
+    payload,
+    'crm_client_secret',
+    draft.crm_client_secret_input,
+    draft.clear_crm_client_secret
+  )
+  applyOptionalSecretField(
+    payload,
+    'crm_bearer_token',
+    draft.crm_bearer_token_input,
+    draft.clear_crm_bearer_token
+  )
+  applyOptionalSecretField(
+    payload,
+    'crm_webhook_secret',
+    draft.crm_webhook_secret_input,
+    draft.clear_crm_webhook_secret
+  )
+  applyOptionalSecretField(
+    payload,
+    'zernio_api_key',
+    draft.zernio_api_key_input,
+    draft.clear_zernio_api_key
+  )
 
   return payload
 }

@@ -17,6 +17,7 @@ import { useStaffSession } from '@/lib/session-context'
 import {
   DEFAULT_SMS_HOSTS,
   commsApi,
+  translateSmsProvider,
   translateSmsProviderMode,
   type CommsChannels,
   type CommsOverview,
@@ -209,6 +210,15 @@ export function CommsCenterWorkbench() {
               <MessageSquare className="h-3.5 w-3.5" />
             </div>
             <div className="mt-2 text-sm font-semibold text-foreground">{smsModeLabel}</div>
+            {overview?.sms_channel.provider_mode === 'crm_gateway' && (
+              <div className="mt-0.5 text-[11px] text-muted-foreground">
+                {t('默认通道：', 'Default: ')}
+                {translateSmsProvider(
+                  overview.sms_channel.routing_policy.default_provider,
+                  locale
+                )}
+              </div>
+            )}
           </CardContent>
         </Card>
 
@@ -269,6 +279,7 @@ export function CommsCenterWorkbench() {
             canManage={canManage}
             allowedLinkHosts={allowedLinkHosts}
             smsProviderMode={overview?.sms_channel.provider_mode ?? 'disabled'}
+            smsRoutingPolicy={overview?.sms_channel.routing_policy}
             onReloadTemplates={loadTemplates}
             onTemplateSaved={handleTemplateSaved}
             onSwitchToLogs={handleSwitchToLogs}

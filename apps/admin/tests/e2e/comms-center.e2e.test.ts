@@ -7,7 +7,9 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright'
 import {
+  CommsTestSend,
   DEFAULT_SMS_HOSTS,
+  SmsChannelWrite,
   analyzeSmsText,
   type CommsDeliveryLog,
   type CommsTemplate,
@@ -15,6 +17,10 @@ import {
   type SmsChannelRead,
   type SmsSuppression,
 } from '@d4u/contracts'
+
+type MockDeliveryLog = CommsDeliveryLog & {
+  meta_json?: Record<string, unknown> | null
+}
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url))
 const ADMIN_ROOT = path.resolve(THIS_DIR, '../..')
@@ -116,6 +122,40 @@ function createCommsMockMedusa() {
       updated_at: null,
     },
     {
+      template_key: 'sms_order_delivered',
+      channel: 'sms',
+      name: 'Order delivered',
+      category: 'delivery',
+      enabled: true,
+      subject: null,
+      body_html: null,
+      body_text: '365D4U: Your package has been delivered. Reply if you need help. Reply STOP to opt out.',
+      use_brand_layout: false,
+      allowed_variables: [],
+      compliance_scope: 'delivery_notification',
+      is_customized: false,
+      version: 0,
+      updated_by: null,
+      updated_at: null,
+    },
+    {
+      template_key: 'sms_customer_support_reply',
+      channel: 'sms',
+      name: 'Customer support reply',
+      category: 'manual_support',
+      enabled: true,
+      subject: null,
+      body_html: null,
+      body_text: '365D4U Support: {{MESSAGE}} Reply STOP to opt out.',
+      use_brand_layout: false,
+      allowed_variables: ['MESSAGE'],
+      compliance_scope: 'customer_care',
+      is_customized: false,
+      version: 0,
+      updated_by: null,
+      updated_at: null,
+    },
+    {
       template_key: 'sms_custom_update',
       channel: 'sms',
       name: 'Custom order update',
@@ -143,9 +183,29 @@ function createCommsMockMedusa() {
     us_ca_only: true,
     allowed_link_hosts: [...DEFAULT_SMS_HOSTS],
     webhook_enabled: false,
+    crm_api_base_url: null,
+    crm_token_url: null,
+    crm_client_id: null,
+    zernio_api_base_url: 'https://api.zernio.com',
+    zernio_account_id: null,
+    routing_policy: {
+      default_provider: 'telnyx',
+      default_channel_account_id: null,
+      fallback_provider: null,
+      fallback_channel_account_id: null,
+      template_overrides: {},
+    },
     has_api_key: true,
     api_key_masked: '••••9a2f',
     has_webhook_secret: false,
+    has_crm_client_secret: false,
+    crm_client_secret_masked: null,
+    has_crm_bearer_token: true,
+    crm_bearer_token_masked: '••••bt88',
+    has_crm_webhook_secret: false,
+    crm_webhook_secret_masked: null,
+    has_zernio_api_key: false,
+    zernio_api_key_masked: null,
     updated_at: '2026-12-28T01:00:00.000Z',
     updated_by: 'usr_mgr',
   }
@@ -160,7 +220,30 @@ function createCommsMockMedusa() {
     updated_by: 'usr_mgr',
   }
 
-  const deliveryLogs: CommsDeliveryLog[] = [
+  const deliveryLogs: MockDeliveryLog[] = [
+    {
+      id: '66666666-6666-4666-8666-666666666666',
+      channel: 'sms',
+      template_key: 'sms_order_shipped',
+      recipient_masked: '+1***0188',
+      order_no: '200202',
+      provider: 'crm_gateway',
+      provider_message_id: 'crm_msg_200202',
+      status: 'delivered',
+      error_code: null,
+      error_message: null,
+      segment_count: 1,
+      is_test: false,
+      created_at: '2026-12-28T05:10:00.000Z',
+      updated_at: '2026-12-28T05:10:05.000Z',
+      can_retry: false,
+      meta_json: {
+        via: 'crm_gateway',
+        provider: 'zernio',
+        primaryProvider: 'telnyx',
+        fallbackReason: 'provider_unavailable',
+      },
+    },
     {
       id: '11111111-1111-4111-8111-111111111111',
       channel: 'sms',
@@ -366,38 +449,84 @@ function createCommsMockMedusa() {
     if (pathname === '/admin/comms/channels/sms_channel' && method === 'PUT') {
       const body = await readJsonBody(req)
       captured.smsChannelPuts.push(body)
-      if (body.version !== smsChannel.version) {
+      const parsedRes = SmsChannelWrite.safeParse(body)
+      if (!parsedRes.success) {
+        return sendJson(400, {
+          code: 'invalid_input',
+          fields: parsedRes.error.issues.map(i => i.path.join('.')),
+        })
+      }
+      const parsed = parsedRes.data
+      if (parsed.version !== smsChannel.version) {
         return sendJson(409, { code: 'version_conflict' })
       }
-      const nextHasApiKey =
-        body.api_key === null ? false : body.api_key ? true : smsChannel.has_api_key
-      const nextMasked =
-        body.api_key === null
-          ? null
-          : typeof body.api_key === 'string'
-            ? '••••' + body.api_key.slice(-4)
-            : smsChannel.api_key_masked
+      const updateMaskedSecret = (
+        incoming: string | null | undefined,
+        prevHas: boolean,
+        prevMask: string | null
+      ): [boolean, string | null] => {
+        if (incoming === null) return [false, null]
+        if (typeof incoming === 'string') return [true, '••••' + incoming.slice(-4)]
+        return [prevHas, prevMask]
+      }
+      const [hasApiKey, apiKeyMasked] = updateMaskedSecret(
+        parsed.api_key,
+        smsChannel.has_api_key,
+        smsChannel.api_key_masked
+      )
+      const [hasCrmClientSecret, crmClientSecretMasked] = updateMaskedSecret(
+        parsed.crm_client_secret,
+        smsChannel.has_crm_client_secret,
+        smsChannel.crm_client_secret_masked
+      )
+      const [hasCrmBearerToken, crmBearerTokenMasked] = updateMaskedSecret(
+        parsed.crm_bearer_token,
+        smsChannel.has_crm_bearer_token,
+        smsChannel.crm_bearer_token_masked
+      )
+      const [hasCrmWebhookSecret, crmWebhookSecretMasked] = updateMaskedSecret(
+        parsed.crm_webhook_secret,
+        smsChannel.has_crm_webhook_secret,
+        smsChannel.crm_webhook_secret_masked
+      )
+      const [hasZernioApiKey, zernioApiKeyMasked] = updateMaskedSecret(
+        parsed.zernio_api_key,
+        smsChannel.has_zernio_api_key,
+        smsChannel.zernio_api_key_masked
+      )
       smsChannel = {
         ...smsChannel,
-        provider_mode: body.provider_mode as SmsChannelRead['provider_mode'],
-        from_number: (body.from_number as string | null) ?? null,
-        messaging_profile_id: (body.messaging_profile_id as string | null) ?? null,
-        campaign_id: (body.campaign_id as string | null) ?? null,
-        us_ca_only: Boolean(body.us_ca_only),
-        allowed_link_hosts: Array.isArray(body.allowed_link_hosts)
-          ? (body.allowed_link_hosts as string[])
-          : smsChannel.allowed_link_hosts,
-        webhook_enabled: Boolean(body.webhook_enabled),
-        has_api_key: nextHasApiKey,
-        api_key_masked: nextMasked,
+        provider_mode: parsed.provider_mode,
+        from_number: parsed.from_number,
+        messaging_profile_id: parsed.messaging_profile_id,
+        campaign_id: parsed.campaign_id,
+        us_ca_only: parsed.us_ca_only,
+        allowed_link_hosts: parsed.allowed_link_hosts,
+        webhook_enabled: parsed.webhook_enabled,
+        crm_api_base_url: parsed.crm_api_base_url,
+        crm_token_url: parsed.crm_token_url,
+        crm_client_id: parsed.crm_client_id,
+        zernio_api_base_url: parsed.zernio_api_base_url,
+        zernio_account_id: parsed.zernio_account_id,
+        routing_policy: parsed.routing_policy,
+        has_api_key: hasApiKey,
+        api_key_masked: apiKeyMasked,
         has_webhook_secret:
-          body.webhook_secret === null
+          parsed.webhook_secret === null
             ? false
-            : body.webhook_secret
+            : parsed.webhook_secret
               ? true
               : smsChannel.has_webhook_secret,
+        has_crm_client_secret: hasCrmClientSecret,
+        crm_client_secret_masked: crmClientSecretMasked,
+        has_crm_bearer_token: hasCrmBearerToken,
+        crm_bearer_token_masked: crmBearerTokenMasked,
+        has_crm_webhook_secret: hasCrmWebhookSecret,
+        crm_webhook_secret_masked: crmWebhookSecretMasked,
+        has_zernio_api_key: hasZernioApiKey,
+        zernio_api_key_masked: zernioApiKeyMasked,
         version: smsChannel.version + 1,
-        updated_at: '2026-12-28T06:00:00.000Z',
+        updated_at: `2026-12-28T06:00:0${smsChannel.version}.000Z`,
         updated_by: 'usr_manager',
       }
       return sendJson(200, smsChannel)
@@ -499,8 +628,16 @@ function createCommsMockMedusa() {
 
     if (pathname === '/admin/comms/test-send' && method === 'POST') {
       const body = await readJsonBody(req)
+      const parsedRes = CommsTestSend.safeParse(body)
+      if (!parsedRes.success) {
+        return sendJson(400, {
+          code: 'invalid_input',
+          fields: parsedRes.error.issues.map(i => i.path.join('.')),
+        })
+      }
       captured.testSends.push(body)
-      const id = '33333333-3333-4333-8333-333333333333'
+      const seq = captured.testSends.length
+      const id = `33333333-3333-4333-8333-33333333330${seq}`
       const status = body.dry_run !== false ? 'dry_run' : 'sent'
       deliveryLogs.unshift({
         id,
@@ -509,16 +646,30 @@ function createCommsMockMedusa() {
         recipient_masked:
           body.channel === 'email' ? 't***@365d4u.com' : '+1***0199',
         order_no: null,
-        provider: body.channel === 'email' ? 'smtp' : 'dry_run',
+        provider:
+          body.channel === 'email'
+            ? 'smtp'
+            : smsChannel.provider_mode === 'crm_gateway'
+              ? 'crm_gateway'
+              : 'dry_run',
         provider_message_id: null,
         status,
         error_code: null,
         error_message: null,
         segment_count: body.channel === 'sms' ? 1 : null,
         is_test: true,
-        created_at: '2026-12-28T06:10:00.000Z',
-        updated_at: '2026-12-28T06:10:00.000Z',
+        created_at: `2026-12-28T06:10:0${seq}.000Z`,
+        updated_at: `2026-12-28T06:10:0${seq}.000Z`,
         can_retry: false,
+        ...(body.channel === 'sms' && body.provider_override
+          ? {
+              meta_json: {
+                via: smsChannel.provider_mode,
+                provider: body.provider_override,
+                provider_override: body.provider_override,
+              },
+            }
+          : {}),
       })
       return sendJson(200, { id, status, error_code: null })
     }
@@ -787,9 +938,192 @@ test('Item 899 Stage 2 Comms Center E2E: 3 tabs, SMS phone/host/segment checks, 
     assert.equal('api_key' in mock.captured.smsChannelPuts[0], false)
     assert.equal(mock.captured.smsChannelPuts[0].provider_mode, 'telnyx')
 
-    // Tab 3: Delivery Logs filter + Retry + SMS Opt-Out list (STOP protected vs manual block add/remove)
+    // Stage 2 (1): CRM Outbox credentials + routing policy + per-template overrides + reload persistence
+    await page.click('[data-testid="comms-sms-mode-option-crm_gateway"]')
+    await page.waitForSelector('[data-testid="comms-crm-connection-section"]')
+    await page.waitForSelector('[data-testid="comms-routing-policy-section"]')
+    // Verify pre-existing bearer token masked badge is shown and blank keeps it
+    const crmBearerMask = await page.textContent('[data-testid="comms-crm-bearer-token-masked"]')
+    assert.match(crmBearerMask || '', /••••bt88/)
+
+    await page.fill('[data-testid="comms-crm-api-base-url-input"]', 'https://crm.365d4u.com')
+    await page.fill('[data-testid="comms-crm-token-url-input"]', 'https://crm.365d4u.com/auth/token')
+    await page.fill('[data-testid="comms-crm-client-id-input"]', 'medusa_web_client')
+    await page.fill('[data-testid="comms-crm-client-secret-input"]', 'crm_secret_abcd1234')
+    await page.fill('[data-testid="comms-crm-webhook-secret-input"]', 'crm_status_wxyz5678')
+
+    // Global default -> Zernio + account ID + enable failover (auto backup Telnyx + account ID)
+    await page.click('[data-testid="comms-routing-default-zernio"]')
+    await page.fill('[data-testid="comms-routing-default-account-input"]', 'acc_zernio_main')
+    await page.click('[data-testid="comms-routing-fallback-switch"]')
+    await page.waitForSelector('[data-testid="comms-routing-fallback-fields"]')
+    const fbProviderText = await page.textContent('[data-testid="comms-routing-fallback-provider"]')
+    assert.match(fbProviderText || '', /Telnyx/)
+    await page.fill('[data-testid="comms-routing-fallback-account-input"]', 'acc_telnyx_backup')
+
+    // Per-template override: sms_order_shipped -> Telnyx + account + No Failover
+    await page.click('[data-testid="comms-routing-template-select-sms_order_shipped"]')
+    await page.getByRole('option', { name: /Telnyx/ }).click()
+    await page.waitForSelector('[data-testid="comms-routing-template-detail-sms_order_shipped"]')
+    await page.fill(
+      '[data-testid="comms-routing-template-account-sms_order_shipped"]',
+      'acc_telnyx_ship'
+    )
+    await page.click('[data-testid="comms-routing-template-fallback-sms_order_shipped"]')
+    await page.getByRole('option', { name: /不启用回退|No Failover/ }).click()
+
+    await page.click('[data-testid="comms-save-sms-channel-btn"]')
+    await page.waitForFunction(() => {
+      const card = document.querySelector('[data-testid="comms-sms-channel-card"]')
+      return card?.textContent?.includes('v4')
+    })
+
+    const crmPut = mock.captured.smsChannelPuts[1]
+    assert.equal(crmPut.provider_mode, 'crm_gateway')
+    assert.equal(crmPut.crm_api_base_url, 'https://crm.365d4u.com')
+    assert.equal(crmPut.crm_token_url, 'https://crm.365d4u.com/auth/token')
+    assert.equal(crmPut.crm_client_id, 'medusa_web_client')
+    assert.equal(crmPut.crm_client_secret, 'crm_secret_abcd1234')
+    assert.equal(crmPut.crm_webhook_secret, 'crm_status_wxyz5678')
+    assert.equal('crm_bearer_token' in crmPut, false)
+    assert.deepEqual(crmPut.routing_policy, {
+      default_provider: 'zernio',
+      default_channel_account_id: 'acc_zernio_main',
+      fallback_provider: 'telnyx',
+      fallback_channel_account_id: 'acc_telnyx_backup',
+      template_overrides: {
+        sms_order_shipped: {
+          provider: 'telnyx',
+          channel_account_id: 'acc_telnyx_ship',
+          fallback_provider: null,
+        },
+      },
+    })
+
+    // Verify masked badges updated & reload verifies full persistence/echo
+    await page.reload({ waitUntil: 'networkidle' })
+    await page.click('[data-testid="comms-tab-channels"]')
+    await page.waitForSelector('[data-testid="comms-crm-client-secret-masked"]')
+    assert.match(
+      (await page.textContent('[data-testid="comms-crm-client-secret-masked"]')) || '',
+      /••••1234/
+    )
+    assert.match(
+      (await page.textContent('[data-testid="comms-crm-webhook-secret-masked"]')) || '',
+      /••••5678/
+    )
+    assert.equal(
+      await page.inputValue('[data-testid="comms-routing-template-account-sms_order_shipped"]'),
+      'acc_telnyx_ship'
+    )
+
+    // Verify zero backdrop-blur & zero engineering jargon in rendered CRM UI
+    const uiGuardCheck = await page.evaluate(() => {
+      const root = document.querySelector('[data-testid="comms-sms-channel-card"]')
+      const text = root?.textContent || ''
+      const hasForbiddenJargon = /\b(?:OAuth2|HMAC|Webhook Secret|Ed25519|JSONB|AES-256|Graphile)\b/i.test(
+        text
+      )
+      const nodes = root ? Array.from(root.querySelectorAll('*')) : []
+      const hasBackdropBlur = nodes.some(el => {
+        const style = window.getComputedStyle(el)
+        return (
+          style.backdropFilter &&
+          style.backdropFilter !== 'none' &&
+          /blur/i.test(style.backdropFilter)
+        )
+      })
+      return { hasForbiddenJargon, hasBackdropBlur }
+    })
+    assert.equal(uiGuardCheck.hasForbiddenJargon, false)
+    assert.equal(uiGuardCheck.hasBackdropBlur, false)
+
+    // Stage 2 (3): Test Send modal with provider_override ('telnyx' and 'zernio') in crm_gateway mode
+    await page.click('[data-testid="comms-channel-test-sms-btn"]')
+    await page.waitForSelector('[data-testid="comms-test-send-dialog"]')
+    await page.fill('[data-testid="comms-test-recipient-input"]', '4155550199')
+
+    await page.click('[data-testid="comms-test-provider-override-select"]')
+    await page.click('[data-testid="comms-test-provider-option-telnyx"]')
+    await page.click('[data-testid="comms-test-send-submit"]')
+    await page.waitForSelector('[data-testid="comms-test-send-channel-hit"]')
+    assert.equal(mock.captured.testSends.at(-1)?.provider_override, 'telnyx')
+    assert.match(
+      (await page.textContent('[data-testid="comms-test-send-channel-hit"]')) || '',
+      /Telnyx/
+    )
+    assert.match(
+      (await page.textContent('[data-testid="comms-test-send-mode-badge"]')) || '',
+      /模拟测试|Simulated/
+    )
+
+    await page.click('[data-testid="comms-test-provider-override-select"]')
+    await page.click('[data-testid="comms-test-provider-option-zernio"]')
+    await page.click('[data-testid="comms-test-send-submit"]')
+    await page.waitForFunction(() => {
+      const el = document.querySelector('[data-testid="comms-test-send-channel-hit"]')
+      return Boolean(el?.textContent?.includes('Zernio'))
+    })
+    assert.equal(mock.captured.testSends.at(-1)?.provider_override, 'zernio')
+    await page.keyboard.press('Escape')
+
+    // Stage 2 (2): Zernio direct mode config + masked key + explicit clear
+    await page.click('[data-testid="comms-sms-mode-option-zernio"]')
+    await page.waitForSelector('[data-testid="comms-zernio-connection-section"]')
+    assert.equal(
+      await page.inputValue('[data-testid="comms-zernio-api-base-url-input"]'),
+      'https://api.zernio.com'
+    )
+    await page.fill('[data-testid="comms-zernio-account-id-input"]', 'acc_zernio_direct_9')
+    await page.fill('[data-testid="comms-zernio-api-key-input"]', 'zernio_live_key_7788')
+    await page.click('[data-testid="comms-save-sms-channel-btn"]')
+    await page.waitForFunction(() => {
+      const card = document.querySelector('[data-testid="comms-sms-channel-card"]')
+      return card?.textContent?.includes('v5')
+    })
+    assert.equal(mock.captured.smsChannelPuts.at(-1)?.provider_mode, 'zernio')
+    assert.equal(mock.captured.smsChannelPuts.at(-1)?.zernio_account_id, 'acc_zernio_direct_9')
+    assert.equal(mock.captured.smsChannelPuts.at(-1)?.zernio_api_key, 'zernio_live_key_7788')
+    await page.waitForSelector('[data-testid="comms-zernio-api-key-masked"]')
+    assert.match(
+      (await page.textContent('[data-testid="comms-zernio-api-key-masked"]')) || '',
+      /••••7788/
+    )
+
+    // Explicit clear Zernio API key sends null
+    await page.click('[data-testid="comms-zernio-clear-api-key-btn"]')
+    await page.click('[data-testid="comms-save-sms-channel-btn"]')
+    await page.waitForFunction(() => {
+      const card = document.querySelector('[data-testid="comms-sms-channel-card"]')
+      return card?.textContent?.includes('v6')
+    })
+    assert.equal(mock.captured.smsChannelPuts.at(-1)?.zernio_api_key, null)
+
+    // Switch back to crm_gateway so read-only user below inspects CRM routing policy in read-only mode
+    await page.click('[data-testid="comms-sms-mode-option-crm_gateway"]')
+    await page.click('[data-testid="comms-save-sms-channel-btn"]')
+    await page.waitForFunction(() => {
+      const card = document.querySelector('[data-testid="comms-sms-channel-card"]')
+      return card?.textContent?.includes('v7')
+    })
+
+    // Tab 3: Delivery Logs route badges + filter + Retry + SMS Opt-Out list (STOP protected vs manual block add/remove)
     await page.click('[data-testid="comms-tab-logs"]')
     await page.waitForSelector('[data-testid="comms-logs-table"]')
+
+    // Verify CRM failover log row displays minimal gray route & fallback pills
+    await page.waitForSelector(
+      '[data-testid="comms-log-route-66666666-6666-4666-8666-666666666666"]'
+    )
+    assert.match(
+      (await page.textContent(
+        '[data-testid="comms-log-route-66666666-6666-4666-8666-666666666666"]'
+      )) || '',
+      /Zernio/
+    )
+    await page.waitForSelector(
+      '[data-testid="comms-log-fallback-66666666-6666-4666-8666-666666666666"]'
+    )
 
     // Filter logs by order number 200101 and click Resend on retryable failed SMS
     await page.fill('[data-testid="comms-logs-search-input"]', '200101')
@@ -857,12 +1191,30 @@ test('Item 899 Stage 2 Comms Center E2E: 3 tabs, SMS phone/host/segment checks, 
     await viewerPage.click('[data-testid="comms-filter-sms"]')
     await viewerPage.waitForSelector('[data-testid="comms-sms-bubble-preview"]')
 
-    // Tab 2 read-only: no save or test-send buttons
+    // Tab 2 read-only: CRM routing policy visible, no save/clear/test-send buttons, switches disabled
     await viewerPage.click('[data-testid="comms-tab-channels"]')
     await viewerPage.waitForSelector('[data-testid="comms-internal-recipients-card"]')
+    await viewerPage.waitForSelector('[data-testid="comms-crm-connection-section"]')
+    await viewerPage.waitForSelector('[data-testid="comms-routing-policy-section"]')
     assert.equal(await viewerPage.locator('[data-testid="comms-save-recipients-btn"]').count(), 0)
     assert.equal(await viewerPage.locator('[data-testid="comms-save-sms-channel-btn"]').count(), 0)
     assert.equal(await viewerPage.locator('[data-testid="comms-channel-test-sms-btn"]').count(), 0)
+    assert.equal(
+      await viewerPage.locator('[data-testid="comms-crm-clear-client-secret-btn"]').count(),
+      0
+    )
+    assert.equal(
+      await viewerPage.locator('[data-testid="comms-crm-clear-bearer-token-btn"]').count(),
+      0
+    )
+    assert.equal(
+      await viewerPage.locator('[data-testid="comms-crm-clear-webhook-secret-btn"]').count(),
+      0
+    )
+    assert.equal(
+      await viewerPage.isDisabled('[data-testid="comms-routing-fallback-switch"]'),
+      true
+    )
 
     // Tab 3 read-only: logs & suppressions visible, no retry / add / remove buttons
     await viewerPage.click('[data-testid="comms-tab-logs"]')
