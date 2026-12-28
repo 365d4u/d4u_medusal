@@ -2550,12 +2550,12 @@ export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof us
             }}
             afterShippingToggleSlot={
               signedIn ? (
-                <label className="flex items-center gap-2.5 text-sm text-[#404040] cursor-pointer">
+                <label className="flex items-center gap-3 text-sm sm:text-base text-[#111111] cursor-pointer">
                   <input
                     type="checkbox"
                     checked={saveAddressToAccount}
                     onChange={(e) => setSaveAddressToAccount(e.target.checked)}
-                    className="h-4 w-4 rounded border-[#a3a3a3] accent-[#111111]"
+                    className="size-5 shrink-0 accent-[#0B0B0B]"
                   />
                   <span>Save this shipping address to my account</span>
                 </label>
