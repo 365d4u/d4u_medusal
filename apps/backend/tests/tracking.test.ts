@@ -471,7 +471,7 @@ test('GA retries sign-up automatically and refund by replay without repeating Ze
   assert.deepEqual(ga.slice(2),ga.slice(0,2))
   assert.equal(ga[0].client_id,hints.ga_client_id)
   assert.deepEqual(ga[0].events,[{name:'sign_up',params:{method:'google',session_id:1767225650,engagement_time_msec:1}}])
-  assert.deepEqual(ga[1].events,[{name:'refund',params:{transaction_id:'std_pay_pay_123',currency:'USD',value:3.25,engagement_time_msec:1,session_id:1767225650}}])
+  assert.deepEqual(ga[1].events,[{name:'refund',params:{transaction_id:'std_pay_pay_123',currency:'USD',value:3.25,order_source:'standard',engagement_time_msec:1,session_id:1767225650}}])
   assert.ok((await rows(pg)).every(r=>r.status==='sent'))
   const logs = (await pg.query<Row>('SELECT * FROM d4u_tracking_delivery_log')).rows
   for (const row of [signup,refund]) {
@@ -512,8 +512,12 @@ test('GA-only dispatch previews sign-up and custom card receipts, leaving manual
   assert.equal(wire.name,'purchase')
   assert.equal(wire.params.transaction_id,all[0].event_id)
   assert.equal(wire.params.value,100)
+  assert.equal(wire.params.order_source,'custom_card')
+  assert.equal(wire.params.payment_method,'paypal')
+  assert.equal(wire.params.payment_type,'paypal')
+  assert.equal(wire.params.payment_stage,'custom_deposit')
   assert.deepEqual(signup,{name:'sign_up',params:{method:'unknown',engagement_time_msec:1}})
-  assert.deepEqual(refund,{name:'refund',params:{transaction_id:wire.params.transaction_id,currency:'USD',value:10.1,engagement_time_msec:1}})
+  assert.deepEqual(refund,{name:'refund',params:{transaction_id:wire.params.transaction_id,currency:'USD',value:10.1,order_source:'custom_card',payment_method:'paypal',payment_type:'paypal',engagement_time_msec:1}})
   assert.doesNotMatch(JSON.stringify(logs),/ga-private|RING|api_secret|@example/)
   process.env.ANALYTICS_ZERNIO_MODE='dry_run'
   assert.deepEqual(await dispatcher(scope).dispatch(),{processed:2})
@@ -1120,6 +1124,14 @@ test('v3 native receipts preserve exact cents, applied coupons and normalized pa
     assert.equal(row.payload_json.metadata.shipping_cents,undefined)
     assert.equal(row.payload_json.metadata.tax_cents,undefined)
   }
+  await projectNativeOrder(pg,{...order,payment_collections:[{payments:[{...payment,
+    refunds:[{id:'ref_std_1',status:'succeeded',amount:10,created_at:new Date().toISOString()}]}]}]},undefined,{refundOnly:true})
+  await projectNativeOrder(pg,{...order,id:'ord_two',metadata:{is_invoice:true},payment_collections:[{payments:[
+    {...payment,id:'pay_two',provider_id:'pp_paypal_paypal',data:undefined,
+      refunds:[{id:'ref_inv_1',status:'succeeded',amount:12,created_at:new Date().toISOString()}]}]}]},undefined,{refundOnly:true})
+  const refunds = (await rows(pg)).filter(r=>r.event_name==='order_refunded')
+  assert.deepEqual(refunds.map(r=>[r.order_type,r.payload_json.metadata.payment_method]),
+    [['standard','apple_pay'],['invoice','paypal']])
 })
 
 test('customer login retains GA hints only on the claimed public session and matching touch',async t=>{

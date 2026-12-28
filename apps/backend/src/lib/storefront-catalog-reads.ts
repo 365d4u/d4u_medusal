@@ -38,7 +38,7 @@ const cardMetadata = `LEFT JOIN LATERAL jsonb_to_record(CASE WHEN jsonb_typeof(p
 
 // Internal selectors only. Walk public descendants from high-custom, including
 // products assigned to leaves below the requested capsule.
-export type HighCustomSelection = { category:string | null; ids:string[]; handles:string[] }
+export type HighCustomSelection = { category:string | null; ids:string[]; handles:string[]; includePinScopes?:boolean }
 
 function headerQuery(channels:string[],input:CatalogProductsQuery,pins?:HighCustomSelection,candidates=false) {
   const args = [channels,pins ? pins.category ?? 'high-custom' : input.category_id ?? null,
@@ -46,10 +46,13 @@ function headerQuery(channels:string[],input:CatalogProductsQuery,pins?:HighCust
   const selection = pins && !candidates ? `p.handle=ANY($${args.push(pins.handles)}::text[])` : '$7::text[] IS NULL'
   const exclude = input.exclude_product_ids?.length
     ? `AND p.id <> ALL($${args.push(input.exclude_product_ids)}::text[])` : ''
-  const subtree = pins ? `public_custom(id,matched) AS (
-    SELECT id,handle=$2 FROM product_category
+  // Only the Store aggregate needs the first public child on each path.
+  const scopes = pins?.includePinScopes
+  const subtree = pins ? `public_custom(id,matched${scopes ? ',pin_scope' : ''}) AS (
+    SELECT id,handle=$2${scopes ? ',NULL::text' : ''} FROM product_category
       WHERE handle='high-custom' AND deleted_at IS NULL AND is_active AND NOT is_internal
-    UNION SELECT c.id,s.matched OR c.handle=$2 FROM product_category c JOIN public_custom s ON c.parent_category_id=s.id
+    UNION SELECT c.id,s.matched OR c.handle=$2${scopes ? ',coalesce(s.pin_scope,c.handle::text)' : ''}
+      FROM product_category c JOIN public_custom s ON c.parent_category_id=s.id
       WHERE c.deleted_at IS NULL AND c.is_active AND NOT c.is_internal
   ), subtree AS (SELECT id FROM public_custom WHERE matched)` : `subtree(id) AS (
     SELECT id FROM product_category WHERE id=$2 AND deleted_at IS NULL AND is_active AND NOT is_internal
@@ -62,6 +65,8 @@ function headerQuery(channels:string[],input:CatalogProductsQuery,pins?:HighCust
     GROUP BY sc.product_id
   )
   SELECT ${cardColumns},visible.channel_ids[1] AS sales_channel_id,
+    ${scopes ? `ARRAY(SELECT DISTINCT s.pin_scope FROM product_category_product pc JOIN public_custom s
+      ON s.id=pc.product_category_id WHERE pc.product_id=p.id AND s.pin_scope IS NOT NULL) AS pin_scopes,` : ''}
     p.metadata->'catalog_cover_video' AS catalog_cover_video${candidates ? ',p.updated_at' : ''}
   FROM visible JOIN product p ON p.id=visible.product_id
     LEFT JOIN LATERAL (SELECT array_agg(c.handle) FILTER (WHERE c.is_active AND NOT c.is_internal) AS handles,
@@ -180,11 +185,13 @@ export async function priceBounds(db: Pool, ids: string[], currency: string, des
   return new Map<string,number>(rows.map(row=>[row.product_id,Number(row.amount)]))
 }
 
-const feedFields = `'product_classification',v.metadata->'product_classification','is_semi',v.metadata->'is_semi',
+const feedFields = `'internal_only',v.metadata->'internal_only','is_generic_fallback',v.metadata->'is_generic_fallback',
+      'd4u_generic_custom_product',v.metadata->'d4u_generic_custom_product','product_classification',v.metadata->'product_classification','is_semi',v.metadata->'is_semi',
       'is_semi_custom',v.metadata->'is_semi_custom','pricing_mode',v.metadata->'pricing_mode',
       'semi_full_payment_only',v.metadata->'semi_full_payment_only',
       'semi_deposit',v.metadata->'semi_deposit','legacy',jsonb_build_object(
-        'semi_full_payment_only',v.metadata#>'{legacy,semi_full_payment_only}',
+        'internal_only',v.metadata#>'{legacy,internal_only}','d4u_generic_custom_product',v.metadata#>'{legacy,d4u_generic_custom_product}',
+        'is_generic_fallback',v.metadata#>'{legacy,is_generic_fallback}','semi_full_payment_only',v.metadata#>'{legacy,semi_full_payment_only}',
         'is_semi_custom',v.metadata#>'{legacy,is_semi_custom}','requires_quote',v.metadata#>'{legacy,requires_quote}',
         'is_semi',v.metadata#>'{legacy,is_semi}','semi_deposit',v.metadata#>'{legacy,semi_deposit}'),`
 

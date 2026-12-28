@@ -41,6 +41,19 @@ import type {
   TestEventChannelKey,
 } from './tracking-channels'
 
+import type {
+  CatalogFeedAuditItem,
+  CatalogFeedAuditReport,
+  CatalogFeedExclusionReason,
+  CatalogFeedPlatform,
+  CatalogFeedPlatformStatus,
+  CatalogFeedRefreshResponse,
+  CatalogFeedSampleItem,
+  CatalogFeedSampleResponse,
+  CatalogFeedStatusResponse,
+} from './catalog-feeds'
+import { normalizeCatalogFeedQuery } from './catalog-feeds'
+
 export type {
   AdminTrackingChannel,
   AdminTrackingChannelsResponse,
@@ -51,6 +64,15 @@ export type {
   TrackingChannelSecretStatus,
   TrackingTestEventResponse,
   TestEventChannelKey,
+  CatalogFeedAuditItem,
+  CatalogFeedAuditReport,
+  CatalogFeedExclusionReason,
+  CatalogFeedPlatform,
+  CatalogFeedPlatformStatus,
+  CatalogFeedRefreshResponse,
+  CatalogFeedSampleItem,
+  CatalogFeedSampleResponse,
+  CatalogFeedStatusResponse,
 }
 
 export const TRACKING_ADAPTERS = [
@@ -1000,6 +1022,9 @@ const PHASE3_ERROR_CODES: Record<string, { zh: string; en: string }> = {
   EVENT_NOT_FOUND: { zh: '未找到对应的追踪事件记录', en: 'Tracking event not found.' },
   EVENT_NOT_REPLAYABLE: { zh: '当前事件状态不允许补发（仅失败/部分失败/演练跳过可补发）', en: 'Event status is not replayable.' },
   INVALID_TRACKING_INPUT: { zh: '筛选参数格式无效，请检查后重试', en: 'Invalid tracking filter input.' },
+  INVALID_FEED_INPUT: { zh: '商品目录查询参数无效，请刷新页面后重试', en: 'Invalid catalog feed query parameters.' },
+  CATALOG_FEED_UNAVAILABLE: { zh: '商品目录服务暂不可用，请稍后重试', en: 'Catalog feed service is temporarily unavailable.' },
+  UNKNOWN_FEED: { zh: '未找到对应的平台商品目录', en: 'Unknown catalog feed platform.' },
   INVALID_TRACKING_OVERVIEW: {
     zh: '追踪概览响应不完整或缺少运行模式，已阻止写入操作以防误发。',
     en: 'Tracking overview response is incomplete or missing mode; write blocked fail-closed.',
@@ -1337,6 +1362,66 @@ export const phase3Api = {
       `/api/admin/tracking/channels/${encodeURIComponent(channel)}/test-event`,
       { method: 'POST', body: { event } }
     )
+  },
+  // ---- Catalog Feeds ----
+  getCatalogFeedStatus(signal?: AbortSignal): Promise<CatalogFeedStatusResponse> {
+    return phase3Request<CatalogFeedStatusResponse>('/api/admin/tracking/feeds/status', { signal })
+  },
+  getCatalogFeedAudit(
+    params: {
+      platform?: CatalogFeedPlatform
+      include_custom?: boolean
+      limit?: number
+    } = {},
+    signal?: AbortSignal
+  ): Promise<CatalogFeedAuditReport> {
+    const normalized = normalizeCatalogFeedQuery(
+      params.platform ?? 'google',
+      Boolean(params.include_custom)
+    )
+    const limit =
+      typeof params.limit === 'number' && Number.isFinite(params.limit)
+        ? Math.min(1000, Math.max(1, Math.trunc(params.limit)))
+        : 50
+    return phase3Request<CatalogFeedAuditReport>(
+      `/api/admin/tracking/feeds/audit${buildQuery({
+        platform: normalized.platform,
+        include_custom: normalized.includeCustom ? '1' : '0',
+        limit,
+      })}`,
+      { signal }
+    )
+  },
+  getCatalogFeedSample(
+    params: {
+      platform?: CatalogFeedPlatform
+      include_custom?: boolean
+      limit?: number
+    } = {},
+    signal?: AbortSignal
+  ): Promise<CatalogFeedSampleResponse> {
+    const normalized = normalizeCatalogFeedQuery(
+      params.platform ?? 'google',
+      Boolean(params.include_custom)
+    )
+    const limit =
+      typeof params.limit === 'number' && Number.isFinite(params.limit)
+        ? Math.min(100, Math.max(1, Math.trunc(params.limit)))
+        : 10
+    return phase3Request<CatalogFeedSampleResponse>(
+      `/api/admin/tracking/feeds/sample${buildQuery({
+        platform: normalized.platform,
+        include_custom: normalized.includeCustom ? '1' : '0',
+        limit,
+      })}`,
+      { signal }
+    )
+  },
+  refreshCatalogFeeds(): Promise<CatalogFeedRefreshResponse> {
+    return phase3Request<CatalogFeedRefreshResponse>('/api/admin/tracking/feeds/refresh', {
+      method: 'POST',
+      body: {},
+    })
   },
 
   // ---- Staff & 365D IAM Access ----

@@ -13,7 +13,7 @@ const { values } = parseArgs({ options: {
   'base-url': { type: 'string', default: 'https://madmin.365d4u.com/cli' },
   'out-dir': { type: 'string', default: join(root, '../../artifacts/cli-dist') },
   'min-version': { type: 'string', default: defaultMinimum },
-  'upgrade-message': { type: 'string', default: 'v0.11.0 支持高级定制置顶、发布与回滚。' },
+  'upgrade-message': { type: 'string', default: 'v0.12.0 支持广告追踪渠道管理（tracking）与独立营销落地页（lp）发布。' },
 } })
 const url = new URL(values['base-url'])
 const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
@@ -49,6 +49,8 @@ try {
   if (!existsSync(join(pkg, 'skills/d4u-stories/SKILL.md'))) throw new Error('Missing d4u-stories Skill')
   if (!existsSync(join(pkg, 'skills/d4u-pins/SKILL.md'))) throw new Error('Missing d4u-pins Skill')
   if (!existsSync(join(pkg, 'skills/d4u-tracking/SKILL.md'))) throw new Error('Missing d4u-tracking Skill')
+  if (!existsSync(join(pkg, 'skills/d4u-feeds/SKILL.md'))) throw new Error('Missing d4u-feeds Skill')
+  if (!existsSync(join(pkg, 'skills/d4u-lp/SKILL.md'))) throw new Error('Missing d4u-lp Skill')
   const readme = readFileSync(join(root, 'README.md'), 'utf8').replaceAll('\r\n', '\n').split(/^## /m)
   writeFileSync(join(pkg, 'README.md'), readme.filter((part, i) =>
     !i || /^(Pins|Stories|分类页|一分钟上手|升级与 Codex Skills)\n/.test(part)).join('## '))

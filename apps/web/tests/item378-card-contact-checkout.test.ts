@@ -564,7 +564,7 @@ describe('Item 378 Wave 2A Unit: Card contact v1 validation, wire contract, fing
     }
     const cardSrc = readFileSync(join(WEB_ROOT, 'src/components/CardCheckoutClient.tsx'), 'utf8')
     assert.equal(cardSrc.includes("'@d4u/contracts'"), true)
-    assert.match(cardSrc, /trackAddPaymentInfo\?\.\(\{\s*kind:\s*'custom'/)
+    assert.match(cardSrc, /(?:trackAddPaymentInfo|safeTrackPaymentSubmit)\?\.\(\{\s*kind:\s*'custom'/)
   })
 
   it('scopes self-serve deposit receipt layout strictly to flagged single-item custom deposits and normalizes display order numbers', () => {

@@ -64,6 +64,14 @@ function orderSource(event: StandardTrackingEvent) {
   return 'standard'
 }
 
+const purchasePaymentStages = new Set([
+  'standard_full','custom_deposit','custom_installment','custom_final','invoice_full',
+])
+
+function purchasePaymentStage(value: unknown) {
+  return typeof value==='string' && purchasePaymentStages.has(value) ? value : undefined
+}
+
 function clientContext(event: StandardTrackingEvent, identity: Identity, receipt: string) {
   const {order_type,attribution} = event
   const registration = event.event_name==='complete_registration'
@@ -107,7 +115,10 @@ function conversionBody(event: StandardTrackingEvent, identity: Identity) {
   if (!currency || !/^[a-z]{3}$/i.test(currency) || !currencies.has(currency.toUpperCase()) ||
       value_cents==null || !Number.isSafeInteger(value_cents) || value_cents<=0) return
   const value = value_cents/100
-  const params = {...engagement,transaction_id:transactionId(receipt),currency:currency.toUpperCase(),value}
+  const payment_method = paymentMethod(metadata?.payment_method)
+  const paymentParams = payment_method ? {payment_method,payment_type:payment_method} : {}
+  const params = {...engagement,transaction_id:transactionId(receipt),currency:currency.toUpperCase(),value,
+    order_source:orderSource(event),...paymentParams}
   // Native lines describe the full order even for partial refunds. Custom
   // allocations also lack refunded quantities, so report only the amount.
   if (refund) return {...body,events:[{name:'refund',params}]}
@@ -122,10 +133,11 @@ function conversionBody(event: StandardTrackingEvent, identity: Identity) {
   if (items.some(item=>!Number.isSafeInteger(item.quantity) || item.quantity<=0 ||
       (item.price!=null && (!Number.isFinite(item.price) || item.price<0)))) return
   if (!items.length) items.push({item_id:'receipt',item_name,quantity:1,price:value})
-  const shipping = amountParam(metadata.shipping_cents), tax = amountParam(metadata.tax_cents)
-  const payment_method = paymentMethod(metadata.payment_method), coupon = promotionCode(metadata.coupon)
-  return {...body,events:[{name:'purchase',params:{...params,items,order_source:orderSource(event),
-    ...(payment_method && {payment_method}),...(coupon && {coupon}),
+  const shipping = amountParam(metadata?.shipping_cents), tax = amountParam(metadata?.tax_cents)
+  const coupon = promotionCode(metadata?.coupon)
+  const payment_stage = purchasePaymentStage(event.payment_stage ?? metadata?.payment_stage)
+  return {...body,events:[{name:'purchase',params:{...params,items,
+    ...(payment_stage && {payment_stage}),...(coupon && {coupon}),
     ...(shipping!=null && {shipping}),...(tax!=null && {tax})}}]}
 }
 

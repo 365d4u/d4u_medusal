@@ -1,0 +1,295 @@
+---
+import LpBaseLayout from '../kit/LpBaseLayout.astro'
+import RingLookbookFilterIsland from '../components/RingLookbookFilterIsland'
+import { fetchLpVerifiedReviews } from '../kit/medusa'
+
+const reviews = await fetchLpVerifiedReviews()
+
+const metalComparison = [
+  {
+    metal: '18K Solid Gold (750)',
+    composition: '75.0% pure gold',
+    finish: 'Deepest saturated luxury luster',
+    durability: 'Heirloom wear, naturally tarnish-free',
+    bestFor: 'Milestone signets & investment eternity bands',
+    starting: 'From $1,640',
+  },
+  {
+    metal: '14K Solid Gold (585)',
+    composition: '58.5% pure gold',
+    finish: 'Balanced warm brilliance',
+    durability: 'Highest everyday scratch resistance',
+    bestFor: 'Daily bespoke rings & heavy micro-pavé settings',
+    starting: 'From $1,290',
+  },
+  {
+    metal: '925 Sterling Silver',
+    composition: '92.5% fine silver',
+    finish: 'Mirror rhodium or heavy 18K vermeil',
+    durability: 'Solid weight with accessible custom entry',
+    bestFor: 'Sculptural statements & first-time prototypes',
+    starting: 'From $580',
+  },
+] as const
+---
+
+<LpBaseLayout
+  slug="pinterest-custom-rings"
+  title="Bespoke Custom Rings Lookbook — Signet, Pavé & Heirloom Bands"
+  description="Explore 365D4U made-to-measure custom rings in 14K/18K solid gold and VVS stones. Vertical lookbook, precious metal comparison, and direct 3D atelier customization."
+  ogImage="/lp/images/ring-hero.svg"
+>
+  <!-- Editorial Lookbook Hero -->
+  <section class="w-full bg-[#FFFFFF] border-b border-[#E5E5E5]">
+    <div class="mx-auto max-w-[1200px] px-4 sm:px-6 lg:px-8 py-12 sm:py-16 lg:py-20">
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center">
+        <div class="lg:col-span-7 space-y-6">
+          <p class="m-0 text-[12px] font-semibold uppercase tracking-[0.16em] text-[#737373]">
+            365D4U Visual Lookbook · Custom Rings
+          </p>
+
+          <h1 class="m-0 text-[36px] sm:text-[48px] lg:text-[54px] font-semibold leading-[1.06] tracking-[-0.03em] text-[#0B0B0B]">
+            Custom Rings Shaped Around Your Story.
+          </h1>
+
+          <p class="m-0 text-[15px] sm:text-[17px] leading-relaxed text-[#595959] max-w-xl">
+            Architectural signets, low-profile baguette eternity bands, and sculptural engraved rings—individually modeled to your exact quarter-size and cast in solid gold.
+          </p>
+
+          <div class="pt-2 flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+            <a
+              href="/product-category/high-custom"
+              data-d4u-cta="ring_hero_primary"
+              data-d4u-event="lead"
+              data-d4u-placement="pdp_custom_cta"
+              class="w-full sm:w-auto inline-flex items-center justify-center rounded-full bg-[#0B0B0B] px-7 py-3.5 text-[14px] font-medium text-white hover:bg-[#262626] transition-colors no-underline"
+            >
+              Design Your Custom Ring
+            </a>
+            <a
+              href="#ring-lookbook"
+              class="w-full sm:w-auto inline-flex items-center justify-center rounded-full border border-[#0B0B0B] bg-[#FFFFFF] px-7 py-3.5 text-[14px] font-medium text-[#0B0B0B] hover:bg-[#F6F6F6] transition-colors no-underline"
+            >
+              Browse Visual Archive
+            </a>
+          </div>
+
+          <div class="pt-4 grid grid-cols-3 gap-4 border-t border-[#E5E5E5] max-w-lg">
+            <div>
+              <p class="m-0 text-[20px] sm:text-[22px] font-semibold text-[#0B0B0B] tabular-nums">US 4–14</p>
+              <p class="m-0 text-[12px] text-[#737373]">Quarter-size fit</p>
+            </div>
+            <div>
+              <p class="m-0 text-[20px] sm:text-[22px] font-semibold text-[#0B0B0B] tabular-nums">48h CAD</p>
+              <p class="m-0 text-[12px] text-[#737373]">Before casting</p>
+            </div>
+            <div>
+              <p class="m-0 text-[20px] sm:text-[22px] font-semibold text-[#0B0B0B] tabular-nums">3 Finishes</p>
+              <p class="m-0 text-[12px] text-[#737373]">High, satin, matte</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="lg:col-span-5">
+          <div class="rounded-xl border border-[#E5E5E5] bg-[#0B0B0B] overflow-hidden">
+            <img
+              src="/lp/images/ring-hero.svg"
+              alt="365D4U bespoke custom architectural signet ring editorial plate"
+              width={720}
+              height={900}
+              loading="eager"
+              decoding="async"
+              class="w-full h-auto block"
+            />
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Vertical Pinterest-Style Interactive Lookbook -->
+  <section id="ring-lookbook" class="w-full bg-[#F6F6F6] py-16 sm:py-20 border-b border-[#E5E5E5]">
+    <div class="mx-auto max-w-[1200px] px-4 sm:px-6 lg:px-8">
+      <div class="max-w-2xl mb-8 sm:mb-10">
+        <p class="m-0 text-[12px] font-semibold uppercase tracking-[0.14em] text-[#737373]">
+          Curated Ring Archive
+        </p>
+        <h2 class="mt-2 mb-0 text-[28px] sm:text-[36px] font-semibold leading-tight text-[#0B0B0B]">
+          Save a Silhouette. Make Every Detail Yours.
+        </h2>
+        <p class="mt-2.5 mb-0 text-[14px] sm:text-[15px] leading-relaxed text-[#595959]">
+          Every ring below can be personalized with your engraving, birthstone, stone cut, band width, or two-tone finish.
+        </p>
+      </div>
+
+      <RingLookbookFilterIsland client:load />
+    </div>
+  </section>
+
+  <!-- Precious Metal & Craftsmanship Comparison -->
+  <section class="w-full bg-[#FFFFFF] py-16 sm:py-20 border-b border-[#E5E5E5]">
+    <div class="mx-auto max-w-[1200px] px-4 sm:px-6 lg:px-8">
+      <div class="max-w-2xl mb-10">
+        <p class="m-0 text-[12px] font-semibold uppercase tracking-[0.14em] text-[#737373]">
+          Material Guide
+        </p>
+        <h2 class="mt-2 mb-0 text-[28px] sm:text-[36px] font-semibold leading-tight text-[#0B0B0B]">
+          Compare Bespoke Precious Metals
+        </h2>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        {metalComparison.map((row, idx) => (
+          <div
+            class={`rounded-xl border p-6 sm:p-7 flex flex-col justify-between space-y-6 ${
+              idx === 1
+                ? 'border-[#0B0B0B] bg-[#0B0B0B] text-white'
+                : 'border-[#E5E5E5] bg-[#F6F6F6] text-[#111111]'
+            }`}
+          >
+            <div class="space-y-4">
+              <div class="flex items-center justify-between gap-2">
+                <h3 class={`m-0 text-[20px] font-semibold ${idx === 1 ? 'text-white' : 'text-[#0B0B0B]'}`}>
+                  {row.metal}
+                </h3>
+                {idx === 1 && (
+                  <span class="rounded-full bg-[#FFFFFF] px-3 py-1 text-[11px] font-semibold text-[#0B0B0B]">
+                    Most Chosen
+                  </span>
+                )}
+              </div>
+
+              <dl class={`m-0 space-y-3 text-[13.5px] pt-4 border-t ${idx === 1 ? 'border-white/15' : 'border-[#E5E5E5]'}`}>
+                <div>
+                  <dt class={`text-[11px] uppercase tracking-[0.12em] ${idx === 1 ? 'text-white/55' : 'text-[#737373]'}`}>
+                    Alloy Purity
+                  </dt>
+                  <dd class="m-0 mt-0.5 font-medium tabular-nums">{row.composition}</dd>
+                </div>
+                <div>
+                  <dt class={`text-[11px] uppercase tracking-[0.12em] ${idx === 1 ? 'text-white/55' : 'text-[#737373]'}`}>
+                    Surface Finish
+                  </dt>
+                  <dd class="m-0 mt-0.5">{row.finish}</dd>
+                </div>
+                <div>
+                  <dt class={`text-[11px] uppercase tracking-[0.12em] ${idx === 1 ? 'text-white/55' : 'text-[#737373]'}`}>
+                    Everyday Wear
+                  </dt>
+                  <dd class="m-0 mt-0.5">{row.durability}</dd>
+                </div>
+                <div>
+                  <dt class={`text-[11px] uppercase tracking-[0.12em] ${idx === 1 ? 'text-white/55' : 'text-[#737373]'}`}>
+                    Recommended For
+                  </dt>
+                  <dd class="m-0 mt-0.5">{row.bestFor}</dd>
+                </div>
+              </dl>
+            </div>
+
+            <div class={`pt-4 border-t flex items-center justify-between gap-3 ${idx === 1 ? 'border-white/15' : 'border-[#E5E5E5]'}`}>
+              <span class="text-[16px] font-semibold tabular-nums">{row.starting}</span>
+              <a
+                href={`/contact?intent=custom-ring&metal=${encodeURIComponent(row.metal)}`}
+                data-d4u-cta={`ring_metal_${idx + 1}`}
+                data-d4u-event="lead"
+                data-d4u-placement="pdp_custom_quote"
+                class={`inline-flex items-center justify-center rounded-full px-4 py-2 text-[12px] font-medium transition-colors no-underline ${
+                  idx === 1
+                    ? 'bg-[#FFFFFF] text-[#0B0B0B] hover:bg-[#E5E5E5]'
+                    : 'bg-[#0B0B0B] text-white hover:bg-[#262626]'
+                }`}
+              >
+                Request Sample Quote
+              </a>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  </section>
+
+  <!-- Verified Client Commissions & Reviews -->
+  <section class="w-full bg-[#F6F6F6] py-16 sm:py-20 border-b border-[#E5E5E5]">
+    <div class="mx-auto max-w-[1200px] px-4 sm:px-6 lg:px-8">
+      <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-10">
+        <div>
+          <p class="m-0 text-[12px] font-semibold uppercase tracking-[0.14em] text-[#737373]">
+            Client Stories
+          </p>
+          <h2 class="mt-2 mb-0 text-[28px] sm:text-[36px] font-semibold leading-tight text-[#0B0B0B]">
+            Trusted by Collectors Worldwide
+          </h2>
+        </div>
+        <a
+          href="/customer-says"
+          class="text-[13px] font-medium text-[#0B0B0B] underline underline-offset-4 hover:text-[#595959]"
+        >
+          Read More Verified Reviews
+        </a>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
+        {reviews.map((review) => (
+          <article class="rounded-xl border border-[#E5E5E5] bg-[#FFFFFF] p-6 flex flex-col justify-between space-y-5">
+            <div class="space-y-3">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-[12px] tracking-[0.16em] text-[#0B0B0B]" aria-label="5 out of 5 stars">★★★★★</span>
+                <span class="rounded-full bg-[#F6F6F6] border border-[#E5E5E5] px-2.5 py-0.5 text-[11px] font-medium text-[#595959]">
+                  {review.verifiedLabel}
+                </span>
+              </div>
+              <p class="m-0 text-[14px] leading-relaxed text-[#111111]">
+                &ldquo;{review.quote}&rdquo;
+              </p>
+            </div>
+            <div class="pt-4 border-t border-[#E5E5E5]">
+              <p class="m-0 text-[13px] font-semibold text-[#0B0B0B]">
+                {review.author} · <span class="font-normal text-[#737373]">{review.location}</span>
+              </p>
+              <p class="mt-0.5 mb-0 text-[12px] text-[#595959]">{review.piece}</p>
+            </div>
+          </article>
+        ))}
+      </div>
+    </div>
+  </section>
+
+  <!-- Minimalist Frictionless Closing CTA -->
+  <section class="w-full bg-[#FFFFFF] py-16 sm:py-20">
+    <div class="mx-auto max-w-[1200px] px-4 sm:px-6 lg:px-8">
+      <div class="rounded-xl border border-[#E5E5E5] bg-[#F6F6F6] px-6 py-12 sm:px-12 sm:py-16 text-center space-y-5">
+        <p class="m-0 text-[12px] font-semibold uppercase tracking-[0.16em] text-[#737373]">
+          One-on-One Ring Concierge
+        </p>
+        <h2 class="m-0 text-[28px] sm:text-[38px] font-semibold leading-tight text-[#0B0B0B] max-w-2xl mx-auto">
+          Bring Your Inspiration Board. We&rsquo;ll Sculpt the Ring.
+        </h2>
+        <p class="m-0 text-[14px] sm:text-[16px] text-[#595959] max-w-xl mx-auto leading-relaxed">
+          Share any reference pin, finger size, or engraving idea with our jewelers for a complimentary 3D feasibility check and clear quote.
+        </p>
+        <div class="pt-3 flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-3">
+          <a
+            href="/product-category/high-custom"
+            data-d4u-cta="ring_footer_primary"
+            data-d4u-event="lead"
+            data-d4u-placement="pdp_custom_cta"
+            class="w-full sm:w-auto inline-flex items-center justify-center rounded-full bg-[#0B0B0B] px-8 py-3.5 text-[14px] font-medium text-white hover:bg-[#262626] transition-colors no-underline"
+          >
+            Start Custom Ring Brief
+          </a>
+          <a
+            href="/contact?intent=custom-ring"
+            data-d4u-cta="ring_footer_contact"
+            data-d4u-event="contact"
+            data-d4u-placement="contact_page"
+            data-d4u-channel="email"
+            class="w-full sm:w-auto inline-flex items-center justify-center rounded-full border border-[#0B0B0B] bg-[#FFFFFF] px-8 py-3.5 text-[14px] font-medium text-[#0B0B0B] hover:bg-[#0B0B0B] hover:text-white transition-colors no-underline"
+          >
+            Send Your Inspiration
+          </a>
+        </div>
+      </div>
+    </div>
+  </section>
+</LpBaseLayout>

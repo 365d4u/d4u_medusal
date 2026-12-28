@@ -20,6 +20,18 @@ export default class HighCustomPinsService {
     return refreshDaily(this.db,live?.live_items_json ?? [],hosts)
   }
 
+  async storeAllScopes(hosts:Set<string>) {
+    const db = this.db
+    const {rows} = await db.query<{scope:PinScope;live_items_json:PinItem[]}>(
+      'SELECT scope, live_items_json FROM d4u_high_custom_pin_placement WHERE scope = ANY($1::text[])',
+      [highCustomPinScopes])
+    const buckets = new Map<PinScope,PinItem[]>(highCustomPinScopes.map(scope=>[scope,[]]))
+    // Preserve origin while resolving every linked asset against one live snapshot.
+    const items = rows.flatMap(({scope,live_items_json})=>live_items_json.map(item=>({...item,scope})))
+    for (const {scope,...item} of await refreshDaily(db,items,hosts)) buckets.get(scope)!.push(item)
+    return buckets
+  }
+
   async validate(scope:PinScope,body:unknown,hub=false):Promise<PinsValidateResponse> {
     const items = await normalize(this.db,scope,requests.validate.parse(body).items,hub)
     return {valid:true,items,count:items.length}

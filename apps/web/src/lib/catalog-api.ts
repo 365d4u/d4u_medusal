@@ -44,6 +44,8 @@ export const MAX_CATALOG_UPSTREAM_BYTES = 2 * 1024 * 1024 // 2 MiB
 export const MAX_CATALOG_FEED_UPSTREAM_BYTES = 50 * 1024 * 1024 // 50 MiB
 export const DEFAULT_CATALOG_FEED_TIMEOUT_MS = 30_000
 export const MAX_EXCLUDE_PRODUCT_IDS = 60
+export const MAX_EXCLUDE_PRODUCT_IDS_ENCODED_BYTES = 3072
+const EXCLUDE_PRODUCT_IDS_PARAM_PREFIX_BYTES = 'exclude_product_ids='.length
 const CATALOG_CONTEXT_CACHE_TTL_MS = 60 * 1000
 const SAFE_SALES_CHANNEL_ID = /^sc_[A-Za-z0-9_-]{1,120}$/
 const CANONICAL_PRODUCT_ID = /^prod_[A-Za-z0-9_-]{1,120}$/
@@ -67,21 +69,61 @@ export function parseExcludeProductIdsParam(
   return { ok: true, value: [...new Set(ids)] }
 }
 
-export function normalizeExcludeProductIds(
-  ids: readonly string[] | undefined
+/**
+ * Shared SSR + browser helper that selects up to `K <= 60` valid unique canonical
+ * product IDs for `GET exclude_product_ids` while keeping the URL-encoded query
+ * parameter strictly within `3072` bytes (preventing 400/414 when `All` pins exceed 60).
+ */
+export function capExcludeProductIdsForQuery(
+  ids: readonly string[] | undefined,
+  options: {
+    maxCount?: number
+    maxEncodedBytes?: number
+  } = {}
 ): string[] {
   if (!Array.isArray(ids) || ids.length === 0) return []
+  const maxCount = Math.min(
+    MAX_EXCLUDE_PRODUCT_IDS,
+    Math.max(0, Math.floor(options.maxCount ?? MAX_EXCLUDE_PRODUCT_IDS))
+  )
+  const maxEncodedBytes = Math.min(
+    MAX_EXCLUDE_PRODUCT_IDS_ENCODED_BYTES,
+    Math.max(
+      0,
+      Math.floor(
+        options.maxEncodedBytes ?? MAX_EXCLUDE_PRODUCT_IDS_ENCODED_BYTES
+      )
+    )
+  )
+  if (maxCount === 0 || maxEncodedBytes === 0) return []
+
   const deduped: string[] = []
   const seen = new Set<string>()
+  let encodedBytes = EXCLUDE_PRODUCT_IDS_PARAM_PREFIX_BYTES
+
   for (const raw of ids) {
     if (typeof raw !== 'string') continue
     const clean = raw.trim()
     if (!CANONICAL_PRODUCT_ID.test(clean) || seen.has(clean)) continue
+    const encodedIdLen = encodeURIComponent(clean).length
+    const nextBytes =
+      deduped.length === 0
+        ? encodedBytes + encodedIdLen
+        : encodedBytes + 3 + encodedIdLen // '%2C' separator
+    if (nextBytes > maxEncodedBytes) break
     seen.add(clean)
     deduped.push(clean)
-    if (deduped.length >= MAX_EXCLUDE_PRODUCT_IDS) break
+    encodedBytes = nextBytes
+    if (deduped.length >= maxCount) break
   }
+
   return deduped
+}
+
+export function normalizeExcludeProductIds(
+  ids: readonly string[] | undefined
+): string[] {
+  return capExcludeProductIdsForQuery(ids)
 }
 
 export type CatalogSort =

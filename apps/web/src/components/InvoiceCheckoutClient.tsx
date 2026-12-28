@@ -75,7 +75,17 @@ import {
   type InvoiceProviderId,
   type PublicInvoiceView,
 } from '@/lib/invoice-api'
-import { trackAddPaymentInfo, trackConfirmedPurchases, trackPaymentCardViewed } from '@/lib/tracking'
+import {
+  classifyCardFrameFailure,
+  classifySessionInitFailureCode,
+  mapValidationFieldToFailureCode,
+  resolveCardViewState,
+  safeTrackPaymentAttemptFailed,
+  safeTrackPaymentCardViewed,
+  safeTrackPaymentMethodSelected,
+  safeTrackPaymentSubmit,
+  trackConfirmedPurchases,
+} from '@/lib/tracking'
 import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
 
 const cardProvider = 'pp_oceanpayment_oceanpayment'
@@ -173,6 +183,10 @@ export function InvoiceCheckoutClient({
   const [holdRefreshFailed, setHoldRefreshFailed] = useState(false)
   const formHydratedRef = useRef(false)
   const trackedInvoiceIdRef = useRef<string | null>(null)
+  const wasGatewayReturnRef = useRef(false)
+  const trackedOceanLimitInvoiceRef = useRef<string | null>(null)
+  const trackedReturnUnpaidRef = useRef<string | null>(null)
+  const selectedProviderRef = useRef<InvoiceProviderId | null>(null)
   const redirectingToReceiptRef = useRef(false)
   const [returningBackgroundPoll, setReturningBackgroundPoll] = useState(false)
   const [email, setEmail] = useState('')
@@ -351,6 +365,7 @@ export function InvoiceCheckoutClient({
           : invoice
             ? pickDefaultInvoiceProvider(invoice, availableMethods)
             : null
+  selectedProviderRef.current = selectedProvider
   const cardSelected = selectedProvider === cardProvider
   const oceanSelected = selectedProvider !== null && isInvoiceOceanProvider(selectedProvider)
   const cardSandbox = invoice?.payment_config?.ocean_sandbox !== false
@@ -486,16 +501,40 @@ export function InvoiceCheckoutClient({
     if (trackedInvoiceIdRef.current === invoice.id) return
     trackedInvoiceIdRef.current = invoice.id
 
-    trackPaymentCardViewed?.({
+    safeTrackPaymentCardViewed?.({
       kind: 'invoice',
       cardRef: invoice.id,
       amountCents: Math.max(0, Math.round(invoice.amount * 100)),
       currency: invoice.currency_code,
+      orderSource: 'invoice',
+      cardViewState:
+        resolveCardViewState?.({
+          kind: 'invoice',
+          status: invoice.status,
+          isGatewayReturn: wasGatewayReturnRef.current,
+        }) ?? 'first_open',
       items: invoice.items.map((item, idx) => ({
         item_id: `${invoice.id}_item_${idx + 1}`,
         quantity: Math.max(1, Math.floor(item.quantity || 1)),
         price_cents: Math.max(0, Math.round(item.unit_price * 100)),
       })),
+    })
+  }, [invoice, receiptMode])
+
+  useEffect(() => {
+    if (receiptMode || !invoice || !invoice.id || !canPayInvoice(invoice.status)) return
+    if (invoice.ocean_allowed !== false) return
+    if (trackedOceanLimitInvoiceRef.current === invoice.id) return
+    trackedOceanLimitInvoiceRef.current = invoice.id
+
+    safeTrackPaymentAttemptFailed?.({
+      orderSource: 'invoice',
+      provider: cardProvider,
+      failureStage: 'ocean_limit_blocked',
+      failureCode: 'ocean_limit_1000',
+      amountCents: Math.max(0, Math.round(invoice.amount * 100)),
+      currency: invoice.currency_code,
+      attemptScopeKey: `invoice:${invoice.id}`,
     })
   }, [invoice, receiptMode])
 
@@ -630,9 +669,26 @@ export function InvoiceCheckoutClient({
           setReturningBackgroundPoll(false)
           return
         }
-        if ((kind === 'verify' || owner.kind === 'verify') && latest.status === 'unpaid') {
-          setReturningBackgroundPoll(true)
-          clearPaymentReturnQueryParam(latest.payment_path)
+        if ((kind === 'verify' || owner.kind === 'verify') && canPayInvoice(latest.status)) {
+          if (trackedReturnUnpaidRef.current !== latest.id) {
+            trackedReturnUnpaidRef.current = latest.id
+            const isFailed = latest.status === 'failed'
+            safeTrackPaymentAttemptFailed?.({
+              orderSource: 'invoice',
+              provider: latest.payment_choice?.provider_id ?? selectedProviderRef.current,
+              failureStage: isFailed ? 'gateway_declined' : 'returned_unpaid',
+              failureCode: isFailed ? 'declined' : 'returned_unpaid',
+              amountCents: Math.max(0, Math.round(latest.amount * 100)),
+              currency: latest.currency_code,
+              attemptScopeKey: `invoice:${latest.id}`,
+            })
+          }
+          if (latest.status === 'unpaid') {
+            setReturningBackgroundPoll(true)
+            clearPaymentReturnQueryParam(latest.payment_path)
+          } else {
+            setReturningBackgroundPoll(false)
+          }
         } else {
           setReturningBackgroundPoll(false)
           if (kind === 'version') {
@@ -702,6 +758,9 @@ export function InvoiceCheckoutClient({
       !receiptMode &&
       (initialPaymentReturn ||
         new URLSearchParams(window.location.search).get('payment_return') === '1')
+    wasGatewayReturnRef.current = returning
+    trackedReturnUnpaidRef.current = null
+    trackedOceanLimitInvoiceRef.current = null
     void runQuery(returning ? 'verify' : 'load')
     return () => {
       flow.draft.cancelDebounce()
@@ -825,6 +884,21 @@ export function InvoiceCheckoutClient({
       if (isInvoiceTerminalError(err)) await query(owner, 'status')
       else if (isInvoiceVersionConflictError(err)) await query(owner, 'version')
       else {
+        if (kind === 'payment') {
+          const currentInvoice = invoiceRef.current
+          const isOceanLimit = err instanceof StoreApiError && err.code === 'OCEAN_LIMIT_EXCEEDED'
+          safeTrackPaymentAttemptFailed?.({
+            orderSource: 'invoice',
+            provider: selectedProviderRef.current,
+            failureStage: isOceanLimit ? 'ocean_limit_blocked' : 'session_init',
+            failureCode: isOceanLimit
+              ? 'ocean_limit_1000'
+              : (classifySessionInitFailureCode?.(err) ?? 'session_error'),
+            amountCents: currentInvoice ? Math.max(0, Math.round(currentInvoice.amount * 100)) : null,
+            currency: currentInvoice?.currency_code,
+            attemptScopeKey: currentInvoice?.id ? `invoice:${currentInvoice.id}` : undefined,
+          })
+        }
         if (owner.changingMethod) await query(owner, 'refresh')
         if (activeRef.current !== owner || owner.invalidated || terminalRef.current) return
         setSubmitError(
@@ -840,6 +914,11 @@ export function InvoiceCheckoutClient({
 
   const handleSelectMethod = (nextProvider: InvoiceProviderId) => {
     if (!invoice || !canPayInvoice(invoice.status) || nextProvider === selectedProvider || loadError) return
+    safeTrackPaymentMethodSelected?.({
+      orderSource: 'invoice',
+      nextProvider,
+      previousProvider: selectedProvider,
+    })
     userInteractedRef.current = true
     flow.draft.markEdited()
     setDraftMethod(nextProvider)
@@ -849,6 +928,21 @@ export function InvoiceCheckoutClient({
 
   const handleOceanDeclinedOrError = useCallback(
     (message: string, options?: { clearAttempt?: boolean }) => {
+      const currentProvider = selectedProviderRef.current ?? cardProvider
+      const currentInvoice = invoiceRef.current
+      const classified = classifyCardFrameFailure?.(message, {
+        isApplePay: currentProvider === 'pp_oceanpayment-applepay_oceanpayment',
+        clearAttempt: options?.clearAttempt,
+      }) ?? { failureStage: 'gateway_declined' as const, failureCode: 'declined' as const }
+      safeTrackPaymentAttemptFailed?.({
+        orderSource: 'invoice',
+        provider: currentProvider,
+        failureStage: classified.failureStage,
+        failureCode: classified.failureCode,
+        amountCents: currentInvoice ? Math.max(0, Math.round(currentInvoice.amount * 100)) : null,
+        currency: currentInvoice?.currency_code,
+        attemptScopeKey: currentInvoice?.id ? `invoice:${currentInvoice.id}` : undefined,
+      })
       const incompleteCard = /card\s*(number|no)|expir|cvv|cvc|security\s*code|incomplete|empty/i.test(message)
       setSubmitError(
         incompleteCard
@@ -886,7 +980,18 @@ export function InvoiceCheckoutClient({
 
     setSubmitError(null)
     const check = validation.validateOnSubmit()
-    if (!check.ok) return
+    if (!check.ok) {
+      safeTrackPaymentAttemptFailed?.({
+        orderSource: 'invoice',
+        provider: selectedProvider,
+        failureStage: 'client_validation',
+        failureCode: mapValidationFieldToFailureCode?.(check.issues[0]?.id) ?? 'invalid_form',
+        amountCents: Math.max(0, Math.round(invoice.amount * 100)),
+        currency: invoice.currency_code,
+        attemptScopeKey: `invoice:${invoice.id}`,
+      })
+      return
+    }
     if (cardSelected && !inlineCard) {
       revealCheckoutControl(document.getElementById('invoice-ocean-panel'))
       return
@@ -909,10 +1014,13 @@ export function InvoiceCheckoutClient({
       tokenRef.current === saveToken
     flow.draft.cancelDebounce()
 
-    trackAddPaymentInfo?.({
+    safeTrackPaymentSubmit?.({
       kind: 'invoice',
+      orderSource: 'invoice',
+      provider: selectedProvider,
       amountCents: Math.round(invoice.amount * 100),
       currency: invoice.currency_code,
+      attemptScopeKey: `invoice:${invoice.id}`,
     })
     if (activeOceanSession?.method === 'Credit Card') {
       await flow.draft.persistNow(submitDraft, stillValidForSession, undefined, {
@@ -921,6 +1029,15 @@ export function InvoiceCheckoutClient({
       })
       if (!stillValidForSession()) return
       if (!inlineCard?.submit(activeOceanSession.fields, activeOceanSession.sandbox)) {
+        safeTrackPaymentAttemptFailed?.({
+          orderSource: 'invoice',
+          provider: selectedProvider,
+          failureStage: 'session_init',
+          failureCode: 'session_error',
+          amountCents: Math.max(0, Math.round(invoice.amount * 100)),
+          currency: invoice.currency_code,
+          attemptScopeKey: `invoice:${invoice.id}`,
+        })
         setSubmitError('Please wait for the secure card form and try again.')
       }
       return
@@ -979,6 +1096,15 @@ export function InvoiceCheckoutClient({
       if (selectedProvider === 'pp_paypal_paypal') {
         const approvalUrl = session.data?.approval_url?.trim()
         if (!approvalUrl || !isAllowedPaypalEndpoint(approvalUrl)) {
+          safeTrackPaymentAttemptFailed?.({
+            orderSource: 'invoice',
+            provider: selectedProvider,
+            failureStage: 'session_init',
+            failureCode: 'session_error',
+            amountCents: Math.max(0, Math.round(invoice.amount * 100)),
+            currency: invoice.currency_code,
+            attemptScopeKey: `invoice:${invoice.id}`,
+          })
           setSubmitError(
             `Unable to verify PayPal checkout. Please try again or contact ${SITE_CONTACT_CONFIG.email.displayValue}.`
           )
@@ -1005,6 +1131,15 @@ export function InvoiceCheckoutClient({
       if (isInvoiceOceanProvider(selectedProvider)) {
         const fields = session.data?.fields
         if (!fields || typeof fields !== 'object') {
+          safeTrackPaymentAttemptFailed?.({
+            orderSource: 'invoice',
+            provider: selectedProvider,
+            failureStage: 'session_init',
+            failureCode: 'session_error',
+            amountCents: Math.max(0, Math.round(invoice.amount * 100)),
+            currency: invoice.currency_code,
+            attemptScopeKey: `invoice:${invoice.id}`,
+          })
           setSubmitError('Unable to initialize secure card checkout right now. Please try again.')
           return
         }
@@ -1027,6 +1162,15 @@ export function InvoiceCheckoutClient({
         if (!stillValidForEmbedded()) return
         if (selectedProvider === cardProvider) {
           if (sandbox !== cardSandbox || !inlineCard?.submit(fields, sandbox)) {
+            safeTrackPaymentAttemptFailed?.({
+              orderSource: 'invoice',
+              provider: selectedProvider,
+              failureStage: 'session_init',
+              failureCode: 'session_error',
+              amountCents: Math.max(0, Math.round(invoice.amount * 100)),
+              currency: invoice.currency_code,
+              attemptScopeKey: `invoice:${invoice.id}`,
+            })
             setSubmitError('The secure card form changed. Please review your details and try again.')
             return
           }

@@ -80,7 +80,7 @@ export function component(
     expandHarnessElement(type, props, ...children)
   Object.assign(imports, buildUnifiedCheckoutHarnessImports(hooks, imports, element))
   new Function('require', 'exports', 'element', 'fragment', 'document', outputText)(
-    (key: string) => imports[key] ?? {}, exports, element, 'fragment', Object.assign(new EventTarget(), { getElementById: () => null })
+    (key: string) => imports[key] ?? {}, exports, element, 'fragment', Object.assign(new EventTarget(), { getElementById: () => null, querySelector: () => null })
   )
   return (props: object = {}) => {
     index = 0

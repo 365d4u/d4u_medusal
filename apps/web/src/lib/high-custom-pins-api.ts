@@ -16,11 +16,52 @@ import {
   type StorefrontFetchOptions,
 } from './storefront-api.ts'
 
-export const PINS_STOREFRONT_TIMEOUT_MS = 1200
+export const PINS_STOREFRONT_TIMEOUT_MS = 2500
+const MIN_PINS_STOREFRONT_TIMEOUT_MS = 100
+const MAX_PINS_STOREFRONT_TIMEOUT_MS = 15_000
 export const HIGH_CUSTOM_PINS_REVALIDATE_SECONDS = 30
 export const MAX_HIGH_CUSTOM_PINS_BYTES = 1024 * 1024 // 1 MiB
 export const MAX_HIGH_CUSTOM_PIN_ITEMS = 60
+export const MAX_HIGH_CUSTOM_ALL_PIN_ITEMS = 120
 export const DEFAULT_DAILY_STORY_DEPOSIT_HINT = 'Start with $100 deposit'
+
+export function resolveMaxHighCustomPinItems(
+  category: string | null | undefined
+): number {
+  if (category === null || category === undefined) {
+    return MAX_HIGH_CUSTOM_ALL_PIN_ITEMS
+  }
+  const trimmed = category.trim()
+  if (trimmed === '' || trimmed === 'all') {
+    return MAX_HIGH_CUSTOM_ALL_PIN_ITEMS
+  }
+  return MAX_HIGH_CUSTOM_PIN_ITEMS
+}
+
+export function resolvePinsStorefrontTimeoutMs(
+  env: Record<string, string | undefined> = process.env,
+  overrideMs?: number
+): number {
+  if (
+    typeof overrideMs === 'number' &&
+    Number.isFinite(overrideMs) &&
+    overrideMs > 0
+  ) {
+    return overrideMs
+  }
+  const raw = env.HIGH_CUSTOM_PINS_TIMEOUT_MS?.trim()
+  if (raw && /^\d+$/.test(raw)) {
+    const parsed = Number.parseInt(raw, 10)
+    if (
+      Number.isSafeInteger(parsed) &&
+      parsed >= MIN_PINS_STOREFRONT_TIMEOUT_MS &&
+      parsed <= MAX_PINS_STOREFRONT_TIMEOUT_MS
+    ) {
+      return parsed
+    }
+  }
+  return PINS_STOREFRONT_TIMEOUT_MS
+}
 
 const CANONICAL_PRODUCT_ID = /^prod_[A-Za-z0-9_-]{1,120}$/
 const SAFE_OPAQUE_ID = /^[A-Za-z0-9_-]{1,128}$/
@@ -280,9 +321,15 @@ export function projectStoreHighCustomPinsResponse(
   }
 
   const degraded = rec.degraded === true
-  const responseCategory = isValidHighCustomPinSlug(rec.category)
-    ? rec.category
-    : requestedCategory
+  const rawResponseCategory =
+    typeof rec.category === 'string' ? rec.category.trim() : null
+  const responseCategory =
+    rawResponseCategory === 'all'
+      ? null
+      : isValidHighCustomPinSlug(rawResponseCategory)
+        ? rawResponseCategory
+        : requestedCategory
+  const maxItems = resolveMaxHighCustomPinItems(responseCategory)
 
   if (!rec.enabled) {
     return createEmptyHighCustomPinsResult(responseCategory, {
@@ -326,7 +373,7 @@ export function projectStoreHighCustomPinsResponse(
     }
     seenPinIds.add(entry.pin_id)
     items.push(entry)
-    if (items.length >= MAX_HIGH_CUSTOM_PIN_ITEMS) break
+    if (items.length >= maxItems) break
   }
 
   return {
@@ -341,8 +388,9 @@ export function projectStoreHighCustomPinsResponse(
 
 /**
  * Fetches curated `high-custom` pins from `GET /store/catalog/high-custom-pins`
- * using the storefront publishable key with a hard timeout (`1200ms` default)
- * and silent fail-open degradation so the primary catalog never blocks or errors.
+ * using the storefront publishable key with a hard timeout (`2500ms` default,
+ * overridable via `HIGH_CUSTOM_PINS_TIMEOUT_MS`) and silent fail-open
+ * degradation so the primary catalog never blocks or errors.
  */
 export async function fetchHighCustomPins(
   category?: string | null,
@@ -366,7 +414,7 @@ export async function fetchHighCustomPins(
   }
 
   const fetchImpl = options.fetchImpl ?? fetch
-  const timeoutMs = options.timeoutMs ?? PINS_STOREFRONT_TIMEOUT_MS
+  const timeoutMs = resolvePinsStorefrontTimeoutMs(options.env, options.timeoutMs)
   const maxBytes = options.maxResponseBytes ?? MAX_HIGH_CUSTOM_PINS_BYTES
   const controller = new AbortController()
   let timedOut = false
@@ -480,7 +528,31 @@ export async function handleHighCustomPinsQuery(
     return jsonBffResponse({ error: 'Invalid category parameter.' }, 400, false)
   }
 
-  const result = await fetchHighCustomPins(parsedCategory.category, options)
+  const rawFreshValues = url.searchParams.getAll('fresh')
+  if (rawFreshValues.length > 1) {
+    return jsonBffResponse({ error: 'Invalid fresh parameter.' }, 400, false)
+  }
+  const rawFresh = rawFreshValues[0]?.trim().toLowerCase()
+  let forceFresh = options.noStore === true
+  if (rawFresh !== undefined && rawFresh !== '') {
+    if (rawFresh === '1' || rawFresh === 'true') {
+      forceFresh = true
+    } else if (rawFresh !== '0' && rawFresh !== 'false') {
+      return jsonBffResponse({ error: 'Invalid fresh parameter.' }, 400, false)
+    }
+  }
+  const reqCacheControl = request.headers.get('cache-control')?.toLowerCase() ?? ''
+  if (
+    reqCacheControl.includes('no-store') ||
+    reqCacheControl.includes('no-cache')
+  ) {
+    forceFresh = true
+  }
+
+  const result = await fetchHighCustomPins(
+    parsedCategory.category,
+    forceFresh ? { ...options, noStore: true } : options
+  )
   return jsonBffResponse(
     {
       enabled: result.enabled,
@@ -491,6 +563,6 @@ export async function handleHighCustomPinsQuery(
       items: result.items,
     },
     200,
-    !result.degraded
+    !result.degraded && !forceFresh
   )
 }

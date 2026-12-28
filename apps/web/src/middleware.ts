@@ -132,7 +132,7 @@ export const config = {
     '/payit/:number/:key',
     {
       source:
-        '/((?!_next/|api/|shop/api/|account/api/|pay$|pay/|payit$|payit/|track$|track/|tracking$|tracking/|checkout$|checkout/|account/checkout-resume$|account/checkout-resume/|favicon\\.ico$|robots\\.txt$|sitemap\\.xml$|.*\\.(?:png|jpe?g|gif|webp|avif|svg|ico|css|js|mjs|map|woff2?|ttf|eot|mp4|webm|ogg|mp3|pdf|txt|xml|json)$).*)',
+        '/((?!_next/|api/|shop/api/|account/api/|feeds$|feeds/|pay$|pay/|payit$|payit/|track$|track/|tracking$|tracking/|checkout$|checkout/|account/checkout-resume$|account/checkout-resume/|favicon\\.ico$|robots\\.txt$|sitemap\\.xml$|.*\\.(?:png|jpe?g|gif|webp|avif|svg|ico|css|js|mjs|map|woff2?|ttf|eot|mp4|webm|ogg|mp3|pdf|txt|xml|json)$).*)',
       missing: [
         { type: 'header', key: 'next-router-prefetch' },
         { type: 'header', key: 'purpose', value: 'prefetch' },

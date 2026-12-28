@@ -1,0 +1,14 @@
+{
+  "$schema": "https://raw.githubusercontent.com/cloudflare/workers-sdk/main/packages/wrangler/config-schema.json",
+  "name": "d4u-lp-edge-router",
+  "main": "worker.ts",
+  "compatibility_date": "2026-04-01",
+  "vars": {
+    "LP_PAGES_ORIGIN": "https://d4u-lp.pages.dev"
+  }
+  // Bind ONLY `/lp` and `/lp/*` once DNS is proxied behind Cloudflare:
+  // "routes": [
+  //   { "pattern": "www.365d4u.com/lp", "zone_name": "365d4u.com" },
+  //   { "pattern": "www.365d4u.com/lp/*", "zone_name": "365d4u.com" }
+  // ]
+}

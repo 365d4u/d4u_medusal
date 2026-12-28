@@ -3,6 +3,23 @@ export * from './attribution.ts'
 export * from './adapters.ts'
 export * from './dispatcher.ts'
 export * from './events.ts'
+export {
+  classifyCardFrameFailure,
+  classifySessionInitFailureCode,
+  incrementPaymentAttemptBucket,
+  mapValidationFieldToFailureCode,
+  normalizePaymentType,
+  peekPaymentAttemptBucket,
+  resetPaymentAnalyticsForTests,
+  resolveAttemptBucket,
+  resolveCardOrderSource,
+  resolveCardViewState,
+  safeTrackCustomDepositStart,
+  safeTrackPaymentAttemptFailed,
+  safeTrackPaymentCardViewed,
+  safeTrackPaymentMethodSelected,
+  safeTrackPaymentSubmit,
+} from './payment-analytics.ts'
 export * from './navigation.ts'
 export {
   ALLOWED_GA4_PAGE_TYPES,

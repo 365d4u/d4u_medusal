@@ -93,8 +93,134 @@ export const GA4_ONLY_EVENTS = [
   'chat_history_auth_click',
   'newsletter_signup', 'view_cart', 'remove_from_cart', 'add_shipping_info',
   'custom_comment', 'get_price_click', 'watch_video_click', 'pdp_tab_switch', 'pdp_gallery_interact',
+  'custom_deposit_start', 'payment_method_selected', 'payment_attempt_failed',
 ] as const
 type WebTrackingEventName = StoreTrackingEventName | (typeof GA4_ONLY_EVENTS)[number]
+
+export const PAYMENT_ORDER_SOURCES = [
+  'standard',
+  'invoice',
+  'custom_deposit',
+  'custom_card',
+  'shipping_fee_bill',
+  'flow_milestone',
+  'custom_mixed',
+] as const
+export type PaymentOrderSource = (typeof PAYMENT_ORDER_SOURCES)[number]
+
+export const PAYMENT_TYPES = [
+  'card',
+  'paypal',
+  'apple_pay',
+  'klarna',
+  'afterpay',
+] as const
+export type PaymentType = (typeof PAYMENT_TYPES)[number]
+
+export const PAYMENT_AUTH_STATES = ['guest', 'member'] as const
+export type PaymentAuthState = (typeof PAYMENT_AUTH_STATES)[number]
+
+export const PAYMENT_ATTEMPT_BUCKETS = ['1', '2', '3_plus'] as const
+export type PaymentAttemptBucket = (typeof PAYMENT_ATTEMPT_BUCKETS)[number]
+
+export const PAYMENT_CARD_VIEW_STATES = [
+  'first_open',
+  'gateway_return',
+  'paid_revisit',
+  'closed_revisit',
+] as const
+export type PaymentCardViewState = (typeof PAYMENT_CARD_VIEW_STATES)[number]
+
+export const PAYMENT_FAILURE_STAGES = [
+  'client_validation',
+  'ocean_limit_blocked',
+  'session_init',
+  'gateway_declined',
+  'gateway_cancelled',
+  'returned_unpaid',
+  'wallet_closed',
+] as const
+export type PaymentFailureStage = (typeof PAYMENT_FAILURE_STAGES)[number]
+
+export const PAYMENT_FAILURE_CODES = [
+  'invalid_email',
+  'invalid_name',
+  'invalid_phone',
+  'invalid_address',
+  'invalid_deposit_brief',
+  'terms_unchecked',
+  'incomplete_card',
+  'invalid_form',
+  'ocean_limit_1000',
+  'declined',
+  'expired',
+  'cancelled',
+  'returned_unpaid',
+  'wallet_closed',
+  'network_error',
+  'session_error',
+] as const
+export type PaymentFailureCode = (typeof PAYMENT_FAILURE_CODES)[number]
+
+export const CUSTOM_DEPOSIT_PLACEMENTS = ['hero', 'how_to_start'] as const
+export type CustomDepositPlacement = (typeof CUSTOM_DEPOSIT_PLACEMENTS)[number]
+
+const PAYMENT_ORDER_SOURCE_SET = new Set<string>(PAYMENT_ORDER_SOURCES)
+const PAYMENT_TYPE_SET = new Set<string>(PAYMENT_TYPES)
+const PAYMENT_AUTH_STATE_SET = new Set<string>(PAYMENT_AUTH_STATES)
+const PAYMENT_ATTEMPT_BUCKET_SET = new Set<string>(PAYMENT_ATTEMPT_BUCKETS)
+const PAYMENT_CARD_VIEW_STATE_SET = new Set<string>(PAYMENT_CARD_VIEW_STATES)
+const PAYMENT_FAILURE_STAGE_SET = new Set<string>(PAYMENT_FAILURE_STAGES)
+const PAYMENT_FAILURE_CODE_SET = new Set<string>(PAYMENT_FAILURE_CODES)
+const CUSTOM_DEPOSIT_PLACEMENT_SET = new Set<string>(CUSTOM_DEPOSIT_PLACEMENTS)
+
+export function sanitizePaymentOrderSource(value: unknown): PaymentOrderSource | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  return PAYMENT_ORDER_SOURCE_SET.has(trimmed) ? (trimmed as PaymentOrderSource) : undefined
+}
+
+export function sanitizePaymentType(value: unknown): PaymentType | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  return PAYMENT_TYPE_SET.has(trimmed) ? (trimmed as PaymentType) : undefined
+}
+
+export function sanitizePaymentAuthState(value: unknown): PaymentAuthState | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  return PAYMENT_AUTH_STATE_SET.has(trimmed) ? (trimmed as PaymentAuthState) : undefined
+}
+
+export function sanitizePaymentAttemptBucket(value: unknown): PaymentAttemptBucket | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  return PAYMENT_ATTEMPT_BUCKET_SET.has(trimmed) ? (trimmed as PaymentAttemptBucket) : undefined
+}
+
+export function sanitizePaymentCardViewState(value: unknown): PaymentCardViewState | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  return PAYMENT_CARD_VIEW_STATE_SET.has(trimmed) ? (trimmed as PaymentCardViewState) : undefined
+}
+
+export function sanitizePaymentFailureStage(value: unknown): PaymentFailureStage | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  return PAYMENT_FAILURE_STAGE_SET.has(trimmed) ? (trimmed as PaymentFailureStage) : undefined
+}
+
+export function sanitizePaymentFailureCode(value: unknown): PaymentFailureCode | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  return PAYMENT_FAILURE_CODE_SET.has(trimmed) ? (trimmed as PaymentFailureCode) : undefined
+}
+
+export function sanitizeCustomDepositPlacement(value: unknown): CustomDepositPlacement | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  return CUSTOM_DEPOSIT_PLACEMENT_SET.has(trimmed) ? (trimmed as CustomDepositPlacement) : undefined
+}
 export type WebTrackingItem = TrackingItem & { item_name?: string }
 export type ServerTrackingEventName = (typeof SERVER_TRACKING_EVENTS)[number]
 export type StoreEventMetadata = NonNullable<StoreTrackingEventRequest['metadata']>

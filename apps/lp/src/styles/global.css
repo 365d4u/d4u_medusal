@@ -1,0 +1,96 @@
+@import "tailwindcss";
+
+@font-face {
+  font-family: "DM Sans";
+  font-style: normal;
+  font-weight: 300;
+  font-display: swap;
+  src: url("/lp/fonts/dm-sans-normal-300.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "DM Sans";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/lp/fonts/dm-sans-normal-400.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "DM Sans";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("/lp/fonts/dm-sans-normal-500.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "DM Sans";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("/lp/fonts/dm-sans-normal-600.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "DM Sans";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("/lp/fonts/dm-sans-normal-700.woff2") format("woff2");
+}
+
+:root {
+  --d4u-canvas: #ffffff;
+  --d4u-ink: #0b0b0b;
+  --d4u-ink-primary: #111111;
+  --d4u-ink-secondary: #595959;
+  --d4u-ink-muted: #737373;
+  --d4u-surface: #f6f6f6;
+  --d4u-border: #e5e5e5;
+  --d4u-border-strong: #d4d4d4;
+  --d4u-footer-bg: #0b0b0b;
+  --font-d4u-sans: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+@theme {
+  --font-sans: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --color-d4u-canvas: #ffffff;
+  --color-d4u-ink: #0b0b0b;
+  --color-d4u-ink-primary: #111111;
+  --color-d4u-ink-secondary: #595959;
+  --color-d4u-surface: #f6f6f6;
+  --color-d4u-border: #e5e5e5;
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    background-color: var(--d4u-canvas);
+    color: var(--d4u-ink-primary);
+    font-family: var(--font-d4u-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    margin: 0;
+    background-color: var(--d4u-canvas);
+    color: var(--d4u-ink-primary);
+    font-family: var(--font-d4u-sans);
+    overflow-x: hidden;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: var(--font-d4u-sans);
+    color: var(--d4u-ink);
+    letter-spacing: -0.02em;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}

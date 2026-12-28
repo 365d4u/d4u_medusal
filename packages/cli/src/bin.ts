@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { feedsCommand, feedFlags } from './commands/feeds'
 import { trackingCommand, trackingFlags } from './commands/tracking'
 import { pinsCommand, pinsFlags } from './commands/pins'
 import { storiesCommand, storiesFlags } from './commands/stories'
@@ -10,12 +11,17 @@ import { readCommand, readFilters } from './commands/read'
 import { content } from './commands/content'
 import { compress } from './commands/compress'
 import { catalog } from './commands/catalog'
-import { skillSync } from './commands/skill'
+import { skillList, skillSync } from './commands/skill'
 import { enforceCachedMinimum, notifyUpdate, scheduleUpdateCheck, upgrade } from './commands/upgrade'
 import { UpgradeRequired, version } from './version'
 import { landingCommand, landingFlags, landingError } from './commands/landing'
+import { lpCommand, lpFlags, LpCommandError } from './commands/lp'
 
 const usage = [
+  'd4u feeds status',
+  'd4u feeds audit [--platform google|meta|pinterest] [--include-custom] [--limit 50]',
+  'd4u feeds sample <google|meta|pinterest> [--include-custom] [--limit 5]',
+  'd4u feeds refresh',
   'd4u tracking channels list',
   'd4u tracking channel set <channel> --public-json <file> [--mode disabled|dry_run|test|production] [--engine direct|zernio] [--test-code <code>] [--expected-version <n>] [--confirm-production]',
   'd4u tracking secret set <channel> [--stdin]',
@@ -49,8 +55,15 @@ const usage = [
   'd4u landing validate <file>',
   'd4u landing preview <file> [--watch] [--draft-id <id>] [--revision <n>]',
   'd4u landing get|status|refresh|revoke <id>',
+  'd4u lp list',
+  'd4u lp scaffold <slug> [--template custom-jewelry|pinterest-lookbook]',
+  'd4u lp check [slug] [--static-only]',
+  'd4u lp preview <slug> [--dry-run] [--static-only]',
+  'd4u lp publish <slug> --confirm',
+  'd4u lp rollback --to <ref> --confirm',
   'd4u version | --version | -v',
   'd4u upgrade [--check] [--force] [--url <manifest_url>]',
+  'd4u skill list',
   'd4u skill sync [--target <dir>]',
   'd4u login [--url <api_url>] [--no-open]',
   'd4u logout',
@@ -115,6 +128,7 @@ async function main() {
       ? process.argv.slice(2).map(arg => arg.replace(/^--version(?==|$)/,'--release-version')) : process.argv.slice(2),
     options: {
       'public-json':{type:'string'}, mode:{type:'string'}, engine:{type:'string'}, 'test-code':{type:'string'},
+      platform:{type:'string'}, 'include-custom':{type:'boolean'},
       'expected-version':{type:'string'}, 'confirm-production':{type:'boolean'}, stdin:{type:'boolean'},
       event:{type:'string'},channel:{type:'string'},
       placement:{type:'string'}, draft:{type:'boolean'}, video:{type:'string'}, poster:{type:'string'},
@@ -140,13 +154,14 @@ async function main() {
       'require-prebuilt': { type: 'boolean' }, 'force-compress': { type: 'boolean' },
       'source-platform': { type: 'string' },
       'dry-run': { type: 'boolean' }, concurrency: { type: 'string' }, from: { type: 'string' }, yes: { type: 'boolean' },
+      template: { type: 'string' }, confirm: { type: 'boolean' }, to: { type: 'string' }, 'static-only': { type: 'boolean' },
     },
   })
   if (values.version) return output({ version }, () => console.log(version))
   if (!command || values.help) return output({ usage }, () => console.log(usage.join('\n')))
   const pushFlags = ['dry-run','concurrency','force-compress','require-prebuilt']
   const allowed: Record<string, string[]> = {
-    ...trackingFlags, ...pinsFlags, ...storiesFlags, ...categoryFlags, ...landingFlags, version: [], upgrade: ['url', 'check', 'force'], 'skill sync': ['target'],
+    ...feedFlags, ...trackingFlags, ...pinsFlags, ...storiesFlags, ...categoryFlags, ...landingFlags, ...lpFlags, version: [], upgrade: ['url', 'check', 'force'], 'skill list': [], 'skill sync': ['target'],
     'config set': ['url'], 'config show': [], whoami: [], login: ['url','no-open'], logout: [],
     'media compress': ['profile','slot','out','recursive','manifest','force','dry-run'],
     'reviews policy': ['from', 'yes'],
@@ -161,7 +176,7 @@ async function main() {
     for (const action of domain === 'reviews' ? ['approve','hide','trash'] : ['publish','unpublish'])
       allowed[domain + ' ' + action] = ['from','yes']
   }
-  const domains = ['tracking','pins','stories','storefront','landing',...Object.keys(readFilters)]
+  const domains = ['feeds','tracking','pins','stories','storefront','landing','lp',...Object.keys(readFilters)]
   // Explicit management filters and native product IDs keep the 0.5.1 aliases.
   // Unqualified catalog reads use public projections and never retry with a broader scope.
   const management = command === 'catalog' && (values.management ||
@@ -190,16 +205,18 @@ async function main() {
     throw new Error('Unexpected arguments. Run d4u --help')
   if (command === 'version') return output({ version }, () => console.log(version))
   if (command === 'upgrade') return upgrade(values)
-  if ([...domains, 'whoami', 'login'].includes(command)) enforceCachedMinimum(values.url)
+  if ([...domains.filter(d => d !== 'lp'), 'whoami', 'login'].includes(command)) enforceCachedMinimum(values.url)
   if (!landingMode && Object.hasOwn(readFilters, command) && ['list', 'get'].includes(args[0]))
     return readCommand(command, args, values)
   if (!asJson && !values.offline && !values['dry-run'] && process.stderr.isTTY) scheduleUpdateCheck()
+  if (command === 'feeds') return feedsCommand(args[0],args.slice(1),values)
   if (command === 'tracking') return trackingCommand(key,args.slice(key.split(' ').length-1),values)
   if (command === 'pins') return pinsCommand(args[0],args.slice(1),values)
   if (command === 'stories') return storiesCommand(key,args.slice(key.split(' ').length-1),values)
   if (command === 'category') return categoryCommand(key,args.slice(key.split(' ').length-1),values)
+  if (command === 'lp') return lpCommand(args[0], args.slice(1), values)
   if (landingMode) return landingCommand(key, args.slice(1), values)
-  if (command === 'skill') return skillSync(values.target)
+  if (command === 'skill') return args[0] === 'list' ? skillList() : skillSync(values.target)
   if (command === 'daily' || command === 'reviews') return content(command, args, values)
   if (command === 'catalog') return catalog(args, values)
   if (command === 'login') return login(values.url, values['no-open'])
@@ -221,6 +238,16 @@ main().catch(error => {
     process.exitCode = 42
     if (asJson) console.log(JSON.stringify(error.details))
     else console.error(error.message)
+    return
+  }
+  if (error instanceof LpCommandError) {
+    process.exitCode = 1
+    if (asJson) console.log(JSON.stringify({ code: error.code, error: error.message, ...error.details }))
+    else {
+      console.error(`[${error.code}] ${error.message}`)
+      if (typeof error.details.preview_url === 'string') console.error(`Preview URL: ${error.details.preview_url}`)
+      if (typeof error.details.human_command === 'string') console.error(`Human command: ${error.details.human_command}`)
+    }
     return
   }
   process.exitCode = 1

@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { clearCheckoutDraft } from '@/lib/checkout-draft'
 import { useRouter, useSearchParams } from 'next/navigation'
-import { trackConfirmedPurchases } from '@/lib/tracking'
+import { safeTrackPaymentAttemptFailed, trackConfirmedPurchases } from '@/lib/tracking'
 import { Truck } from 'lucide-react'
 import { formatDateTime, formatMilestoneFundingLabel } from '@/lib/format'
 import { captureBffOrderPaymentIntent } from '@/lib/account-api'
@@ -131,6 +131,7 @@ export function PaymentReturnClient() {
   const mountedRef = useRef(true)
   const requestSeqRef = useRef(0)
   const settledKeyRef = useRef<string | null>(null)
+  const reportedFailureKeyRef = useRef<string | null>(null)
   const clearedSettledTokenRef = useRef<string | null>(null)
   const isCardFlowRef = useRef<boolean>(!isResumeReturn && queryTarget !== 'order')
   const statelessAuthRequiredRef = useRef<boolean>(false)
@@ -196,6 +197,24 @@ export function PaymentReturnClient() {
             : null)
       )
 
+      const reportReturnFailureOnce = (params: {
+        provider?: unknown
+        failureStage: 'gateway_declined' | 'gateway_cancelled' | 'returned_unpaid'
+        failureCode: 'declined' | 'expired' | 'cancelled' | 'returned_unpaid'
+      }) => {
+        if (reportedFailureKeyRef.current === lookupKey) return
+        reportedFailureKeyRef.current = lookupKey
+        safeTrackPaymentAttemptFailed?.({
+          orderSource: 'custom_card',
+          provider: params.provider,
+          failureStage: params.failureStage,
+          failureCode: params.failureCode,
+          amountCents: localCtx?.amount_cents ?? null,
+          currency: localCtx?.currency_code,
+          attemptScopeKey: localCtx?.card_no ? `card:${localCtx.card_no}` : undefined,
+        })
+      }
+
       const shouldTryStatelessCardReturn =
         !isResumeReturn &&
         Boolean(queryRef) &&
@@ -253,16 +272,31 @@ export function PaymentReturnClient() {
         if (localCtx?.target === 'card' && localCtx.card_token &&
             ((outcome.kind === 'pending' && isExplicitlyCancelled) ||
              (outcome.kind === 'cancelled' && readCardPaymentHandoff(localCtx.card_token)?.ref === queryRef))) {
+          reportReturnFailureOnce({
+            provider: localCtx.payment_provider ?? (isExplicitlyCancelled ? 'paypal_ppcp' : undefined),
+            failureStage: 'gateway_cancelled',
+            failureCode: 'cancelled',
+          })
           router.replace(`/pay/${encodeURIComponent(localCtx.card_token)}`)
           return
         }
         if (outcome.kind === 'pending') {
+          reportReturnFailureOnce({
+            provider: localCtx?.payment_provider,
+            failureStage: 'returned_unpaid',
+            failureCode: 'returned_unpaid',
+          })
           setPhase('pending')
           setMessage(outcome.message)
           return
         }
 
         if (outcome.kind === 'cancelled') {
+          reportReturnFailureOnce({
+            provider: localCtx?.payment_provider ?? (isExplicitlyCancelled ? 'paypal_ppcp' : undefined),
+            failureStage: 'gateway_cancelled',
+            failureCode: 'cancelled',
+          })
           setPhase('cancelled')
           setMessage(outcome.message)
           // Keep card context until CardCheckoutClient verifies the fresh card.
@@ -280,6 +314,11 @@ export function PaymentReturnClient() {
             setMessage(existingLock.message)
             return
           }
+          reportReturnFailureOnce({
+            provider: localCtx?.payment_provider,
+            failureStage: 'gateway_declined',
+            failureCode: 'declined',
+          })
           setPhase('failed')
           setMessage(outcome.message)
           return
@@ -326,6 +365,11 @@ export function PaymentReturnClient() {
         statelessAuthRequiredRef.current = true
         isCardFlowRef.current = false
         if (isExplicitlyCancelled) {
+          reportReturnFailureOnce({
+            provider: localCtx?.payment_provider ?? 'paypal_ppcp',
+            failureStage: 'gateway_cancelled',
+            failureCode: 'cancelled',
+          })
           setPhase('cancelled')
           setMessage(CANCELLED_ORDER_RETURN_MESSAGE)
           return
@@ -341,6 +385,11 @@ export function PaymentReturnClient() {
       }
 
       if (isExplicitlyCancelled) {
+        reportReturnFailureOnce({
+          provider: localCtx?.payment_provider ?? 'paypal_ppcp',
+          failureStage: 'gateway_cancelled',
+          failureCode: 'cancelled',
+        })
         const isOrderCancelled =
           queryTarget === 'order' ||
           localCtx?.target === 'order' ||
@@ -386,6 +435,23 @@ export function PaymentReturnClient() {
           if (!mountedRef.current || requestSeqRef.current !== seq) return
           if (check.status !== 'settled') {
             if (check.safe_to_retry === true && check.intent_id === effectiveIntentId) {
+              reportReturnFailureOnce({
+                provider: localCtx?.payment_provider,
+                failureStage:
+                  check.status === 'cancelled'
+                    ? 'gateway_cancelled'
+                    : check.status === 'failed' || (check.status as string) === 'expired'
+                      ? 'gateway_declined'
+                      : 'returned_unpaid',
+                failureCode:
+                  check.status === 'cancelled'
+                    ? 'cancelled'
+                    : (check.status as string) === 'expired'
+                      ? 'expired'
+                      : check.status === 'failed'
+                        ? 'declined'
+                        : 'returned_unpaid',
+              })
               setPhase('cancelled')
               setMessage(SAFE_RETRY_MESSAGE)
               return
@@ -508,6 +574,7 @@ export function PaymentReturnClient() {
   useEffect(() => {
     // Reset stale previous transaction state when query parameters change.
     settledKeyRef.current = null
+    reportedFailureKeyRef.current = null
     statelessAuthRequiredRef.current = false
     isCardFlowRef.current = !isResumeReturn && queryTarget !== 'order'
     setReceipt(null)

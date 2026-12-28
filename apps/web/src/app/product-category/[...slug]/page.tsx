@@ -8,6 +8,7 @@ import { HighCustomHotCatalogView } from '@/components/hot/HighCustomHotCatalogV
 import { isHighCustomRootCategory } from '@/content/pages/hot'
 import {
   DEFAULT_SHOP_PAGE_SIZE,
+  capExcludeProductIdsForQuery,
   fetchCatalogBrowse,
   fetchCategoryIndex,
   fetchShopFacets,
@@ -209,13 +210,16 @@ export default async function ProductCategoryPage({
       !initialPins.degraded &&
       initialPins.items.length > 0
   )
+  const queryExcludeProductIds = usePinnedBrowse
+    ? capExcludeProductIdsForQuery(initialPins?.pinned_product_ids)
+    : undefined
 
   const [result, facets, highCustomStoriesResult] = await Promise.all([
     usePinnedBrowse
       ? fetchCatalogBrowse(
           {
             ...effectiveParams,
-            excludeProductIds: initialPins?.pinned_product_ids,
+            excludeProductIds: queryExcludeProductIds,
           },
           { categoryIndex }
         )

@@ -148,7 +148,7 @@ function response() {
     redirect(n: number, url: string) { this.code = n; this.data = url } }
 }
 
-async function call(path: keyof typeof routes, body: any = {}, scope: any = {}, token = one, version: string | null = '0.11.0') {
+async function call(path: keyof typeof routes, body: any = {}, scope: any = {}, token = one, version: string | null = '0.12.0') {
   const req: any = { originalUrl: '/admin/catalog-cli/' + path, scope, body, query: body,
     method: ['whoami','taxonomy','products/list','products/status','reviews/list','daily/list','reviews/status','daily/status'].includes(path) ? 'GET' : 'POST',
     get: (name: string) => name.toLowerCase() === 'x-d4u-cli-version' ? version ?? undefined :
@@ -163,24 +163,24 @@ async function call(path: keyof typeof routes, body: any = {}, scope: any = {}, 
 
 test('catalog rejects old or missing versions before IAM and reports the configured release policy', async t => {
   setup(t)
-  for (const version of [null, '0.1.0', '0.2.0', '0.8.0', '0.9.0', '0.10.0', 'v0.11.0', '1.0.0-pre']) {
+  for (const version of [null, '0.1.0', '0.2.0', '0.8.0', '0.9.0', '0.10.0', '0.11.0', 'v0.12.0', '1.0.0-pre']) {
     const res = await call('whoami', {}, {}, '', version)
     assert.equal(res.code, 426)
     assert.deepEqual(res.data, {
-      code: 'CLI_UPGRADE_REQUIRED', current_version: version, min_version: '0.11.0', latest_version: '0.11.0',
-      message: '当前 d4u CLI 版本过低（需 >= 0.11.0），请先运行 d4u upgrade 升级后再继续操作。', upgrade_command: 'd4u upgrade',
+      code: 'CLI_UPGRADE_REQUIRED', current_version: version, min_version: '0.12.0', latest_version: '0.12.0',
+      message: '当前 d4u CLI 版本过低（需 >= 0.12.0），请先运行 d4u upgrade 升级后再继续操作。', upgrade_command: 'd4u upgrade',
     })
   }
   process.env.D4U_CLI_MIN_VERSION = '0.7.0'
   assert.equal((await call('whoami',{}, {},one,'0.8.0')).code,426)
-  process.env.D4U_CLI_LATEST_VERSION = '0.12.0'
+  process.env.D4U_CLI_LATEST_VERSION = '0.13.0'
   const allowed = await call('whoami')
   assert.equal(allowed.code, 200)
-  assert.equal(allowed.headers['x-d4u-cli-min-version'], '0.11.0')
-  assert.equal(allowed.headers['x-d4u-cli-latest-version'], '0.12.0')
-  process.env.D4U_CLI_MIN_VERSION = '0.12.0'
+  assert.equal(allowed.headers['x-d4u-cli-min-version'], '0.12.0')
+  assert.equal(allowed.headers['x-d4u-cli-latest-version'], '0.13.0')
+  process.env.D4U_CLI_MIN_VERSION = '0.13.0'
   assert.equal((await call('products/upsert')).code, 426)
-  assert.equal((await call('whoami', {}, {}, one, '0.12.0')).code, 200)
+  assert.equal((await call('whoami', {}, {}, one, '0.13.0')).code, 200)
 })
 
 test('CLI PKCE login, single-use handoff, local inherited RBAC, session isolation and logout', async t => {
@@ -622,7 +622,7 @@ test('live per-method CLI domains include active staff with no grants and deny u
     const me = await call('whoami')
     assert.equal(me.code, 200)
     assert.deepEqual(me.data.cli_domains, expected)
-    assert.equal(me.headers['x-d4u-cli-latest-version'], '0.11.0')
+    assert.equal(me.headers['x-d4u-cli-latest-version'], '0.12.0')
     for (const [domain, path] of [['catalog','products/publish'], ['daily','daily/publish'], ['reviews','reviews/moderate']] as const) {
       assert.equal((await call(path)).code, expected.includes(domain) && (domain !== 'catalog' || permission==='super_admin') ? 400 : 403)
       assert.equal((await call(path, {}, {}, '')).code, 401)
@@ -819,6 +819,10 @@ test('landing and public catalog enforce exact methods, live grants and no write
   setup(t)
   t.after(()=>grant(['products']))
   const rules = {
+    'GET tracking/feeds/status':['tracking','tracking-manage'],
+    'GET tracking/feeds/audit':['tracking','tracking-manage'],
+    'GET tracking/feeds/sample':['tracking','tracking-manage'],
+    'POST tracking/feeds/refresh':['tracking-manage'],
     'GET tracking/channels':['tracking','tracking-manage'],
     'PUT tracking/channels/meta':['tracking-manage'],
     'PUT tracking/channels/meta/secret':['tracking-manage'],
@@ -844,7 +848,7 @@ test('landing and public catalog enforce exact methods, live grants and no write
     'content-read','content-read+catalog-read','content-read+landing-preview','content-read+landing-edit']) {
     const grants = p==='super_admin' ? [] : p.split('+')
     await grant(grants,p==='super_admin')
-    const req:any = { get: (k:string)=>k==='Authorization'?'Bearer '+one:'0.11.0' }
+    const req:any = { get: (k:string)=>k==='Authorization'?'Bearer '+one:'0.12.0' }
     await requireCliStaffAuth(req,response() as any,()=>{})
     if (p==='products') assert(cliActor(req)?.permissions.includes('catalog-read'))
     for (const [key,permissions] of Object.entries(rules)) {
@@ -875,7 +879,7 @@ async function productTables(t: TestContext) {
   t.after(async () => { await pg.exec('DROP TABLE product_category_product, product_category, product') })
 }
 
-test('content-read role allows only the eight CLI reads with d4u 0.11.0', async t => {
+test('content-read role allows only the eight CLI reads with d4u 0.12.0', async t => {
   const { scope } = catalog(t)
   await productTables(t)
   await grant([])
@@ -898,7 +902,7 @@ test('content-read role allows only the eight CLI reads with d4u 0.11.0', async 
     ['reviews/list', {}], ['reviews/status', { ids: 'absent' }],
   ])
   for (const path of Object.keys(routes) as (keyof typeof routes)[]) {
-    const res = await call(path, reads.get(path), scope, one, '0.11.0')
+    const res = await call(path, reads.get(path), scope, one, '0.12.0')
     assert.equal(res.code, reads.has(path) ? 200 : 403, path)
     if (path === 'whoami') {
       assert.deepEqual(res.data.permissions, ['content-read'])
@@ -958,7 +962,7 @@ test('Stories IAM separates review, edits and publication including atomic prepe
       ['POST','/homepage/publish',publish],['POST','/homepage/rollback',publish],
     ] as const) {
       const req:any = {method,body,originalUrl:'/admin/catalog-cli/stories'+path,
-        get:(name:string)=>name==='Authorization'?'Bearer '+one:'0.11.0'}
+        get:(name:string)=>name==='Authorization'?'Bearer '+one:'0.12.0'}
       const res = response()
       let allowed = false
       await requireCliStaffAuth(req,res as any,()=>catalogAccess(req,res as any,()=>{ allowed=true }))
@@ -985,7 +989,7 @@ test('For You CLI grants are separate from category permissions, including revok
       ['POST','/ring/publish','select'],['POST','/ring/rollback','manage'],
     ] as const) {
       const req:any = {method,body,originalUrl:'/admin/catalog-cli/high-custom-pins'+path,
-        get:(name:string)=>name==='Authorization'?'Bearer '+one:'0.11.0'}
+        get:(name:string)=>name==='Authorization'?'Bearer '+one:'0.12.0'}
       const res = response()
       let allowed = false
       await requireCliStaffAuth(req,res as any,()=>catalogAccess(req,res as any,()=>{ allowed=true }))
@@ -1001,7 +1005,7 @@ test('For You CLI grants are separate from category permissions, including revok
       ['POST','draft',role==='category-edit'],['POST','publish',role==='category-publish'],
     ] as const) {
       const req:any = {method,originalUrl:'/admin/catalog-cli/categories/ring/'+action,
-        get:(name:string)=>name==='Authorization'?'Bearer '+one:'0.11.0'}
+        get:(name:string)=>name==='Authorization'?'Bearer '+one:'0.12.0'}
       const res = response()
       let allowed = false
       await requireCliStaffAuth(req,res as any,()=>catalogAccess(req,res as any,()=>{allowed=true}))
@@ -1029,7 +1033,7 @@ test('pin API validates, returns current locks, audits and signs only committed 
     calls.push(init)
     return new Response('',{status:offline ? 503 : 200})
   })
-  const send = async (action:Parameters<typeof pinsRoute>[0],body:object={},version='0.11.0')=>{
+  const send = async (action:Parameters<typeof pinsRoute>[0],body:object={},version='0.12.0')=>{
     const method = action === 'draft' ? 'PUT' : action === 'revoke' ? 'DELETE'
       : ['list','get','diff','history'].includes(action) ? 'GET' : 'POST'
     const suffix = action === 'list' ? '' : '/ring'+(action === 'get' ? '' : '/'+(action === 'revoke' ? 'draft' : action))

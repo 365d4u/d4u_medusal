@@ -178,7 +178,7 @@ export async function catalogVariantBatch(scope: MedusaContainer, db: Pool, prod
   ])
   const byPriceSet = new Map(prices.map(p=>[p.id,p] as const))
   for (const v of variants) v.calculated_price = byPriceSet.get(v.price_set_id)
-  return {grouped,stock,holds}
+  return {grouped,stock,holds,rows}
 }
 
 async function hydrateBatch(scope: MedusaContainer, db: Pool, entries: Candidate[], channels: string[], region: Region, now: number, detail = false) {
@@ -240,15 +240,16 @@ async function attachProductSpecs(db: Pool, entries: Candidate[]) {
   for (const entry of entries) entry.product.product_spec = specs.get(entry.id)
 }
 
-export async function highCustomProductCards(scope: MedusaContainer, channels: string[], pins: HighCustomSelection) {
+type CatalogRead = CatalogProductsResponse & {pinScopes?:Map<string,Set<string>>}
+export async function highCustomProductCards(scope: MedusaContainer, channels: string[], pins: HighCustomSelection): Promise<Pick<CatalogRead,'products'|'pinScopes'>> {
   const limit = pins.ids.length + pins.handles.length
-  if (!limit) return []
-  const result = await readCatalog(scope,channels,{limit,offset:0},pins)
+  if (!limit) return {products:[]}
+  const result = await readCatalog(scope,channels,{limit,offset:0},{...pins,includePinScopes:pins.category === null})
   if (!result) throw new Error('REGION_NOT_FOUND')
-  return result.products
+  return result
 }
 
-async function readCatalog(scope: MedusaContainer, channels: string[], input: CatalogProductsQuery, pins?: HighCustomSelection): Promise<CatalogProductsResponse | null> {
+async function readCatalog(scope: MedusaContainer, channels: string[], input: CatalogProductsQuery, pins?: HighCustomSelection): Promise<CatalogRead | null> {
   const db = managementDb()
   const [region,headers] = await Promise.all([
     catalogRegion(db,input.region_id),
@@ -294,7 +295,10 @@ async function readCatalog(scope: MedusaContainer, channels: string[], input: Ca
   ])
   const products = page.map(e=>({...e.card!,favorites_count:counts?.get(e.id) ?? e.favorites,
     hover_image:images.get(e.id) ?? null,rating_avg:e.rating,review_count:e.reviewCount}))
-  return {count,limit:input.limit,offset:input.offset,products}
+  const result:CatalogRead = {count,limit:input.limit,offset:input.offset,products}
+  // Keep ancestry separate from the public cards and their direct category handles.
+  if (pins?.includePinScopes) result.pinScopes = new Map(headers.map(p=>[p.id,new Set<string>(p.pin_scopes)]))
+  return result
 }
 
 export class CatalogPricesChanged extends Error {}

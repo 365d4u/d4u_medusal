@@ -99,8 +99,9 @@ import {
   type ReplayTarget,
 } from './tracking-drawers'
 import { TrackingChannelsPanel } from './tracking-channels-panel'
+import { TrackingCatalogFeedsPanel } from './tracking-catalog-feeds-panel'
 
-type TrackingTabKey = 'overview' | 'channels' | 'events' | 'attributions' | 'dispatch'
+type TrackingTabKey = 'overview' | 'channels' | 'feeds' | 'events' | 'attributions' | 'dispatch'
 type DispatchQueueFilter = 'issues' | 'all' | TrackingOutboxStatus
 type FetchStatus = 'loading' | 'loaded' | 'error'
 
@@ -863,6 +864,9 @@ export function TrackingWorkbench() {
           <TabsTrigger value="channels" data-testid="tracking-tab-channels">
             {t('渠道与像素', 'Channels & Pixels')}
           </TabsTrigger>
+          <TabsTrigger value="feeds" data-testid="tracking-tab-feeds">
+            {t('商品目录 Feed', 'Catalog Feeds')}
+          </TabsTrigger>
           <TabsTrigger value="events" data-testid="tracking-tab-events">
             {t('事件流', 'Event Stream')}
             <span className="ml-1.5 text-[11px] text-muted-foreground tabular-nums">
@@ -1363,6 +1367,15 @@ export function TrackingWorkbench() {
         {/* Tab 1.5: Channels & Pixels */}
         <TabsContent value="channels" className="space-y-5" data-testid="tracking-panel-channels">
           <TrackingChannelsPanel
+            canManageTracking={canManageTracking}
+            refreshTick={refreshTick}
+            onAuthError={handleAuthError}
+          />
+        </TabsContent>
+
+        {/* Tab 1.75: Catalog Feeds */}
+        <TabsContent value="feeds" className="space-y-5" data-testid="tracking-panel-feeds">
+          <TrackingCatalogFeedsPanel
             canManageTracking={canManageTracking}
             refreshTick={refreshTick}
             onAuthError={handleAuthError}

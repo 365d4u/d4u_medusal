@@ -298,6 +298,8 @@ export function shouldSetSmsSeedForRequest(
     lower.startsWith('/_next/') ||
     lower === '/api' ||
     lower.startsWith('/api/') ||
+    lower === '/feeds' ||
+    lower.startsWith('/feeds/') ||
     lower.startsWith('/shop/api/') ||
     lower.startsWith('/account/api/') ||
     lower.startsWith('/pay/api/') ||

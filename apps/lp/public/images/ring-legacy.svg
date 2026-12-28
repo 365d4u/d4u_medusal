@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 760" fill="none">
+  <rect width="600" height="760" fill="#F6F6F6"/>
+  <rect x="20" y="20" width="560" height="720" rx="12" fill="#FFFFFF" stroke="#E5E5E5"/>
+  <circle cx="300" cy="380" r="146" fill="none" stroke="#111111" stroke-width="36"/>
+  <polygon points="300,204 388,256 388,358 300,410 212,358 212,256" fill="#0B0B0B" stroke="#E5E5E5" stroke-width="2"/>
+  <polygon points="300,236 358,270 358,342 300,376 242,342 242,270" fill="#1C1C1C" stroke="#FFFFFF" stroke-width="1.5"/>
+  <circle cx="300" cy="306" r="24" fill="#FFFFFF"/>
+  <text x="300" y="688" text-anchor="middle" fill="#595959" font-family="DM Sans, Arial, sans-serif" font-size="13" letter-spacing="2.2">LEGACY MILESTONE RING</text>
+</svg>

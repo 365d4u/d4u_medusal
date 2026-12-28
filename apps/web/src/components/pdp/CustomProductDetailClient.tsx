@@ -92,6 +92,7 @@ import {
 import { StoreApiError, subscribeSessionChanges } from '@/lib/store-api'
 import {
   navigateRespectingPrivacyBoundary,
+  safeTrackCustomDepositStart,
   trackAddToWishlist,
   trackViewItem, registerProductContext, trackProductInteraction, trackQuoteOpen,
 } from '@/lib/tracking'
@@ -1392,7 +1393,7 @@ export function CustomProductDetailClient({
   )
 
   const handleStartDepositClick = useCallback(
-    (_triggerEl?: HTMLElement | null) => {
+    (_triggerEl?: HTMLElement | null, placement: 'hero' | 'how_to_start' = 'hero') => {
       if (
         !showSelfServeDeposit ||
         depositAuthBusy ||
@@ -1404,6 +1405,18 @@ export function CustomProductDetailClient({
       }
       closeCustomQuoteMenu(false)
       setDepositError(null)
+      const emitDepositStart = (authState: 'guest' | 'member') => {
+        safeTrackCustomDepositStart?.({
+          placement,
+          authState,
+          productId: product.id,
+          title: product.title,
+          pricingMode: product.customPricing?.pricing_mode ?? 'custom_quote',
+          depositCents: product.customPricing?.deposit_cents ?? null,
+          currency:
+            product.customPricing?.currency_code ?? product.currencyCode ?? 'USD',
+        })
+      }
 
       // The unified checkout authenticates members on /account and only
       // issues their card when they submit the payment form.
@@ -1413,6 +1426,7 @@ export function CustomProductDetailClient({
       }
       const cached = readFeedbackSessionSnapshot()
       if (cached.status === 'authenticated') {
+        emitDepositStart('member')
         const seq = ++depositActionSeqRef.current
         depositSubmittingRef.current = true
         setDepositAuthBusy(true)
@@ -1420,6 +1434,7 @@ export function CustomProductDetailClient({
         return
       }
       if (cached.status === 'unauthenticated') {
+        emitDepositStart('guest')
         openGuestDepositCheckout()
         return
       }
@@ -1433,9 +1448,11 @@ export function CustomProductDetailClient({
             return
           }
           if (result.status === 'authenticated') {
+            emitDepositStart('member')
             void startMemberDepositCheckout(seq)
             return
           }
+          emitDepositStart('guest')
           depositSubmittingRef.current = false
           setDepositAuthBusy(false)
           openGuestDepositCheckout()
@@ -1444,6 +1461,7 @@ export function CustomProductDetailClient({
           if (!isMountedRef.current || depositActionSeqRef.current !== seq) {
             return
           }
+          emitDepositStart('guest')
           depositSubmittingRef.current = false
           setDepositAuthBusy(false)
           openGuestDepositCheckout()
@@ -1457,6 +1475,12 @@ export function CustomProductDetailClient({
       closeCustomQuoteMenu,
       startMemberDepositCheckout,
       openGuestDepositCheckout,
+      product.id,
+      product.title,
+      product.customPricing?.pricing_mode,
+      product.customPricing?.deposit_cents,
+      product.customPricing?.currency_code,
+      product.currencyCode,
     ]
   )
 
@@ -1923,7 +1947,7 @@ export function CustomProductDetailClient({
                   aria-busy={depositAuthBusy}
                   data-testid="pdp-self-serve-deposit-cta"
                   onClick={(event) =>
-                    handleStartDepositClick(event.currentTarget)
+                    handleStartDepositClick(event.currentTarget, 'hero')
                   }
                   className="inline-flex h-[44px] w-full items-center justify-center gap-2 rounded-full border-0 bg-[#111111] px-6 text-[14px] font-semibold text-white hover:bg-[#262626] disabled:opacity-65 disabled:cursor-wait focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 transition-colors cursor-pointer whitespace-nowrap tabular-nums"
                 >

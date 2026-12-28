@@ -42,8 +42,19 @@ export interface CatalogFilterListProps {
   params: ShopBrowseParams
   facets: ShopFacets
   activeCategoryHandle?: string | null
+  preserveSubHandle?: string | null
   filterConfig?: CatalogFilterConfig
   onNavigate?: () => void
+}
+
+function appendSubHandleQuery(href: string, subHandle?: string | null): string {
+  const clean = subHandle?.trim()
+  if (!clean || clean.toLowerCase() === 'all') return href
+  const [pathname, existingQuery = ''] = href.split('?')
+  const qs = new URLSearchParams(existingQuery)
+  qs.set('sub', clean)
+  const query = qs.toString()
+  return query ? `${pathname}?${query}` : pathname
 }
 
 export function CatalogFilterList({
@@ -51,6 +62,7 @@ export function CatalogFilterList({
   params,
   facets,
   activeCategoryHandle,
+  preserveSubHandle,
   filterConfig,
   onNavigate,
 }: CatalogFilterListProps) {
@@ -193,10 +205,13 @@ export function CatalogFilterList({
               <div className="flex flex-wrap gap-1.5">
                 {sourceTags.slice(0, 30).map((tag) => {
                   const active = params.tag?.toLowerCase() === tag.slug.toLowerCase()
-                  const href = buildCatalogHref(basePath, params, {
-                    tag: active ? undefined : tag.slug,
-                    page: undefined,
-                  })
+                  const href = appendSubHandleQuery(
+                    buildCatalogHref(basePath, params, {
+                      tag: active ? undefined : tag.slug,
+                      page: undefined,
+                    }),
+                    preserveSubHandle
+                  )
                   return (
                     <Link
                       key={tag.id}
@@ -229,10 +244,13 @@ export function CatalogFilterList({
                 {facets.collections.map((col) => {
                   const active =
                     params.collection?.toLowerCase() === col.slug.toLowerCase()
-                  const href = buildCatalogHref(basePath, params, {
-                    collection: active ? undefined : col.slug,
-                    page: undefined,
-                  })
+                  const href = appendSubHandleQuery(
+                    buildCatalogHref(basePath, params, {
+                      collection: active ? undefined : col.slug,
+                      page: undefined,
+                    }),
+                    preserveSubHandle
+                  )
                   return (
                     <li key={col.id}>
                       <Link
