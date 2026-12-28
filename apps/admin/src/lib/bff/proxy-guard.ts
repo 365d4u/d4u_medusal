@@ -62,7 +62,10 @@ const STANDARD_CHECKOUT_REF_RE = /^[1-9]\d{0,15}$/
 const UNIFIED_ORDER_ID_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/
 const STAGE_MEDIA_ID_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/
 const PRODUCT_ID_SEGMENT_RE = /^prod_[\w-]{1,80}$/
+const PRODUCT_OPTION_ID_SEGMENT_RE = /^opt_[\w-]{1,80}$/
 const PRODUCT_STATUS_PATH_RE = /^\/admin\/products\/prod_[\w-]{1,80}\/status$/
+const PRODUCT_OPTION_SUGGESTIONS_PATH = '/admin/products/option-suggestions'
+const PRODUCT_OPTION_SYNC_PATH_RE = /^\/admin\/products\/prod_[\w-]{1,80}\/options\/opt_[\w-]{1,80}\/sync$/
 const SHORT_LINK_NAMESPACE_RE = /^(?:p|pay|g)$/
 const SHORT_LINK_CODE_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{2,31}$/
 const ORDER_PROGRESS_ID_RE = /^[A-Za-z0-9_-]{1,80}$/
@@ -170,6 +173,59 @@ export function validateAdminProxySegments(
           status: 405,
           code: 'METHOD_NOT_ALLOWED',
           message: 'Only POST products/:id/status is allowlisted.',
+          allow: 'POST',
+        }
+      }
+    }
+
+    const isOptionSuggestionsRoute = normalized.some(
+      seg => seg.toLowerCase() === 'option-suggestions'
+    )
+    if (isOptionSuggestionsRoute) {
+      if (normalized.length !== 2 || normalized[1] !== 'option-suggestions') {
+        return {
+          ok: false,
+          status: 403,
+          code: 'PROXY_PREFIX_FORBIDDEN',
+          message: 'Only GET products/option-suggestions is allowlisted.',
+        }
+      }
+      if (method !== undefined && method.trim().toUpperCase() !== 'GET') {
+        return {
+          ok: false,
+          status: 405,
+          code: 'METHOD_NOT_ALLOWED',
+          message: 'Only GET products/option-suggestions is allowlisted.',
+          allow: 'GET',
+        }
+      }
+    }
+
+    const isOptionSyncRoute =
+      normalized.length >= 4 &&
+      normalized[2]?.toLowerCase() === 'options' &&
+      normalized.some(seg => seg.toLowerCase() === 'sync')
+    if (isOptionSyncRoute) {
+      if (
+        normalized.length !== 5 ||
+        normalized[2] !== 'options' ||
+        normalized[4] !== 'sync' ||
+        !PRODUCT_ID_SEGMENT_RE.test(normalized[1]) ||
+        !PRODUCT_OPTION_ID_SEGMENT_RE.test(normalized[3])
+      ) {
+        return {
+          ok: false,
+          status: 403,
+          code: 'PROXY_PREFIX_FORBIDDEN',
+          message: 'Only POST products/:id/options/:optionId/sync is allowlisted.',
+        }
+      }
+      if (method !== undefined && method.trim().toUpperCase() !== 'POST') {
+        return {
+          ok: false,
+          status: 405,
+          code: 'METHOD_NOT_ALLOWED',
+          message: 'Only POST products/:id/options/:optionId/sync is allowlisted.',
           allow: 'POST',
         }
       }
@@ -597,6 +653,32 @@ export function validateAdminProxyMethod(
   const method = rawMethod.trim().toUpperCase()
 
   if (prefix === 'products' && PRODUCT_STATUS_PATH_RE.test(adminPath)) {
+    if (method !== 'POST') {
+      return {
+        ok: false,
+        status: 405,
+        code: 'METHOD_NOT_ALLOWED',
+        allow: 'POST',
+        message: '仅支持 POST 请求 / Only POST is allowed.',
+      }
+    }
+    return { ok: true }
+  }
+
+  if (prefix === 'products' && adminPath === PRODUCT_OPTION_SUGGESTIONS_PATH) {
+    if (method !== 'GET') {
+      return {
+        ok: false,
+        status: 405,
+        code: 'METHOD_NOT_ALLOWED',
+        allow: 'GET',
+        message: '仅支持 GET 请求 / Only GET is allowed.',
+      }
+    }
+    return { ok: true }
+  }
+
+  if (prefix === 'products' && PRODUCT_OPTION_SYNC_PATH_RE.test(adminPath)) {
     if (method !== 'POST') {
       return {
         ok: false,
