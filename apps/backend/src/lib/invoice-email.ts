@@ -3,7 +3,8 @@ import { websiteTransaction } from '../worker/enqueue'
 import { graphileInvoice, queueInvoiceRecord, repairInvoiceJobs } from './invoice-email-queue'
 import { authoritativeOrder, internalAccess } from '../modules/customization/order-authority'
 import { Quarantine, scanNotifications } from './notification-scan'
-import { drainMailOutbox, sendOutboxMail } from './mail-outbox'
+import { deliverBusinessEmail } from './comms/email'
+import { drainMailOutbox } from './mail-outbox'
 import {customizedMail} from './email-management'
 import { randomUUID,createHash } from 'node:crypto'
 import { database } from '../modules/payment-shared/security'
@@ -76,8 +77,8 @@ export async function deliverInvoiceEmail(envelope:any){
  const settings=invoiceEmailSettings()
  if(envelope.environment!==settings.environment||!validInvoiceEmail(envelope.recipient)||!['customer','admin_copy'].includes(envelope.channel)||envelope.channel==='admin_copy'&&envelope.recipient!==settings.copy_to)throw Error('Invoice email target mismatch')
  const {subject,html,text}=envelope.mail
- return sendOutboxMail({subject,html,text,
-   messageId:`<${envelope.message_id}@${new URL(settings.origin).hostname}>`},envelope.recipient)
+ return deliverBusinessEmail(envelope,envelope.recipient,{subject,html,text,
+   messageId:`<${envelope.message_id}@${new URL(settings.origin).hostname}>`})
 }
 export async function drainInvoiceEmails(deliver:(p:any)=>Promise<unknown>=deliverInvoiceEmail,onlyInvoice?:string,logger?:any) {
   if(graphileInvoice() || process.env.INVOICE_EMAIL_ENABLED!=='true') return

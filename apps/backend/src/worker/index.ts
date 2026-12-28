@@ -1,5 +1,5 @@
 import { pdsCron } from '../lib/pds-media/tasks'
-import { websiteTasks } from './registry'
+import { commsTasks, websiteTasks } from './registry'
 import { log, runnerPreset, workerOptions } from './runtime'
 
 export async function startWebsiteWorker() {
@@ -8,6 +8,8 @@ export async function startWebsiteWorker() {
   const db = options.pgPool
   try {
     const taskList = websiteTasks(db)
+    const {rows:[{installed}]}=await db.query("SELECT to_regclass('public.d4u_comms_delivery_log') IS NOT NULL AS installed")
+    if(installed)Object.assign(taskList,commsTasks(db))
     if (!Object.keys(taskList).length) {
       log('no_tasks_enabled')
       return
