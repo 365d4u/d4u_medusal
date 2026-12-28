@@ -2,6 +2,7 @@ import { database } from '../../modules/payment-shared/security'
 import type { InternalRecipients } from '../../shared/contracts/comms'
 import { defaultTemplate, renderTemplate, type EmailContent } from './registry'
 import { sendOutboxMail, SmtpUnknown } from '../mail-outbox'
+import { formatCustomerTemplateOrderId } from '../customer-order-ref'
 import { maskRecipient } from './log'
 
 // Separate pool queries keep an optional comms read/write failure out of business transactions.
@@ -122,7 +123,9 @@ export async function deliverBusinessEmail(
   const order = envelope.invoice_number ?? envelope.order_no
   // The first four templates are snapshotted at enqueue via customizedMail.
   // In particular the installment retry link is rebuilt only after live validation.
-  const values = { ORDER_ID: order, ...(key === 'installment_payment_failed' ? { EMAIL: to } : {}) }
+  const templateOrderId =
+    key === 'installment_payment_failed' ? formatCustomerTemplateOrderId(order) : order
+  const values = { ORDER_ID: templateOrderId, ...(key === 'installment_payment_failed' ? { EMAIL: to } : {}) }
   const live = ['invoice_hold_internal', 'klarna_internal_alert', 'installment_payment_failed'].includes(key)
   const message = await liveEmail(key, to, mail, live ? values : undefined, order)
   if (!message) return { suppressed: true }
