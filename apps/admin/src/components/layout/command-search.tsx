@@ -7,6 +7,7 @@ import {
   Headset,
   LayoutDashboard,
   Link2,
+  Mail,
   ReceiptText,
   Scale,
   Send,
@@ -204,6 +205,14 @@ export function CommandSearch({
         keywords: 'contact channels crisp live chat sms whatsapp phone email social 联系渠道 客服 在线聊天 号码池',
         href: '/settings/contact-channels',
         icon: <Headset className="h-4 w-4 text-muted-foreground" />,
+      })
+    }
+    if (permissions.canAccessComms) {
+      items.push({
+        label: t('短信与邮件中心', 'SMS & Email Center'),
+        keywords: 'comms sms email templates telnyx opt out stop delivery logs 短信 邮件 消息中心 模板 退订 发送记录',
+        href: '/settings/comms',
+        icon: <Mail className="h-4 w-4 text-muted-foreground" />,
       })
     }
     if (!trimmedQuery) return items
