@@ -5,7 +5,7 @@ import type { IAuthModuleService, ICustomerModuleService, MedusaContainer } from
 import { createCustomerAddressesWorkflow, updateCustomerAddressesWorkflow } from '@medusajs/medusa/core-flows'
 import { AmbiguousCustomerEmail, customerByEmail, resolveOrEnsureCustomer } from './medusa-customization-acl'
 import { AccountError, invalidCredentials } from '../modules/customer-account/errors'
-import type { AccountAddress, accountInput } from '../shared/contracts'
+import { accountAddressDedupKey, accountInput, type AccountAddress } from '../shared/contracts'
 
 const native = 'customer-emailpass'
 export const accessSeconds = 900
@@ -160,15 +160,83 @@ export function medusaAccount(scope: MedusaContainer) {
       return rows.filter(r => r.customer_id === id).map(clean)
     },
     async createAddress(id: string, data: ReturnType<typeof accountInput.createAddress>) {
-      const { result } = await createCustomerAddressesWorkflow(scope).run({ input: {
-        addresses: [{ ...data, country_code: data.country_code.toLowerCase(), customer_id: id }] } })
-      return clean(await address(id,result[0].id))
+      const existing = (
+        await customers.listCustomerAddresses({ customer_id: id }, { take: null, order: { id: 'ASC' } })
+      ).filter(r => r.customer_id === id)
+      const incomingKey = accountAddressDedupKey(data)
+      const duplicate = existing.find(row => accountAddressDedupKey(row) === incomingKey)
+      if (duplicate) {
+        const promoteShipping = data.is_default_shipping === true && !duplicate.is_default_shipping
+        const promoteBilling = data.is_default_billing === true && !duplicate.is_default_billing
+        if (promoteShipping || promoteBilling) {
+          await updateCustomerAddressesWorkflow(scope).run({
+            input: {
+              selector: { id: duplicate.id, customer_id: id },
+              update: {
+                ...(promoteShipping ? { is_default_shipping: true } : {}),
+                ...(promoteBilling ? { is_default_billing: true } : {}),
+              },
+            },
+          })
+          return clean(await address(id, duplicate.id))
+        }
+        return clean(duplicate)
+      }
+      const isFirstAddress = existing.length === 0
+      const { result } = await createCustomerAddressesWorkflow(scope).run({
+        input: {
+          addresses: [{
+            ...data,
+            country_code: data.country_code.toLowerCase(),
+            customer_id: id,
+            ...(isFirstAddress ? { is_default_shipping: true, is_default_billing: true } : {}),
+          }],
+        },
+      })
+      return clean(await address(id, result[0].id))
     },
     async updateAddress(id: string, addressId: string, data: ReturnType<typeof accountInput.updateAddress>) {
-      await address(id,addressId)
-      await updateCustomerAddressesWorkflow(scope).run({ input: { selector: { id: addressId, customer_id: id },
-        update: { ...data, ...(data.country_code && { country_code: data.country_code.toLowerCase() }) } } })
-      return clean(await address(id,addressId))
+      const existing = await address(id, addressId)
+      const hasContentChange = Object.keys(data).some(
+        key => key !== 'is_default_shipping' && key !== 'is_default_billing'
+      )
+      let normalizedPhone: string | undefined
+      if (hasContentChange) {
+        const pick = (key: keyof typeof data, fallback: string | null | undefined) => {
+          if (Object.prototype.hasOwnProperty.call(data, key)) {
+            const val = data[key]
+            return typeof val === 'string' ? val : undefined
+          }
+          return typeof fallback === 'string' && fallback.trim() ? fallback : undefined
+        }
+        const merged: Record<string, unknown> = {
+          first_name: pick('first_name', existing.first_name),
+          last_name: pick('last_name', existing.last_name),
+          address_1: pick('address_1', existing.address_1),
+          city: pick('city', existing.city),
+          country_code: (pick('country_code', existing.country_code) ?? '').toUpperCase(),
+          phone: pick('phone', existing.phone),
+        }
+        for (const optKey of ['address_2', 'province', 'postal_code', 'company', 'address_name'] as const) {
+          const val = pick(optKey, existing[optKey])
+          if (val !== undefined) merged[optKey] = val
+        }
+        const validated = accountInput.createAddress(merged)
+        normalizedPhone = validated.phone
+      }
+      await updateCustomerAddressesWorkflow(scope).run({
+        input: {
+          selector: { id: addressId, customer_id: id },
+          update: {
+            ...data,
+            ...(data.country_code && { country_code: data.country_code.toLowerCase() }),
+            ...(normalizedPhone && (data.phone !== undefined || existing.phone !== normalizedPhone)
+              ? { phone: normalizedPhone }
+              : {}),
+          },
+        },
+      })
+      return clean(await address(id, addressId))
     },
     async deleteAddress(id: string, addressId: string) {
       await address(id,addressId)

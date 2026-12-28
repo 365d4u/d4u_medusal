@@ -16,7 +16,7 @@ import {
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { installmentMarket, installmentMethod, installmentUrl } from '@/lib/installments'
-import { ShoppingBag, UserCheck } from 'lucide-react'
+import { ShoppingBag } from 'lucide-react'
 import { PageContainer } from '@/components/layout/PageContainer'
 import { Alert } from '@/components/ui/Alert'
 import { Button, ButtonLink } from '@/components/ui/Button'
@@ -42,6 +42,17 @@ import {
   type UnifiedPaymentOptionItem,
 } from './unified/UnifiedPaymentMethodSection'
 import { CartOrderSummary } from './unified/CartOrderSummary'
+import {
+  SaveAddressToAccountCheckbox,
+  SavedAddressQuickPicker,
+} from './SavedAddressQuickPicker'
+import {
+  accountAddressToCartForm,
+  isCheckoutAddressEmpty,
+  shouldAutoPrefillSavedBilling,
+  shouldAutoPrefillSavedShipping,
+  upsertSavedAccountAddress,
+} from '@/lib/address-book-helpers'
 import { useCart } from '@/components/cart/CartProvider'
 import { CardResources, type InlineCardControl } from './OceanEmbeddedPanel'
 import {
@@ -303,7 +314,10 @@ export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof us
   const [ownershipConflictError, setOwnershipConflictError] = useState<string | null>(null)
   const [resettingBag, setResettingBag] = useState(false)
   const [savedAddresses, setSavedAddresses] = useState<AccountAddress[]>([])
-  const [saveAddressToAccount, setSaveAddressToAccount] = useState(false)
+  const [saveAddressToAccount, setSaveAddressToAccount] = useState(true)
+  const [draftRestoreSettledCartId, setDraftRestoreSettledCartId] = useState<string | null>(null)
+  const draftRestoredShippingRef = useRef(false)
+  const autoPrefilledCartKeyRef = useRef<string | null>(null)
 
   const [email, setEmail] = useState('')
   const [shipping, setShipping] = useState<AddressFormState>({ ...EMPTY_ADDRESS })
@@ -486,6 +500,7 @@ export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof us
     orderNote: '',
     includeNote: false,
     orderNotificationConsent: true,
+    saveAddressToAccount: true,
   })
   formDraftRef.current = {
     email,
@@ -496,6 +511,7 @@ export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof us
     orderNote: note,
     includeNote,
     orderNotificationConsent,
+    saveAddressToAccount,
   }
 
   const applyRestoredCartDraft = useCallback(
@@ -505,6 +521,9 @@ export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof us
       const resolvedEmail = draft.email?.trim() || activeCart.email || sessionEmailRef.current || ''
       if (draft.email?.trim()) {
         draftRestoredRef.current = true
+      }
+      if (!isCheckoutAddressEmpty(draft.shipping)) {
+        draftRestoredShippingRef.current = true
       }
       setEmail(resolvedEmail)
       setShipping(mergeCheckoutAddressWithDraft(serverShipping, draft.shipping))
@@ -523,6 +542,9 @@ export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof us
       setNote(restoredNote)
       if (typeof draft.orderNotificationConsent === 'boolean') {
         setOrderNotificationConsent(draft.orderNotificationConsent)
+      }
+      if (typeof draft.saveAddressToAccount === 'boolean') {
+        setSaveAddressToAccount(draft.saveAddressToAccount)
       }
       if (!providerManuallySelectedRef.current && isStorefrontProviderValue(draft.provider)) {
         restoredProviderRef.current = draft.provider
@@ -599,6 +621,7 @@ export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof us
       note,
       includeNote,
       orderNotificationConsent,
+      saveAddressToAccount,
       selectedProvider,
       ownershipConflictError,
       sessionRevokedBanner,
@@ -662,7 +685,10 @@ export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof us
       mountCartConfirmedSeqRef.current = latestCartConfirmedSeqRef.current
       beginCheckoutTrackedCycleRef.current = null
       setSavedAddresses([])
-      setSaveAddressToAccount(false)
+      setSaveAddressToAccount(true)
+      setDraftRestoreSettledCartId(null)
+      draftRestoredShippingRef.current = false
+      autoPrefilledCartKeyRef.current = null
       setAccountTransientError(null)
       setOwnershipConflictError(null)
       setResettingBag(false)
@@ -964,12 +990,15 @@ export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof us
     supersededAttemptRefs.current.clear()
     emailEditedRef.current = false
     draftRestoredRef.current = false
+    draftRestoredShippingRef.current = false
+    autoPrefilledCartKeyRef.current = null
     userInteractedRef.current = false
     flow.draft.resetDirtyState()
     providerManuallySelectedRef.current = false
     restoredProviderRef.current = null
     initializedFormCartIdRef.current = targetCartId
     cookieFallbackCartIdRef.current = null
+    setDraftRestoreSettledCartId(null)
     setSelectedProvider(null)
     resetValidationRef.current()
     setShippingError(null)
@@ -977,6 +1006,7 @@ export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof us
     setEmail(cart.email || sessionEmailRef.current || '')
     setIncludeNote(false)
     setOrderNotificationConsent(true)
+    setSaveAddressToAccount(true)
     setNote('')
     setShipping(toAddressForm(cart.shipping_address))
     if (cart.billing_address && addressesDiffer(cart.shipping_address, cart.billing_address)) {
@@ -996,24 +1026,35 @@ export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof us
     const identityVersion = identityVersionRef.current
     const epoch = getSessionEpoch()
     let cancelled = false
-    void restoreCheckoutDraft?.('cart', activeCartId)
-      ?.then((cookieDraft) => {
+    const restorePromise = restoreCheckoutDraft?.('cart', activeCartId)
+    if (!restorePromise) {
+      setDraftRestoreSettledCartId(activeCartId)
+      return
+    }
+    void restorePromise
+      .then((cookieDraft) => {
         const currentCart = latestCartRef.current
         if (
           cancelled ||
           sessionChanged(epoch, identityVersion) ||
-          initializedFormCartIdRef.current !== activeCartId ||
-          userInteractedRef.current ||
-          !cookieDraft ||
-          !currentCart ||
-          currentCart.id !== activeCartId
+          initializedFormCartIdRef.current !== activeCartId
         ) {
           return
         }
-        applyRestoredCartDraft(cookieDraft, currentCart)
+        if (
+          !userInteractedRef.current &&
+          cookieDraft &&
+          currentCart &&
+          currentCart.id === activeCartId
+        ) {
+          applyRestoredCartDraft(cookieDraft, currentCart)
+        }
+        setDraftRestoreSettledCartId(activeCartId)
       })
       .catch(() => {
-        // Non-blocking cookie restore.
+        if (!cancelled && !sessionChanged(epoch, identityVersion)) {
+          setDraftRestoreSettledCartId(activeCartId)
+        }
       })
     return () => {
       cancelled = true
@@ -1200,23 +1241,47 @@ export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof us
     userInteractedRef.current = true
     flow.draft.markEdited()
     const allowedSet = new Set(countryList.map((c) => c.iso_2.toUpperCase()))
-    const code = (addr.country_code || '').toUpperCase()
-    setShipping({
-      first_name: addr.first_name || '',
-      last_name: addr.last_name || '',
-      company: addr.company || '',
-      address_1: addr.address_1 || '',
-      address_2: addr.address_2 || '',
-      city: addr.city || '',
-      province: addr.province || '',
-      postal_code: addr.postal_code || '',
-      country_code: allowedSet.has(code) ? code : '',
-      phone: addr.phone || '',
-    })
+    setShipping(accountAddressToCartForm(addr, allowedSet))
+    validation.clearFields(buildOrderedAddressIds('', 'shipping'))
     setAddressSavedMessage(null)
     setAddressError(null)
     setShippingError(null)
   }
+
+  // Auto-prefill default shipping address for signed-in shoppers when cart & draft shipping are empty.
+  useEffect(() => {
+    if (!signedIn || !cart?.id) return
+    if (
+      initializedFormCartIdRef.current !== cart.id ||
+      draftRestoreSettledCartId !== cart.id
+    ) {
+      return
+    }
+    const scopeKey = `${identityCycle}:${cart.id}`
+    if (autoPrefilledCartKeyRef.current === scopeKey) return
+    if (savedAddresses.length === 0) return
+    const defaultShipping = shouldAutoPrefillSavedShipping({
+      savedAddresses,
+      currentShipping: shipping,
+      hasServerPrefill: !isCheckoutAddressEmpty(toAddressForm(cart.shipping_address)),
+      draftRestored: draftRestoredShippingRef.current,
+      userInteracted: userInteractedRef.current,
+      isThirdParty: false,
+    })
+    autoPrefilledCartKeyRef.current = scopeKey
+    if (!defaultShipping) return
+    const allowedSet = new Set(countryList.map((c) => c.iso_2.toUpperCase()))
+    setShipping(accountAddressToCartForm(defaultShipping, allowedSet))
+    setShippingError(null)
+  }, [
+    signedIn,
+    savedAddresses,
+    cart,
+    identityCycle,
+    draftRestoreSettledCartId,
+    countryList,
+    shipping,
+  ])
 
   const restoreAttempt = useCallback(
     (attempt: PublicCheckoutAttemptView, fromReturn = false) => {
@@ -1951,7 +2016,7 @@ export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof us
       let readyCart = res.cart
       setAddressSavedMessage(null)
 
-      if (signedIn && saveAddressToAccount) {
+      if (signedIn && saveAddressToAccount && typeof createAccountAddress === 'function') {
         try {
           const created = await createAccountAddress({
             first_name: shipping.first_name,
@@ -1966,8 +2031,9 @@ export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof us
             phone: normalizedShippingPhone,
           })
           if (sessionChanged(epoch, identityVersion)) return
-          setSavedAddresses((prev) => [created.address, ...prev])
-          setSaveAddressToAccount(false)
+          if (created?.address) {
+            setSavedAddresses((prev) => upsertSavedAccountAddress(prev, created.address))
+          }
         } catch (saveAddrErr) {
           if (sessionChanged(epoch, identityVersion)) return
           if (saveAddrErr instanceof StoreApiError && saveAddrErr.status === 401 && saveAddrErr.code === 'SESSION_REVOKED') {
@@ -2546,31 +2612,6 @@ export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof us
       }
     >
       <div className="min-w-0 space-y-8 order-2 lg:order-none lg:col-start-1 lg:row-start-1">
-        {signedIn && savedAddresses.length > 0 && (
-          <div className="rounded-xl border border-[#e5e5e5] bg-[#f8f9fa] p-3.5 space-y-2">
-            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.12em] text-[#15803d]">
-              <UserCheck className="h-4 w-4" strokeWidth={2} />
-              <span>Saved addresses</span>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              {savedAddresses.map((addr) => (
-                <button
-                  key={addr.id}
-                  type="button"
-                  disabled={busy}
-                  onClick={() => applySavedAddress(addr)}
-                  className="rounded-full border border-[#d4d4d4] bg-white px-3.5 py-1.5 text-xs font-medium text-[#111111] hover:border-[#111111] transition-colors cursor-pointer"
-                >
-                  {addr.address_name ||
-                    `${addr.first_name ?? ''} ${addr.last_name ?? ''}`.trim() ||
-                    addr.address_1}{' '}
-                  · {addr.city}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
         <form
           ref={formRef}
           id="checkout-form"
@@ -2626,6 +2667,16 @@ export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof us
               ) : null
             }
             contactNotice={addressSavedMessage}
+            shippingTopSlot={
+              signedIn && savedAddresses.length > 0 ? (
+                <SavedAddressQuickPicker
+                  addresses={savedAddresses}
+                  currentAddress={shipping}
+                  disabled={busy}
+                  onSelect={applySavedAddress}
+                />
+              ) : null
+            }
             shipping={shipping}
             shippingErrors={visibleShippingErrors}
             savedShipping={savedShipping}
@@ -2665,19 +2716,31 @@ export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof us
               setSameAsShipping(checked)
               if (checked) {
                 validation.clearFields(buildOrderedAddressIds('', 'billing'))
+              } else if (signedIn && savedAddresses.length > 0) {
+                const defaultBilling = shouldAutoPrefillSavedBilling({
+                  savedAddresses,
+                  currentBilling: billing,
+                })
+                if (defaultBilling) {
+                  const allowedSet = new Set(countryList.map((c) => c.iso_2.toUpperCase()))
+                  setBilling(accountAddressToCartForm(defaultBilling, allowedSet))
+                  validation.clearFields(buildOrderedAddressIds('', 'billing'))
+                }
               }
             }}
             afterShippingToggleSlot={
               signedIn ? (
-                <label className="flex items-center gap-3 text-sm sm:text-base text-[#111111] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={saveAddressToAccount}
-                    onChange={(e) => setSaveAddressToAccount(e.target.checked)}
-                    className="size-5 shrink-0 accent-[#0B0B0B]"
-                  />
-                  <span>Save this shipping address to my account</span>
-                </label>
+                <SaveAddressToAccountCheckbox
+                  id="checkout-save-address"
+                  checked={saveAddressToAccount}
+                  disabled={busy}
+                  label="Save this shipping address to my account"
+                  onChange={(checked) => {
+                    userInteractedRef.current = true
+                    flow.draft.markEdited()
+                    setSaveAddressToAccount(checked)
+                  }}
+                />
               ) : null
             }
             billing={billing}

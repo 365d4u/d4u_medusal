@@ -8,6 +8,8 @@ import {
   mergeCheckoutAddressWithDraft,
   normalizeCheckoutAddressDraft,
 } from '../src/components/checkout/unified/useUnifiedCheckoutFlow.ts'
+import * as addressBookHelpers from '../src/lib/address-book-helpers.ts'
+import * as depositCheckoutPolicy from '../src/lib/deposit-checkout-policy.ts'
 
 const WEB_ROOT = path.resolve(import.meta.dirname, '..')
 
@@ -21,13 +23,10 @@ const UNIFIED_UI_FILES = [
 
 const transpiledCache = new Map<string, string>()
 
-function transpileUnifiedUi(name: string): string {
-  const cached = transpiledCache.get(name)
+function transpileCheckoutComponent(relPath: string): string {
+  const cached = transpiledCache.get(relPath)
   if (cached) return cached
-  const source = readFileSync(
-    path.join(WEB_ROOT, 'src/components/checkout/unified', `${name}.tsx`),
-    'utf8'
-  )
+  const source = readFileSync(path.join(WEB_ROOT, relPath), 'utf8')
   const { outputText } = ts.transpileModule(source, {
     compilerOptions: {
       module: ts.ModuleKind.CommonJS,
@@ -37,8 +36,12 @@ function transpileUnifiedUi(name: string): string {
       jsxFragmentFactory: 'fragment',
     },
   })
-  transpiledCache.set(name, outputText)
+  transpiledCache.set(relPath, outputText)
   return outputText
+}
+
+function transpileUnifiedUi(name: string): string {
+  return transpileCheckoutComponent(path.join('src/components/checkout/unified', `${name}.tsx`))
 }
 
 /**
@@ -83,6 +86,8 @@ export function buildUnifiedCheckoutHarnessImports(
   const unifiedImports: Record<string, unknown> = {
     './unified/useUnifiedCheckoutFlow': flowExports,
     './checkout/unified/useUnifiedCheckoutFlow': flowExports,
+    '@/lib/address-book-helpers': addressBookHelpers,
+    '@/lib/deposit-checkout-policy': depositCheckoutPolicy,
   }
 
   const resolveForUnified = (key: string): unknown => {
@@ -96,6 +101,18 @@ export function buildUnifiedCheckoutHarnessImports(
     if (key === '@/components/invoice/OrderPay.module.css') return { default: {} }
     return baseImports[key] ?? unifiedImports[key] ?? {}
   }
+
+  const pickerCode = transpileCheckoutComponent('src/components/checkout/SavedAddressQuickPicker.tsx')
+  const pickerExports: Record<string, unknown> = {}
+  new Function('require', 'exports', 'element', 'fragment', pickerCode)(
+    resolveForUnified,
+    pickerExports,
+    elementFn,
+    'fragment'
+  )
+  unifiedImports['./SavedAddressQuickPicker'] = pickerExports
+  unifiedImports['./checkout/SavedAddressQuickPicker'] = pickerExports
+  unifiedImports['@/components/checkout/SavedAddressQuickPicker'] = pickerExports
 
   for (const name of UNIFIED_UI_FILES) {
     const code = transpileUnifiedUi(name)

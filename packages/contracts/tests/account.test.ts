@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { accountEmail, accountInput, accountNewPassword } from '../src/account'
+import {
+  accountAddressDedupKey,
+  accountEmail,
+  accountInput,
+  accountNewPassword,
+  AccountInputError,
+} from '../src/account'
 
 test('guest favorite actions carry retry-safe intent and never accept credentials in the body',()=>{
   const product_id = 'prod_1'
@@ -58,9 +64,10 @@ test('account contracts permit one normalized mailbox, a scoped purpose and exac
 test('account contracts reject unknown keys, malformed address, profile and pagination fields', () => {
   for (const data of [{ email:'a@b.test' },{ metadata:{} },JSON.parse('{"__proto__":{}}'),{ first_name:'A\nB' },{}, { phone:'+12<x' }])
     assert.throws(() => accountInput.profile(data))
-  for(const field of ['address_name','first_name','last_name','company','address_2','province','postal_code','phone'])
+  for(const field of ['address_name','company','address_2','province','postal_code'])
     assert.deepEqual(accountInput.updateAddress({[field]:null}),{[field]:null})
-  for(const field of ['address_1','country_code','city','is_default_shipping']) assert.throws(()=>accountInput.updateAddress({[field]:null}))
+  for(const field of ['address_1','country_code','city','first_name','last_name','phone','is_default_shipping'])
+    assert.throws(()=>accountInput.updateAddress({[field]:null}))
   for (const country_code of ['gb','ZZ','USA','XK']) assert.throws(() => accountInput.updateAddress({ country_code }))
   for (const country_code of ['US','CA','GB','CN','RE','AQ']) assert.deepEqual(accountInput.updateAddress({country_code}),{country_code})
   assert.throws(() => accountInput.updateAddress({ is_default_shipping: 'true' }))
@@ -68,4 +75,133 @@ test('account contracts reject unknown keys, malformed address, profile and pagi
   assert.throws(() => accountInput.createAddress({ country_code:'CA',city:'x',address_1:'a',customer_id:'x' }))
   for (const q of [{limit:0},{limit:'51'},{offset:-1},{limit:[1]},{fields:'*'}]) assert.throws(() => accountInput.orders(q))
   assert.deepEqual(accountInput.orders({ limit:'50',offset:'0' }),{limit:50,offset:0})
+})
+
+test('account address create & update enforce unified payment contact rules and E.164 phone normalization', () => {
+  const us = accountInput.createAddress({
+    first_name: ' Elena ',
+    last_name: " O'Connor ",
+    address_1: ' 725 Fifth Ave ',
+    address_2: ' Suite 1400 ',
+    city: ' New York ',
+    province: ' NY ',
+    postal_code: ' 10022 ',
+    country_code: 'US',
+    phone: '(310) 555-2345',
+    address_name: ' Home ',
+    is_default_shipping: true,
+  })
+  assert.deepEqual(us, {
+    first_name: 'Elena',
+    last_name: "O'Connor",
+    address_1: '725 Fifth Ave',
+    address_2: 'Suite 1400',
+    city: 'New York',
+    province: 'NY',
+    postal_code: '10022',
+    country_code: 'US',
+    phone: '+13105552345',
+    address_name: 'Home',
+    is_default_shipping: true,
+  })
+
+  const uk = accountInput.createAddress({
+    first_name: 'Claire',
+    last_name: 'Bennett',
+    address_1: '10 Downing Street',
+    city: 'London',
+    country_code: 'GB',
+    phone: '07911 123456',
+  })
+  assert.equal(uk.phone, '+447911123456')
+  assert.equal(uk.province, undefined)
+  assert.equal(uk.postal_code, undefined)
+
+  // Missing required fields for US/CA
+  assert.throws(
+    () =>
+      accountInput.createAddress({
+        first_name: 'Elena',
+        last_name: 'Rossi',
+        address_1: '725 Fifth Ave',
+        city: 'New York',
+        country_code: 'US',
+        phone: '+13105552345',
+      }),
+    AccountInputError
+  )
+  assert.throws(
+    () =>
+      accountInput.createAddress({
+        first_name: 'Elena',
+        last_name: 'Rossi',
+        address_1: '100 King St W',
+        city: 'Toronto',
+        province: 'ON',
+        postal_code: '12345', // invalid CA postal code
+        country_code: 'CA',
+        phone: '+14165552345',
+      }),
+    AccountInputError
+  )
+  // Reject fictional 555-01XX NANP number & emoji / HTML / overlong name
+  for (const bad of [
+    { phone: '+1 (212) 555-0194' },
+    { phone: '12345' },
+    { first_name: 'A'.repeat(51) },
+    { last_name: 'Smith123' },
+    { address_1: '725 Fifth Ave 💍' },
+    { address_1: '<script>alert(1)</script>' },
+    { city: 'https://evil.test' },
+  ]) {
+    assert.throws(
+      () =>
+        accountInput.createAddress({
+          first_name: 'Elena',
+          last_name: 'Rossi',
+          address_1: '725 Fifth Ave',
+          city: 'New York',
+          province: 'NY',
+          postal_code: '10022',
+          country_code: 'US',
+          phone: '+13105552345',
+          ...bad,
+        }),
+      AccountInputError
+    )
+  }
+
+  // Update normalizes phone to E.164 and blocks clearing US/CA province or postal_code
+  assert.deepEqual(
+    accountInput.updateAddress({ country_code: 'GB', phone: '07911 123456' }),
+    { country_code: 'GB', phone: '+447911123456' }
+  )
+  assert.throws(() => accountInput.updateAddress({ country_code: 'US', province: null }), AccountInputError)
+  assert.throws(() => accountInput.updateAddress({ country_code: 'CA', postal_code: null }), AccountInputError)
+  assert.deepEqual(accountInput.updateAddress({ is_default_shipping: true }), { is_default_shipping: true })
+
+  // Dedup key normalizes whitespace, casing, and phone to E.164
+  const keyA = accountAddressDedupKey({
+    first_name: '  Elena ',
+    last_name: 'Rossi',
+    address_1: '725   Fifth Ave',
+    address_2: null,
+    city: 'New York',
+    province: 'ny',
+    postal_code: '10022',
+    country_code: 'us',
+    phone: '(310) 555-2345',
+  })
+  const keyB = accountAddressDedupKey({
+    first_name: 'elena',
+    last_name: 'ROSSI',
+    address_1: '725 Fifth Ave',
+    address_2: '',
+    city: 'new york',
+    province: 'NY',
+    postal_code: ' 10022 ',
+    country_code: 'US',
+    phone: '+13105552345',
+  })
+  assert.equal(keyA, keyB)
 })
