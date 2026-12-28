@@ -1,4 +1,4 @@
-# d4u 0.14.0 埋点规则、Stories、分类页、广告落地页、商品、店铺评价与每日出货 CLI
+# d4u 0.15.0 埋点规则、询盘汇总、Stories、分类页、广告落地页、商品、店铺评价与每日出货 CLI
 
 ## 埋点规则
 
@@ -133,7 +133,7 @@ d4u skill sync
 - **软提示**。已满足最低版本时可继续操作。交互命令每 12 小时最多在后台检查一次，发现新版会在标准错误流提示一行。检查结果保存在 `~/.d4u/update-check.json`。`--json`、版本查询、升级和离线校验不会触发后台检查。
 - **强制升级**。全局最低版本为 `0.13.0`，分类页写接口要求 `0.13.0`。本地已知版本过低时，业务命令（含离线校验）退出码为 42，`--json` 返回 `CLI_UPGRADE_REQUIRED`。服务端也会实时检查版本，缺失或过低时返回 HTTP 426，CLI 会清除更新缓存并停止。仍可用 `upgrade`、版本查询、`config`、`logout` 和 `skill sync`。先运行 `d4u upgrade`，核对 `d4u --version` 后重试。老版本若没有升级命令，请重跑上方安装脚本。
 - `d4u skill sync` 将包内的 `d4u-*` 目录同步到 `~/.codex/skills/`，若 `~/.agents/skills/` 已存在也同步一份。只替换包内技能的同名目录，请将个人修改另存。`d4u skill sync --target <dir> --json` 只写入指定目录并列出技能路径。
-- 已有安装包可运行 `npm install -g ./365d4u-cli-0.14.0.tgz`，再运行 `d4u skill sync`。npm 需能安装对应平台的 `sharp` 及其原生依赖。
+- 已有安装包可运行 `npm install -g ./365d4u-cli-0.15.0.tgz`，再运行 `d4u skill sync`。npm 需能安装对应平台的 `sharp` 及其原生依赖。
 
 同步 [d4u-catalog](skills/d4u-catalog/SKILL.md) 后，可直接对 Codex 说「用 $d4u-catalog 把这个文件夹整理成草稿，发我预览，等我确认上架」。
 
@@ -278,7 +278,7 @@ d4u catalog publish --from .d4u-last-push.json
 
 `/admin/catalog-cli/*` 和 `/auth/staff/iam/cli/start`、`poll` 检查 `X-D4U-CLI-Version`。缺失、非法或低于最低版本时返回 426，请运行 `d4u upgrade`。登出和静态分发通道保持可用。业务请求通过 `X-D4U-CLI-Command` 发送命令名，不含参数。后端根据实际路由记录操作。
 
-发布时先上传 0.14.0 安装包、安装脚本及 `min_version=0.13.0` 的 manifest.json，验证下载和升级成功，再切换后端。检查环境变量 `D4U_CLI_MIN_VERSION` 和 `D4U_CLI_LATEST_VERSION`，两者默认分别为 `0.13.0` 和 `0.14.0`，环境配置只能提高最低版本。
+发布时先上传 0.15.0 安装包、安装脚本及 `min_version=0.13.0` 的 manifest.json，验证下载和升级成功，再切换后端。检查环境变量 `D4U_CLI_MIN_VERSION` 和 `D4U_CLI_LATEST_VERSION`，两者默认分别为 `0.13.0` 和 `0.15.0`，环境配置只能提高最低版本。
 
 复用运营台现有的 IAM、Redis、员工目录和会话。沿用原 `IAM_REDIRECT_URI`，无需新增环境变量、数据库迁移或 IAM 回调。生产环境通过 Redis 保存登录事务，浏览器回调完成后只有原终端可以在 2 分钟内领取一次。每次目录操作都读取本地会话与最新有效权限。上传仍使用现有 R2，商品使用默认仓位及唯一有效的 `365D4U Storefront` 销售渠道。
 
