@@ -42,8 +42,27 @@ test('cursor precision, strict requests, size limits and private event rejection
     channel:'email',status:'sent',kind:'text',text:'hello',occurred_at:new Date().toISOString()}
   assert.equal(crmVisibleMessage.parse(m).text,'hello')
   for (const extra of [{status:'failed'},{kind:'note'},{kind:'internal_note'},{kind:'ticket'},{kind:'complaint'},
-    {kind:''},{attachments:[{type:''}]},{operator_id:'a'},{email:'staff@test.test'},{internal_note:'secret'}])
+    {kind:''},{attachments:[{type:''}]},{is_internal:true},{is_private:true},{internal_note:'secret'}])
     assert.throws(()=>crmSyncEvent.parse({type:'customer.visible_message.upserted',data:{...m,...extra}}))
+  const metadata = {operator_id:'a',email:'staff@test.test',future_metadata:{secret:true}}
+  const projected = crmSyncEvent.parse({type:'customer.visible_message.upserted',...metadata,data:{...m,...metadata}})
+  assert.deepEqual(projected,{type:'customer.visible_message.upserted',data:crmVisibleMessage.parse(m)})
+})
+
+test('MQ metadata is stripped on all variants without accepting invalid identities or revisions',()=>{
+  const extra = {agent_profile:{name:'staff'},future_field:'unknown'}
+  const deleted = 'customer.visible_message.deleted'
+  for (const [type,data] of [
+    [deleted,{crm_message_id:'7220787',canonical_crm_id:'237125',occurred_at:'2026-12-28T15:12:51.199Z'}],
+    ['customer.merged',{from_crm_id:'1',to_crm_id:'2'}],
+    ['customer.identity_reassigned',{medusa_customer_id:'cus_demo',crm_id:'1'}],
+  ]) {
+    assert.deepEqual(crmSyncEvent.parse({type,...extra,data:{...extra,...data}}),{type,data})
+  }
+  for (const invalid of [{crm_message_id:''},{crm_message_id:1.2},{canonical_crm_id:'0'},{medusa_customer_id:'bad id'},
+    {revision:-1},{workspace_id:[]},{schema_version:2},{event_type:'customer.merged'},{deleted_at:'not a date'}]) {
+    assert.throws(()=>crmSyncEvent.parse({type:deleted,data:{crm_message_id:7220787,...invalid}}))
+  }
 })
 
 test('replies accept local IDs only and forbid private or deleted preview content',()=>{

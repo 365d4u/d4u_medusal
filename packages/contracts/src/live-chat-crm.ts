@@ -99,10 +99,17 @@ const visibleAttachment = z.object({
 export const crmMessageReaction = z.object({
   emoji:chatReaction.shape.emoji,actor_role:chatReaction.shape.actorRole,reacted_at:instant,
 })
-export const crmVisibleMessage = z.strictObject({
+// MQ v1 may carry metadata on either the envelope or the flat event. Project
+// known fields only, including on nested objects, before handing data to storage.
+function mqMetadata<T extends string>(type:T) {
+  return {schema_version:z.literal(1).optional(),event_type:z.literal(type).optional(),workspace_id:crmId.optional()}
+}
+export const crmVisibleMessage = z.object({
+  ...mqMetadata('customer.visible_message.upserted'),
   ...target,...content,kind:providerKind,attachments:z.array(visibleAttachment).max(30).default([]),
   media_state:mediaState.nullish(),account_id:reference.nullish(),direction:omniChatMessage.shape.direction,
-  workspace_id:reference.optional(),cus_code:z.string().nullish(),sender:z.object({}).optional(),
+  cus_code:z.string().nullish(),sender:z.object({}).optional(),
+  internal_note:z.never().optional(),is_internal:z.literal(false).optional(),is_private:z.literal(false).optional(),
   status:z.enum(['received','sent','delivered','read']).optional(),
   is_edited:z.boolean().default(false),edited_at:instant.nullish(),
   sender_role:z.enum(['customer','support']).optional(),
@@ -129,15 +136,24 @@ export const crmMediaRefresh = z.union([
   z.strictObject({upload_id:liveChatKey}),
 ])
 export const crmMediaGrant = grant
-export const crmVisibleMessageUpserted = z.strictObject({type:z.literal('customer.visible_message.upserted'),data:crmVisibleMessage})
+function mqEvent<T extends string,S extends z.ZodType>(type:T,data:S) {
+  return z.object({...mqMetadata(type),type:z.literal(type),data})
+}
+export const crmVisibleMessageUpserted = mqEvent('customer.visible_message.upserted',crmVisibleMessage)
+export const crmVisibleMessageDeleted = mqEvent('customer.visible_message.deleted',z.object({
+  ...mqMetadata('customer.visible_message.deleted'),...target,
+  canonical_crm_id:crmId.optional(),revision:z.union([chatSequence,numeric]).optional(),
+  channel:liveChatChannel.optional(),crm_conversation_id:reference.nullish(),
+  account_id:reference.nullish(),cus_code:z.string().nullish(),deleted_at:instant.nullish(),occurred_at:instant.nullish(),
+}))
 export const crmSyncEvent = z.discriminatedUnion('type',[
   crmVisibleMessageUpserted,
-  z.strictObject({type:z.literal('customer.visible_message.deleted'),data:z.strictObject({...target,
-    canonical_crm_id:crmId.optional(),revision:z.union([chatSequence,numeric]).optional(),deleted_at:instant.nullish()})}),
-  z.strictObject({type:z.literal('customer.merged'),data:z.strictObject({from_crm_id:crmId,to_crm_id:crmId})}),
-  z.strictObject({type:z.literal('customer.identity_reassigned'),data:z.strictObject({
+  crmVisibleMessageDeleted,
+  mqEvent('customer.merged',z.object({...mqMetadata('customer.merged'),from_crm_id:crmId,to_crm_id:crmId})),
+  mqEvent('customer.identity_reassigned',z.object({
+    ...mqMetadata('customer.identity_reassigned'),
     medusa_customer_id:liveChatKey,crm_id:crmId,from_crm_id:crmId.nullish(),
-  })}),
+  })),
 ])
 // Skip only unrecognized channels. Malformed messages on supported channels still fail validation.
 const supportedChannels = new Set<string>(liveChatChannel.options)

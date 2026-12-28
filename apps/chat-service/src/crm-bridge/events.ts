@@ -21,7 +21,7 @@ async function resolve(tx:PoolClient,d:MessageEvent['data']) {
   const id = d.medusa_customer_id ?? match?.medusa_customer_id
   const crm = d.canonical_crm_id ?? match?.crm_id
   if (!crm || (id && match && id!==match.medusa_customer_id)) throw mismatch()
-  const conversation = 'channel' in d && d.channel==='live_chat' ? d.external_conversation_id : null
+  const conversation = d.channel==='live_chat' ? d.external_conversation_id : null
   const {rows} = await tx.query<Binding>(id ?
     'SELECT * FROM chat_customer_bindings WHERE medusa_customer_id=$1 FOR UPDATE' :
     conversation ? 'SELECT * FROM chat_customer_bindings WHERE external_conversation_id=$1 FOR UPDATE' :
@@ -34,7 +34,7 @@ async function resolve(tx:PoolClient,d:MessageEvent['data']) {
   // Web-only replies must name this account, its conversation or a known local message.
   // Never derive ownership from a previous CRM binding or attach a new one here.
   if (!b.allow_crm_history) {
-    if ('channel' in d && (d.channel!=='live_chat' || match?.is_history)) return
+    if ('direction' in d && (d.channel!=='live_chat' || match?.is_history)) return
     return b
   }
   const current = b.merged_flow_crm_id ?? b.flow_crm_id ?? b.live_chat_crm_id
@@ -95,14 +95,15 @@ async function apply(tx:PoolClient,b:Binding,event:MessageEvent,fromWebhook=fals
   if (old?.is_deleted || (stale && !fromWebhook)) return
   if (event.type==='customer.visible_message.deleted') {
     if (old) {
+      if (d.channel && d.channel!==old.channel) throw mismatch()
       const row = await redactMessage(tx,old,event.data)
       return b.allow_crm_history || (old.channel==='live_chat' && !old.is_history)
         ? {deleted:old.id,recalledAt:row.recalled_at.toISOString()} : undefined
     }
     await tx.query(`INSERT INTO chat_messages(id,medusa_customer_id,crm_id,crm_message_id,external_message_id,
       channel,direction,sender_role,sender_display_name,kind,delivery_status,is_deleted,occurred_at,crm_revision)
-      VALUES($1,$2,$3,$4,$5,'live_chat','outbound','support','365D4U Support','text','sent',true,now(),$6)`,
-      [randomUUID(),b.medusa_customer_id,d.canonical_crm_id,d.crm_message_id,d.external_message_id,d.revision ?? '0'])
+      VALUES($1,$2,$3,$4,$5,$6,'outbound','support','365D4U Support','text','sent',true,now(),$7)`,
+      [randomUUID(),b.medusa_customer_id,d.canonical_crm_id,d.crm_message_id,d.external_message_id,d.channel ?? 'live_chat',d.revision ?? '0'])
     return
   }
   const data = event.data
@@ -214,7 +215,7 @@ export async function outbound(pool:Pool,streams:Streams,input:CrmOutbound,hash:
       }
       return {m:prior,deduplicated:true}
     }
-    const data:CrmVisibleMessage = {...input,sender:undefined,direction:'outbound',status:'sent',revision:'0',is_edited:false}
+    const data:CrmVisibleMessage = {...input,event_type:undefined,sender:undefined,direction:'outbound',status:'sent',revision:'0',is_edited:false}
     const b = await resolve(tx,data)
     if (!b) throw new ChatError(404,'BINDING_UNAVAILABLE')
     const change = await apply(tx,b,{type:'customer.visible_message.upserted',data},true)

@@ -507,6 +507,8 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
   })
   await t.test('passive consumer checks the existing queue, never declaring its DLX or bindings',async test=>{
     const calls = []
+    const warnings = []
+    test.mock.method(require('node:console'),'warn',(...args)=>warnings.push(args))
     let deliver
     let setup
     const queue = 'live_chat.crm_events.test.v1'
@@ -534,6 +536,9 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
       await deliver({fields,content:Buffer.from(JSON.stringify(payload))})
     }
     assert.deepEqual(calls.slice(-2),[['nack',false,false],'ack'])
+    assert.deepEqual(warnings.map(([body])=>JSON.parse(body)),[
+      {routing_key:fields.routingKey,event_type:type,reason:'WORKSPACE_MISMATCH'},
+    ])
     const [stored] = await sql("SELECT crm_revision FROM chat_messages WHERE crm_message_id='160'")
     assert.equal(stored.crm_revision,'5')
     const updates = [...shares.map(file=>({attachments:[file]})),{kind:'story_reply',attachments:[]},
@@ -549,8 +554,24 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
       {kind:'media',file:'file',state:'unavailable'},{kind:'media',file:'file',state:'unavailable'},
       {kind:'text',file:null,state:null},
     ])
-    await deliver({fields,content:Buffer.from('not-json')})
-    assert.deepEqual(calls.at(-1),['nack',false,false])
+    const deletion = 'customer.visible_message.deleted'
+    const routingKey = 'workspace.2.'+deletion
+    const sensitive = 'private@example.test +15550123456 secret-body'
+    const invalid = JSON.stringify({event_type:deletion,workspace_id:'2',payload:{
+      crm_message_id:sensitive,text:sensitive,sender:{email:sensitive},
+    }})
+    await deliver({fields:{routingKey},content:Buffer.from(invalid)})
+    await deliver({fields:{routingKey},content:Buffer.from(sensitive)})
+    await deliver({fields:{routingKey:'workspace.2.'+sensitive},content:Buffer.from('{}')})
+    assert.deepEqual(calls.slice(-3),Array(3).fill(['nack',false,false]))
+    assert.deepEqual(warnings.slice(1).map(([body])=>JSON.parse(body)),[
+      {routing_key:routingKey,event_type:deletion,reason:'INVALID_PAYLOAD',
+        issues:[{path:'data.crm_message_id',code:'invalid_format'}]},
+      {routing_key:routingKey,event_type:deletion,reason:'INVALID_JSON'},
+      {routing_key:'unknown',event_type:'unknown',reason:'INVALID_PAYLOAD',
+        issues:[{path:'type',code:'invalid_union'}]},
+    ])
+    assert.doesNotMatch(JSON.stringify(warnings),/private|15550123456|secret-body/)
     await deliver(null)
     assert.equal(calls.at(-1),'restart')
     await setup(model)
