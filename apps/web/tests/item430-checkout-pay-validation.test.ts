@@ -287,6 +287,118 @@ describe('Item 430 Unit: Shared validation core & 4-beat interaction cadence', (
     const paymentFormSrc = readFileSync(join(WEB_ROOT, 'src/components/checkout/PaymentContactAddressForm.tsx'), 'utf8')
     assert.ok(paymentFormSrc.includes('PAYMENT_ADDRESS_MAX_LENGTHS[key]'))
     assert.ok(paymentFormSrc.includes('PAYMENT_CONTACT_LIMITS.email'))
+
+    // Item 894: All three payment pages wire OrderNotificationConsentField under Contact (default checked, optional, zero backdrop-blur)
+    const consentFieldSrc = readFileSync(join(WEB_ROOT, 'src/components/checkout/OrderNotificationConsentField.tsx'), 'utf8')
+    assert.equal(consentFieldSrc.includes('backdrop-blur'), false)
+    assert.equal(consentFieldSrc.includes('fixed bottom-0'), false)
+    assert.ok(consentFieldSrc.includes('ORDER_NOTIFICATION_CONSENT_COPY'))
+    assert.ok(consentFieldSrc.includes('ORDER_NOTIFICATION_CONSENT_DISCLOSURE'))
+    assert.ok(unifiedFormSrc.includes('<OrderNotificationConsentField'))
+    assert.ok(paymentFormSrc.includes('<OrderNotificationConsentField'))
+    for (const rel of [
+      'src/components/checkout/CheckoutPageClient.tsx',
+      'src/components/checkout/InvoiceCheckoutClient.tsx',
+      'src/components/InvoiceCheckoutClient.tsx',
+      'src/components/CardCheckoutClient.tsx',
+    ]) {
+      const src = readFileSync(join(WEB_ROOT, rel), 'utf8')
+      assert.ok(src.includes('useState(true)'), `Expected default checked consent state in ${rel}`)
+      assert.ok(src.includes('orderNotificationConsent={orderNotificationConsent}'), `Expected consent prop in ${rel}`)
+      assert.ok(src.includes('order_notification_consent: orderNotificationConsent'), `Expected consent payload forwarding in ${rel}`)
+    }
+  })
+
+  it('Item 894: checkout draft preserves explicit user opt-out (orderNotificationConsent: false) across reloads', async () => {
+    const { hasMeaningfulCheckoutDraft } = await import('../src/lib/checkout-draft.ts')
+    const emptyAddress = {
+      first_name: '',
+      last_name: '',
+      address_1: '',
+      address_2: '',
+      city: '',
+      province: '',
+      postal_code: '',
+      country_code: 'US',
+      phone: '',
+    }
+    assert.equal(
+      hasMeaningfulCheckoutDraft({
+        email: '',
+        shipping: emptyAddress,
+        sameAddress: true,
+        orderNotificationConsent: true,
+      }),
+      false
+    )
+    assert.equal(
+      hasMeaningfulCheckoutDraft({
+        email: '',
+        shipping: emptyAddress,
+        sameAddress: true,
+        orderNotificationConsent: false,
+      }),
+      true
+    )
+
+    // Real BFF save -> read round-trip preserving orderNotificationConsent: false
+    const { handleCheckoutDraft } = await import('../src/lib/checkout-draft-bff.ts')
+    const draftEnv = {
+      NODE_ENV: 'production',
+      APP_ORIGIN: 'https://shop.365d4u.com',
+      NEXT_PUBLIC_SITE_URL: 'https://shop.365d4u.com',
+      STOREFRONT_COOKIE_SECRET: 'item894-test-secret-0123456789abcdef',
+      MEDUSA_BACKEND_URL: 'https://backend.example.test',
+      MEDUSA_PUBLISHABLE_KEY: 'pk_test',
+    }
+    const saveRes = await handleCheckoutDraft(
+      new Request('https://shop.365d4u.com/pay/api/checkout-draft', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: 'https://shop.365d4u.com',
+        },
+        body: JSON.stringify({
+          action: 'save',
+          kind: 'card',
+          target: 'tok_item894_optout_01',
+          contact: { email: '', shipping: emptyAddress, sameAddress: true },
+          meta: { orderNotificationConsent: false },
+        }),
+      }),
+      { env: draftEnv }
+    )
+    assert.equal(saveRes.status, 200)
+    const saveBody = (await saveRes.json()) as { nonce: string }
+    const setCookies: string[] = saveRes.headers.getSetCookie?.() ?? []
+    const cookieHeader = setCookies.map((c: string) => c.split(';')[0]).join('; ')
+    const readRes = await handleCheckoutDraft(
+      new Request('https://shop.365d4u.com/pay/api/checkout-draft', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: 'https://shop.365d4u.com',
+          cookie: cookieHeader,
+        },
+        body: JSON.stringify({
+          action: 'read',
+          kind: 'card',
+          target: 'tok_item894_optout_01',
+          nonce: saveBody.nonce,
+        }),
+      }),
+      {
+        env: draftEnv,
+        fetchImpl: async () =>
+          new Response(JSON.stringify({ status: 'open', effective_status: 'open', expires_at: null }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+      }
+    )
+    assert.equal(readRes.status, 200)
+    const readBody = (await readRes.json()) as { meta?: { orderNotificationConsent?: boolean } }
+    assert.equal(readBody.meta?.orderNotificationConsent, false)
   })
 })
 
@@ -970,5 +1082,49 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
     await changeAccount()
     await page.waitForFunction(() => (document.getElementById('invoice-email') as HTMLInputElement).value === '')
     assert.equal(await input.inputValue(), '')
+  })
+
+  it('Item 894: shows optional default-checked order notification consent under Contact on all 3 pages and never disables Pay CTA on opt-out', async () => {
+    // 1. /checkout
+    await openCheckout()
+    const checkoutConsent = page.locator('#checkout-order-notification-consent')
+    await checkoutConsent.waitFor({ state: 'visible' })
+    assert.equal(await checkoutConsent.isChecked(), true)
+    assert.equal(await page.getByTestId('checkout-pay-button').isDisabled(), false)
+    const checkoutEmailBox = await page.locator('#checkout-email').boundingBox()
+    const checkoutConsentBox = await checkoutConsent.boundingBox()
+    assert.ok(checkoutEmailBox && checkoutConsentBox && checkoutConsentBox.y > checkoutEmailBox.y)
+    assert.ok(await page.locator('#checkout-order-notification-consent-disclosure').isVisible())
+    await checkoutConsent.uncheck()
+    assert.equal(await checkoutConsent.isChecked(), false)
+    assert.equal(await page.getByTestId('checkout-pay-button').isDisabled(), false)
+
+    // 2. /pay/[token]
+    const cardPay = await openCard()
+    const cardConsent = page.locator('#card-order-notification-consent')
+    await cardConsent.waitFor({ state: 'visible' })
+    assert.equal(await cardConsent.isChecked(), true)
+    assert.equal(await cardPay.isDisabled(), false)
+    const cardEmailBox = await page.locator('#card-email').boundingBox()
+    const cardConsentBox = await cardConsent.boundingBox()
+    assert.ok(cardEmailBox && cardConsentBox && cardConsentBox.y > cardEmailBox.y)
+    assert.ok(await page.locator('#card-order-notification-consent-disclosure').isVisible())
+    await cardConsent.uncheck()
+    assert.equal(await cardConsent.isChecked(), false)
+    assert.equal(await cardPay.isDisabled(), false)
+
+    // 3. /payit/[number]/[key]
+    const invoicePay = await openInvoice()
+    const invoiceConsent = page.locator('#invoice-order-notification-consent')
+    await invoiceConsent.waitFor({ state: 'visible' })
+    assert.equal(await invoiceConsent.isChecked(), true)
+    assert.equal(await invoicePay.isDisabled(), false)
+    const invoiceEmailBox = await page.locator('#invoice-email').boundingBox()
+    const invoiceConsentBox = await invoiceConsent.boundingBox()
+    assert.ok(invoiceEmailBox && invoiceConsentBox && invoiceConsentBox.y > invoiceEmailBox.y)
+    assert.ok(await page.locator('#invoice-order-notification-consent-disclosure').isVisible())
+    await invoiceConsent.uncheck()
+    assert.equal(await invoiceConsent.isChecked(), false)
+    assert.equal(await invoicePay.isDisabled(), false)
   })
 })

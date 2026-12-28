@@ -78,6 +78,7 @@ export const unifiedResolveSchema = z.strictObject({
 export const unifiedCreateSchema = unifiedResolveSchema.omit({market:true}).extend({
   channel:unifiedPaymentChannelSchema,platform:platform.default('web'),cancel_path:paymentCancelPathSchema.optional(),
   amount_cents:paymentCentsSchema,currency_code:paymentCurrencySchema,target_revision:z.string().regex(/^[a-f0-9]{64}$/),
+  order_notification_consent:z.boolean().optional(),
 })
 export const unifiedConfirmSchema = z.strictObject({
   version:z.literal(1),return_token:z.string().regex(/^urt_[\w-]{43}$/),provider_order_id:id.optional(),

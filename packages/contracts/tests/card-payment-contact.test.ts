@@ -4,7 +4,12 @@ import {
   assertCardOceanMode,
   assertCardPaymentContact,
   assertStoredCardPaymentContact,
+  buildOrderNotificationConsentRecord,
   ContractValidationError,
+  ORDER_NOTIFICATION_CONSENT_COPY,
+  ORDER_NOTIFICATION_CONSENT_COPY_VERSION,
+  ORDER_NOTIFICATION_CONSENT_DISCLOSURE,
+  parseOptionalOrderNotificationConsent,
   PAYMENT_CONTACT_LIMITS,
   validatePaymentAddress,
   validatePaymentEmail,
@@ -132,4 +137,33 @@ test('v1 PayPal enforces US/CA postal codes, strips company, allows optional HK/
   // Historical frozen row with a pre-existing 6-digit phone remains readable for order history
   const stored = assertStoredCardPaymentContact({...input,shipping_address:{...address,phone:'123456'}},'ocean_card')!
   assert.equal(stored.shipping_address.phone,'123456')
+})
+
+test('order notification consent constants, optional boolean validation and record builder do not alter contact shape', () => {
+  assert.equal(ORDER_NOTIFICATION_CONSENT_COPY_VERSION, '2026-12-28')
+  assert.equal(ORDER_NOTIFICATION_CONSENT_COPY, 'Send me order, design & shipping updates by email and SMS.')
+  assert.equal(ORDER_NOTIFICATION_CONSENT_DISCLOSURE, 'Msg & data rates may apply. Reply STOP to opt out, HELP for help.')
+  assert.equal(parseOptionalOrderNotificationConsent(undefined), undefined)
+  assert.equal(parseOptionalOrderNotificationConsent(true), true)
+  assert.equal(parseOptionalOrderNotificationConsent(false), false)
+  assert.throws(() => parseOptionalOrderNotificationConsent('true'), ContractValidationError)
+  const granted = buildOrderNotificationConsentRecord(true, { consentedAt: '2026-12-28T00:00:00.000Z', sourcePath: '/checkout' })
+  assert.deepEqual(granted, {
+    granted: true,
+    channels: ['email', 'sms'],
+    consented_at: '2026-12-28T00:00:00.000Z',
+    copy_version: '2026-12-28',
+    source_path: '/checkout',
+  })
+  const declined = buildOrderNotificationConsentRecord(false, { sourcePath: '/pay' })
+  assert.equal(declined.granted, false)
+  assert.equal(declined.consented_at, null)
+  assert.equal(declined.copy_version, '2026-12-28')
+  assert.equal(declined.source_path, '/pay')
+  const withConsent = assertCardPaymentContact({ ...input, order_notification_consent: true }, 'ocean_card')!
+  const withoutConsent = assertCardPaymentContact({ ...input, order_notification_consent: false }, 'ocean_card')!
+  const omitted = assertCardPaymentContact(input, 'ocean_card')!
+  assert.deepEqual(withConsent, omitted)
+  assert.deepEqual(withoutConsent, omitted)
+  assert.throws(() => assertCardPaymentContact({ ...input, order_notification_consent: 'yes' }, 'ocean_card'), ContractValidationError)
 })

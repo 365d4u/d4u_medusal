@@ -16,6 +16,7 @@ import type {
 } from '@/lib/invoice-api'
 import { CheckoutAddress, CheckoutField } from '../CheckoutForm'
 import { SameBillingAddress, checkoutUI } from '../CheckoutLayout'
+import { OrderNotificationConsentField } from '../OrderNotificationConsentField'
 import {
   PaymentAddressFields,
   type PaymentAddressFieldMaxLengths,
@@ -26,6 +27,8 @@ interface BaseUnifiedContactProps {
   emailError?: string | null
   onEmailChange: (value: string) => void
   onEmailBlur?: (value: string) => void
+  orderNotificationConsent?: boolean
+  onOrderNotificationConsentChange?: (checked: boolean) => void
   sameAddress: boolean
   onSameAddressChange: (checked: boolean) => void
   disabled?: boolean
@@ -86,6 +89,8 @@ export function UnifiedContactAddressForm(props: UnifiedContactAddressFormProps)
       emailError,
       onEmailChange,
       onEmailBlur,
+      orderNotificationConsent = true,
+      onOrderNotificationConsentChange,
       contactAccessory,
       contactNotice,
       shipping,
@@ -127,6 +132,14 @@ export function UnifiedContactAddressForm(props: UnifiedContactAddressFormProps)
             onChange={(e) => onEmailChange(e.target.value)}
             onBlur={(e) => onEmailBlur?.(e.target.value)}
           />
+          {onOrderNotificationConsentChange ? (
+            <OrderNotificationConsentField
+              id="checkout-order-notification-consent"
+              checked={orderNotificationConsent}
+              onChange={onOrderNotificationConsentChange}
+              disabled={disabled}
+            />
+          ) : null}
           {contactNotice ? <Alert variant="success">{contactNotice}</Alert> : null}
         </section>
 
@@ -172,6 +185,8 @@ export function UnifiedContactAddressForm(props: UnifiedContactAddressFormProps)
     emailError,
     onEmailChange,
     onEmailBlur,
+    orderNotificationConsent = true,
+    onOrderNotificationConsentChange,
     shipping,
     shippingErrors,
     onShippingChange,
@@ -201,6 +216,8 @@ export function UnifiedContactAddressForm(props: UnifiedContactAddressFormProps)
         emailError={emailError}
         onEmail={onEmailChange}
         onEmailBlur={onEmailBlur}
+        orderNotificationConsent={orderNotificationConsent}
+        onOrderNotificationConsentChange={onOrderNotificationConsentChange}
         onChange={onShippingChange}
         onBlur={onShippingBlur}
         postalRequiredMode={postalRequiredMode}

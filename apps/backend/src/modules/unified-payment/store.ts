@@ -20,7 +20,7 @@ export function blockingLegacyReceiptSql(sessionCol:string,r='r') {
       AND ${r}.payload->>'safe_to_retry'='true') IS NOT TRUE)
     OR ${r}.key IN ('paypal-capture-started:'||${sessionCol},'klarna-approval:'||${sessionCol},'afterpay-approval:'||${sessionCol}))`
 }
-import { formatCentsToMajorString } from '../../shared/contracts'
+import { formatCentsToMajorString, type OrderNotificationConsentRecord } from '../../shared/contracts'
 import { absent, isCustom, provider, type Intent, type Quote } from './types'
 
 export function transaction<T>(pool:Pool,work:(db:Connection)=>Promise<T>) {
@@ -159,7 +159,7 @@ export async function guardLegacy(db:Connection,q:Pick<Quote,'type'|'id'|'plan'>
   }
 }
 
-export async function freeze(db:Connection,q:Quote,i:Intent,payerClient?:TrackingClient) {
+export async function freeze(db:Connection,q:Quote,i:Intent,payerClient?:TrackingClient,consent?:OrderNotificationConsentRecord) {
   const contact=q.contact!
   await freezePaymentContact(db,{
     session_id:i.intent_no,collection_id:q.type==='payment_card'?'card/'+q.id:q.plan.collection??'intent/'+i.id,
@@ -168,6 +168,7 @@ export async function freeze(db:Connection,q:Quote,i:Intent,payerClient?:Trackin
     target_id:q.id,provider_id:q.type==='payment_card'?provider(i.channel):i.provider_id,
     payment_version:q.type==='payment_card'?'v1/'+i.id:String(q.plan.paymentVersion??q.revision),
     customer_id:q.customer,owner_email:q.owner,...contact,
+    ...(consent && {order_notification_consent:consent}),
     amount:formatCentsToMajorString(q.cents),currency_code:q.currency,
   })
 }

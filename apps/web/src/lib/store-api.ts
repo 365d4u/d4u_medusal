@@ -2493,6 +2493,7 @@ export type CreateCardPaymentIntentPayload = {
   ocean_card_mode?: CardOceanMode
   ocean_applepay_mode?: CardOceanMode
   terms_accepted?: true
+  order_notification_consent?: boolean
   payment_mode?: PaymentMode
   currency_code?: string
   selected_order_ids?: string[]
@@ -2573,6 +2574,9 @@ export async function createCardPaymentIntent(
   }
   if (payload.terms_accepted === true) {
     body.terms_accepted = true
+  }
+  if (typeof payload.order_notification_consent === 'boolean') {
+    body.order_notification_consent = payload.order_notification_consent
   }
   if (payload.payment_mode !== undefined) {
     body.payment_mode = payload.payment_mode

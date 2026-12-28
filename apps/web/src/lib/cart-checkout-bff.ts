@@ -1,4 +1,5 @@
 import {
+  buildOrderNotificationConsentRecord,
   codePointLength,
   validatePaymentAddress,
   validatePaymentCity,
@@ -3077,6 +3078,7 @@ export const handleCheckoutAddress = cartEndpoint(async (request, options) => {
     'billing_address',
     'same_as_shipping',
     'order_note',
+    'order_notification_consent',
     'attribution',
   ])
   if (!bodyResult.ok) return bodyResult.response
@@ -3168,12 +3170,21 @@ export const handleCheckoutAddress = cartEndpoint(async (request, options) => {
   if (orderNote !== undefined && (typeof orderNote !== 'string' || orderNote.length > 500 || /[<>\u0000]/.test(orderNote))) {
     return jsonBffResponse({ code: 'INVALID_INPUT', message: 'Please check your order note.' }, { status: 400 })
   }
+  const rawOrderConsent = bodyResult.body.order_notification_consent
+  if (rawOrderConsent !== undefined && typeof rawOrderConsent !== 'boolean') {
+    return jsonBffResponse({ code: 'INVALID_INPUT', message: 'Invalid notification preference.' }, { status: 400 })
+  }
+  const consentMeta =
+    typeof rawOrderConsent === 'boolean'
+      ? buildOrderNotificationConsentRecord(rawOrderConsent, { sourcePath: '/checkout' })
+      : undefined
   const updateBody: Record<string, unknown> = {
     shipping_address: shippingCheck.value,
     ...(!shippingOnly && { email: rawEmail, billing_address: billingValue }),
-    ...((attrCheck.value || orderNote !== undefined) && { metadata: {
+    ...((attrCheck.value || orderNote !== undefined || consentMeta !== undefined) && { metadata: {
       ...(attrCheck.value && { d4u_attribution_v1: attrCheck.value }),
       ...(typeof orderNote === 'string' && { checkout_note: orderNote.trim() }),
+      ...(consentMeta !== undefined && { order_notification_consent: consentMeta }),
     } }),
   }
 

@@ -17,6 +17,7 @@ import type {
 import { CheckoutField, fieldStyle } from './CheckoutForm'
 import { SameBillingAddress, checkoutUI } from './CheckoutLayout'
 import { CheckoutFieldErrorText } from './CheckoutValidationUI'
+import { OrderNotificationConsentField } from './OrderNotificationConsentField'
 import styles from '../invoice/OrderPay.module.css'
 
 export { SameBillingAddress }
@@ -54,6 +55,8 @@ export interface PaymentAddressFieldsProps {
   emailError?: string | null
   onEmail?: (value: string) => void
   onEmailBlur?: (value: string) => void
+  orderNotificationConsent?: boolean
+  onOrderNotificationConsentChange?: (checked: boolean) => void
   onChange: (key: keyof InvoiceAddressFormState, value: string) => void
   onBlur?: (key: keyof InvoiceAddressFormState, value: string) => void
   contactDescription?: string
@@ -73,6 +76,8 @@ export function PaymentAddressFields({
   emailError,
   onEmail,
   onEmailBlur,
+  orderNotificationConsent = true,
+  onOrderNotificationConsentChange,
   onChange,
   onBlur,
   contactDescription,
@@ -247,6 +252,13 @@ export function PaymentAddressFields({
               }}
             />
           </div>
+          {onOrderNotificationConsentChange ? (
+            <OrderNotificationConsentField
+              id={`${idPrefix}-order-notification-consent`}
+              checked={orderNotificationConsent}
+              onChange={onOrderNotificationConsentChange}
+            />
+          ) : null}
         </section>
       )}
       <section className="space-y-3 lg:space-y-4">

@@ -7,7 +7,7 @@ import {
 } from '@/lib/unified-payment'
 import type { InlineCardControl } from '../OceanEmbeddedPanel'
 
-type Submission = Pick<UnifiedCreate, 'channel' | 'contact' | 'cancel_path'> & {
+type Submission = Pick<UnifiedCreate, 'channel' | 'contact' | 'cancel_path' | 'order_notification_consent'> & {
   brief?: Extract<UnifiedCreate['target'], {kind:'self_serve_deposit'}>['brief']
   sandbox?: boolean
 }

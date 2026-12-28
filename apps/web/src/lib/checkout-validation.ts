@@ -1,4 +1,7 @@
 import {
+  ORDER_NOTIFICATION_CONSENT_COPY,
+  ORDER_NOTIFICATION_CONSENT_COPY_VERSION,
+  ORDER_NOTIFICATION_CONSENT_DISCLOSURE,
   PAYMENT_CONTACT_LIMITS,
   codePointLength,
   validatePaymentAddress,
@@ -7,7 +10,13 @@ import {
   validatePaymentPostalCode,
 } from '../../../../packages/contracts/src/card-payment-contact.ts'
 
-export { PAYMENT_CONTACT_LIMITS, codePointLength }
+export {
+  ORDER_NOTIFICATION_CONSENT_COPY,
+  ORDER_NOTIFICATION_CONSENT_COPY_VERSION,
+  ORDER_NOTIFICATION_CONSENT_DISCLOSURE,
+  PAYMENT_CONTACT_LIMITS,
+  codePointLength,
+}
 
 export const PAYMENT_ADDRESS_MAX_LENGTHS: Record<CheckoutAddressFieldKey, number> = {
   first_name: PAYMENT_CONTACT_LIMITS.first_name,

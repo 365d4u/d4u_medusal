@@ -82,6 +82,7 @@ const ALLOWED_META_KEYS = new Set<string>([
   'provider',
   'orderNote',
   'includeNote',
+  'orderNotificationConsent',
   'depositBrief',
 ])
 const ALLOWED_SAVE_BODY_KEYS = new Set<string>([
@@ -696,6 +697,9 @@ function validMeta(value: unknown): value is CheckoutDraftMeta {
     }
   }
   if ('includeNote' in value && typeof value.includeNote !== 'boolean') {
+    return false
+  }
+  if ('orderNotificationConsent' in value && typeof value.orderNotificationConsent !== 'boolean') {
     return false
   }
   if ('depositBrief' in value && !validDepositBrief(value.depositBrief)) {

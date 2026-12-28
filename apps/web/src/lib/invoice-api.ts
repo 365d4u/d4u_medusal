@@ -113,6 +113,7 @@ export interface InvoicePaymentPayload {
   shipping_address: InvoiceAddressFormState
   same_address: boolean
   billing_address?: InvoiceAddressFormState
+  order_notification_consent?: boolean
 }
 
 export type InvoiceAddressErrors = Partial<
@@ -546,6 +547,9 @@ export async function beginInvoicePaymentSession(
         same_address: payload.same_address,
         ...(payload.same_address === false && billing
           ? { billing_address: billing }
+          : {}),
+        ...(payload.order_notification_consent !== undefined
+          ? { order_notification_consent: payload.order_notification_consent }
           : {}),
       },
       fetchImpl,

@@ -265,6 +265,7 @@ function LegacyCardCheckoutClient({
     ...EMPTY_CARD_PAYMENT_ADDRESS,
   })
   const [sameAddress, setSameAddress] = useState(true)
+  const [orderNotificationConsent, setOrderNotificationConsent] = useState(true)
   const [billing, setBilling] = useState<CardPaymentAddressFormState>({
     ...EMPTY_CARD_PAYMENT_ADDRESS,
   })
@@ -278,6 +279,7 @@ function LegacyCardCheckoutClient({
     email,
     shipping,
     sameAddress,
+    orderNotificationConsent,
     ...(!sameAddress ? { billing } : {}),
     provider,
     ...(depositProduct ? { depositBrief } : {}),
@@ -361,6 +363,9 @@ function LegacyCardCheckoutClient({
           : { ...EMPTY_CARD_PAYMENT_ADDRESS }
       setShipping(restoredShipping)
       setSameAddress(draft.sameAddress)
+      if (typeof draft.orderNotificationConsent === 'boolean') {
+        setOrderNotificationConsent(draft.orderNotificationConsent)
+      }
       setBilling(restoredBilling)
       effectiveBillingCountryRef.current =
         (draft.sameAddress ? restoredShipping.country_code : restoredBilling.country_code).trim() ||
@@ -487,6 +492,7 @@ function LegacyCardCheckoutClient({
       setEmail('')
       setShipping({ ...EMPTY_CARD_PAYMENT_ADDRESS })
       setSameAddress(true)
+      setOrderNotificationConsent(true)
       setBilling({ ...EMPTY_CARD_PAYMENT_ADDRESS })
       resetValidationRef.current()
       setCardEpoch((n) => n + 1)
@@ -500,6 +506,7 @@ function LegacyCardCheckoutClient({
       billing,
       provider,
       depositBrief,
+      orderNotificationConsent,
     ],
     draftApi: {
       save: saveCheckoutDraft,
@@ -1883,6 +1890,7 @@ function LegacyCardCheckoutClient({
       email,
       shipping,
       sameAddress,
+      orderNotificationConsent,
       ...(!sameAddress ? { billing } : {}),
       provider: currentProvider,
       ...(depositProduct ? { depositBrief } : {}),
@@ -2132,6 +2140,7 @@ function LegacyCardCheckoutClient({
         selected_order_ids: sortedSelected,
         idempotency_key: idempotencyKey,
         return_path: returnPath,
+        order_notification_consent: orderNotificationConsent,
       }
       const startedAt = Date.now()
       setInlineError(false)
@@ -2709,6 +2718,12 @@ function LegacyCardCheckoutClient({
             setSubmitError(null)
           }}
           onEmailBlur={(value) => validation.markBlurred('card-email', value)}
+          orderNotificationConsent={orderNotificationConsent}
+          onOrderNotificationConsentChange={(checked) => {
+            userInteractedRef.current = true
+            flow.draft.markEdited()
+            setOrderNotificationConsent(checked)
+          }}
           shipping={shipping}
           shippingErrors={visibleShippingErrors}
           onShippingChange={(key, value) => editAddress('shipping', key, value)}

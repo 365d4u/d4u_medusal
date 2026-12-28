@@ -6,12 +6,13 @@ import type { TrackingClient } from '../tracking/service'
 import { checkoutProviderId } from '../../lib/custom-payment-policy'
 import { paymentAlert } from '../../lib/payment-alerts'
 import { notifyInstallmentChange } from '../../lib/klarna-notifications'
-import { ContractValidationError, formatCentsToMajorString, unifiedPaymentIntentResponseSchema, unifiedResolveResponseSchema,
+import { buildOrderNotificationConsentRecord, ContractValidationError, formatCentsToMajorString, unifiedPaymentIntentResponseSchema, unifiedResolveResponseSchema,
   type UnifiedConfirm, type UnifiedCreate, type UnifiedPaymentIntentResponse, type UnifiedResolve } from '../../shared/contracts'
 import { open, seal } from '../customer-account/cipher'
 import { CustomizationError, type Connection } from '../customization/store'
 import { PayPalAuthenticationError, PayPalDuplicateInvoice, PayPalRequestError } from '../paypal/client'
 import { businessEnvironment } from '../payment-shared/environment'
+import { recordCheckoutSmsConsentAudit } from '../payment-shared/order-notification-consent'
 import { recordEvidence } from '../payment-shared/evidence'
 import { recordExternalNotice } from '../payment-shared/external-notices'
 import { equal, sha256 } from '../payment-shared/security'
@@ -23,7 +24,7 @@ import { proveUnpaid, type LegacyBatch } from './legacy-retirement'
 import { current, freeze, guardLegacy, intent, retire, transaction } from './store'
 
 type AdapterFor=(type:Intent['target_type'])=>FulfillmentAdapter
-type Context={pool:Pool; cartAccess?:(id:string)=>Promise<void>; secret:string; payerClient?:TrackingClient; gateway:Psp; adapter:AdapterFor; publish:(i:Intent)=>Promise<void>}
+type Context={pool:Pool; cartAccess?:(id:string)=>Promise<void>; secret:string; payerClient?:TrackingClient; clientIp?:string; userAgent?:string; gateway:Psp; adapter:AdapterFor; publish:(i:Intent)=>Promise<void>}
 const final=(i:Intent)=>['settled','captured_pending_fulfillment','manual_review_required'].includes(i.status)
 const same=(i:Intent,q:Quote)=>i.target_type===q.type && i.target_id===q.id
 const adapterType=(r:UnifiedResolve)=>r.target.kind==='legacy_invoice'?'invoice':
@@ -127,6 +128,15 @@ export class UnifiedPaymentCore {
     if (q.paid || r.amount_cents!==q.cents || r.currency_code!==q.currency || r.target_revision!==q.revision) changed()
     if (!q.contact) throw new PaymentError('CONTACT_REQUIRED',422)
     if (!(await gateway.channels(q)).includes(r.channel)) throw new PaymentError('CHANNEL_UNAVAILABLE',422)
+    const consentGranted=typeof r.order_notification_consent==='boolean'
+      ? r.order_notification_consent
+      : q.type==='cart' && typeof q.cart?.metadata?.order_notification_consent?.granted==='boolean'
+        ? q.cart.metadata.order_notification_consent.granted
+        : undefined
+    const consentSourcePath=r.target.kind==='cart'?'/checkout':r.target.kind==='self_serve_deposit'?'/pay/deposit':'/pay'
+    const consentRecord=typeof consentGranted==='boolean'
+      ? buildOrderNotificationConsentRecord(consentGranted,{sourcePath:consentSourcePath})
+      : undefined
     const config=await gateway.config(r.channel)
     for (let attempt=0;attempt<3;attempt++) {
       const acquire=async(db:Connection,proof?:LegacyBatch):Promise<{old?:Intent;row?:Intent;probe?:LegacyBatch}>=>{
@@ -150,7 +160,7 @@ export class UnifiedPaymentCore {
            config.environmentSnapshot==null?null:JSON.stringify(config.environmentSnapshot),sha256(this.token(id,'urt')),
            sha256(this.token(id,'upc')),r.platform,r.cancel_path,expires])
         await adapter.reserve?.(db,q,row)
-        await freeze(db,q,row,this.ctx.payerClient)
+        await freeze(db,q,row,this.ctx.payerClient,consentRecord)
         return {row}
       }
       let claim=q.plan.unissued && adapter.claimDeposit
@@ -173,6 +183,18 @@ export class UnifiedPaymentCore {
         continue
       }
       const i=claim.row!
+      if (consentGranted===true) {
+        const contactAddr=q.contact!.shipping_address??q.contact!.billing_address
+        await recordCheckoutSmsConsentAudit(pool,{
+          first_name:contactAddr?.first_name,
+          last_name:contactAddr?.last_name,
+          email:q.contact!.email,
+          phone:contactAddr?.phone??q.contact!.billing_address?.phone,
+          source_url:consentSourcePath,
+          ip_address:this.ctx.clientIp??this.ctx.payerClient?.client_ip_address,
+          user_agent:this.ctx.userAgent??this.ctx.payerClient?.client_user_agent,
+        })
+      }
       try {
         await adapter.validate(i)
       } catch (error) {

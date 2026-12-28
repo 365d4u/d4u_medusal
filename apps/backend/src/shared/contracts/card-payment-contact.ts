@@ -20,12 +20,61 @@ export type CardPaymentContactInput = {
   shipping_address?: never
   same_address?: never
   billing_address?: Partial<CardPaymentAddress> & { email?: string }
+  order_notification_consent?: boolean
 } | ({
   contact_version: 1
   email: string
   shipping_address: CardPaymentAddress
+  order_notification_consent?: boolean
 } & ({ same_address?: true; billing_address?: CardPaymentAddress } |
      { same_address: false; billing_address: CardPaymentAddress }))
+
+export const ORDER_NOTIFICATION_CONSENT_COPY_VERSION = '2026-12-28' as const
+export const ORDER_NOTIFICATION_CONSENT_COPY =
+  'Send me order, design & shipping updates by email and SMS.'
+export const ORDER_NOTIFICATION_CONSENT_DISCLOSURE =
+  'Msg & data rates may apply. Reply STOP to opt out, HELP for help.'
+
+export interface OrderNotificationConsentRecord {
+  granted: boolean
+  channels: readonly ['email', 'sms']
+  consented_at: string | null
+  copy_version: typeof ORDER_NOTIFICATION_CONSENT_COPY_VERSION
+  source_path?: string
+}
+
+export function buildOrderNotificationConsentRecord(
+  granted: boolean,
+  options: { consentedAt?: string | Date; sourcePath?: string } = {}
+): OrderNotificationConsentRecord {
+  const iso = granted
+    ? options.consentedAt instanceof Date
+      ? options.consentedAt.toISOString()
+      : typeof options.consentedAt === 'string' && options.consentedAt.trim()
+        ? options.consentedAt.trim()
+        : new Date().toISOString()
+    : null
+  const sourcePath =
+    typeof options.sourcePath === 'string' &&
+    /^\/(?!\/)[^\s\u0000-\u001f\u007f]{0,499}$/.test(options.sourcePath.trim())
+      ? options.sourcePath.trim()
+      : undefined
+  return {
+    granted,
+    channels: ['email', 'sms'] as const,
+    consented_at: iso,
+    copy_version: ORDER_NOTIFICATION_CONSENT_COPY_VERSION,
+    ...(sourcePath ? { source_path: sourcePath } : {}),
+  }
+}
+
+export function parseOptionalOrderNotificationConsent(value: unknown): boolean | undefined {
+  if (value === undefined) return undefined
+  if (typeof value === 'boolean') return value
+  throw new ContractValidationError('COMBINED_CARD_ITEM_INVALID', 'Invalid order_notification_consent', {
+    field: 'order_notification_consent',
+  })
+}
 
 export interface CardPaymentContactV1 {
   contact_version: 1
@@ -490,6 +539,7 @@ export function assertCardPaymentContact(
   input: Record<string, unknown>,
   provider: CardPaymentChannel
 ): CardPaymentContactV1 | undefined {
+  parseOptionalOrderNotificationConsent(input.order_notification_consent)
   if (input.contact_version === undefined) {
     if (['email', 'shipping_address', 'same_address'].some((k) => input[k] !== undefined)) {
       invalid('contact_version')

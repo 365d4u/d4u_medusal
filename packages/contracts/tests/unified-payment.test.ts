@@ -72,6 +72,10 @@ test('unified contact enforces shared limits, strips optional company, accepts i
   assert.equal(parsed.contact?.shipping_address.first_name,"O'Brien")
   assert.equal(parsed.contact?.shipping_address.postal_code,'CH-8001')
   assert.equal('company' in (parsed.contact?.shipping_address ?? {}),false)
+  assert.equal(unifiedCreateSchema.parse({...base,order_notification_consent:true}).order_notification_consent,true)
+  assert.equal(unifiedCreateSchema.parse({...base,order_notification_consent:false}).order_notification_consent,false)
+  assert.equal(unifiedCreateSchema.parse(base).order_notification_consent,undefined)
+  assert.equal(unifiedCreateSchema.safeParse({...base,order_notification_consent:'true'}).success,false)
   for (const badShipping of [
     {first_name:'A'.repeat(51),last_name:'B',address_1:'1 Rd',city:'NY',province:'NY',postal_code:'10001',country_code:'US',phone:'2125550194'},
     {first_name:'John123',last_name:'B',address_1:'1 Rd',city:'NY',province:'NY',postal_code:'10001',country_code:'US',phone:'2125550194'},
