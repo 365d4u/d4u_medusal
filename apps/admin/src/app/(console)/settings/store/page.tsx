@@ -1,11 +1,13 @@
 'use client'
 
 import * as React from 'react'
-import { Lock, Mail, Settings, ShieldAlert } from 'lucide-react'
+import Link from 'next/link'
+import { ArrowRight, Lock, Mail, Settings, ShieldAlert } from 'lucide-react'
 import { useAdminI18n } from '@/lib/i18n'
 import { registerPhase3UnauthorizedHandler } from '@/lib/phase3-api'
 import { useStaffSession } from '@/lib/session-context'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -125,6 +127,35 @@ export default function StoreSettingsAndEmailLogPage() {
 
         {canEmailLog && (
           <TabsContent value="email" data-testid="store-tabpanel-email">
+            <Card
+              className="mb-5 border-[#E5E2DC] bg-[#FAF9F6] dark:border-zinc-800 dark:bg-zinc-900"
+              data-testid="store-email-comms-banner"
+            >
+              <CardContent className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
+                <div className="space-y-0.5">
+                  <div className="text-sm font-semibold text-foreground">
+                    {t('已上线独立「短信与邮件中心」', 'New SMS & Email Center Available')}
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    {t(
+                      '支持邮件与短信模板实时预览、测试发信、内部通知收件人管理、短信通道配置与退订名单。',
+                      'Manage email & SMS templates with live preview, test sends, internal recipients, SMS channel settings, and opt-outs.'
+                    )}
+                  </p>
+                </div>
+                <Button
+                  asChild
+                  size="sm"
+                  className="shrink-0 bg-[#0B0B0B] text-white hover:bg-[#1F1F1F] dark:bg-white dark:text-black dark:hover:bg-zinc-200"
+                  data-testid="store-email-goto-comms-btn"
+                >
+                  <Link href="/settings/comms">
+                    {t('前往短信与邮件中心', 'Open SMS & Email Center')}
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </Link>
+                </Button>
+              </CardContent>
+            </Card>
             <EmailTemplatesPanel canEdit={permissions.canManageEmail} />
             <EmailLogPanel />
           </TabsContent>
