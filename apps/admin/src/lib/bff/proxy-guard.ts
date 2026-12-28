@@ -471,6 +471,13 @@ export function validateAdminProxySegments(
       normalized[1] === 'channels' &&
       TRACKING_TEST_EVENT_CHANNEL_RE.test(normalized[2]) &&
       normalized[3] === 'test-event'
+    const isCatalogFeeds =
+      len === 3 &&
+      normalized[1] === 'feeds' &&
+      (normalized[2] === 'status' ||
+        normalized[2] === 'audit' ||
+        normalized[2] === 'sample' ||
+        normalized[2] === 'refresh')
 
     if (
       !isOverview &&
@@ -482,7 +489,8 @@ export function validateAdminProxySegments(
       !isChannelsList &&
       !isChannelUpdate &&
       !isChannelSecret &&
-      !isChannelTestEvent
+      !isChannelTestEvent &&
+      !isCatalogFeeds
     ) {
       return {
         ok: false,
@@ -834,6 +842,9 @@ export function validateAdminProxyMethod(
       rest === '/events' ||
       rest === '/attributions' ||
       rest === '/channels' ||
+      rest === '/feeds/status' ||
+      rest === '/feeds/audit' ||
+      rest === '/feeds/sample' ||
       /^\/events\/[A-Za-z0-9_.:-]{1,128}$/.test(rest)
     ) {
       if (method !== 'GET') {
@@ -849,6 +860,7 @@ export function validateAdminProxyMethod(
     }
     if (
       rest === '/dispatch' ||
+      rest === '/feeds/refresh' ||
       /^\/events\/[A-Za-z0-9_.:-]{1,128}\/replay$/.test(rest) ||
       /^\/channels\/(?:meta|pinterest|ga4)\/test-event$/.test(rest)
     ) {
