@@ -11,6 +11,7 @@ import {
   formatShippingMethodTransition,
   isFlowMilestoneItem,
   isInternalCustomOrderNo,
+  isInternalPaymentRef,
   isShippingFeeBillItem,
   isShippingUpgrade,
   paymentTargetId,
@@ -141,7 +142,11 @@ export function CardOrderSummary({
                         checked={isSelected}
                         disabled={!item.allow_customer_deselect || formBusy}
                         onChange={() => onToggleItem(item)}
-                        aria-label={`Select ${shippingBadge} ${item.bill_no} for Order #${item.source_order_no}`}
+                        aria-label={
+                          !isInternalPaymentRef(item.source_order_no)
+                            ? `Select ${shippingBadge} ${item.bill_no} for Order #${item.source_order_no}`
+                            : `Select ${resolvePaymentCardItemTitle(item)}`
+                        }
                         className="mt-1 h-4 w-4 accent-[#0B0B0B] rounded cursor-pointer disabled:cursor-not-allowed shrink-0"
                       />
                     ) : null}
@@ -179,17 +184,27 @@ export function CardOrderSummary({
                         </p>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-[#595959] tabular-nums min-w-0 max-w-full">
-                        <span className="min-w-0 max-w-full font-medium text-[#111111] break-words [overflow-wrap:anywhere]">
-                          Order #{item.source_order_no}
-                        </span>
-                        <span aria-hidden="true" className="text-[#D4D4D4]">
-                          ·
-                        </span>
-                        <span className="min-w-0 max-w-full break-words [overflow-wrap:anywhere]">
-                          Bill {item.bill_no}
-                        </span>
-                      </div>
+                      {(!isInternalPaymentRef(item.source_order_no) ||
+                        !isInternalPaymentRef(item.bill_no)) && (
+                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-[#595959] tabular-nums min-w-0 max-w-full">
+                          {!isInternalPaymentRef(item.source_order_no) ? (
+                            <span className="min-w-0 max-w-full font-medium text-[#111111] break-words [overflow-wrap:anywhere]">
+                              Order #{item.source_order_no}
+                            </span>
+                          ) : null}
+                          {!isInternalPaymentRef(item.source_order_no) &&
+                          !isInternalPaymentRef(item.bill_no) ? (
+                            <span aria-hidden="true" className="text-[#D4D4D4]">
+                              ·
+                            </span>
+                          ) : null}
+                          {!isInternalPaymentRef(item.bill_no) ? (
+                            <span className="min-w-0 max-w-full break-words [overflow-wrap:anywhere]">
+                              Bill {item.bill_no}
+                            </span>
+                          ) : null}
+                        </div>
+                      )}
 
                       {itemConflict ? (
                         <p className="text-xs font-medium text-[#B45309]">
@@ -316,7 +331,11 @@ export function CardOrderSummary({
                       checked={isSelected}
                       disabled={!item.allow_customer_deselect || formBusy}
                       onChange={() => onToggleItem(item)}
-                      aria-label={`Select ${item.custom_order_no}`}
+                      aria-label={`Select ${
+                        !isInternalPaymentRef(resolvePaymentCardItemTitle(item))
+                          ? resolvePaymentCardItemTitle(item)
+                          : formatPaymentCardItemKind(item.item_kind)
+                      }`}
                       className="mt-1 h-4 w-4 accent-[#0B0B0B] rounded cursor-pointer disabled:cursor-not-allowed shrink-0"
                     />
                   ) : null}
@@ -346,7 +365,8 @@ export function CardOrderSummary({
                         <p className="text-xs text-[#595959]">
                           {formatPaymentCardItemKind(item.item_kind)}
                         </p>
-                        {!isInternalCustomOrderNo(item.custom_order_no) ? (
+                        {!isInternalCustomOrderNo(item.custom_order_no) &&
+                        !isInternalPaymentRef(item.custom_order_no) ? (
                           <p className="text-xs text-[#737373] tabular-nums">
                             Order {item.custom_order_no}
                           </p>

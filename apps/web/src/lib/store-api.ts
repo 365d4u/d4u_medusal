@@ -508,6 +508,17 @@ export function isInternalCustomOrderNo(orderNo?: string | null): boolean {
   )
 }
 
+export function isInternalPaymentRef(value?: string | null): boolean {
+  const trimmed = typeof value === 'string' ? value.trim() : ''
+  if (!trimmed) return true
+  if (isInternalCustomOrderNo(trimmed)) return true
+  return (
+    /^CC[_-][0-9a-f-]{16,}$/i.test(trimmed) ||
+    /^(?:cc|co|shp|opi)_[A-Za-z0-9_-]+$/.test(trimmed) ||
+    /^(?:upi|d4u_pi|d4u_ci)_[A-Za-z0-9_-]+$/i.test(trimmed)
+  )
+}
+
 export function formatPaymentCardItemKind(
   kind?: PublicPaymentCardItem['item_kind'] | string
 ): string {

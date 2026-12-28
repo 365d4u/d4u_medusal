@@ -72,6 +72,7 @@ import {
   isAllowedPaypalEndpoint,
   isCapturedNeedsReviewIntent,
   isFlowMilestoneItem,
+  isInternalPaymentRef,
   isOceanInstallmentProvider,
   isOceanProvider,
   isSelfServeDepositReceipt,
@@ -2929,6 +2930,9 @@ function LegacyCardCheckoutClient({
   }
 
   if (unallocatedCapture) {
+    const publicUnallocatedRef = !isInternalPaymentRef(unallocatedCapture.reference)
+      ? unallocatedCapture.reference
+      : null
     return (
       <PageContainer maskSensitiveContent className={checkoutUI.page}>
         <UnifiedCheckoutStatusCard
@@ -2938,16 +2942,18 @@ function LegacyCardCheckoutClient({
           body={unallocatedCapture.message}
           details={
             <div className="rounded-xl border border-[#E5E5E5] bg-[#F6F6F6] p-4 space-y-1 text-xs text-[#595959]">
-              <p>
-                Reference:{' '}
-                <span className="font-semibold text-[#0B0B0B] tabular-nums">
-                  {unallocatedCapture.reference}
-                </span>
-              </p>
+              {publicUnallocatedRef ? (
+                <p>
+                  Reference:{' '}
+                  <span className="font-semibold text-[#0B0B0B] tabular-nums">
+                    {publicUnallocatedRef}
+                  </span>
+                </p>
+              ) : null}
               <p>
                 Support:{' '}
                 <a
-                  href={`${SITE_CONTACT_CONFIG.email.href}?subject=${encodeURIComponent(`Payment Reference ${unallocatedCapture.reference}`)}`}
+                  href={`${SITE_CONTACT_CONFIG.email.href}?subject=${encodeURIComponent(publicUnallocatedRef ? `Payment Reference ${publicUnallocatedRef}` : 'Payment Support Request')}`}
                   className="font-semibold text-[#0B0B0B] underline underline-offset-4"
                 >
                   {SITE_CONTACT_CONFIG.email.displayValue}
@@ -2987,6 +2993,9 @@ function LegacyCardCheckoutClient({
   }
 
   if (effectiveStatus !== 'open') {
+    const cardLabel = !isInternalPaymentRef(card.card_no)
+      ? `Card ${card.card_no}`
+      : 'This payment card'
     return (
       <PageContainer maskSensitiveContent className={checkoutUI.page}>
         <UnifiedCheckoutStatusCard
@@ -3008,10 +3017,10 @@ function LegacyCardCheckoutClient({
           }
           body={
             effectiveStatus === 'expired'
-              ? `Card ${card.card_no} has reached its expiration window to ensure accurate balances. Please contact your 365D4U advisor at ${SITE_CONTACT_CONFIG.email.displayValue} for a freshly issued link.`
+              ? `${cardLabel} has reached its expiration window to ensure accurate balances. Please contact your 365D4U advisor at ${SITE_CONTACT_CONFIG.email.displayValue} for a freshly issued link.`
               : effectiveStatus === 'cancelled'
-                ? `Card ${card.card_no} is no longer active. Your 365D4U advisor can send an updated link whenever you are ready.`
-                : `Card ${card.card_no} is currently being confirmed. Refresh in a moment to view your receipt.`
+                ? `${cardLabel} is no longer active. Your 365D4U advisor can send an updated link whenever you are ready.`
+                : `${cardLabel} is currently being confirmed. Refresh in a moment to view your receipt.`
           }
           actions={
             <>
