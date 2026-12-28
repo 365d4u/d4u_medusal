@@ -143,7 +143,8 @@ export async function drainMailOutbox(db:Connection,options:Options) {
         if (reason) patch={state:'suppressed',last_error:reason}
         else {
           const receipt=await options.deliver(p)
-          patch={state:'sent',sent_at:new Date().toISOString(),last_error:null,receipt}
+          patch=(receipt as {suppressed?:boolean})?.suppressed?{state:'suppressed',last_error:'TEMPLATE_DISABLED'}:
+            {state:'sent',sent_at:new Date().toISOString(),last_error:null,receipt}
         }
       }
     } catch (error) {

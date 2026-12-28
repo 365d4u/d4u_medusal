@@ -1,3 +1,4 @@
+import {emailOverride} from './comms/email'
 import {bad,contentRecord,managementDb} from './store-management'
 import {invoiceEmailTemplate} from './invoice-email-template'
 import {mailEscape} from './mail-escape'
@@ -30,7 +31,10 @@ export function renderMailTemplate(template:any,values:any,content=''){
  const replace=(s:string,html:boolean)=>s.replace(/\{\{([A-Z_]+)\}\}/g,(_:string,k:string)=>k==='CONTENT'?(html?content:''):html?mailEscape(values[k]):String(values[k]??''))
  return {subject:replace(template.subject,false),html:replace(template.html,true)}
 }
-export async function customizedMail(id:string,values:any,fallback:any){const saved=await contentRecord('settings:email-templates'),t=saved?.templates?.find((t:any)=>t.id===id);return t?{...fallback,...renderMailTemplate(t,values,fallback.html)}:fallback}
+export async function customizedMail(id:string,values:any,fallback:any){
+ const override=await emailOverride(id,values,fallback)
+ if(override)return override
+ const saved=await contentRecord('settings:email-templates'),t=saved?.templates?.find((t:any)=>t.id===id);return t?{...fallback,...renderMailTemplate(t,values,fallback.html)}:fallback}
 export async function listEmailLog(query:any){
  const limit=Math.min(100,Math.max(1,Number(query.limit)||25)),offset=Math.max(0,Number(query.offset)||0),q=String(query.q||'').slice(0,200),state=String(query.state||'')
  const cte=`WITH emails AS(SELECT id,key,created_at,updated_at,CASE WHEN key LIKE 'invoice-mail:%' THEN 'Invoice' WHEN payload->>'channel'='afterpay_approved_email' THEN 'Afterpay approved - internal'

@@ -8,6 +8,19 @@ import { trackingDispatcher } from '../lib/tracking/dispatcher'
 import { workerReaders } from '../lib/tracking/worker-readers'
 import { graphileTracking, TRACKING_TASK } from '../lib/tracking/queue'
 
+// Comms is hot-configured in PostgreSQL. Register independently of the legacy
+// engine switches so existing task-specific runners keep their original scope.
+export function commsTasks(db:Pool):TaskList {
+  const tasks:TaskList = {}
+  tasks['comms.send_sms'] = async (payload:unknown,{job})=>{
+    try {
+      const {sendSmsJob}:typeof import('../lib/comms/sms/service')=require('../lib/comms/sms/service')
+      await sendSmsJob(db,payload,job.attempts>=job.max_attempts)
+    } catch { throw new Error('SMS delivery failed') }
+  }
+  return tasks
+}
+
 export function websiteTasks(db: Pool, tracking?: ReturnType<typeof trackingDispatcher>): TaskList {
   const tasks: TaskList = pdsTasks(db)
   // An accidentally started legacy instance must not acknowledge tracking jobs.
