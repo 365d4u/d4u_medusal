@@ -24,7 +24,6 @@ import {
 import {
   awaitInFlightInventoryWritesForItemIds,
   buildLosslessVariantUpdatePayload,
-  buildOptionValuesBatchDiff,
   clearPendingVariantInventoryRestore,
   extractVariantOptionMap,
   extractVariantPrimaryInventoryItem,
@@ -36,7 +35,6 @@ import {
   mergeAuthoritativeInventoryItemsIntoVariants,
   mergeInventoryLevelByLocation,
   orderLocationsWithDefaultFirst,
-  parseCommaSeparatedOptionValues,
   parseNonNegativeInventoryQuantity,
   phase4CatalogApi,
   rememberVariantInventoryLinks,
@@ -48,6 +46,14 @@ import {
   type Phase4ProductDetail,
   type Phase4ProductVariant,
 } from '@/lib/phase4-catalog-api'
+import {
+  buildOptionSyncPayload,
+  countOptionValueUsageInVariants,
+  initOptionPillsForEdit,
+  type OptionPillItem,
+  type ProductOptionValueSuggestion,
+} from '@/lib/product-option-combobox'
+import { OptionValuesCombobox } from '@/components/products/option-values-combobox'
 import { useStaffSession } from '@/lib/session-context'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -119,11 +125,13 @@ export function VariantInventoryPanel({
   // Re-render trigger whenever module-level cross-instance inventory write queue changes
   const [, setQueueTick] = React.useState(0)
 
-  // Option dialogs & delete confirm
+  // Option dialogs & delete confirm (Item 909: Combobox Multi-Select Pill + atomic rename sync)
   const [optionDialogOpen, setOptionDialogOpen] = React.useState(false)
   const [editingOption, setEditingOption] = React.useState<AdminProductOption | null>(null)
   const [optTitleInput, setOptTitleInput] = React.useState('')
-  const [optValuesInput, setOptValuesInput] = React.useState('')
+  const [optPills, setOptPills] = React.useState<OptionPillItem[]>([])
+  const [optSuggestions, setOptSuggestions] = React.useState<ProductOptionValueSuggestion[]>([])
+  const [optSuggestionsLoading, setOptSuggestionsLoading] = React.useState(false)
   const [savingOption, setSavingOption] = React.useState(false)
   const [confirmDeleteOptionId, setConfirmDeleteOptionId] = React.useState<string | null>(null)
   const [deletingOptionId, setDeletingOptionId] = React.useState<string | null>(null)
@@ -330,13 +338,72 @@ export function VariantInventoryPanel({
     typeof inventoryState.errorCode === 'string' &&
     inventoryState.errorCode.startsWith('PAGINATION_')
 
-  // ---- Option CRUD (Medusa 2.23.2: options/batch with is_exclusive:true + protected shared rename) ----
+  // ---- Option CRUD (Item 909: Combobox Multi-Select Pill + store suggestions + atomic rename sync) ----
+
+  React.useEffect(() => {
+    if (!optionDialogOpen) {
+      setOptSuggestions([])
+      setOptSuggestionsLoading(false)
+      return
+    }
+    const lookupTitle = (
+      editingOption?.is_exclusive === false ? editingOption.title : optTitleInput
+    ).trim()
+    if (!lookupTitle) {
+      setOptSuggestions([])
+      setOptSuggestionsLoading(false)
+      return
+    }
+
+    const controller = new AbortController()
+    const timer = setTimeout(() => {
+      setOptSuggestionsLoading(true)
+      void phase4CatalogApi
+        .listProductOptionSuggestions(lookupTitle, controller.signal)
+        .then(res => {
+          if (controller.signal.aborted) return
+          setOptSuggestions(Array.isArray(res.suggestions) ? res.suggestions : [])
+        })
+        .catch(() => {
+          if (controller.signal.aborted) return
+          setOptSuggestions([])
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) {
+            setOptSuggestionsLoading(false)
+          }
+        })
+    }, editingOption ? 0 : 180)
+
+    return () => {
+      clearTimeout(timer)
+      controller.abort()
+    }
+  }, [optionDialogOpen, optTitleInput, editingOption])
+
+  // Refresh per-pill variant usage counts if authoritative richVariants finish loading while Edit dialog is open
+  React.useEffect(() => {
+    if (!optionDialogOpen || !editingOption || inventoryState.status !== 'loaded') return
+    const usage = countOptionValueUsageInVariants(editingOption, richVariants)
+    setOptPills(prev => {
+      let changed = false
+      const next = prev.map(p => {
+        if (p.originalValue === null) return p
+        const nextCount = usage.get(p.originalValue) ?? 0
+        if (nextCount === p.variantCount) return p
+        changed = true
+        return { ...p, variantCount: nextCount }
+      })
+      return changed ? next : prev
+    })
+  }, [optionDialogOpen, editingOption, inventoryState.status, richVariants])
 
   const openCreateOption = () => {
     if (!canWrite) return
     setEditingOption(null)
     setOptTitleInput('')
-    setOptValuesInput('')
+    setOptPills([])
+    setOptSuggestions([])
     setOptionDialogOpen(true)
   }
 
@@ -344,7 +411,8 @@ export function VariantInventoryPanel({
     if (!canWrite) return
     setEditingOption(opt)
     setOptTitleInput(opt.title || '')
-    setOptValuesInput((opt.values || []).map(v => v.value).join(', '))
+    setOptPills(initOptionPillsForEdit(opt, displayVariants))
+    setOptSuggestions([])
     setOptionDialogOpen(true)
   }
 
@@ -354,13 +422,20 @@ export function VariantInventoryPanel({
     e.preventDefault()
     if (!canWrite || savingOption) return
     const cleanTitle = isEditingSharedOption && editingOption ? editingOption.title : optTitleInput.trim()
-    const parsedValues = parseCommaSeparatedOptionValues(optValuesInput)
-    if (!cleanTitle) {
-      toast.error(t('请输入规格选项名称', 'Option title is required'))
-      return
-    }
-    if (parsedValues.length === 0) {
-      toast.error(t('请至少输入一个规格值（逗号分隔）', 'Enter at least one option value'))
+    const built = buildOptionSyncPayload({ title: cleanTitle, pills: optPills })
+    if (!built.ok) {
+      if (built.reason === 'empty_title') {
+        toast.error(t('请输入规格选项名称', 'Option title is required'))
+      } else if (built.reason === 'empty_values') {
+        toast.error(t('请至少添加一个规格选项值', 'Add at least one option value'))
+      } else {
+        toast.error(
+          t(
+            `选项值「${built.duplicateFirst}」与「${built.duplicateSecond}」归一化后重复，请合并保留一个`,
+            `"${built.duplicateFirst}" and "${built.duplicateSecond}" normalize to the same value; keep one`
+          )
+        )
+      }
       return
     }
 
@@ -370,40 +445,31 @@ export function VariantInventoryPanel({
         // P1-2: Always create product-scoped exclusive options (`is_exclusive: true`) so
         // renaming/unlinking never mutates other products or blocks recreating the same name!
         const res = await phase4CatalogApi.batchProductOptions(product.id, {
-          add: [{ title: cleanTitle, values: parsedValues, is_exclusive: true }],
+          add: [{ title: built.payload.title, values: built.payload.values, is_exclusive: true }],
         })
         if (res.product) {
           onProductVariantsOptionsUpdated(res.product)
         } else {
           await onRequestRefreshOptionsAndVariants()
         }
-        toast.success(t(`已添加规格选项「${cleanTitle}」`, `Added option "${cleanTitle}"`))
+        toast.success(t(`已添加规格选项「${built.payload.title}」`, `Added option "${built.payload.title}"`))
       } else {
-        const titleChanged = !isEditingSharedOption && cleanTitle !== editingOption.title
-        const diff = buildOptionValuesBatchDiff(editingOption, parsedValues)
-
-        if (!titleChanged && !diff.hasChanges) {
-          setOptionDialogOpen(false)
-          return
-        }
-
-        if (titleChanged) {
-          await phase4CatalogApi.renameProductOption(editingOption.id, cleanTitle)
-        }
-        if (diff.hasChanges) {
-          await phase4CatalogApi.batchProductOptions(product.id, {
-            update: [
-              {
-                product_option_id: editingOption.id,
-                ...(diff.add.length > 0 ? { add: diff.add } : {}),
-                ...(diff.remove.length > 0 ? { remove: diff.remove } : {}),
-              },
-            ],
-          })
-        }
+        const res = await phase4CatalogApi.syncProductOption(
+          product.id,
+          editingOption.id,
+          built.payload
+        )
         // P1-3: Refresh ONLY options & variants — NEVER wipe unsaved basic-tab drafts!
         await onRequestRefreshOptionsAndVariants()
-        toast.success(t(`已更新规格选项「${cleanTitle}」`, `Updated option "${cleanTitle}"`))
+        const syncedCount = res.updated_variant_count ?? 0
+        toast.success(
+          syncedCount > 0
+            ? t(
+                `已更新规格选项「${built.payload.title}」，并同步 ${syncedCount} 个关联变体`,
+                `Updated option "${built.payload.title}" and synced ${syncedCount} variant(s)`
+              )
+            : t(`已更新规格选项「${built.payload.title}」`, `Updated option "${built.payload.title}"`)
+        )
       }
       setOptionDialogOpen(false)
       void loadInventoryData()
@@ -1327,9 +1393,12 @@ export function VariantInventoryPanel({
         )}
       </div>
 
-      {/* Option Create / Edit Dialog */}
+      {/* Option Create / Edit Dialog (Item 909: Combobox Multi-Select Pill, solid monochrome) */}
       <Dialog open={optionDialogOpen} onOpenChange={setOptionDialogOpen}>
-        <DialogContent className="max-w-md bg-background" data-testid="option-form-dialog">
+        <DialogContent
+          className="max-w-lg bg-white border-stone-200 dark:bg-zinc-950 dark:border-zinc-800"
+          data-testid="option-form-dialog"
+        >
           <DialogHeader>
             <DialogTitle>
               {editingOption ? t('编辑规格选项', 'Edit Product Option') : t('新增规格选项', 'Add Product Option')}
@@ -1342,9 +1411,10 @@ export function VariantInventoryPanel({
                 id="opt-title-input"
                 value={optTitleInput}
                 onChange={e => setOptTitleInput(e.target.value)}
-                placeholder={t('例如：Length / Color', 'e.g. Length / Color')}
+                placeholder={t('例如：Material / Length / Color', 'e.g. Material / Length / Color')}
                 disabled={savingOption || isEditingSharedOption}
                 required
+                className="bg-white border-stone-300 focus-visible:border-[#0b0b0b] dark:bg-zinc-950 dark:border-zinc-700"
                 data-testid="option-form-title-input"
               />
               {isEditingSharedOption && (
@@ -1360,17 +1430,15 @@ export function VariantInventoryPanel({
               )}
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="opt-values-input">
-                {t('选项值（逗号分隔）*', 'Option Values (comma-separated) *')}
-              </Label>
-              <Input
-                id="opt-values-input"
-                value={optValuesInput}
-                onChange={e => setOptValuesInput(e.target.value)}
-                placeholder="16 inch, 18 inch, 20 inch"
+              <Label>{t('选项值 *', 'Option Values *')}</Label>
+              <OptionValuesCombobox
+                mode={editingOption ? 'edit' : 'create'}
+                pills={optPills}
+                onPillsChange={setOptPills}
+                suggestions={optSuggestions}
+                suggestionsLoading={optSuggestionsLoading}
                 disabled={savingOption}
-                required
-                data-testid="option-form-values-input"
+                optionTitle={isEditingSharedOption && editingOption ? editingOption.title : optTitleInput}
               />
             </div>
             <DialogFooter>
@@ -1382,7 +1450,12 @@ export function VariantInventoryPanel({
               >
                 {t('取消', 'Cancel')}
               </Button>
-              <Button type="submit" disabled={savingOption} data-testid="option-form-submit-btn">
+              <Button
+                type="submit"
+                disabled={savingOption || optPills.length === 0}
+                className="bg-[#0b0b0b] text-white hover:bg-stone-800 dark:bg-zinc-100 dark:text-[#0b0b0b] dark:hover:bg-zinc-200"
+                data-testid="option-form-submit-btn"
+              >
                 {savingOption && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 {editingOption ? t('保存选项', 'Save Option') : t('创建选项', 'Create Option')}
               </Button>

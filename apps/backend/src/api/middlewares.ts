@@ -222,6 +222,7 @@ export default defineMiddlewares({
     middlewares:[authenticateStaffIam,requirePdsOrderMedia] },
   { matcher: /^\/admin(?!\/marketing-hub(?:\/|$)|\/catalog-cli(?:\/|$)|\/order-media\/pds-import\/(?:plan|presign|commit)\/?$|\/internal\/flow-sync\/(?:state|apply-batch|media-transferred)\/?$)(?=\/|$)/i, middlewares: [authenticateStaffIam, adminIntegrationAccess] },
   { matcher: '/admin/products/:id/status', method: 'POST', bodyParser: { sizeLimit: '2kb' } },
+  { matcher: '/admin/products/:id/options/:optionId/sync', method: 'POST', bodyParser: { sizeLimit: '64kb' } },
   { matcher: /^\/admin\/products(?:\/[^/]+)?\/?$/i, method: 'POST', middlewares: [protectGenericProduct, validateNativeProductVideos, guardNativeProductStatus] },
   { matcher: '/auth/staff/iam/cli/*', method: 'POST', bodyParser: { sizeLimit: '4kb' } },
   { matcher: '/auth/staff/iam/console/exchange', method: 'POST', bodyParser: { sizeLimit: '4kb' } },
