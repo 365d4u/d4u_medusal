@@ -93,6 +93,7 @@ test('quotes are product-scoped and never use a deposit, standard stock and pric
   assert.equal(custom.price,'1200.99 USD')
   assert.equal(custom.custom_label_0,'custom_jewelry')
   assert.equal(custom.custom_label_2,'over_1000')
+  assert.equal(custom.custom_label_4,'custom')
   assert.equal(custom.sale_price,undefined)
   for (const estimated_total_min_cents of [0,null,-1,undefined]) {
     const p = {...quote,product_spec:{...quote.product_spec,estimated_total_min_cents}}
@@ -245,4 +246,193 @@ test('database projection, public conditional GET, IAM audit and restricted refr
   assert.equal(logs[0].actor_id,'user_a')
   assert.equal(logs[0].action,'POST /admin/tracking/feeds/refresh')
   assert.notEqual((await call(GET,'google')).headers.ETag,google.headers.ETag)
+})
+
+test('Defect 1 & 2 regression: ready-to-ship standard classification, consistent custom_label_4, clean titles, humanized slugs and split size/color',()=>{
+  // 1. Ready-to-ship single-variant standard item (even with legacy product_classification metadata)
+  // enters default feeds with variant.id, custom_label_0=ready_to_ship, custom_label_4=standard.
+  const rtsSingle: FeedProduct = {
+    id:'prod_01M361T0FWSHVKHXCA7YJHW7QQ',
+    handle:'9mm-cluster-flower-earring-stud',
+    title:'9mm Silver Cluster Flower earring/stud',
+    status:'published',
+    channel_ids:['A'],
+    metadata:{is_ready_to_ship:true,product_classification:'physical_custom_jewelry'},
+    categories:[{handle:'ready-to-ship',name:'Ready To Ship'},{handle:'ready-to-ship-112',name:'Earrings'}],
+    category_handles:['ready-to-ship','ready-to-ship-112'],
+    thumbnail:image+'earring.jpg',
+    images:[image+'earring.jpg'],
+  }
+  const rtsVariant: FeedVariant = {
+    id:'variant_01M361T0_EARRING',
+    title:'Default Title',
+    manage_inventory:false,
+    options:[
+      {option:{title:'Material'},value:'brasscz'},
+      {option:{title:'Color'},value:'white-gold-color'},
+    ],
+    calculated_price:{currency_code:'usd',calculated_amount:'180'},
+  }
+  const rtsRow = project(rtsSingle,[rtsVariant],1)
+  assert.equal(rtsRow.custom,false)
+  assert.equal(rtsRow.items.length,1)
+  assert.equal(rtsRow.items[0].id,'variant_01M361T0_EARRING')
+  assert.equal(rtsRow.items[0].item_group_id,'prod_01M361T0FWSHVKHXCA7YJHW7QQ')
+  assert.equal(rtsRow.items[0].custom_label_0,'ready_to_ship')
+  assert.equal(rtsRow.items[0].custom_label_4,'standard')
+  assert.equal(rtsRow.items[0].material,'Brass CZ')
+  assert.equal(rtsRow.items[0].color,'White Gold')
+
+  // 2. Priced standard item under Custom > Pendant (pricing_mode=standard) also stays standard;
+  // genuine custom_quote product emits custom_label_0=custom_jewelry and custom_label_4=custom (never standard).
+  const pricedCustomPendant: FeedProduct = {
+    id:'prod_custom_pendant_buyable',
+    handle:'custom-pendant-buyable',
+    title:'3D Crucifix Jesus Pendant',
+    status:'published',
+    channel_ids:['A'],
+    product_spec:{pricing_mode:'standard',currency_code:'usd',estimated_total_min_cents:null},
+    categories:[{handle:'high-custom',name:'Custom'},{handle:'pendant',name:'Pendant'}],
+    category_handles:['high-custom','pendant'],
+    thumbnail:image+'pendant.jpg',
+    images:[image+'pendant.jpg'],
+  }
+  const buyableRow = project(pricedCustomPendant,[{...rtsVariant,id:'variant_pendant_buyable',calculated_price:{currency_code:'usd',calculated_amount:'350'}}],1)
+  assert.equal(buyableRow.custom,false)
+  assert.equal(buyableRow.items[0].id,'variant_pendant_buyable')
+  assert.equal(buyableRow.items[0].custom_label_0,'ready_to_ship')
+  assert.equal(buyableRow.items[0].custom_label_4,'standard')
+
+  const trueQuote: FeedProduct = {
+    ...pricedCustomPendant,
+    id:'prod_01M3621V021JT0B8FGGBYT1CF3',
+    product_spec:{pricing_mode:'custom_quote',currency_code:'usd',estimated_total_min_cents:35000},
+  }
+  const quoteRow = project(trueQuote,[],1)
+  assert.equal(quoteRow.custom,true)
+  assert.equal(quoteRow.quoteExclusion?.reason,'custom_quote_excluded')
+  assert.equal(quoteRow.items[0].id,'prod_01M3621V021JT0B8FGGBYT1CF3')
+  assert.equal(quoteRow.items[0].custom_label_0,'custom_jewelry')
+  assert.equal(quoteRow.items[0].custom_label_4,'custom')
+
+  // 3. Multi-variant noise stripping (full-payment, Any, Default), material/color slug humanization,
+  // and compound size+color splitting so <g:color> never contains mm/inches.
+  const crossProduct: FeedProduct = {
+    id:'prod_cross_multi',
+    handle:'2-inch-fully-iced-cross-pendant',
+    title:'2-inch Fully Iced 360° Cross Pendant',
+    status:'published',
+    channel_ids:['A'],
+    metadata:{is_ready_to_ship:true},
+    categories:[{handle:'ready-to-ship',name:'Ready To Ship'},{handle:'pendant',name:'Pendant'}],
+    category_handles:['ready-to-ship','pendant'],
+    thumbnail:image+'cross.jpg',
+    images:[image+'cross.jpg'],
+  }
+  const crossVariants: FeedVariant[] = [
+    {
+      id:'var_cross_1',
+      title:'full-payment / brassmoissanites / 14k-gold-color',
+      manage_inventory:false,
+      options:[
+        {option:{title:'Payment Type'},value:'full-payment'},
+        {option:{title:'Material'},value:'brassmoissanites'},
+        {option:{title:'Color'},value:'14k-gold-color'},
+      ],
+      calculated_price:{currency_code:'usd',calculated_amount:'280'},
+    },
+    {
+      id:'var_cross_2',
+      title:'full-payment / s925-silver-moissanites / white-rose-two-tone',
+      manage_inventory:false,
+      options:[
+        {option:{title:'Payment Type'},value:'full-payment'},
+        {option:{title:'Material'},value:'s925-silver-moissanites'},
+        {option:{title:'Color'},value:'white-rose-two-tone'},
+      ],
+      calculated_price:{currency_code:'usd',calculated_amount:'360'},
+    },
+    {
+      id:'var_cross_3',
+      title:'full-payment / silver-material / white-gold-two-tone',
+      manage_inventory:false,
+      options:[
+        {option:{title:'Payment Type'},value:'full-payment'},
+        {option:{title:'Material'},value:'silver-material'},
+        {option:{title:'Color'},value:'white-gold-two-tone'},
+      ],
+      calculated_price:{currency_code:'usd',calculated_amount:'340'},
+    },
+    {
+      id:'var_cross_4',
+      title:'full-payment / brasscz / rose-gold-color',
+      manage_inventory:false,
+      options:[
+        {option:{title:'Payment Type'},value:'full-payment'},
+        {option:{title:'Material'},value:'brasscz'},
+        {option:{title:'Color'},value:'rose-gold-color'},
+      ],
+      calculated_price:{currency_code:'usd',calculated_amount:'210'},
+    },
+  ]
+  const crossItems = project(crossProduct,crossVariants,1).items
+  const byId = new Map(crossItems.map(i=>[i.id,i]))
+  assert.equal(byId.get('var_cross_1')?.title,'2-inch Fully Iced 360° Cross Pendant – Brass Moissanite / 14K Gold')
+  assert.equal(byId.get('var_cross_1')?.material,'Brass Moissanite')
+  assert.equal(byId.get('var_cross_1')?.color,'14K Gold')
+  assert.equal(byId.get('var_cross_2')?.title,'2-inch Fully Iced 360° Cross Pendant – S925 Silver Moissanite / White & Rose Two-Tone')
+  assert.equal(byId.get('var_cross_2')?.material,'S925 Silver Moissanite')
+  assert.equal(byId.get('var_cross_2')?.color,'White & Rose Two-Tone')
+  assert.equal(byId.get('var_cross_3')?.material,'925 Sterling Silver')
+  assert.equal(byId.get('var_cross_3')?.color,'White & Gold Two-Tone')
+  assert.equal(byId.get('var_cross_4')?.material,'Brass CZ')
+  assert.equal(byId.get('var_cross_4')?.color,'Rose Gold')
+
+  // 4. Compound size + color values split cleanly into <g:size> and pure <g:color>
+  const chainProduct: FeedProduct = {
+    ...crossProduct,
+    id:'prod_chain_compound',
+    handle:'3mm-silver-tennis-chain',
+    title:'3mm Silver Tennis Chain',
+  }
+  const chainVariants: FeedVariant[] = [
+    {
+      id:'var_chain_1',
+      title:'silver-material / full-payment / Any / 12 mm x 20 inches - 14K Gold Color',
+      manage_inventory:false,
+      options:[
+        {option:{title:'Material'},value:'silver-material'},
+        {option:{title:'Payment Type'},value:'full-payment'},
+        {option:{title:'Size'},value:'Any'},
+        {option:{title:'Color'},value:'12 mm x 20 inches - 14K Gold Color'},
+      ],
+      calculated_price:{currency_code:'usd',calculated_amount:'420'},
+    },
+    {
+      id:'var_chain_2',
+      title:'silver-material / full-payment / Any / 7 inches - White Gold Color',
+      manage_inventory:false,
+      options:[
+        {option:{title:'Material'},value:'silver-material'},
+        {option:{title:'Payment Type'},value:'full-payment'},
+        {option:{title:'Size'},value:'Any'},
+        {option:{title:'Color'},value:'7 inches - White Gold Color'},
+      ],
+      calculated_price:{currency_code:'usd',calculated_amount:'310'},
+    },
+  ]
+  const chainItems = project(chainProduct,chainVariants,1).items
+  const chainMap = new Map(chainItems.map(i=>[i.id,i]))
+  assert.equal(chainMap.get('var_chain_1')?.size,'12 mm x 20 inches')
+  assert.equal(chainMap.get('var_chain_1')?.color,'14K Gold')
+  assert.equal(chainMap.get('var_chain_1')?.material,'925 Sterling Silver')
+  assert.equal(chainMap.get('var_chain_1')?.title,'3mm Silver Tennis Chain – 925 Sterling Silver / 12 mm x 20 inches / 14K Gold')
+  assert.equal(chainMap.get('var_chain_2')?.size,'7 inches')
+  assert.equal(chainMap.get('var_chain_2')?.color,'White Gold')
+  assert.equal(chainMap.get('var_chain_2')?.title,'3mm Silver Tennis Chain – 925 Sterling Silver / 7 inches / White Gold')
+
+  for (const item of [...crossItems,...chainItems]) {
+    assert.doesNotMatch(item.title,/full-payment|\bAny\b|brassmoissanites|s925-silver-moissanites|14k-gold-color|silver-material/i)
+    assert.doesNotMatch(item.color ?? '',/\b(?:mm|inches?)\b/i)
+  }
 })

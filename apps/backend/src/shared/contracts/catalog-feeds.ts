@@ -48,7 +48,7 @@ export interface CatalogFeedSampleItem extends Omit<CatalogFeedItem,'availabilit
   custom_label_1: string
   custom_label_2: 'under_300' | '300_to_1000' | 'over_1000'
   custom_label_3: 'on_sale' | 'regular'
-  custom_label_4: 'featured' | 'standard'
+  custom_label_4: 'featured' | 'standard' | 'custom'
 }
 export interface CatalogFeedSampleResponse {
   platform: CatalogFeedPlatform
