@@ -33,7 +33,7 @@ test('transactional custom and order-center outboxes',async t=>{
     CUSTOM_ORDER_FEISHU_WEBHOOK_URL:'https://open.feishu.cn/open-apis/bot/v2/hook/fixture',
     STAFF_CONSOLE_ORIGIN:'https://staff.invalid',CUSTOM_STOREFRONT_URL:'https://shop.invalid',
     CUSTOM_ORDER_AMQP_QUEUE:'custom.test',CUSTOM_ORDER_AMQP_URL:'amqps://user:private@mq.invalid/test',
-    PAID_SMTP_HOST:'mail.invalid',PAID_SMTP_USER:'user',PAID_SMTP_PASSWORD:'private-smtp',
+    PAID_SMTP_HOST:'mail.invalid',PAID_SMTP_USER:'user',PAID_SMTP_PASSWORD:'private-smtp',PAID_SMTP_FROM:'orders@example.test',
     ORDER_CENTER_EVENTS_START_AT:since,ORDER_CENTER_WEBHOOK_URL:'https://orders.invalid',
     ORDER_CENTER_WEBHOOK_SECRET:'private-orders',ORDER_CENTER_AMQP_QUEUE:'center.test',
     ORDER_CENTER_AMQP_URL:'amqps://user:private@mq.invalid/test'}

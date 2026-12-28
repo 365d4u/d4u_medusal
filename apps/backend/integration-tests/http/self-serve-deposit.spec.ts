@@ -216,7 +216,7 @@ medusaIntegrationTestRunner({
       const dispatch = () => dispatchPendingCustomOutboxEvents(customizationRuntime(scope),{
         env:{CUSTOM_ORDER_FEISHU_WEBHOOK_URL:'https://open.feishu.cn/open-apis/bot/v2/hook/local-test',
           STAFF_CONSOLE_ORIGIN:'https://staff.example.test',CUSTOM_ORDER_EMAIL_ENABLED:'true',
-          PAID_SMTP_HOST:'mail.example.test',PAID_SMTP_USER:'support',PAID_SMTP_PASSWORD:'test'},
+          PAID_SMTP_HOST:'mail.example.test',PAID_SMTP_USER:'support',PAID_SMTP_PASSWORD:'test',PAID_SMTP_FROM:'orders@example.test'},
         transport:async (_url,init)=>{ sent.push(String(init?.body));return Response.json({code:0}) },
         createTransport:()=>({async sendMail(m:{text:string;to:{address:string}}){
           sent.push(m.text)
