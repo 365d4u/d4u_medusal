@@ -27,23 +27,37 @@ const defaults = () => InternalRecipients.parse(Object.fromEntries(RecipientScen
 async function config(db: Db, key: string) {
   return (await db.query('SELECT * FROM d4u_comms_channel_config WHERE config_key=$1', [key])).rows[0]
 }
-function secrets(row: any): Record<string, string> {
+const secretNames = [
+  'api_key',
+  'webhook_secret',
+  'crm_client_secret',
+  'crm_bearer_token',
+  'crm_webhook_secret',
+  'zernio_api_key',
+] as const
+type SmsSecrets = Partial<Record<(typeof secretNames)[number], string>>
+function secrets(row: any): SmsSecrets {
   return row?.encrypted_secrets ? openTracking(context, row.encrypted_secrets) : {}
 }
-export async function smsRuntime(
-  db: Db,
-): Promise<SmsChannelConfig & { api_key?: string; webhook_secret?: string }> {
+export async function smsRuntime(db: Db): Promise<SmsChannelConfig & SmsSecrets> {
   const row = await config(db, 'sms_channel')
   return { ...SmsChannelConfig.parse(row?.config_json ?? {}), ...secrets(row) }
 }
 function publicSms(row: any) {
   const keys = secrets(row)
+  const masks = Object.fromEntries(
+    secretNames.flatMap((name) => {
+      const value = keys[name]
+      return [
+        ['has_' + name, !!value],
+        ...(name === 'webhook_secret' ? [] : [[name + '_masked', value ? '••••' + value.slice(-4) : null]]),
+      ]
+    }),
+  )
   return SmsChannelRead.parse({
     ...row?.config_json,
     ...metadata(row),
-    has_api_key: !!keys.api_key,
-    api_key_masked: keys.api_key ? '••••' + keys.api_key.slice(-4) : null,
-    has_webhook_secret: !!keys.webhook_secret,
+    ...masks,
   })
 }
 export async function readRecipients(db: Db) {
@@ -68,16 +82,31 @@ export async function writeChannel(db: Pool, key: string, body: unknown, actor: 
     let encrypted: string | null = null
     const changed: string[] = []
     if (key === 'sms_channel') {
-      const { version, api_key, webhook_secret, ...value } = SmsChannelWrite.parse(body)
+      const { version, ...value } = SmsChannelWrite.parse(body)
       checkVersion(version, old)
-      settings = value
       const keys = secrets(old)
-      for (const [name, v] of Object.entries({ api_key, webhook_secret })) {
+      for (const name of secretNames) {
+        const v = value[name]
+        delete value[name]
         if (v === undefined) continue
         changed.push(name)
         if (v === null) delete keys[name]
         else keys[name] = v
       }
+      // Older Phase 1 editors omit the new routing and gateway fields on PUT.
+      const previous = old?.config_json
+      for (const name of [
+        'crm_api_base_url',
+        'crm_token_url',
+        'crm_client_id',
+        'zernio_api_base_url',
+        'zernio_account_id',
+        'routing_policy',
+      ] as const) {
+        if (previous?.[name] !== undefined && !Object.hasOwn(body as object, name))
+          Object.assign(value, { [name]: previous[name] })
+      }
+      settings = SmsChannelConfig.parse(value)
       if (Object.keys(keys).length) encrypted = sealTracking(context, keys)
     } else {
       const { version, ...value } = InternalRecipientsWrite.parse(body)
@@ -179,7 +208,7 @@ export async function suppress(
   const { rows } = await db.query(
     `INSERT INTO d4u_comms_sms_suppression(phone_e164,reason,source,note) VALUES($1,$2,$3,$4)
   ON CONFLICT(phone_e164) DO UPDATE SET reason=$2,source=$3,note=$4,updated_at=now()
-  WHERE d4u_comms_sms_suppression.reason='admin_block' OR
+  WHERE d4u_comms_sms_suppression.reason=$2 OR
   (d4u_comms_sms_suppression.reason='carrier_opt_out' AND $2='stop') RETURNING *`,
     [phone, reason, source, note],
   )

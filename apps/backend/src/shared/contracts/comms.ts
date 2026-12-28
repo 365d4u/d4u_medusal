@@ -95,6 +95,35 @@ const host = z
   .max(253)
   .regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/)
 const optionalId = z.string().trim().min(1).max(128).nullable().default(null)
+export const SmsProvider = z.enum(['telnyx', 'zernio'])
+export type SmsProvider = z.infer<typeof SmsProvider>
+const routeOverride = z.strictObject({
+  provider: SmsProvider,
+  channel_account_id: optionalId.unwrap().optional(),
+  fallback_provider: SmsProvider.nullish(),
+  fallback_channel_account_id: optionalId.unwrap().optional(),
+})
+export const SmsRoutingPolicySchema = z.strictObject({
+  default_provider: SmsProvider.default('telnyx'),
+  default_channel_account_id: optionalId,
+  fallback_provider: SmsProvider.nullable().default(null),
+  fallback_channel_account_id: optionalId,
+  template_overrides: z.record(z.string().min(1).max(128), routeOverride).default({}),
+})
+export type SmsRoutingPolicy = z.infer<typeof SmsRoutingPolicySchema>
+
+const httpsUrl = z
+  .url({ protocol: /^https$/ })
+  .max(2048)
+  .refine((value) => {
+    if (!/^https:\/\//i.test(value) || !URL.canParse(value)) return false
+    const url = new URL(value)
+    return !url.username && !url.password && !url.hash && !url.search
+  })
+const optionalUrl = z
+  .union([httpsUrl, z.literal('').transform(() => null)])
+  .nullable()
+  .default(null)
 export const SmsChannelConfig = z.strictObject({
   provider_mode: SmsProviderMode.default('disabled'),
   from_number: E164.nullable().default(null),
@@ -103,14 +132,35 @@ export const SmsChannelConfig = z.strictObject({
   us_ca_only: z.boolean().default(true),
   allowed_link_hosts: z.array(host).max(50).default(DEFAULT_SMS_HOSTS),
   webhook_enabled: z.boolean().default(false),
+  crm_api_base_url: optionalUrl,
+  crm_token_url: optionalUrl,
+  crm_client_id: optionalId,
+  zernio_api_base_url: httpsUrl.default('https://api.zernio.com'),
+  zernio_account_id: optionalId,
+  routing_policy: SmsRoutingPolicySchema.prefault({}),
 })
 export type SmsChannelConfig = z.infer<typeof SmsChannelConfig>
-const secret = z.string().trim().min(8).max(4096).nullable().optional()
+const secret = z
+  .string()
+  .trim()
+  .max(4096)
+  .refine((v) => !v || (v.length >= 8 && !v.startsWith('••••') && !/[\r\n]/.test(v)))
+  .transform((v) => v || undefined)
+  .nullish()
 export const SmsChannelWrite = CommsVersion.extend({
   ...SmsChannelConfig.shape,
   api_key: secret,
   webhook_secret: secret,
+  crm_client_secret: secret,
+  crm_bearer_token: secret,
+  crm_webhook_secret: secret,
+  zernio_api_key: secret,
 })
+const masked = z
+  .string()
+  .regex(/^••••.{4}$/)
+  .nullable()
+  .default(null)
 export const SmsChannelRead = CommsVersion.extend({
   ...SmsChannelConfig.shape,
   has_api_key: z.boolean(),
@@ -119,8 +169,45 @@ export const SmsChannelRead = CommsVersion.extend({
     .regex(/^••••.{4}$/)
     .nullable(),
   has_webhook_secret: z.boolean(),
+  has_crm_client_secret: z.boolean().default(false),
+  crm_client_secret_masked: masked,
+  has_crm_bearer_token: z.boolean().default(false),
+  crm_bearer_token_masked: masked,
+  has_crm_webhook_secret: z.boolean().default(false),
+  crm_webhook_secret_masked: masked,
+  has_zernio_api_key: z.boolean().default(false),
+  zernio_api_key_masked: masked,
   ...audit,
 })
+const identifier = z.string().min(1).max(256)
+const crmEvent = {
+  eventId: identifier,
+  occurredAt: z.iso.datetime({ offset: true }),
+  provider: SmsProvider,
+  channelAccountId: identifier.optional(),
+}
+const consentEvent = { ...crmEvent, phone: SmsPhone, keyword: z.string().trim().min(1).max(500) }
+export const CrmSmsStatusWebhookSchema = z.discriminatedUnion('eventType', [
+  z.strictObject({
+    ...crmEvent,
+    eventType: z.literal('sms.status'),
+    idempotencyKey: z
+      .string()
+      .max(200)
+      .regex(/^[A-Za-z0-9._:-]+$/),
+    sendCommandId: identifier,
+    messageId: identifier,
+    toPhone: SmsPhone,
+    status: z.enum(['sent', 'delivered', 'failed']),
+    failureCode: identifier.nullish(),
+    failureMessage: z.string().max(2048).nullish(),
+    optedOut: z.boolean().optional(),
+  }),
+  z.strictObject({ ...consentEvent, eventType: z.literal('sms.opt_out') }),
+  z.strictObject({ ...consentEvent, eventType: z.literal('sms.opt_in') }),
+])
+export type CrmSmsStatusWebhook = z.infer<typeof CrmSmsStatusWebhookSchema>
+
 export const CommsChannels = z.strictObject({
   sms_channel: SmsChannelRead,
   internal_recipients: InternalRecipientsRead,
@@ -162,7 +249,12 @@ export const CommsLogs = z.strictObject({ logs: z.array(CommsDeliveryLog), ...pa
 const send = { template_key: CommsKey, variables: CommsVariables.default({}), dry_run: z.boolean().default(true) }
 export const CommsTestSend = z.discriminatedUnion('channel', [
   z.strictObject({ ...send, channel: z.literal('email'), recipient: z.email() }),
-  z.strictObject({ ...send, channel: z.literal('sms'), recipient: SmsPhone }),
+  z.strictObject({
+    ...send,
+    channel: z.literal('sms'),
+    recipient: SmsPhone,
+    provider_override: SmsProvider.optional(),
+  }),
 ])
 export const CommsOverview = CommsChannels.extend({
   smtp_configured: z.boolean(),

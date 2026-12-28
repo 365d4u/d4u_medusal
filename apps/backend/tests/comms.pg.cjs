@@ -494,3 +494,340 @@ test('5xx retries use one log, 4xx is terminal, 40300 suppresses and disabled ne
   assert.equal(request.mock.callCount(), 5)
   delete process.env.COMMS_TEST_SMS_ALLOWLIST
 })
+
+const crmSecrets = {
+  crm_client_secret: 'client-' + randomUUID(),
+  crm_bearer_token: 'token-' + randomUUID(),
+  crm_webhook_secret: 'hook-' + randomUUID(),
+  zernio_api_key: 'zernio-' + randomUUID(),
+}
+const gateway = {
+  provider_mode: 'crm_gateway',
+  crm_api_base_url: 'https://crm.example',
+  crm_client_id: 'website',
+  crm_token_url: 'https://crm.example/oauth/token',
+  zernio_account_id: 'direct-account',
+  routing_policy: {
+    default_provider: 'telnyx',
+    default_channel_account_id: 'default-account',
+    fallback_provider: 'zernio',
+    fallback_channel_account_id: 'backup-account',
+    template_overrides: {
+      sms_customer_support_reply: { provider: 'zernio', channel_account_id: 'support-account' },
+    },
+  },
+}
+async function saveSms(settings) {
+  const { version } = (await readChannels(db)).sms_channel
+  return http(
+    admin.updateChannel,
+    'PUT',
+    'channels/sms_channel',
+    { version, ...settings },
+    { configKey: 'sms_channel' },
+  )
+}
+async function queued(recipient, params = {}) {
+  process.env.COMMS_TEST_SMS_ALLOWLIST = recipient
+  const { id } = await http(admin.sendTest, 'POST', 'test-send', {
+    channel: 'sms',
+    template_key: key,
+    recipient,
+    dry_run: false,
+    ...params,
+  })
+  return (
+    await db.query('SELECT payload FROM graphile_worker._private_jobs WHERE key=$1', ['comms.send_sms:' + id])
+  ).rows[0].payload
+}
+const block = async (phone) =>
+  (await db.query('SELECT * FROM d4u_comms_sms_suppression WHERE phone_e164=$1', [phone])).rows[0]
+async function callback(event, expected = 200, options = {}) {
+  const { POST } = require('../src/api/webhooks/comms/crm-status/route')
+  const rawBody = Buffer.from(JSON.stringify(event, null, 2))
+  const ts = String(Math.floor(Date.now() / 1000) + (options.offset ?? 0))
+  const signature =
+    'sha256=' +
+    require('node:crypto')
+      .createHmac('sha256', crmSecrets.crm_webhook_secret)
+      .update(ts + '.')
+      .update(rawBody)
+      .digest('hex')
+  const headers = { 'X-D4U-Timestamp': ts, 'X-D4U-Signature': signature, ...options.headers }
+  let status = 200,
+    out
+  await POST(
+    {
+      rawBody: options.tamper ? Buffer.concat([rawBody, Buffer.from(' ')]) : rawBody,
+      get: (k) => headers[k],
+    },
+    {
+      status(n) {
+        status = n
+        return this
+      },
+      json(data) {
+        out = data
+      },
+    },
+  )
+  assert.equal(status, expected, JSON.stringify(out))
+  if (expected === 200) assert.deepEqual(out, { ok: true })
+}
+test('CRM admin config is encrypted, masked, preserved on blank and Phase 1 PUT. Missing signature key fails closed', async () => {
+  await callback({}, 401)
+  const saved = await saveSms({ ...gateway, ...crmSecrets })
+  assert.deepEqual(saved.routing_policy, gateway.routing_policy)
+  await saveSms({ ...gateway, ...Object.fromEntries(Object.keys(crmSecrets).map((k) => [k, ' '])) })
+  const legacy = await saveSms({ provider_mode: 'crm_gateway' })
+  assert.deepEqual(legacy.routing_policy, gateway.routing_policy)
+  const runtime = await smsRuntime(db)
+  const raw = JSON.stringify([
+    saved,
+    legacy,
+    await readChannels(db),
+    (await db.query('SELECT * FROM d4u_comms_channel_config')).rows,
+    (await db.query('SELECT * FROM d4u_content_record')).rows,
+  ])
+  for (const [name, value] of Object.entries(crmSecrets)) {
+    assert.equal(legacy['has_' + name], true)
+    assert.equal(legacy[name + '_masked'], '••••' + value.slice(-4))
+    assert.equal(runtime[name], value)
+    assert.ok(!raw.includes(value))
+  }
+})
+
+test('PG17 Graphile payload routes via CRM, isolates probes, pins fallback and never fails over consent or compliance errors', async (t) => {
+  await saveSms({ ...gateway, ...crmSecrets })
+  await edit('sms', key, { enabled: true })
+  await edit('sms', 'sms_customer_support_reply', { enabled: true })
+  const calls = []
+  let tokens = 0
+  const responses = []
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (url === gateway.crm_token_url) {
+      tokens++
+      return Response.json({ access_token: 'oauth-fixture', expires_in: 3600 })
+    }
+    calls.push({ url, headers: init.headers, body: JSON.parse(init.body) })
+    return responses.shift()
+  })
+  const runJob = async (number, params, ...replies) => {
+    const job = await queued('+12125550' + number, params)
+    responses.push(...replies)
+    await sendSmsJob(db, job)
+    return get(job.id)
+  }
+  const ok = () => Response.json({ sendCommandId: randomUUID(), messageId: randomUUID() }, { status: 202 })
+  const bad = (status, code) => Response.json({ code }, { status })
+  const first = await runJob(201, {}, bad(409, 'SEND_TARGET_AMBIGUOUS'), ok())
+  assert.equal(first.status, 'sent')
+  assert.equal(first.provider, 'crm_gateway')
+  assert.equal(first.meta_json.via, 'crm_gateway')
+  assert.equal(first.meta_json.provider, 'zernio')
+  assert.equal(first.meta_json.channelAccountId, 'backup-account')
+  assert.equal(first.meta_json.fallbackReason, 'SEND_TARGET_AMBIGUOUS')
+  assert.ok(first.provider_message_id && first.meta_json.sendCommandId)
+  assert.deepEqual(
+    calls.map((c) => c.body.provider),
+    ['telnyx', 'zernio'],
+  )
+  assert.deepEqual(
+    calls.map((c) => c.headers['Idempotency-Key']),
+    ['medusa_comms:' + first.id, 'medusa_comms:' + first.id + ':fb1'],
+  )
+  assert.equal(calls[0].headers.Authorization, 'Bearer oauth-fixture')
+  assert.equal(calls[0].body.channelAccountId, 'default-account')
+  const support = await runJob(202, { template_key: 'sms_customer_support_reply' }, ok())
+  assert.equal(support.meta_json.channelAccountId, 'support-account')
+  const probe = await runJob(203, { provider_override: 'zernio' }, ok())
+  assert.equal(probe.meta_json.provider, 'zernio')
+  const stopped = await runJob(204, {}, bad(409, 'OUTBOUND_RECIPIENT_OPTED_OUT'))
+  assert.equal(stopped.status, 'suppressed')
+  assert.equal((await block(stopped.recipient)).source, 'crm_gateway')
+  assert.equal((await block(stopped.recipient)).reason, 'carrier_opt_out')
+  const refused = await runJob(205, {}, bad(400, 'SMS_EMBEDDED_PHONE_DISALLOWED'))
+  assert.equal(refused.status, 'failed')
+  assert.equal(calls.length, 6)
+  assert.equal(tokens, 1)
+  const job = await queued('+12125550206')
+  responses.push(bad(503), bad(429), ok())
+  await assert.rejects(sendSmsJob(db, job), /temporarily unavailable/)
+  assert.equal((await get(job.id)).status, 'queued')
+  await sendSmsJob(db, job)
+  assert.equal((await get(job.id)).status, 'sent')
+  assert.deepEqual(
+    calls.slice(6).map((c) => c.body.provider),
+    ['telnyx', 'zernio', 'zernio'],
+  )
+  assert.equal(calls.at(-1).headers['Idempotency-Key'], 'medusa_comms:' + job.id + ':fb1')
+  await saveSms({ ...gateway, routing_policy: {}, crm_token_url: null })
+  const single = await queued('+12125550207')
+  responses.push(bad(503))
+  await assert.rejects(sendSmsJob(db, single), /temporarily unavailable/)
+  assert.equal(calls.length, 10)
+  assert.equal(calls.at(-1).headers.Authorization, 'Bearer ' + crmSecrets.crm_bearer_token)
+  delete process.env.COMMS_TEST_SMS_ALLOWLIST
+  await sendSmsJob(db, single)
+  assert.equal((await get(single.id)).status, 'dry_run')
+  assert.equal(calls.length, 10)
+})
+
+test('direct Zernio submits v2 and persists 409 suppression', async (t) => {
+  await saveSms({ ...gateway, ...crmSecrets, provider_mode: 'zernio' })
+  await edit('sms', key, { enabled: true })
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    calls.push([url, JSON.parse(init.body)])
+    return calls.length === 1
+      ? Response.json({ messageId: 'z-msg' })
+      : Response.json({ code: 'recipient_opted_out' }, { status: 409 })
+  })
+  const success = await queued('+12125550208')
+  await sendSmsJob(db, success)
+  assert.equal((await get(success.id)).provider_message_id, 'z-msg')
+  assert.equal(calls[0][0], 'https://api.zernio.com/v2/messages')
+  assert.equal(calls[0][1].accountId, 'direct-account')
+  const stop = await queued('+12125550209')
+  await sendSmsJob(db, stop)
+  assert.equal((await get(stop.id)).status, 'suppressed')
+  assert.equal((await block('+12125550209')).source, 'zernio')
+  delete process.env.COMMS_TEST_SMS_ALLOWLIST
+})
+
+test('CRM POST verifies signatures, correlates fallback and provider IDs, orders consent durably and protects admin blocks', async () => {
+  await saveSms({ ...gateway, ...crmSecrets })
+  const toPhone = '+12125550210'
+  const id = randomUUID()
+  await db.query(
+    `INSERT INTO d4u_comms_delivery_log(id,channel,template_key,recipient,recipient_masked,provider,status,meta_json)
+    VALUES ($1,'sms',$2,$3,'***','crm_gateway','sent',$4)`,
+    [id, key, toPhone, { idempotencyKey: 'medusa_comms:' + id + ':fb1' }],
+  )
+  const event = {
+    eventType: 'sms.status',
+    eventId: randomUUID(),
+    provider: 'zernio',
+    channelAccountId: 'account',
+    occurredAt: '2026-12-01T00:00:01Z',
+    toPhone,
+    sendCommandId: 'cmd',
+    messageId: 'msg',
+    status: 'delivered',
+    idempotencyKey: 'medusa_comms:' + id + ':fb1',
+  }
+  for (const options of [
+    { offset: -301 },
+    { offset: 301 },
+    { tamper: true },
+    { headers: { 'X-D4U-Signature': 'sha256=aa' } },
+    { headers: { 'X-D4U-Timestamp': 'invalid' } },
+  ])
+    await callback(event, 401, options)
+  await callback({ eventType: 'invalid' }, 400)
+  await callback({ ...event, idempotencyKey: 'medusa_comms:' + id, eventId: randomUUID(), status: 'failed' })
+  assert.equal((await get(id)).status, 'sent')
+  await Promise.all([callback(event), callback(event)])
+  const delivered = await get(id)
+  assert.equal(delivered.status, 'delivered')
+  assert.deepEqual(delivered.meta_json.eventIds, [event.eventId])
+  assert.equal(delivered.provider_message_id, event.messageId)
+  await callback({ ...event, eventId: randomUUID(), status: 'sent', occurredAt: '2026-12-01T00:00:00Z' })
+  assert.deepEqual(await get(id), delivered)
+  const failedId = randomUUID()
+  await db.query(
+    `INSERT INTO d4u_comms_delivery_log(id,channel,template_key,recipient,recipient_masked,provider,status,provider_message_id)
+    VALUES ($1,'sms',$2,$3,'***','crm_gateway','sent','cmd2')`,
+    [failedId, key, toPhone],
+  )
+  const failure = {
+    ...event,
+    eventId: randomUUID(),
+    idempotencyKey: 'other-system-key',
+    sendCommandId: 'cmd2',
+    messageId: 'msg2',
+    status: 'failed',
+    failureCode: 'OUTBOUND_RECIPIENT_OPTED_OUT',
+    failureMessage: 'Recipient opted out',
+  }
+  await callback(failure)
+  const failed = await get(failedId)
+  assert.equal(failed.status, 'failed')
+  assert.equal(failed.error_code, failure.failureCode)
+  assert.equal(failed.error_message, failure.failureMessage)
+  assert.equal((await block(toPhone)).reason, 'carrier_opt_out')
+  const stop = {
+    eventType: 'sms.opt_out',
+    eventId: randomUUID(),
+    provider: 'telnyx',
+    phone: '(212) 555-0210',
+    keyword: 'STOP',
+    occurredAt: '2026-12-01T00:00:02Z',
+  }
+  const start = {
+    ...stop,
+    eventId: randomUUID(),
+    eventType: 'sms.opt_in',
+    keyword: 'START',
+    occurredAt: '2026-12-01T00:00:03Z',
+  }
+  await callback(stop)
+  const saved = await block(toPhone)
+  assert.equal(saved.reason, 'stop')
+  assert.equal(saved.source, 'crm_webhook')
+  assert.equal(saved.note, 'STOP')
+  await callback(stop)
+  assert.deepEqual(await block(toPhone), saved)
+  await callback(start)
+  await callback(stop)
+  await callback(failure)
+  assert.equal(await block(toPhone), undefined)
+  await callback({ ...stop, eventId: randomUUID(), occurredAt: '2026-12-01T00:00:04Z' })
+  await callback({ ...start, eventId: randomUUID() })
+  assert.equal((await block(toPhone)).reason, 'stop')
+  const adminPhone = '+12125550211'
+  await suppress(db, adminPhone, 'admin_block', actor)
+  await callback({ ...stop, eventId: randomUUID(), phone: adminPhone })
+  await callback({ ...start, eventId: randomUUID(), phone: adminPhone })
+  assert.equal((await block(adminPhone)).reason, 'admin_block')
+})
+
+test('an early CRM callback wins the worker race and optedOut alone blocks until a later START', async (t) => {
+  await saveSms({ ...gateway, ...crmSecrets, crm_token_url: null })
+  await edit('sms', key, { enabled: true })
+  const recipient = '+12125550212'
+  const job = await queued(recipient)
+  const event = {
+    eventType: 'sms.status',
+    eventId: randomUUID(),
+    provider: 'telnyx',
+    occurredAt: '2026-12-01T00:00:00Z',
+    toPhone: recipient,
+    sendCommandId: 'early-cmd',
+    messageId: 'early-msg',
+    status: 'failed',
+    optedOut: true,
+    idempotencyKey: 'medusa_comms:' + job.id,
+  }
+  const request = t.mock.method(globalThis, 'fetch', async () => {
+    await callback(event)
+    return Response.json({}, { status: 503 })
+  })
+  await sendSmsJob(db, job)
+  assert.equal(request.mock.callCount(), 1)
+  const row = await get(job.id)
+  assert.equal(row.status, 'failed')
+  assert.equal(row.meta_json.submitting, undefined)
+  assert.equal(row.provider_message_id, 'early-msg')
+  assert.equal((await block(recipient)).reason, 'carrier_opt_out')
+  await callback({
+    eventType: 'sms.opt_in',
+    eventId: randomUUID(),
+    provider: 'telnyx',
+    phone: recipient,
+    keyword: 'START',
+    occurredAt: '2026-12-01T00:00:01Z',
+  })
+  assert.equal(await block(recipient), undefined)
+  delete process.env.COMMS_TEST_SMS_ALLOWLIST
+})

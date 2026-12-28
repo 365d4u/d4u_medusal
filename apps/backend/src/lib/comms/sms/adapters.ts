@@ -1,15 +1,26 @@
 import { createHash, createPublicKey, verify } from 'node:crypto'
 import { z } from 'zod'
 import { E164, type SmsProviderMode } from '../../../shared/contracts/comms'
+import { CrmGatewaySmsAdapter } from './crm-gateway'
+import { ZernioSmsAdapter } from './zernio'
+import type { SmsRoute } from './routing'
 import type { smsRuntime } from '../store'
 
 export type SmsRuntime = Awaited<ReturnType<typeof smsRuntime>>
-type Sms = { id: string; to: string; text: string }
+export type Sms = {
+  id: string
+  to: string
+  text: string
+  templateKey?: string
+  orderNo?: string
+  route?: SmsRoute
+  fallback?: boolean
+}
 export type WebhookEvent =
   | { kind: 'stop' | 'help'; phone: string }
   | { kind: 'delivery'; id: string; status: 'sent' | 'delivered' | 'failed' }
   | { kind: 'ignored' }
-export type SmsResult = { messageId: string } | { error: string; retryable: boolean }
+export type SmsResult = { messageId: string; sendCommandId?: string } | { error: string; retryable: boolean }
 export interface SmsProviderAdapter {
   send(message: Sms): Promise<SmsResult>
   verifyWebhook(raw: Buffer, timestamp: string, signature: string): boolean
@@ -26,8 +37,7 @@ class Unconfigured implements SmsProviderAdapter {
     return { kind: 'ignored' }
   }
 }
-export class CrmGatewaySmsAdapter extends Unconfigured {}
-export class ZernioSmsAdapter extends Unconfigured {}
+export { CrmGatewaySmsAdapter, ZernioSmsAdapter }
 export class DryRunSmsAdapter extends Unconfigured {
   override async send(message: Sms) {
     return { messageId: 'dry_run_' + createHash('sha256').update(message.id).digest('hex').slice(0, 32) }
@@ -122,9 +132,9 @@ export function adapter(mode: SmsProviderMode, config: SmsRuntime): SmsProviderA
     case 'telnyx':
       return new TelnyxSmsAdapter(config)
     case 'crm_gateway':
-      return new CrmGatewaySmsAdapter()
+      return new CrmGatewaySmsAdapter(config)
     case 'zernio':
-      return new ZernioSmsAdapter()
+      return new ZernioSmsAdapter(config)
     default:
       return new Unconfigured()
   }

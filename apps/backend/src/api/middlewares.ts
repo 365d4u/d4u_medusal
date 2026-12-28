@@ -124,6 +124,7 @@ export default defineMiddlewares({
   },
   routes: [
   { matcher: '/webhooks/comms/telnyx', method:'POST', bodyParser:{preserveRawBody:true,sizeLimit:'128kb'} },
+  { matcher: '/webhooks/comms/crm-status', method:'POST', bodyParser:{preserveRawBody:true,sizeLimit:'128kb'} },
   { matcher: '/webhooks/tracking/crm-inquiry', method:'POST', bodyParser:{preserveRawBody:true,sizeLimit:'128kb'} },
   { matcher: hubPath, method:['POST','PUT','DELETE','GET'], bodyParser:{preserveRawBody:true,sizeLimit:'1mb'} },
   { matcher: hubPath, middlewares:[requireMarketingHubAuth] },

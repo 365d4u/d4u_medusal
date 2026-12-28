@@ -119,6 +119,7 @@ export async function testSend(db: Pool, input: unknown, id = randomUUID()) {
     if (m.template_key === 'sms_customer_support_reply') variables.MESSAGE ??= 'We have received your request.'
     return enqueueSms(db, {
       recipient: m.recipient,
+      provider_override: m.provider_override,
       template_key: m.template_key,
       dry_run: m.dry_run,
       variables,
@@ -179,6 +180,7 @@ export async function retry(db: Pool, id: string) {
           recipient: r.recipient,
           order_no: r.order_no ?? undefined,
           is_test: r.is_test,
+          provider_override: r.meta_json.provider_override,
           idempotency_key: 'retry:' + id,
         },
         retryId,
