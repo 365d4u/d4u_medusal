@@ -4,6 +4,26 @@
 
 使用 `d4u tracking schema` 查询组件、触发器和安全占位符。先运行 `d4u tracking rules validate --file rules.json` 做本地校验，再按[埋点指南](skills/d4u-tracking/SKILL.md)模拟广告来源、保存草稿和检查渠道。仅允许公开页面，禁止在支付页和 `/sms-consent` 下发规则。发布和回滚需人工确认。
 
+## 网站询盘点击
+
+用 `npm run build` 构建本地 CLI，工作树内可用 `node dist/bin.js` 替代下列 `d4u`。线上版本号和发布清单保持原状。在线查询需要已有的 tracking 只读或管理权限和目标环境的 IAM 登录。AI 操作设置 `D4U_ACTOR_MODE=ai`。
+
+```sh
+export D4U_ACTOR_MODE=ai
+d4u tracking summary --environment test \
+  --from 2026-12-21T00:00:00+08:00 --until 2026-12-28T00:00:00+08:00 \
+  --account 10001 --ads 20001,20002 --group-by ad --check --json
+d4u tracking preview --file examples/inquiry-tracking-v2.json --offline --json
+```
+
+- `--environment test|production` 必须匹配 API 的业务环境。按到站时间取左闭右开区间，日期或未带偏移的时间默认北京时间，响应时间为 UTC ISO。广告编号以字符串传入，`--ads` 需配套 `--account`，最多 500 条。可加 `--landing-page /custom365d`。
+- `--group-by` 可取 `ad`（默认）、`account`、`landing_page`、`channel`、`component`。`--channel sms`、`--component floating_contact_widget` 只筛点击。用 `total.click_visitors / total.visitors` 算点击转化率，分母为零或覆盖不完整时不计算。总计独立去重，禁止累加分组人数。
+- `d4u-inquiry-summary/v1` 的 `total` 含到站人数、持续浏览人数、有效点击次数、点击人数。`paths` 和 `revisit_groups` 按人互斥，`other_actions` 和 `unidentified_actions` 按次。`--check` 增加来源、冲突、去向、缺键、重复、路径与覆盖诊断。仅 `coverage.status=complete` 使用主值，其他状态看 `known` 和 `coverage.gaps`。路径、复访和诊断始终显示已知部分。
+- `preview` 要求 `--offline`，仅本地核验 `d4u-tracking-request/v1` 的 `review_only` 清单。无须登录，不更新、不发布、不投递。示例含三页十二项。实际采集、模块可见性和链接去向需要前端联调。
+- 错误均非零退出。400 `UNSUPPORTED_FILTER` 表示筛选非法，`SUMMARY_LIMIT` 表示超过 1,000 组或 200,000 行，需缩小范围。401 `AUTH_REQUIRED` 需要登录，403 `FORBIDDEN` 要检查权限和环境。`INVALID_PREVIEW` 表示文件或预览参数无效，`SUMMARY_UNAVAILABLE` 表示读取失败，`CLI_UPGRADE_REQUIRED` 退出码为 42。
+
+详见[采集契约和验收记录](../../docs/inquiry-tracking-v2.md)。原有 `tracking events list` 等命令不变。
+
 ## Pins
 
 用 `d4u pins list` 查看高级定制各分类，按 [置顶指南](skills/d4u-pins/SKILL.md) 校验、预演、发布或恢复历史版本。仅精选排序展示置顶。每个分类最多 60 条，素材沿用官网已发布的每日出货或公开链接。

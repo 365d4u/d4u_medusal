@@ -166,7 +166,7 @@ export function catalogAccess(req: MedusaRequest, res: MedusaResponse, next: () 
   const tracking:StaffPermission[]|undefined =
     /^POST \/admin\/catalog-cli\/tracking\/rules\/(?:validate|preview)$/.test(key) ? ['tracking','tracking-manage'] :
     /^(?:PUT \/admin\/catalog-cli\/tracking\/rules|POST \/admin\/catalog-cli\/tracking\/rules\/(?:publish|rollback))$/.test(key) ? ['tracking-manage'] :
-    /^GET \/admin\/catalog-cli\/tracking\/(schema|audit|rules|channels|events|attributions|feeds\/(?:status|audit|sample))$/.test(key) ? ['tracking','tracking-manage'] :
+    /^GET \/admin\/catalog-cli\/tracking\/(schema|audit|rules|channels|events|attributions|inquiry-summary|feeds\/(?:status|audit|sample))$/.test(key) ? ['tracking','tracking-manage'] :
     /^(?:PUT \/admin\/catalog-cli\/tracking\/channels\/[a-z0-9_]+(?:\/secret)?|POST \/admin\/catalog-cli\/tracking\/(?:feeds\/refresh|channels\/[a-z0-9_]+\/test-event|events\/[\w.:-]{1,200}\/replay))$/.test(key)
       ? ['tracking-manage'] : undefined
   const required = tracking ?? pins ?? storiesPermissions(key,req.body) ?? categoryPermissions(key) ?? landingPermissions(key)
@@ -175,6 +175,7 @@ export function catalogAccess(req: MedusaRequest, res: MedusaResponse, next: () 
     if (!actor) return unauthorized(res)
     if (req.method === 'POST' && key.startsWith('POST /admin/catalog-cli/categories/')) trackCategory(req,res,actor)
     if (actor.is_super_admin || required.some(p => actor.permissions.includes(p))) return next()
+    if (key==='GET /admin/catalog-cli/tracking/inquiry-summary') return res.status(403).json({code:'FORBIDDEN'})
     if (pins) {
       const error = PinsError.permission(pins[0])
       return res.status(error.status).json({code:error.code,...error.details})

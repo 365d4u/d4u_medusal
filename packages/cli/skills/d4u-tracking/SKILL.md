@@ -5,6 +5,14 @@ description: Manage tracking channels, domain verification, attribution and deli
 
 Use HTTPS IAM with `d4u login`. Export `D4U_ACTOR_MODE=ai` for every AI operation. Never bypass it. AI must never handle credentials or set production.
 
+For inquiry click reviews, use these read-only commands independently of channel configuration.
+
+- Run `D4U_ACTOR_MODE=ai d4u tracking preview --file plan.json --offline --json` for a local review of a d4u-tracking-request/v1 review_only plan. No login, publication, replay or network call is needed.
+- Run `D4U_ACTOR_MODE=ai d4u tracking summary --environment test --from 2026-12-21 --until 2026-12-28 --account 10001 --ads 20001,20002 --group-by ad --check --json` with tracking read access. Use the matching API environment. Dates use Shanghai arrival time, with the end excluded. Optional landing-page, channel and component filters use canonical paths and stable IDs.
+- Report coverage, gaps and as_of. For incomplete coverage, label known counts as partial. Use the independently deduplicated total and skip rates for a zero denominator. Never add group visitors, merge GA4 audiences or export event or identity fields. Stop on FORBIDDEN or UNSUPPORTED_FILTER.
+
+For channel administration follow the steps below.
+
 1. Run `d4u tracking channels list --json`. Review IDs, gates, stats and version. Reads need tracking, writes tracking-manage.
 2. Save only public_config in public.json. Run `d4u tracking channel set meta --public-json public.json --mode dry_run --expected-version 0` with the listed version. Re-read on conflicts.
 3. Humans enter JSON privately at `d4u tracking secret set meta` or pipe secret-manager JSON with `--stdin`. Never put plaintext secrets in argv, files, logs, chat or history. Use access_token for Meta, add ad_account_id for Pinterest, api_secret for GA4. Clearing with {"clear":true} restores environment fallback.

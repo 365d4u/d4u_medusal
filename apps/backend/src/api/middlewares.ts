@@ -93,6 +93,12 @@ export default defineMiddlewares({
       res.status(!process.env.MEDUSA_TRACKING_WEBHOOK_SECRET?.trim() ? 401 : error.status===413 ? 413 : 400).json({ok:false})
       return
     }
+    if (/^\/(?:store\/tracking\/behavior|admin\/(?:catalog-cli\/)?tracking\/inquiry-summary)\/?(?:\?|$)/i.test(req.originalUrl)) {
+      const status = error.status>=400 && error.status<500 ? error.status : 500
+      res.status(status).json({code:status===403 ? 'FORBIDDEN' : status===401 ? 'AUTH_REQUIRED' :
+        status===500 ? 'TRACKING_UNAVAILABLE' : req.method==='GET' ? 'UNSUPPORTED_FILTER' : 'INVALID_BEHAVIOR'})
+      return
+    }
     if (!hubPath.test(req.originalUrl.split('?')[0])) return void defaultError(error,req,res,next)
     // Parser errors precede route middleware and may carry the entire original body.
     staffAudit(req,res,()=>{})
@@ -139,6 +145,7 @@ export default defineMiddlewares({
     middlewares: [privateStoreHeaders, express.json({ limit: '8kb', inflate: false })] },
   { matcher: '/store/sms-consent', method: 'POST', bodyParser: false, middlewares: [privateStoreHeaders, readSmsConsent] },
   { matcher: '/admin/sms-consent-submissions', method: 'GET', middlewares: [privateStoreHeaders] },
+  { matcher: /^\/admin\/(?:catalog-cli\/)?tracking\/inquiry-summary\/?$/i, method:'GET', middlewares:[privateStoreHeaders] },
   { matcher: '/store/tracking/*', method:'POST', bodyParser:{sizeLimit:'32kb'}, middlewares:[privateStoreHeaders,limitTrackingIp,validateCartBearer] },
   { matcher: '/store/carts', middlewares: [validateCartBearer] },
   { matcher: '/store/carts/:id', middlewares: [requireCartAccess('path')] },

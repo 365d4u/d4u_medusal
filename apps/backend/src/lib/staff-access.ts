@@ -137,6 +137,8 @@ export function canPublishProducts(grant?: StaffGrant | null) {
 export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:string){
   if(!grant?.enabled)return false
   const resource=path.split('?')[0]
+  if (/^\/admin\/tracking\/inquiry-summary\/?$/.test(resource))
+    return method==='GET' && (grant.super_admin || grant.pages.some(p=>p==='tracking' || p==='tracking-manage'))
   const unified = grant.super_admin || grant.pages.includes('orders') || grant.pages.includes('custom-orders')
   if (/^\/admin\/order-progress(?:-links)?(?:\/|$)/.test(resource)) {
     return unified && (
@@ -319,6 +321,8 @@ export async function requireStaffAccess(req:any,_res:any,next:any){
   const ctx=req.auth_context
   if(ctx?.actor_type!=='user'||!ctx.actor_id)throw new MedusaError(MedusaError.Types.UNAUTHORIZED,'Administrator sign-in is required')
   const grant=await currentStaffGrant(ctx.actor_id)
+  if (/^\/admin\/tracking\/inquiry-summary\/?(?:\?|$)/.test(req.originalUrl) && !allowsStaffRequest(grant,req.method,req.originalUrl))
+    return _res.status(403).json({code:'FORBIDDEN'})
   if(!allowsStaffRequest(grant,req.method,req.originalUrl) ||
     (!grant?.super_admin && req.method==='POST' && !allowsDelegatedWrite(req.originalUrl,req.body)))throw new MedusaError(MedusaError.Types.FORBIDDEN,'This account has not been assigned access to this page or action.')
   if (!grant?.super_admin && ['POST','DELETE'].includes(req.method) && /^\/admin\/(?:products|product-options)(?:\/|\?|$)/.test(req.originalUrl)) {

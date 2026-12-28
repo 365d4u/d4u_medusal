@@ -2,7 +2,7 @@ import { subscribe } from 'node:diagnostics_channel'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { redactPaymentUrlSecrets } from './payment-url-redaction'
 
-const consentPath = /^(?:https?:\/\/[^/?#]+)?\/(?:store\/sms-consent|admin\/sms-consent-submissions)\/?(?:[?#]|$)/i
+const consentPath = /^(?:https?:\/\/[^/?#]+)?\/(?:store\/sms-consent|admin\/sms-consent-submissions|store\/tracking\/behavior|admin\/(?:catalog-cli\/)?tracking\/inquiry-summary)\/?(?:[?#]|$)/i
 let registered = false
 
 // Medusa's production formatter reads req.ip directly, before evaluating Morgan

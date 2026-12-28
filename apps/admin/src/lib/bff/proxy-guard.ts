@@ -575,6 +575,7 @@ export function validateAdminProxySegments(
   if (prefix === 'tracking') {
     const len = normalized.length
     const isOverview = len === 2 && normalized[1] === 'overview'
+    const isInquirySummary = len === 2 && normalized[1] === 'inquiry-summary'
     const isEventsList = len === 2 && normalized[1] === 'events'
     const isEventDetail =
       len === 3 && normalized[1] === 'events' && TRACKING_EVENT_ID_SEGMENT_RE.test(normalized[2])
@@ -610,6 +611,7 @@ export function validateAdminProxySegments(
 
     if (
       !isOverview &&
+      !isInquirySummary &&
       !isEventsList &&
       !isEventDetail &&
       !isEventReplay &&
@@ -1102,6 +1104,7 @@ export function validateAdminProxyMethod(
     }
     if (
       rest === '/overview' ||
+      rest === '/inquiry-summary' ||
       rest === '/events' ||
       rest === '/attributions' ||
       rest === '/channels' ||
