@@ -178,7 +178,7 @@ export async function catalogVariantBatch(scope: MedusaContainer, db: Pool, prod
   ])
   const byPriceSet = new Map(prices.map(p=>[p.id,p] as const))
   for (const v of variants) v.calculated_price = byPriceSet.get(v.price_set_id)
-  return {grouped,stock,holds}
+  return {grouped,stock,holds,rows}
 }
 
 async function hydrateBatch(scope: MedusaContainer, db: Pool, entries: Candidate[], channels: string[], region: Region, now: number, detail = false) {

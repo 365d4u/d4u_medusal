@@ -198,7 +198,7 @@ export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:stri
   if (method==='GET' && financeGrant(grant) && /^\/admin\/store-management\/(?:payments|payment-connections)$/.test(clean)) return true
   if (method==='POST' && clean==='/admin/email-management') return has('email-manage')
   if (method==='PUT' && /^\/admin\/tracking\/channels\/[a-z0-9_]+(?:\/secret)?$/.test(clean)) return has('tracking-manage')
-  if (method==='POST' && /^\/admin\/tracking\/(?:dispatch|events\/[\w.:-]{1,200}\/replay|channels\/[a-z0-9_]+\/test-event)$/.test(clean)) return has('tracking-manage')
+  if (method==='POST' && /^\/admin\/tracking\/(?:dispatch|feeds\/refresh|events\/[\w.:-]{1,200}\/replay|channels\/[a-z0-9_]+\/test-event)$/.test(clean)) return has('tracking-manage')
   if (method==='POST' && clean==='/admin/order-center/events/replay') return grant.custom_order_role==='admin'
   if (method==='GET' && clean==='/admin/sms-consent-submissions') return has('customers')
   if (method==='POST' && /^\/admin\/customers\/cus_[\w-]+$/.test(clean)) return has('customers')

@@ -4,6 +4,7 @@ import { mediaGallery } from './storefront-catalog-media'
 import { hasNativeCategories, pricedVariants, quoteOnlyProduct, standardVariant } from './storefront-pricing'
 
 type Flags = {
+  internal_only?:unknown; d4u_generic_custom_product?:unknown; is_generic_fallback?:unknown; featured?:unknown; is_featured?:unknown
   is_ready_to_ship?: unknown; is_semi?: unknown; semi_deposit?: unknown; requires_quote?: unknown
   is_semi_custom?: unknown; semi_full_payment_only?: unknown
   product_classification?: unknown; category_slugs?: unknown; pricing_mode?: unknown
@@ -11,11 +12,12 @@ type Flags = {
 type Metadata = Flags & {legacy?: Flags & {seckill?: unknown; sale_price_list_id?: string}}
 export type FeedProduct = {
   id: string; handle: string; title: string; description?: string | null; status: string; deleted_at?: unknown
-  metadata?: Metadata | null; product_spec?: {pricing_mode:string} | null
-  channel_ids: string[]; category_handles: string[]; categories: {name:string;handle:string}[]
+  metadata?: Metadata | null; product_spec?: {pricing_mode:string; currency_code?:string; estimated_total_min_cents?:number|null} | null
+  channel_ids: string[]; category_handles: string[]; categories: FeedCategory[]; ancestors?:FeedCategory[]
   thumbnail?: string | null; images: string[]; legacy_image?: string; gallery?: unknown
 }
-type FeedVariant = {
+export type FeedCategory = {name:string;handle:string;id?:string;parent_category_id?:string|null}
+export type FeedVariant = {
   id: string; title: string; sku?: string | null; deleted_at?: unknown
   metadata?: Metadata & {is_deposit?:boolean; catalog_pricing?: {title?:string; options?:Record<string,unknown>}; source_stock_status?: string}
   options: {value:string;option?:{title:string}}[]
@@ -37,7 +39,7 @@ function limit(text:string, length:number) {
 }
 
 // Plain text only. Leave ampersands and quotes for the final RSS serializer.
-function plain(raw: unknown, length: number) {
+export function plain(raw: unknown, length: number) {
   if (typeof raw !== 'string') return ''
   const text = raw.slice(0,20000).replace(/&(#[0-9]{1,8}|#x[\da-f]{1,6}|[a-z]{2,10});/gi,decodeEntity)
     .replace(/<!--[\s\S]*?(?:-->|$)/g,' ')
@@ -57,10 +59,10 @@ function custom(flags?: Flags | null) {
 
 const nonRetail = /deposit|custom[\s_-]*quote|semi[\s_-]*custom/i
 const secretReference = /(?:^|[./_-])(?:secret|token|access_token|bearer|api_key|sk_live|sk_test)[_.=-]/i
-function privateReference(value:string) {
+export function privateReference(value:string) {
   return secretReference.test(value) || /(?:^|[^a-z0-9])\+?\d(?:[ .-]?\d){9,}(?![a-z0-9])/i.test(value)
 }
-function validId(id:string) {
+export function validId(id:string) {
   // Merchant Center's stricter ID and group ID limit. Never truncate identifiers.
   return !!id && id.length<=50 && metaProductContentId(id)===id
 }
@@ -81,7 +83,7 @@ export function feedEligible(p: FeedProduct) {
   return ready==null ? handles.includes('ready-to-ship') : ready===true
 }
 
-function retailVariant(v: FeedVariant, p: FeedProduct) {
+export function retailVariant(v: FeedVariant, p: FeedProduct) {
   const imported = v.metadata?.is_deposit === false ? undefined : v.metadata?.catalog_pricing
   const labels = [v.title,v.sku,imported?.title,...v.options.map(o=>o.value),...Object.values(imported?.options ?? {})]
   return !v.deleted_at && validId(v.id) && standardVariant(v,p) &&
@@ -109,7 +111,7 @@ function category(p:FeedProduct, title:string) {
   }
 }
 
-function attributes(v: FeedVariant) {
+export function attributes(v: FeedVariant) {
   const attrs: Pick<CatalogFeedItem,'size'|'color'|'material'> = {}
   for (const o of v.options) {
     const key = plain(o.option?.title,80).toLowerCase().replace(/[_-]+/g,' ')
@@ -122,7 +124,7 @@ function attributes(v: FeedVariant) {
   return attrs
 }
 
-function itemTitle(base:string, v:FeedVariant, attrs:ReturnType<typeof attributes>) {
+export function itemTitle(base:string, v:FeedVariant, attrs:ReturnType<typeof attributes>) {
   let label = plain(v.title,80)
   if (!label || /^(?:default(?: title)?|full(?: payment)?)$/i.test(label)) label = limit(Object.values(attrs).join(' / '),80)
   if (!label || base.toLowerCase().includes(label.toLowerCase())) return base
@@ -130,7 +132,7 @@ function itemTitle(base:string, v:FeedVariant, attrs:ReturnType<typeof attribute
   return limit(base,147-Array.from(label).length)+' – '+label
 }
 
-function usd(amount:unknown) {
+export function usd(amount:unknown) {
   if ((typeof amount!=='number' && typeof amount!=='string') || !(Number(amount)>0) || Number(amount)>Number.MAX_SAFE_INTEGER/100) return
   try { return storefrontAmount(amount)+' USD' } catch { return }
 }
@@ -144,14 +146,18 @@ function publicImage(url:string) {
   } catch { return false }
 }
 
+export function feedImages(p:FeedProduct) {
+  const gallery = Array.isArray(p.gallery) ? p.gallery.filter(i=>i?.type!=='video') : []
+  return mediaGallery([p.thumbnail,...p.images,p.legacy_image,...gallery])
+    .filter(m=>m.type==='image' && publicImage(m.url))
+    .slice(0,11).map(m=>m.url)
+}
+
 export function feedItems(p:FeedProduct, variants:FeedVariant[], now:number, stock?:Set<string>, holds:unknown[]=[]): CatalogFeedItem[] {
   if (!feedEligible(p)) return []
   const title = plain(p.title,150)
   if (!title) return []
-  const gallery = Array.isArray(p.gallery) ? p.gallery.filter(i=>i?.type!=='video') : []
-  const [image_link,...additional_image_links] = mediaGallery([p.thumbnail,...p.images,p.legacy_image,...gallery])
-    .filter(m=>m.type==='image' && publicImage(m.url))
-    .slice(0,11).map(m=>m.url)
+  const [image_link,...additional_image_links] = feedImages(p)
   if (!image_link) return []
   const description = plain(p.description,5000) || title+' — Ready-to-ship jewelry by 365D4U.'
   const link = 'https://www.365d4u.com/product/'+encodeURIComponent(p.handle)

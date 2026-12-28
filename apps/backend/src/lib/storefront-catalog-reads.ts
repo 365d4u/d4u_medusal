@@ -185,11 +185,13 @@ export async function priceBounds(db: Pool, ids: string[], currency: string, des
   return new Map<string,number>(rows.map(row=>[row.product_id,Number(row.amount)]))
 }
 
-const feedFields = `'product_classification',v.metadata->'product_classification','is_semi',v.metadata->'is_semi',
+const feedFields = `'internal_only',v.metadata->'internal_only','is_generic_fallback',v.metadata->'is_generic_fallback',
+      'd4u_generic_custom_product',v.metadata->'d4u_generic_custom_product','product_classification',v.metadata->'product_classification','is_semi',v.metadata->'is_semi',
       'is_semi_custom',v.metadata->'is_semi_custom','pricing_mode',v.metadata->'pricing_mode',
       'semi_full_payment_only',v.metadata->'semi_full_payment_only',
       'semi_deposit',v.metadata->'semi_deposit','legacy',jsonb_build_object(
-        'semi_full_payment_only',v.metadata#>'{legacy,semi_full_payment_only}',
+        'internal_only',v.metadata#>'{legacy,internal_only}','d4u_generic_custom_product',v.metadata#>'{legacy,d4u_generic_custom_product}',
+        'is_generic_fallback',v.metadata#>'{legacy,is_generic_fallback}','semi_full_payment_only',v.metadata#>'{legacy,semi_full_payment_only}',
         'is_semi_custom',v.metadata#>'{legacy,is_semi_custom}','requires_quote',v.metadata#>'{legacy,requires_quote}',
         'is_semi',v.metadata#>'{legacy,is_semi}','semi_deposit',v.metadata#>'{legacy,semi_deposit}'),`
 
