@@ -131,7 +131,7 @@ test('Admin copy keeps one escaped notice inside the document and supports saved
   await enqueueInvoiceEmail(record, invoice)
   const [customer, copy] = queued
   assert.equal(copy.channel, 'admin_copy')
-  assert.equal(copy.recipient, 'zsc@365d4u.com')
+  assert.equal(copy.recipient, 'zsc@365d4u.top')
   assert.doesNotMatch(customer.mail.html, /We sent invoice|o&#39;hara/)
   assert.match(copy.mail.html, /<body[\s\S]*class="mail-note mail-copy"[^>]*>We sent invoice #200001 to o&#39;hara@example\.test for \$450\.00 USD\.[\s\S]*<h1/)
   assert.equal(copy.mail.html.match(/We sent invoice/g)?.length, 1)

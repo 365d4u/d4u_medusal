@@ -29,7 +29,7 @@ test('Invoice mail escapes customer text and requires a matching direct or unifi
  assert.notEqual(invoiceMailKey('test',200001,'a@b.com'),invoiceMailKey('production',200001,'a@b.com'))
 })
 test('Invoice copy recipients are isolated from production and old internal notes stay private',()=>{
- assert.equal(invoiceEmailSettings({BUSINESS_ENVIRONMENT:'test',STOREFRONT_URL:'https://testmedusa.365d4u.com'}).copy_to,'zsc@365d4u.com')
+ assert.equal(invoiceEmailSettings({BUSINESS_ENVIRONMENT:'test',STOREFRONT_URL:'https://testmedusa.365d4u.com'}).copy_to,'zsc@365d4u.top')
  assert.equal(invoiceEmailSettings({BUSINESS_ENVIRONMENT:'production',STOREFRONT_URL:'https://medusa.365d4u.com'}).copy_to,'salted_fish@foxmail.com')
  assert.throws(()=>invoiceEmailSettings({BUSINESS_ENVIRONMENT:'production',STOREFRONT_URL:'https://testmedusa.365d4u.com'}))
  const record={token:'a'.repeat(64),display_id:200001,amount:1,currency_code:'usd',note:'Old internal note'},order={items:[],payment_collections:[],metadata:{}}

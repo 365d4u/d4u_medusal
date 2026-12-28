@@ -103,7 +103,7 @@ test('invoice outbox and P20 worker',async t=>{
       {key:'invoice_email:'+id,payload:{record_id:id},priority:20})
     assert.ok((await jobs()).every(j=>j.task_identifier===task && j.queue_name==='invoice_email'))
     await run()
-    assert.deepEqual(calls,[email,'zsc@365d4u.com',email,'zsc@365d4u.com'])
+    assert.deepEqual(calls,[email,'zsc@365d4u.top',email,'zsc@365d4u.top'])
     assert.deepEqual(await jobs(),[])
   })
   const reset=async()=>{
@@ -149,7 +149,7 @@ test('invoice outbox and P20 worker',async t=>{
     await run()
     await scan()
     await run()
-    assert.deepEqual(calls,[email,email,'zsc@365d4u.com'])
+    assert.deepEqual(calls,[email,email,'zsc@365d4u.top'])
   })
   await t.test('rollback resumes legacy, stale jobs are harmless',async()=>{
     await reset()
@@ -159,7 +159,7 @@ test('invoice outbox and P20 worker',async t=>{
     assert.equal((await jobs()).length,2)
     process.env.INVOICE_EMAIL_DELIVERY_ENGINE='graphile_worker'
     await run()
-    assert.deepEqual(calls,[email,'zsc@365d4u.com'])
+    assert.deepEqual(calls,[email,'zsc@365d4u.top'])
   })
   await t.test('production entry registers invoice alone and drains on SIGTERM',async()=>{
     // Only terminal rows exist. Verify actual task loading without live mail.

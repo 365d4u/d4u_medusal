@@ -179,7 +179,7 @@ for (const plan of plans) for (const numbered of [false,true]) for (const approv
   assert.equal(summary.status,approved?'paid':'pending')
   assert.equal(summary.paid_at,null)
   await reconcilePaidNotifications(scope)
-  assert.deepEqual(sent.map(m=>[m.to,m.subject]),[['zsc@365d4u.com',approved?'Order Pay Success#17':'Order On Hold#17']])
+  assert.deepEqual(sent.map(m=>[m.to,m.subject]),[['zsc@365d4u.top',approved?'Order Pay Success#17':'Order On Hold#17']])
   assert.doesNotMatch(sent[0].html,/payment received|<Main>/i)
   assert.match(sent[0].html,new RegExp(plan.method,'i'))
   assert.equal(requests.length,0)
@@ -213,14 +213,14 @@ for (const plan of plans) for (const numbered of [false,true]) for (const approv
   if (approved) {
     await notice('0')
     await reconcilePaidNotifications(scope)
-    assert.deepEqual(sent.filter(m=>m.to==='zsc@365d4u.com').map(m=>m.subject),['Order Pay Success#17'])
+    assert.deepEqual(sent.filter(m=>m.to==='zsc@365d4u.top').map(m=>m.subject),['Order Pay Success#17'])
     assert.match(sent[0].html,/Capture is pending/)
     assert.doesNotMatch(sent[0].html,/had been paid/)
     const settled=(await tasks()).find(m=>m.channel==='email')
     assert.equal(settled?.state,'suppressed')
     assert.equal(sent[0].html.split('</h1>')[1],settled.email_body.html.split('</h1>')[1])
   } else {
-    assert.deepEqual(sent.filter(m=>m.to==='zsc@365d4u.com').map(m=>m.subject),['Order On Hold#17','Order Pay Success#17'])
+    assert.deepEqual(sent.filter(m=>m.to==='zsc@365d4u.top').map(m=>m.subject),['Order On Hold#17','Order Pay Success#17'])
     assert.match(sent[1].html, /Your Order 17 had been paid, and changed to processing/)
     assert.notEqual(sent[0].messageId,sent[1].messageId)
   }
@@ -244,7 +244,7 @@ for (const plan of plans) for (const numbered of [false,true]) for (const approv
   assert.equal(body.ocean_transaction_id,trade)
   assert.equal(body.crm_payment_evidence.row.date_paid_gmt,'2026-12-20T06:00:17+00:00')
   assert.equal(body.crm_payment_evidence.row.order_id,'17')
-  const customer=sent.filter(m=>m.to!=='zsc@365d4u.com')
+  const customer=sent.filter(m=>m.to!=='zsc@365d4u.top')
   assert.deepEqual(customer.map(m=>m.to),['buyer@example.test'])
   assert.equal(customer[0].subject,'Your 365D4U order has been received!')
   assert.match(customer[0].text,new RegExp(plan.method))
@@ -355,12 +355,12 @@ for (const plan of plans) for (const outcome of ['declined','canceled','early de
     assert.deepEqual(await tasks(),[])
     assert.deepEqual(sent,[])
   } else {
-    const staff=sent.filter(m=>m.to==='zsc@365d4u.com')
+    const staff=sent.filter(m=>m.to==='zsc@365d4u.top')
     assert.deepEqual(staff.map(m=>m.subject),outcome==='decline before mail'?['Order Pay Failed#17']:
       ['Order Pay Success#17','Order Pay Failed#17'])
     assert.equal((await tasks()).filter(m=>m.channel===plan.method.toLowerCase()+'_failed_email').length,1)
     assert.match(staff.at(-1)!.html,/after approval/)
-    const customer=sent.filter(m=>m.to!=='zsc@365d4u.com')
+    const customer=sent.filter(m=>m.to!=='zsc@365d4u.top')
     assert.deepEqual(customer.map(m=>m.to),['buyer@example.test'])
     assert.ok(customer[0].html.includes('href="'+process.env.STOREFRONT_URL+invoiceSharePath(link)+'"'))
     assert.ok(customer[0].text.includes(process.env.STOREFRONT_URL+invoiceSharePath(link)))
@@ -407,7 +407,7 @@ for (const change of ['paid','new method','payer changed','order canceled','capt
     await drainPaidNotifications(scope)
     assert.equal((await retry()).state,'suppressed')
     assert.equal((await retry()).last_error,'RETRY_NO_LONGER_VALID')
-    assert.deepEqual(sent.filter(m=>m.to!=='zsc@365d4u.com'),[])
+    assert.deepEqual(sent.filter(m=>m.to!=='zsc@365d4u.top'),[])
   })
 }
 
@@ -473,8 +473,8 @@ for (const plan of plans) for (const outcome of ['failed','canceled']) test(plan
     UPDATE d4u_storefront_checkout_attempt SET state='cancelled'`)
   await reconcilePaidNotifications(scope)
   await reconcilePaidNotifications(scope)
-  assert.deepEqual(sent.filter(m=>m.to==='zsc@365d4u.com').map(m=>m.subject),['Checkout Pay Failed#'+id])
-  const customer=sent.filter(m=>m.to!=='zsc@365d4u.com')
+  assert.deepEqual(sent.filter(m=>m.to==='zsc@365d4u.top').map(m=>m.subject),['Checkout Pay Failed#'+id])
+  const customer=sent.filter(m=>m.to!=='zsc@365d4u.top')
   assert.deepEqual(customer.map(m=>m.to),['buyer@example.test'])
   assert.ok(customer[0].html.includes('href="'+process.env.STOREFRONT_URL+'/checkout"'))
   assert.match(customer[0].text,/same browser/)
@@ -489,7 +489,7 @@ test('a cart used by a different payer cannot send the previous payer a retry li
   await pg.exec("UPDATE cart SET email='different@example.test'")
   await drainPaidNotifications(scope)
   assert.equal((await tasks()).find(m=>m.channel==='customer_installment_failed').state,'suppressed')
-  assert.deepEqual(sent.filter(m=>m.to!=='zsc@365d4u.com'),[])
+  assert.deepEqual(sent.filter(m=>m.to!=='zsc@365d4u.top'),[])
 })
 
 test('storefront traffic uses Woo categories without accepting arbitrary labels',()=>{
@@ -702,7 +702,7 @@ for (const {id:provider,method} of plans) for (const numbered of [false,true]) t
   }
   assert.equal(posted,1)
   assert.equal((await pg.query('SELECT * FROM d4u_payment_gateway_evidence')).rows.length,1)
-  assert.deepEqual(sent.map(m=>[m.to,m.subject]),[['zsc@365d4u.com','Order Pay Success#17'],
+  assert.deepEqual(sent.map(m=>[m.to,m.subject]),[['zsc@365d4u.top','Order Pay Success#17'],
     ['buyer@example.test','Your 365D4U order has been received!']])
   assert.equal(requests.length,1)
   assert.equal(JSON.parse(requests[0].payload).transaction_id,trade)

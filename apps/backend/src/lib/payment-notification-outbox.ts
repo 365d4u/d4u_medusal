@@ -10,7 +10,7 @@ export function notificationTargets(env: NodeJS.ProcessEnv = process.env) {
   if (environment!=='test' && environment!=='production') throw new Error('BUSINESS_ENVIRONMENT must be test or production')
   const hostname = new URL(env.STOREFRONT_URL!).hostname
   if (environment === 'production' && !['medusa.365d4u.com','www.365d4u.com','365d4u.com'].includes(hostname)) throw new Error('Production notifications require the production storefront')
-  return { environment, email: environment === 'production' ? 'salted_fish@qq.com' : 'zsc@365d4u.com', queue: environment === 'production' ? 'order_paid' : 'order_paid_test' }
+  return { environment, email: environment === 'production' ? 'salted_fish@qq.com' : 'zsc@365d4u.top', queue: environment === 'production' ? 'order_paid' : 'order_paid_test' }
 }
 
 export const chinaTime = (value: string | Date) => new Date(new Date(value).getTime()+8*3600000).toISOString().slice(0,19).replace('T',' ')
