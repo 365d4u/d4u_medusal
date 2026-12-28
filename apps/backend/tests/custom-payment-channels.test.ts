@@ -96,7 +96,7 @@ for (const plan of plans) test(plan.method + ' card checkout binds the trade, te
   const {email,...payer} = billing
   const address = {...payer,city:'New York',postal_code:'10001'}
   const recipient = {...address,first_name:'Recipient',address_1:'2 Real Road',city:'Toronto',province:'ON',
-    country_code:'CA',postal_code:'M5V 2T6',phone:'4161234567'}
+    country_code:'CA',postal_code:'M5V 2T6',phone:'+14165552345'}
   const separate = () => createPaymentIntent(rt,{actor:holder,id:issued.access_token,ip:'192.0.2.1',body:{
     payment_provider:provider,idempotency_key:'separate',selected_order_ids:[a.id],
     contact_version:1,email,same_address:false,billing_address:address,shipping_address:recipient,

@@ -53,34 +53,60 @@ describe('Item 430 Unit: Shared validation core & 4-beat interaction cadence', (
     assert.match(validateCheckoutEmail('a'.repeat(90) + '@example.co', { ocean: true }) ?? '', /100 characters/)
   })
 
-  it('validates phone numbers strictly between 7 and 20 digits with international punctuation and optional extensions', () => {
-    for (const good of [
-      '5550100',
-      '123456789012345',
-      '12345678901234567890',
-      '+1 (212) 555-0194',
-      '+1 (212) 555-0194 ext. 204',
-      '+44 20 7946 0958 x12',
-      '+86 138 0013 8000',
-      '206.555.0123',
-    ]) {
-      assert.equal(validateCheckoutPhone(good), null, `Expected valid phone: ${good}`)
+  it('validates SMS-reachable phone numbers by country and normalizes to E.164 while blocking extensions and fake numbers', async () => {
+    const { normalizeCheckoutPhoneToE164 } = await import('../src/lib/checkout-validation.ts')
+    for (const [good, cc, expectedE164] of [
+      ['(310) 555-2345', 'US', '+13105552345'],
+      ['3105552345', 'US', '+13105552345'],
+      ['+1 (310) 555-2345', 'US', '+13105552345'],
+      ['(416) 555-2345', 'CA', '+14165552345'],
+      ['07911 123456', 'GB', '+447911123456'],
+      ['+44 7911 123456', 'US', '+447911123456'],
+      ['0412 345 678', 'AU', '+61412345678'],
+      ['9123 4567', 'SG', '+6591234567'],
+      ['9123 4567', 'HK', '+85291234567'],
+      ['0151 23456789', 'DE', '+4915123456789'],
+      ['+86 138 0013 8000', 'CN', '+8613800138000'],
+    ] as const) {
+      assert.equal(validateCheckoutPhone(good, { countryCode: cc }), null, `Expected valid phone: ${good} (${cc})`)
+      assert.equal(normalizeCheckoutPhoneToE164(good, cc), expectedE164)
     }
-    assert.equal(validateCheckoutPhone('   '), 'Enter your phone number.')
-    for (const bad of [
-      'abc',
-      '123',
-      '---',
-      '555-12',
-      '123456',
-      '123456789012345678901',
-      'abc1234567',
-      '+1 212 CALLNOW',
-      '2125550194 💍',
-    ]) {
-      assert.ok(validateCheckoutPhone(bad), `Expected invalid phone: ${bad}`)
+    assert.equal(validateCheckoutPhone('   ', { countryCode: 'US' }), 'Enter your phone number.')
+    for (const [bad, cc] of [
+      ['abc', 'US'],
+      ['123', 'US'],
+      ['---', 'US'],
+      ['555-12', 'US'],
+      ['123456', 'US'],
+      ['5552345', 'US'],
+      ['123-456-7890', 'US'],
+      ['012-345-6789', 'US'],
+      ['000-000-0000', 'US'],
+      ['(310) 555-0199', 'US'],
+      ['+1 (310) 555-2345 ext. 12', 'US'],
+      ['+44 7911 123456 x12', 'GB'],
+      ['07911 123', 'GB'],
+      ['123456789012345678901', 'US'],
+      ['abc1234567', 'US'],
+      ['+1 212 CALLNOW', 'US'],
+      ['3105552345 💍', 'US'],
+    ] as const) {
+      assert.ok(validateCheckoutPhone(bad, { countryCode: cc }), `Expected invalid phone: ${bad} (${cc})`)
     }
-    assert.ok(validateCheckoutPhone('+1 ' + '-'.repeat(45) + '2125550194', { ocean: true }))
+    assert.ok(validateCheckoutPhone('+1 ' + '-'.repeat(45) + '3105552345', { ocean: true, countryCode: 'US' }))
+
+    // Verify PhoneNumberInput helper behavior (international paste auto-detection & prefix stripping)
+    const {
+      detectDialCountryFromInternationalPhone,
+      extractDisplayLocalPhone,
+      phonePlaceholderForCountry,
+    } = await import('../src/lib/phone-input.ts')
+    assert.equal(detectDialCountryFromInternationalPhone('+44 7911 123456', 'US'), 'GB')
+    assert.equal(detectDialCountryFromInternationalPhone('+61 412 345 678', 'US'), 'AU')
+    assert.equal(extractDisplayLocalPhone('+44 7911 123456', 'GB'), '7911 123456')
+    assert.equal(extractDisplayLocalPhone('+1 (310) 555-2345', 'US'), '(310) 555-2345')
+    assert.equal(phonePlaceholderForCountry('US'), '(310) 555-2345')
+    assert.equal(phonePlaceholderForCountry('GB'), '07911 123456')
   })
 
   it('validates US/CA/international postal codes and exports all 13 Canadian provinces', () => {
@@ -113,7 +139,7 @@ describe('Item 430 Unit: Shared validation core & 4-beat interaction cadence', (
       city: 'New York',
       province: 'NY',
       postal_code: '10022',
-      phone: '+1 (212) 555-0194',
+      phone: '+1 (310) 555-2345',
     }
     assert.deepEqual(validateCheckoutAddress(baseUS), {})
     assert.deepEqual(validateCheckoutAddress({ ...baseUS, first_name: '陈', last_name: "O'Brien" }, { ocean: true }), {})
@@ -723,7 +749,7 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
     await page.fill('#shipping-city', 'New York')
     await page.selectOption('#shipping-province', 'NY')
     await page.fill('#shipping-postal-code', '1002')
-    await page.fill('#shipping-phone', '+1 (212) 555-0194')
+    await page.fill('#shipping-phone', '+1 (310) 555-2345')
     await pay.click()
     await page.waitForFunction(() => document.activeElement?.id === 'checkout-email')
     assert.ok(await page.getByTestId('checkout-validation-summary').isVisible())
@@ -1075,7 +1101,7 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
     assert.equal(await input.inputValue(), 'mock digits')
     // Fixing both clears errors & summary completely
     await page.selectOption('#invoice-shipping-province', 'NY')
-    await page.fill('#invoice-shipping-phone', '+1 (212) 555-0194')
+    await page.fill('#invoice-shipping-phone', '+1 (310) 555-2345')
     assert.equal(await page.locator('[aria-invalid="true"]').count(), 0)
     assert.equal(await page.getByTestId('invoice-validation-summary').count(), 0)
     assert.equal(await page.getByTestId('invoice-validation-summary-bottom').count(), 0)
@@ -1126,5 +1152,41 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
     await invoiceConsent.uncheck()
     assert.equal(await invoiceConsent.isChecked(), false)
     assert.equal(await invoicePay.isDisabled(), false)
+  })
+
+  it('PhoneNumberInput links dial code to address country, supports manual override and international paste, and blocks invalid phones without disabling Pay CTA', async () => {
+    await openCheckout()
+    const countrySelect = page.locator('#shipping-country')
+    const dialSelect = page.locator('#shipping-phone-country')
+    const phoneInput = page.locator('#shipping-phone')
+    const payBtn = page.getByTestId('checkout-pay-button')
+
+    // Defaults to US (+1)
+    assert.equal(await dialSelect.inputValue(), 'US')
+
+    // Changing shipping country to CA updates dial code to CA automatically
+    await countrySelect.selectOption('CA')
+    assert.equal(await dialSelect.inputValue(), 'CA')
+
+    // Pasting full UK international phone auto-detects GB (+44) and strips duplicate +44 from text box
+    await phoneInput.fill('+44 7911 123456')
+    assert.equal(await dialSelect.inputValue(), 'GB')
+    assert.equal(await phoneInput.inputValue(), '7911 123456')
+
+    // Switching country back to US does NOT clobber the explicit international UK phone
+    await countrySelect.selectOption('US')
+    assert.equal(await dialSelect.inputValue(), 'GB')
+
+    // Manual dial switch to US + invalid 7-digit number shows field error on blur without disabling Pay CTA
+    await phoneInput.fill('')
+    await dialSelect.selectOption('US')
+    await phoneInput.fill('5552345')
+    await phoneInput.blur()
+    await page.locator('#shipping-phone-error').waitFor({ state: 'visible' })
+    assert.equal(await payBtn.isDisabled(), false)
+
+    // Typing valid US number clears error immediately
+    await phoneInput.fill('(310) 555-2345')
+    assert.equal(await page.locator('#shipping-phone-error').count(), 0)
   })
 })

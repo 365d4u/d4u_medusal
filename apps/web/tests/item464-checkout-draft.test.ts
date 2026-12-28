@@ -13,7 +13,7 @@ const card = { kind: 'card', target: 'tok_private_464' }
 const invoice = { kind: 'invoice', target: 'inv_4abp.dlltXvAz9fcGwy6rU7fxZTE-' }
 const shipping = {
   first_name: 'Alice', last_name: 'Example', address_1: '52 Maple St', address_2: '',
-  city: 'Seattle', province: 'WA', country_code: 'US', postal_code: '98101', phone: '2065550172',
+  city: 'Seattle', province: 'WA', country_code: 'US', postal_code: '98101', phone: '2065552372',
 }
 const contact = { email: 'payer@example.test', shipping, sameAddress: false, billing: { ...shipping, first_name: 'Bob' } }
 const open = { status: 'open', effective_status: 'open', expires_at: null }
@@ -37,7 +37,7 @@ async function issue(binding = card, previous = '') {
   assert.match(index.nonce, /^[A-Za-z0-9_-]{43}$/)
   assert.ok(Math.abs(index.exp - Date.now() - 900000) < 5000)
   const cookie = set.split(';')[0]
-  assert.doesNotMatch(cookie, /Alice|Seattle|payer|Maple|2065550172/)
+  assert.doesNotMatch(cookie, /Alice|Seattle|payer|Maple|2065552372/)
   assert.ok(!cookie.includes(index.nonce) && !cookie.includes(binding.target))
   return { cookie, exp: index.exp, body: { ...binding, action: 'restore', nonce: index.nonce } }
 }

@@ -1,4 +1,10 @@
 // AUTO-GENERATED from packages/*/src — DO NOT EDIT DIRECTLY
+import {
+  getCountryCallingCode,
+  isSupportedCountry,
+  parsePhoneNumberFromString,
+  type CountryCode,
+} from 'libphonenumber-js/min'
 import { ContractValidationError } from './errors'
 
 export interface CardPaymentAddress {
@@ -149,7 +155,12 @@ const HAS_LETTER_RE = /\p{L}/u
 const HAS_ALNUM_RE = /[\p{L}\p{N}]/u
 const EMAIL_LOCAL_RE = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+$/
 const EMAIL_DOMAIN_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
-const PHONE_ALLOWED_RE = /^[+\d ().-]+(?: *(?:ext\.?|x) *\d{1,6})?$/i
+const SMS_PHONE_ALLOWED_RE = /^\+?[\d ().\-]+$/
+const E164_RE = /^\+[1-9]\d{6,14}$/
+const ALL_SAME_DIGIT_RE = /^(\d)\1+$/
+const NANP_VALID_NATIONAL_RE = /^[2-9]\d{2}[2-9]\d{6}$/
+const NANP_FICTIONAL_555_RE = /^\d{3}55501\d{2}$/
+const NANP_ZERO_SUBSCRIBER_RE = /^\d{3}0000000$/
 const US_ZIP_RE = /^\d{5}(?:-\d{4})?$/
 const CA_POSTAL_RE = /^[A-Za-z]\d[A-Za-z][ -]?\d[A-Za-z]\d$/
 const INTL_POSTAL_RE = /^[A-Za-z0-9 -]+$/
@@ -240,25 +251,122 @@ export function validatePaymentName(
   return null
 }
 
-export function validatePaymentPhone(value: unknown): string | null {
+export interface NormalizedPaymentPhone {
+  e164: string
+  country?: string
+  countryCallingCode: string
+  nationalNumber: string
+}
+
+function resolveSupportedPhoneCountry(countryCode?: string): CountryCode | undefined {
+  if (typeof countryCode !== 'string') return undefined
+  const upper = countryCode.trim().toUpperCase()
+  if (!/^[A-Z]{2}$/.test(upper)) return undefined
+  return isSupportedCountry(upper as CountryCode) ? (upper as CountryCode) : undefined
+}
+
+export function getPhoneCountryCallingCode(countryCode?: string): string | null {
+  const supported = resolveSupportedPhoneCountry(countryCode)
+  if (!supported) return null
+  return getCountryCallingCode(supported)
+}
+
+function invalidPhoneMessage(countryCode?: string): string {
+  const upper = typeof countryCode === 'string' ? countryCode.trim().toUpperCase() : ''
+  if (upper === 'US' || upper === 'CA') {
+    return 'Enter a valid phone number with area code (e.g. +1 310-555-2345).'
+  }
+  if (upper === 'GB') {
+    return 'Enter a valid phone number with country or area code (e.g. +44 7911 123456).'
+  }
+  if (upper === 'AU') {
+    return 'Enter a valid phone number with country or area code (e.g. +61 412 345 678).'
+  }
+  return 'Enter a valid phone number with country/area code (e.g. +1 310-555-2345).'
+}
+
+export function parseAndNormalizePaymentPhone(
+  value: unknown,
+  countryCode?: string
+): { ok: true; value: NormalizedPaymentPhone } | { ok: false; error: string } {
+  const fallbackError = invalidPhoneMessage(countryCode)
   if (typeof value !== 'string' || CONTROL_CHAR_RE.test(value)) {
-    return 'Enter a valid phone number.'
+    return { ok: false, error: fallbackError }
   }
   const clean = value.trim()
   if (!clean) {
-    return 'Enter your phone number.'
+    return { ok: false, error: 'Enter your phone number.' }
   }
   if (codePointLength(clean) > PAYMENT_CONTACT_LIMITS.phone) {
-    return `Phone number must be ${PAYMENT_CONTACT_LIMITS.phone} characters or fewer.`
+    return { ok: false, error: `Phone number must be ${PAYMENT_CONTACT_LIMITS.phone} characters or fewer.` }
   }
-  if (hasDisallowedEmoji(clean) || HTML_QUOTE_RE.test(clean) || !PHONE_ALLOWED_RE.test(clean)) {
-    return 'Enter a valid phone number.'
+  if (hasDisallowedEmoji(clean) || HTML_QUOTE_RE.test(clean) || !SMS_PHONE_ALLOWED_RE.test(clean)) {
+    return { ok: false, error: fallbackError }
   }
-  const digits = clean.replace(/\D/g, '')
-  if (digits.length < 7 || digits.length > 20) {
-    return 'Enter a valid phone number.'
+
+  let parsed
+  if (clean.startsWith('+')) {
+    parsed = parsePhoneNumberFromString(clean)
+  } else {
+    const defaultCountry =
+      countryCode === undefined ? ('US' as CountryCode) : resolveSupportedPhoneCountry(countryCode)
+    if (!defaultCountry) {
+      return { ok: false, error: fallbackError }
+    }
+    parsed = parsePhoneNumberFromString(clean, defaultCountry)
   }
-  return null
+
+  if (!parsed || !parsed.isValid() || parsed.ext) {
+    return { ok: false, error: fallbackError }
+  }
+
+  const e164 = String(parsed.number)
+  if (!E164_RE.test(e164)) {
+    return { ok: false, error: fallbackError }
+  }
+
+  const nationalNumber = String(parsed.nationalNumber || '')
+  const countryCallingCode = String(parsed.countryCallingCode || '')
+  if (
+    !nationalNumber ||
+    ALL_SAME_DIGIT_RE.test(nationalNumber) ||
+    ALL_SAME_DIGIT_RE.test(e164.slice(1))
+  ) {
+    return { ok: false, error: fallbackError }
+  }
+
+  if (countryCallingCode === '1') {
+    if (
+      !NANP_VALID_NATIONAL_RE.test(nationalNumber) ||
+      NANP_FICTIONAL_555_RE.test(nationalNumber) ||
+      NANP_ZERO_SUBSCRIBER_RE.test(nationalNumber)
+    ) {
+      return { ok: false, error: fallbackError }
+    }
+  }
+
+  return {
+    ok: true,
+    value: {
+      e164,
+      country: parsed.country,
+      countryCallingCode,
+      nationalNumber,
+    },
+  }
+}
+
+export function normalizePaymentPhoneToE164(
+  value: unknown,
+  countryCode?: string
+): string | null {
+  const parsed = parseAndNormalizePaymentPhone(value, countryCode)
+  return parsed.ok ? parsed.value.e164 : null
+}
+
+export function validatePaymentPhone(value: unknown, countryCode?: string): string | null {
+  const parsed = parseAndNormalizePaymentPhone(value, countryCode)
+  return parsed.ok ? null : parsed.error
 }
 
 export function validatePaymentAddressLine1(value: unknown, address2?: unknown): string | null {
@@ -445,7 +553,7 @@ export function validatePaymentAddress(
   const postalErr = validatePaymentPostalCode(input.postal_code, countryCode, { required: postalRequired })
   if (postalErr) errors.postal_code = postalErr
 
-  const phoneErr = validatePaymentPhone(input.phone)
+  const phoneErr = validatePaymentPhone(input.phone, countryCode)
   if (phoneErr) errors.phone = phoneErr
 
   return errors
@@ -485,6 +593,11 @@ export function assertCardPaymentAddress(
       invalid(prefix + '.' + key, errors[key])
     }
   }
+  const countryCode = String(input.country_code).trim().toLowerCase()
+  const normalizedPhone = normalizePaymentPhoneToE164(input.phone, countryCode)
+  if (!normalizedPhone) {
+    invalid(prefix + '.phone', validatePaymentPhone(input.phone, countryCode) ?? 'Invalid phone number.')
+  }
   return {
     first_name: String(input.first_name).trim(),
     last_name: String(input.last_name).trim(),
@@ -493,8 +606,8 @@ export function assertCardPaymentAddress(
     city: String(input.city).trim(),
     province: typeof input.province === 'string' ? input.province.trim() : '',
     postal_code: typeof input.postal_code === 'string' ? input.postal_code.trim() : '',
-    country_code: String(input.country_code).trim().toLowerCase(),
-    phone: String(input.phone).trim(),
+    country_code: countryCode,
+    phone: normalizedPhone,
   }
 }
 

@@ -72,7 +72,7 @@ const SAMPLE_ADDRESS = {
   province: 'NY',
   postal_code: '10022',
   country_code: 'us',
-  phone: '+12125550194',
+  phone: '+12125552394',
 }
 
 async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
@@ -969,7 +969,7 @@ describe('Item 492 Wave B E2E: Unified 3-page non-locking checkout, email auto-p
     await p.locator('#card-shipping-city').fill('New York')
     await p.locator('#card-shipping-province').selectOption('NY')
     await p.locator('#card-shipping-postal-code').fill('10022')
-    await p.locator('#card-shipping-phone').fill('+12125550194')
+    await p.locator('#card-shipping-phone').fill('+12125552394')
     await p.getByTestId('card-payment-method-klarna').click()
     await p.getByTestId('card-pay-button').click()
     await p.waitForURL((u) => u.hostname === 'secure.oceanpayment.com')
@@ -1007,7 +1007,7 @@ describe('Item 492 Wave B E2E: Unified 3-page non-locking checkout, email auto-p
     await p.locator('#invoice-shipping-city').fill('New York')
     await p.locator('#invoice-shipping-province').selectOption('NY')
     await p.locator('#invoice-shipping-postal-code').fill('10022')
-    await p.locator('#invoice-shipping-phone').fill('+12125550194')
+    await p.locator('#invoice-shipping-phone').fill('+12125552394')
     await p.getByTestId('invoice-method-pp_oceanpayment-klarna_oceanpayment').click()
     assert.equal(await p.getByTestId('invoice-pay-button').isDisabled(), false)
     await p.getByTestId('invoice-pay-button').click()

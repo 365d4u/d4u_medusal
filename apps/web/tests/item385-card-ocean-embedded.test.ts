@@ -37,7 +37,7 @@ const BASE_CONTACT = validateCardPaymentContact(
       province: 'NY',
       postal_code: '10022',
       country_code: 'US',
-      phone: '+12125550194',
+      phone: '+12125552394',
     },
     billing_address: {
       first_name: '',
@@ -533,7 +533,7 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
     await page.fill('#card-shipping-city', overrides.city ?? 'New York')
     await page.selectOption('#card-shipping-province', overrides.province ?? 'NY')
     await page.fill('#card-shipping-postal-code', overrides.postalCode ?? '10022')
-    await page.fill('#card-shipping-phone', overrides.phone ?? '+12125550194')
+    await page.fill('#card-shipping-phone', overrides.phone ?? '+12125552394')
   }
 
   before(async () => {

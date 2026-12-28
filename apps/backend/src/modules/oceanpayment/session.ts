@@ -1,4 +1,4 @@
-import { validatePaymentAddress, validatePaymentEmail } from '../../shared/contracts/card-payment-contact'
+import { normalizePaymentPhoneToE164, validatePaymentAddress, validatePaymentEmail } from '../../shared/contracts/card-payment-contact'
 import { publicIp } from '../../lib/client-ip'
 import { signOceanHostedRequest, signRequest } from './protocol'
 
@@ -12,7 +12,7 @@ export function oceanHostedBillingFields(address: Record<string, any>, email: un
     billing_firstName: trimmed(address.first_name),
     billing_lastName: trimmed(address.last_name),
     billing_email: trimmed(email),
-    billing_phone: trimmed(address.phone),
+    billing_phone: normalizePaymentPhoneToE164(address.phone, trimmed(address.country_code)) ?? trimmed(address.phone),
     billing_country: trimmed(address.country_code).toUpperCase(),
     billing_state: trimmed(address.province),
     billing_city: trimmed(address.city),

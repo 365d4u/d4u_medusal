@@ -4,10 +4,14 @@ import {
   ORDER_NOTIFICATION_CONSENT_DISCLOSURE,
   PAYMENT_CONTACT_LIMITS,
   codePointLength,
+  getPhoneCountryCallingCode,
+  normalizePaymentPhoneToE164,
+  parseAndNormalizePaymentPhone,
   validatePaymentAddress,
   validatePaymentEmail,
   validatePaymentPhone,
   validatePaymentPostalCode,
+  type NormalizedPaymentPhone,
 } from '../../../../packages/contracts/src/card-payment-contact.ts'
 
 export {
@@ -16,6 +20,10 @@ export {
   ORDER_NOTIFICATION_CONSENT_DISCLOSURE,
   PAYMENT_CONTACT_LIMITS,
   codePointLength,
+  getPhoneCountryCallingCode,
+  normalizePaymentPhoneToE164,
+  parseAndNormalizePaymentPhone,
+  type NormalizedPaymentPhone,
 }
 
 export const PAYMENT_ADDRESS_MAX_LENGTHS: Record<CheckoutAddressFieldKey, number> = {
@@ -91,6 +99,7 @@ export interface ValidateEmailOptions {
 export interface ValidatePhoneOptions {
   ocean?: boolean
   maxLen?: number
+  countryCode?: string
 }
 
 export interface ValidatePostalOptions {
@@ -115,9 +124,16 @@ export function validateCheckoutEmail(
 
 export function validateCheckoutPhone(
   value: string,
-  _options: ValidatePhoneOptions = {}
+  options: ValidatePhoneOptions = {}
 ): string | null {
-  return validatePaymentPhone(value)
+  return validatePaymentPhone(value, options.countryCode)
+}
+
+export function normalizeCheckoutPhoneToE164(
+  value: string,
+  countryCode?: string
+): string {
+  return normalizePaymentPhoneToE164(value, countryCode) ?? value.trim()
 }
 
 export function validateCheckoutPostalCode(

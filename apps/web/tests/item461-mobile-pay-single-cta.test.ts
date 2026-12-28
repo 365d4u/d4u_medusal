@@ -436,7 +436,7 @@ describe('Item 461: Mutual exclusion of inline & mobile sticky Pay CTA across /p
     await page.fill('#card-shipping-city', 'New York')
     await page.selectOption('#card-shipping-province', 'NY')
     await page.fill('#card-shipping-postal-code', '10022')
-    await page.fill('#card-shipping-phone', '+12125550194')
+    await page.fill('#card-shipping-phone', '+12125552394')
     await page.getByTestId('card-pay-button').click()
     await page.waitForURL(approvalPage)
     await page.goBack()
@@ -466,7 +466,7 @@ describe('Item 461: Mutual exclusion of inline & mobile sticky Pay CTA across /p
         province: 'NY',
         postal_code: '10022',
         country_code: 'us',
-        phone: '+1 212 555 0194',
+        phone: '+1 212 555 2394',
       },
       billing_address: null,
       items: [{ title: 'Custom VVS Moissanite Cuban Ring', quantity: 1, unit_price: 650 }],
@@ -545,7 +545,7 @@ describe('Item 461: Mutual exclusion of inline & mobile sticky Pay CTA across /p
         province: 'NY',
         postal_code: '10022',
         country_code: 'us',
-        phone: '+1 212 555 0194',
+        phone: '+1 212 555 2394',
       },
       billing_address: null,
       item_count: 1,
@@ -642,7 +642,7 @@ describe('Item 461: Mutual exclusion of inline & mobile sticky Pay CTA across /p
         province: 'NY',
         postal_code: '10022',
         country_code: 'us',
-        phone: '+1 212 555 0194',
+        phone: '+1 212 555 2394',
       },
       billing_address: null,
       item_count: 1,

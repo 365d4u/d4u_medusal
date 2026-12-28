@@ -43,7 +43,7 @@ test('only accepts a signed pending installment closure for the bound trade',asy
     assert.equal(ok,expected)
   }
 })
-const address = {first_name:'Test',last_name:'Buyer',address_1:'1 Test',city:'NY',phone:'2125550100',country_code:'us',province:'NY',postal_code:'10022'}
+const address = {first_name:'Test',last_name:'Buyer',address_1:'1 Test',city:'NY',phone:'+12125552345',country_code:'us',province:'NY',postal_code:'10022'}
 const input = {id:'payses_fixture',address,email:'test@example.invalid',ip:'192.0.2.1',amount:'21.01',currency_code:'usd',
   storefront:'https://shop.example.test',backUrl:'https://shop.example.test/pay/inv_fixture',noticeUrl:'https://shop.example.test/webhooks/oceanpayment'}
 const cart = installmentItems({items:[{id:'line1',title:'Chain, Gold',quantity:3,total:'20.01',tax_total:1.01}],shipping_total:1},true)
@@ -435,7 +435,7 @@ test('sandbox sendTrade rejects only definitive failures, redacts diagnostics an
   process.env={...old,COOKIE_SECRET:'secret-cookie',UNIFIED_PAYMENT_CART_ENABLED:'true',OCEAN_ENABLED:'true',
     OCEAN_ENVIRONMENT:'sandbox',OCEAN_KLARNA_ENABLED:'true',OCEAN_KLARNA_ACCOUNT:'secret-account',
     OCEAN_KLARNA_TERMINAL:'secret-terminal',OCEAN_KLARNA_SECURE_CODE:'secret-code'}
-  const privateText='secret-code secret-terminal secret-account test@example.invalid 2125550100 1 Test'
+  const privateText='secret-code secret-terminal secret-account test@example.invalid +12125552345 1 Test'
   const logs:string[]=[]
   t.mock.method(console,'warn',(...args)=>logs.push(JSON.stringify(args)))
   const cases=[
@@ -502,7 +502,7 @@ test('sandbox sendTrade rejects only definitive failures, redacts diagnostics an
       assert.equal(view.error?.code,scenario.name==='local'?'SESSION_LOCAL_FAILED':'PAYMENT_START_REJECTED')
     } else assert.equal(view.error,null)
     assert.equal(logs.length,1)
-    assert.doesNotMatch(logs[0],/secret-|test@example|2125550100|1 Test|001234|urt_|upc_|d4u_pi_/)
+    assert.doesNotMatch(logs[0],/secret-|test@example|2125552345|1 Test|001234|urt_|upc_|d4u_pi_/)
     assert.ok(!logs[0].includes(row.id))
     const event=JSON.parse(JSON.parse(logs[0])[0])
     assert.equal(event.event,'unified_payment_start_failed')

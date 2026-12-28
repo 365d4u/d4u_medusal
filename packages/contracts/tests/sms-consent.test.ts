@@ -33,14 +33,14 @@ test('the 2026-12-20 order and support disclosure and success messages are liter
   assert.equal(SMS_CONSENT_PHONE_REQUIRED_MESSAGE, 'Please enter a valid phone number to receive SMS updates.')
 })
 
-test('phone normalization enforces raw length, a single leading plus and 7 to 15 digits', () => {
-  assert.equal(normalizeSmsConsentPhone(' +1 (212) 555-0142 '), '+12125550142')
-  assert.equal(normalizeSmsConsentPhone(' +1\t(212) 555-0142 '), '+12125550142')
-  assert.equal(normalizeSmsConsentPhone('123-4567'), '1234567')
-  assert.equal(normalizeSmsConsentPhone('+123456789012345'), '+123456789012345')
-  assert.equal(normalizeSmsConsentPhone(' '.repeat(25) + '1234567'), '1234567')
-  for (const phone of [1234567, '123456', '+1234567890123456', '1234567+', '++1234567', '12+34567',
-    '12+34+567', '123+4567890', '212abc5550142', '+1 212 555 0142 ext 9', ' '.repeat(26) + '1234567', 'abcdefg', '1234567\0']) {
+test('phone normalization enforces strict SMS-reachable E.164 formatting', () => {
+  assert.equal(normalizeSmsConsentPhone(' +1 (310) 555-2345 '), '+13105552345')
+  assert.equal(normalizeSmsConsentPhone('(310) 555-2345'), '+13105552345')
+  assert.equal(normalizeSmsConsentPhone('+44 7911 123456'), '+447911123456')
+  assert.equal(normalizeSmsConsentPhone('+61 412 345 678'), '+61412345678')
+  for (const phone of [1234567, '123456', '5552345', '123-4567', '123-456-7890', '000-000-0000',
+    '+1 (212) 555-0142', '+1234567890123456', '1234567+', '++13105552345', '12+34567',
+    '212abc5552345', '+1 310 555 2345 ext 9', ' +1\t(310) 555-2345 ', ' '.repeat(26) + '3105552345', 'abcdefg', '3105552345\0']) {
     assert.equal(normalizeSmsConsentPhone(phone), null)
     rejects({ phone, sms_consent: false }, 'INVALID_PHONE', SMS_CONSENT_ERRORS.INVALID_PHONE)
     rejects({ phone, sms_consent: true }, 'INVALID_PHONE', SMS_CONSENT_PHONE_REQUIRED_MESSAGE)
@@ -83,14 +83,14 @@ test('SMS opt-in requires a valid phone number while non-SMS optional phone stil
   for (const phone of [undefined, null, '', '   ', '123', 'abcdefg', 1234567]) {
     rejects({ sms_consent: true, phone }, 'INVALID_PHONE', SMS_CONSENT_PHONE_REQUIRED_MESSAGE)
   }
-  const optedIn = valid({ sms_consent: true, phone: ' +1 (212) 555-0142 ', sms_form_version: '2026-12-20' })
+  const optedIn = valid({ sms_consent: true, phone: ' +1 (310) 555-2345 ', sms_form_version: '2026-12-20' })
   assert.deepEqual(optedIn, {
-    first_name: 'Ana', last_name: "O'Neil", phone: '+1 (212) 555-0142', phone_normalized: '+12125550142',
+    first_name: 'Ana', last_name: "O'Neil", phone: '+1 (310) 555-2345', phone_normalized: '+13105552345',
     email: 'ana@example.test', sms_consent: true, terms_accepted: true, source_url: '/sms-consent',
   })
-  const optionalPhone = valid({ sms_consent: false, phone: ' +1 (212) 555-0142 ' })
-  assert.equal(optionalPhone.phone, '+1 (212) 555-0142')
-  assert.equal(optionalPhone.phone_normalized, '+12125550142')
+  const optionalPhone = valid({ sms_consent: false, phone: ' +1 (310) 555-2345 ' })
+  assert.equal(optionalPhone.phone, '+1 (310) 555-2345')
+  assert.equal(optionalPhone.phone_normalized, '+13105552345')
   assert.equal(optionalPhone.sms_consent, false)
   rejects({ sms_consent: false, phone: '123' }, 'INVALID_PHONE', SMS_CONSENT_ERRORS.INVALID_PHONE)
 })

@@ -18,6 +18,7 @@ import { CheckoutField, fieldStyle } from './CheckoutForm'
 import { SameBillingAddress, checkoutUI } from './CheckoutLayout'
 import { CheckoutFieldErrorText } from './CheckoutValidationUI'
 import { OrderNotificationConsentField } from './OrderNotificationConsentField'
+import { PhoneNumberInput } from './PhoneNumberInput'
 import styles from '../invoice/OrderPay.module.css'
 
 export { SameBillingAddress }
@@ -207,12 +208,34 @@ export function PaymentAddressFields({
       )
     }
 
+    if (key === 'phone') {
+      return (
+        <div className={styles.field}>
+          <PhoneNumberInput
+            id={id}
+            label={required ? label + ' *' : label}
+            value={value}
+            countryCode={address.country_code}
+            required={required}
+            maxLength={maxLength}
+            autoComplete={kind + ' ' + completion}
+            error={err}
+            errorId={errorId}
+            onChange={(nextPhone) => onChange('phone', nextPhone)}
+            onBlur={(currentPhone) => {
+              onBlur?.('phone', currentPhone)
+            }}
+          />
+        </div>
+      )
+    }
+
     return (
       <div className={styles.field}>
         <CheckoutField
           {...sharedProps}
           label={required ? label + ' *' : label}
-          type={key === 'phone' ? 'tel' : 'text'}
+          type="text"
           maxLength={maxLength}
           error={err}
           errorId={errorId}
@@ -300,6 +323,8 @@ export function PaymentAddressFields({
             'address-level1',
             !!regions
           )}
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 lg:gap-4 items-start">
           {field('postal_code', postalLabel, 'postal-code', postalRequired)}
           {field('phone', 'Phone', 'tel')}
         </div>

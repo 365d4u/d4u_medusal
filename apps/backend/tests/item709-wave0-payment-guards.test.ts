@@ -33,7 +33,7 @@ import { Migration20261224052304 } from '../src/modules/customer-account/migrati
 import { disabledRefund } from './historical-refund-fixture'
 import { finance } from './customization-fixture'
 
-const address = {first_name:'Zoë',last_name:'Lee',address_1:'1 Main St',country_code:'us',province:'WA',city:'Seattle',postal_code:'98101',phone:'5550100'}
+const address = {first_name:'Zoë',last_name:'Lee',address_1:'1 Main St',country_code:'us',province:'WA',city:'Seattle',postal_code:'98101',phone:'+12065552345'}
 const session = {id:'payses_709',amount:'12.34',currency_code:'usd',email:'a@example.test',ip:'192.0.2.1',address,
   storefront:'https://shop.example.test',backUrl:'https://shop.example.test/return?a=1&b=2',noticeUrl:'https://api.example.test/webhooks/oceanpayment'}
 const secret = 'fixture-709'
@@ -124,13 +124,13 @@ test('complete-cart compensation logs the refusal after capture without a refund
 // byte-for-byte; Klarna & Afterpay match origin/main minus removed ship_* fields).
 for(const [method,terminal,signature,wire,signValue] of [
   ['Credit Card','card','f4e65859cb840d9055ca0fa6e7a69e5ead406ab93fac69b033ee80aa5689e8cf',
-    '9c4792427d3f0fb65fc32733c3272e2ebd91be2a8eee8472be5379c77be33689','5bbdaad38a21a0db4a42ef391e0c0082a77f2c2b40909818553aaa8041c801cd'],
+    '6fb5f9f830656a086da5cd48771da90885d03805d46d84089fedcb19a795d87e','5bbdaad38a21a0db4a42ef391e0c0082a77f2c2b40909818553aaa8041c801cd'],
   ['ApplePay','apple','b470b990ddaa035729f601b3120cff5146cb1737f16703b50f4864789f02ef34',
-    '6e23c66d3491fc0f1a3d31a0682693c692cacf31faac49d284068aa83610e8dd','61f2fb6194239e2a2b92b9519789423322106de6ccf3dcd4cb40f56961ab932d'],
+    '6cdb85402d3d81f5aedfb172ff4d04167628dcf50bc3a8ab51514038be21f28c','61f2fb6194239e2a2b92b9519789423322106de6ccf3dcd4cb40f56961ab932d'],
   ['Klarna','klarna','d81c44f91f7b4dd443e09a643e5923931d9ab18ef6a3d81d12a7c47d911b92b9',
-    'f72799a4fa906e2c0c9a005e597aa24659e0cea0f1eb031bea70b7e6ea1ba56e','7da44302b8a116bbfb528ad3ea7077950bafc7029770a96d260b238432e3f2fe'],
+    'a6e7c1e470cd976e3efc3b8b6413d96461acf6ece8bb0794631dbe66f76257a4','7da44302b8a116bbfb528ad3ea7077950bafc7029770a96d260b238432e3f2fe'],
   ['Afterpay','afterpay','2a1f9b547e9be893d9a59f2f53e5a3051e624288db5dba9197e5a3558fb286b0',
-    'e192bec13a6339e175f341df46f5b998bbc8d248a624464d1dcec172ebfad0f3','4a8131200b3afa228f76b9e057a213fda41606b79f5f302257dee123a90c5d1a'],
+    'c3daea6f721e8977dc17768873a262c616169c8323892f14eaee348443d2099a','4a8131200b3afa228f76b9e057a213fda41606b79f5f302257dee123a90c5d1a'],
 ] as const) test(method+' request and signed callback bytes',()=>{
   const credentials={account:'acct',terminal,code:secret}
   const input={...session,method,publicKey:'public-709'}

@@ -14,7 +14,7 @@ import { finance, fixture } from './customization-fixture'
 
 const actor = {type:'card' as const,id:'holder'}
 const shipping = {first_name:'Recipient',last_name:'Lee',address_1:'1 Ship St',city:'Seattle',province:'WA',
-  country_code:'us',postal_code:'98101',phone:'2065550100'}
+  country_code:'us',postal_code:'98101',phone:'+12065552345'}
 const billing = {...shipping,first_name:'Payer',address_1:'2 Bill St',city:'Toronto',province:'ON',country_code:'ca',postal_code:'M5V 1A1'}
 const contact = {contact_version:1,email:'payer@example.test',shipping_address:shipping,same_address:false,billing_address:billing}
 const ip = '192.0.2.12'

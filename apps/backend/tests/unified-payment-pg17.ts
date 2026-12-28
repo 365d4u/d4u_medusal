@@ -49,7 +49,7 @@ import { paypalReference } from '../src/modules/unified-payment/webhooks'
 import type { UnifiedPaymentChannel, UnifiedTargetLocator } from '../src/shared/contracts'
 import type { Row } from '../src/modules/customization/store'
 
-const address={first_name:'Test',last_name:'Checkout',address_1:'1 Main St',city:'Seattle',phone:'2065550100',
+const address={first_name:'Test',last_name:'Checkout',address_1:'1 Main St',city:'Seattle',phone:'+12065552345',
   country_code:'us',postal_code:'98101',province:'WA'}
 const contact={email:'payer@example.test',shipping_address:address}
 const env={

@@ -4,7 +4,7 @@ import { CheckoutError, withCartLock } from '../modules/storefront-checkout/data
 import { requirePaymentDetails } from '../modules/storefront-checkout/payment-details'
 import { database } from '../modules/payment-shared/security'
 import type { AuthenticatedMedusaRequest, MedusaStoreRequest, MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
-import { buildOrderNotificationConsentRecord, parseAttributionV1, StorefrontInputError, type AttributionV1 } from '../shared/contracts'
+import { buildOrderNotificationConsentRecord, parseAndNormalizePaymentPhone, parseAttributionV1, StorefrontInputError, type AttributionV1 } from '../shared/contracts'
 import { validateAccountAccess } from './account-http'
 import { hasActiveCategorySql, highCustomTree } from './storefront-categories'
 import { standardVariant } from './storefront-pricing'
@@ -23,6 +23,30 @@ export async function validateCartBearer(req: MedusaRequest, res: MedusaResponse
 }
 
 export function protectCartMetadata(req: MedusaRequest, res: MedusaResponse, next: (err?: unknown) => void) {
+  const body = req.body as Record<string, unknown> | undefined
+  const validatedBody = req.validatedBody as Record<string, unknown> | undefined
+  for (const addressKey of ['shipping_address', 'billing_address'] as const) {
+    const rawAddr = body?.[addressKey]
+    if (!rawAddr || typeof rawAddr !== 'object' || Array.isArray(rawAddr)) continue
+    const addr = rawAddr as Record<string, unknown>
+    if (!Object.hasOwn(addr, 'phone') || addr.phone === undefined || addr.phone === null) continue
+    if (typeof addr.phone !== 'string') {
+      res.status(400).json({ code: 'INVALID_INPUT', message: 'Enter a valid phone number.' })
+      return
+    }
+    if (!addr.phone.trim()) continue
+    const countryCode = typeof addr.country_code === 'string' ? addr.country_code : undefined
+    const parsedPhone = parseAndNormalizePaymentPhone(addr.phone, countryCode)
+    if (!parsedPhone.ok) {
+      res.status(400).json({ code: 'INVALID_INPUT', message: parsedPhone.error })
+      return
+    }
+    addr.phone = parsedPhone.value.e164
+    const validatedAddr = validatedBody?.[addressKey]
+    if (validatedAddr && typeof validatedAddr === 'object' && !Array.isArray(validatedAddr)) {
+      ;(validatedAddr as Record<string, unknown>).phone = parsedPhone.value.e164
+    }
+  }
   const metadata = (req.body as { metadata?: Record<string,unknown> })?.metadata
   if (!metadata) return next()
   if (Object.hasOwn(metadata,'checkout_note') && (typeof metadata.checkout_note!=='string' ||

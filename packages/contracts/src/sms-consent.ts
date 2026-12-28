@@ -1,3 +1,5 @@
+import { normalizePaymentPhoneToE164 } from './card-payment-contact'
+
 export const SMS_CONSENT_COPY_VERSION = '2026-12-20'
 export const SMS_CONSENT_ORDER_SUPPORT_COPY = 'I agree to receive SMS messages from 365D4U regarding my custom jewelry orders, design updates, shipping notifications, and customer support.'
 export const SMS_CONSENT_CARRIER_DISCLOSURE = 'Message frequency varies. Msg & data rates may apply. Reply STOP to opt out. Reply HELP for help.'
@@ -65,12 +67,9 @@ function invalid(code: InvalidCode, message: string = SMS_CONSENT_ERRORS[code]):
 const controls = /[\p{Cc}\p{Cs}]/u
 const lengthOf = (text: string) => Array.from(text).length
 
-export function normalizeSmsConsentPhone(raw: unknown): string | null {
+export function normalizeSmsConsentPhone(raw: unknown, defaultCountry = 'US'): string | null {
   if (typeof raw !== 'string' || lengthOf(raw) > 32 || /[\0\p{Cs}]/u.test(raw)) return null
-  const trimmed = raw.trim()
-  if (!/^\+?[0-9\s().-]+$/.test(trimmed)) return null
-  const normalized = trimmed.replace(/[\s().-]+/g, '')
-  return /^\+?[0-9]{7,15}$/.test(normalized) ? normalized : null
+  return normalizePaymentPhoneToE164(raw, defaultCountry)
 }
 
 function validName(raw: unknown): raw is string {

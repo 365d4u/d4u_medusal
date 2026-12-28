@@ -9,6 +9,7 @@ import {
 } from '@/lib/checkout-validation'
 import { checkoutUI } from './CheckoutLayout'
 import { CheckoutFieldErrorText } from './CheckoutValidationUI'
+import { PhoneNumberInput } from './PhoneNumberInput'
 import { states } from '@/lib/us-states'
 
 export const fieldStyle =
@@ -111,11 +112,31 @@ export function CheckoutAddress({
       !err && invalidId === id
         ? { 'aria-invalid': true as const, 'aria-describedby': 'checkout-required-message' }
         : {}
+    if (key === 'phone') {
+      return (
+        <PhoneNumberInput
+          id={id}
+          label={required ? label + ' *' : label}
+          value={value.phone}
+          countryCode={value.country_code}
+          required={required}
+          maxLength={PAYMENT_ADDRESS_MAX_LENGTHS.phone}
+          autoComplete={kind + ' ' + autoComplete}
+          error={err}
+          errorId={`${id}-error`}
+          {...fallbackInvalid}
+          onChange={(nextPhone) => edit({ ...value, phone: nextPhone })}
+          onBlur={(currentPhone) => {
+            onFieldBlur?.('phone', currentPhone)
+          }}
+        />
+      )
+    }
     return (
       <CheckoutField
         id={id}
         label={required ? label + ' *' : label}
-        type={key === 'phone' ? 'tel' : 'text'}
+        type="text"
         maxLength={PAYMENT_ADDRESS_MAX_LENGTHS[key]}
         error={err}
         errorId={`${id}-error`}
@@ -267,6 +288,9 @@ export function CheckoutAddress({
             ) : (
               field('province', 'State / Region (optional)', 'address-level1', false)
             )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 lg:gap-4 items-start">
             {field(
               'postal_code',
               us ? 'ZIP Code' : ca ? 'Postal code' : 'Postal code (optional)',

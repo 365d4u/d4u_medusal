@@ -60,7 +60,7 @@ const VALID_US_SHIPPING: CardPaymentAddressFormState = {
   province: 'WA',
   postal_code: '98101',
   country_code: 'US',
-  phone: '2065550123',
+  phone: '2065552323',
 }
 
 const VALID_US_BILLING: CardPaymentAddressFormState = {
@@ -72,7 +72,7 @@ const VALID_US_BILLING: CardPaymentAddressFormState = {
   province: 'NY',
   postal_code: '10022-1234',
   country_code: 'US',
-  phone: '+12125550194',
+  phone: '+12125552394',
 }
 
 const VALID_CA_SHIPPING: CardPaymentAddressFormState = {
@@ -84,7 +84,7 @@ const VALID_CA_SHIPPING: CardPaymentAddressFormState = {
   province: 'ON',
   postal_code: 'M5V 3L9',
   country_code: 'CA',
-  phone: '+14165550101',
+  phone: '+14165552301',
 }
 
 const FIVE_CHANNEL_POLICY: PaymentCardPolicy = {
@@ -380,7 +380,7 @@ describe('Item 378 Wave 2A Unit: Card contact v1 validation, wire contract, fing
       province: 'WA',
       postal_code: '98101',
       country_code: 'us',
-      phone: '2065550123',
+      phone: '+12065552323',
     })
 
     // 2. same_address = false -> sends distinct shipping_address + 9-key billing_address without nested email
@@ -515,7 +515,7 @@ describe('Item 378 Wave 2A Unit: Card contact v1 validation, wire contract, fing
       '3 Main St',
       'Seattle',
       '98101',
-      '2065550123',
+      '2065552323',
       secretToken,
     ]) {
       assert.equal(fp1.includes(secret), false, `Fingerprint must not contain ${secret}`)
@@ -938,7 +938,7 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
       city: 'Seattle',
       province: 'WA',
       postalCode: '98101',
-      phone: '2065550123',
+      phone: '2065552323',
       ...overrides,
     }
     await page.fill('#card-email', opts.email)
@@ -982,7 +982,7 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
       city: 'New York',
       province: 'NY',
       postalCode: '10022',
-      phone: '+12125550194',
+      phone: '+12125552394',
       ...overrides,
     }
     await page.selectOption('#card-billing-country', opts.country)
@@ -1278,7 +1278,7 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
       province: 'WA',
       postal_code: '98101',
       country_code: 'us',
-      phone: '2065550123',
+      phone: '+12065552323',
     })
   })
 
@@ -1421,8 +1421,8 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
     const cookie = (await page.context().cookies()).find(c => c.name.includes('checkout_draft'))
     assert.ok(cookie?.httpOnly && cookie.secure && cookie.sameSite === 'Lax')
     assert.equal(cookie.path, '/pay/api/checkout-draft')
-    assert.doesNotMatch(cookie.value, /Casey|payer|Seattle|Fifth|2065550123/)
-    await inspectDraft(page, origin, /payer\.378@|Seattle|Casey|2065550123|3 Main St|Morgan|725 Fifth|4111111111111111|cvv/i)
+    assert.doesNotMatch(cookie.value, /Casey|payer|Seattle|Fifth|2065552323/)
+    await inspectDraft(page, origin, /payer\.378@|Seattle|Casey|2065552323|3 Main St|Morgan|725 Fifth|4111111111111111|cvv/i)
     const other = await page.context().newPage()
     await other.goto(link)
     assert.equal(await other.inputValue('#card-email'), '')
@@ -1430,7 +1430,7 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
     await page.goto(link)
     assert.equal(await page.inputValue('#card-email'), 'payer.378@example.test')
     assert.equal(await page.inputValue('#card-shipping-first-name'), 'Casey')
-    assert.equal(await page.inputValue('#card-shipping-phone'), '2065550123')
+    assert.equal(await page.inputValue('#card-shipping-phone'), '2065552323')
     assert.equal(await page.inputValue('#card-shipping-address-1'), '3 Main St')
     assert.equal(await page.inputValue('#card-billing-address-1'), '725 Fifth Avenue')
     assert.equal(await page.inputValue('#card-billing-first-name'), 'Morgan')
@@ -1438,8 +1438,8 @@ describe('Item 378 Wave 2A Playwright Chromium E2E: Layout alignment, strict Pay
     // with zero plaintext PII in Web Storage until terminal/logout.
     await page.reload()
     assert.equal(await page.inputValue('#card-email'), 'payer.378@example.test')
-    assert.equal(await page.inputValue('#card-shipping-phone'), '2065550123')
-    await inspectDraft(page, origin, /payer\.378@|Seattle|Casey|2065550123|3 Main St|Morgan|725 Fifth|4111111111111111|cvv/i)
+    assert.equal(await page.inputValue('#card-shipping-phone'), '2065552323')
+    await inspectDraft(page, origin, /payer\.378@|Seattle|Casey|2065552323|3 Main St|Morgan|725 Fifth|4111111111111111|cvv/i)
     state.cards.set(token, {
       ...state.cards.get(token)!,
       status: 'paid',

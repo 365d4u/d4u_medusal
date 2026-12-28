@@ -59,7 +59,7 @@ test('standard checkout prepares and initiates card and Apple Pay at and above t
   }) }) }
   const native = checkoutNative(scope as any)
   const cart = saleCart()
-  const billing = { ...cart.shipping_address, phone: '2125550194', province: 'CA', postal_code: '10000' }
+  const billing = { ...cart.shipping_address, phone: '+12125552345', province: 'CA', postal_code: '10000' }
   const secret = 'checkout-fixture'
   for (const [id, Provider] of [
     ['pp_oceanpayment_oceanpayment', OceanPaymentProvider],

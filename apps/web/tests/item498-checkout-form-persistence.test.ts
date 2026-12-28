@@ -187,7 +187,7 @@ describe('Item 498 Unit: SHA-256 sync key isolation, P1/P2 BFF enforcement, and 
     province: 'NY',
     country_code: 'US',
     postal_code: '10022',
-    phone: '+12125550194',
+    phone: '+12125552394',
   }
   const billing = {
     first_name: 'Maya',
@@ -198,7 +198,7 @@ describe('Item 498 Unit: SHA-256 sync key isolation, P1/P2 BFF enforcement, and 
     province: 'NY',
     country_code: 'US',
     postal_code: '10017',
-    phone: '+12125550199',
+    phone: '+12125552399',
   }
   const contact = {
     email: '1boss@gmail.com',
@@ -958,7 +958,7 @@ describe('Item 498 Unit: SHA-256 sync key isolation, P1/P2 BFF enforcement, and 
         depositBrief: {
           metal_preference: '18K Yellow Gold 黄金',
           size_note: '20 inches / 50cm',
-          preferred_contact: 'WhatsApp +12125550194',
+          preferred_contact: 'WhatsApp +12125552394',
           notes: notesText,
         },
       }
@@ -2140,7 +2140,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
     await p.locator('#card-shipping-city').fill('New York')
     await p.locator('#card-shipping-province').selectOption('NY')
     await p.locator('#card-shipping-postal-code').fill('10022')
-    await p.locator('#card-shipping-phone').fill('+12125550194')
+    await p.locator('#card-shipping-phone').fill('+12125552394')
     await p.getByTestId('card-same-billing-address').uncheck()
     await p.locator('#card-billing-first-name').fill('Maya')
     await p.locator('#card-billing-last-name').fill('Lin')
@@ -2148,7 +2148,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
     await p.locator('#card-billing-city').fill('New York')
     await p.locator('#card-billing-province').selectOption('NY')
     await p.locator('#card-billing-postal-code').fill('10017')
-    await p.locator('#card-billing-phone').fill('+12125550199')
+    await p.locator('#card-billing-phone').fill('+12125552399')
 
     await p.locator('[data-testid="deposit-optional-brief"] summary').click()
     await p.locator('#deposit-brief-metal').fill('14K Yellow Gold')
@@ -2163,7 +2163,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
 
     await assertZeroPiiAndCardFieldsInStorage(
       p,
-      /1boss\.deposit|Wilson|Fifth Avenue|Madison Ave|2125550194|engraving detail/i
+      /1boss\.deposit|Wilson|Fifth Avenue|Madison Ave|2125552394|engraving detail/i
     )
 
     // Reload BEFORE clicking Pay: encrypted cookie + opaque nonce preserves all 798 chars of notes (P2-2)
@@ -2228,7 +2228,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
 
     await assertZeroPiiAndCardFieldsInStorage(
       p,
-      /1boss\.deposit|Wilson|Fifth Avenue|Madison Ave|2125550194|Maya/i,
+      /1boss\.deposit|Wilson|Fifth Avenue|Madison Ave|2125552394|Maya/i,
       [LAZY_DEPOSIT_CARD_TOKEN]
     )
 
@@ -2261,7 +2261,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
     await p.locator('#card-shipping-city').fill('New York')
     await p.locator('#card-shipping-province').selectOption('NY')
     await p.locator('#card-shipping-postal-code').fill('10005')
-    await p.locator('#card-shipping-phone').fill('+12125550111')
+    await p.locator('#card-shipping-phone').fill('+12125552311')
     await p.getByTestId('card-same-billing-address').uncheck()
     await p.locator('#card-billing-first-name').fill('Sam')
     await p.locator('#card-billing-last-name').fill('River')
@@ -2269,13 +2269,13 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
     await p.locator('#card-billing-city').fill('New York')
     await p.locator('#card-billing-province').selectOption('NY')
     await p.locator('#card-billing-postal-code').fill('10166')
-    await p.locator('#card-billing-phone').fill('+12125550112')
+    await p.locator('#card-billing-phone').fill('+12125552312')
     await p.getByTestId('card-payment-method-paypal_ppcp').click()
 
     await p.getByTestId('card-pay-button').click()
     await p.waitForURL((u) => u.hostname === 'www.sandbox.paypal.com')
 
-    await inspectDraft(p, origin, /1direct@|Alex|Broadway|Park Ave|2125550111|4111111111111111|cvv/i)
+    await inspectDraft(p, origin, /1direct@|Alex|Broadway|Park Ave|2125552311|4111111111111111|cvv/i)
 
     // Hosted cancellation without a cancelled query flag restores the same card draft.
     await p.goto(`/pay/${CARD_TOKEN_A}`, { waitUntil: 'networkidle' })
@@ -2569,7 +2569,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
     await p.locator('#shipping-city').fill('New York')
     await p.locator('#shipping-province').selectOption('NY')
     await p.locator('#shipping-postal-code').fill('10174')
-    await p.locator('#shipping-phone').fill('+12125550144')
+    await p.locator('#shipping-phone').fill('+12125552344')
     await p.getByTestId('checkout-shipping-options').getByText('FREE', { exact: true }).waitFor({ state: 'visible' })
 
     await p.getByLabel(/Use same address for billing/i).uncheck()
@@ -2579,7 +2579,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
     await p.locator('#billing-city').fill('New York')
     await p.locator('#billing-province').selectOption('NY')
     await p.locator('#billing-postal-code').fill('10005')
-    await p.locator('#billing-phone').fill('+12125550155')
+    await p.locator('#billing-phone').fill('+12125552355')
 
     await p.getByLabel('Add a note to your order').check()
     await p.getByLabel('Order note').fill('Gift box with black ribbon please')
@@ -2698,7 +2698,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
       province: 'IL',
       postal_code: '60601',
       country_code: 'US',
-      phone: '+13125550100',
+      phone: '+13125552300',
     }
 
     await p.goto(`/payit/200498/${PAYIT_KEY_A}`, { waitUntil: 'networkidle' })
@@ -2712,7 +2712,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
     await p.locator('#invoice-shipping-city').fill('Miami')
     await p.locator('#invoice-shipping-province').selectOption('FL')
     await p.locator('#invoice-shipping-postal-code').fill('33131')
-    await p.locator('#invoice-shipping-phone').fill('+13055550188')
+    await p.locator('#invoice-shipping-phone').fill('+13055552388')
     await p.getByLabel(/Use same address for billing/i).uncheck()
     await p.locator('#invoice-billing-first-name').fill('David')
     await p.locator('#invoice-billing-last-name').fill('Stone')
@@ -2720,7 +2720,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
     await p.locator('#invoice-billing-city').fill('Boston')
     await p.locator('#invoice-billing-province').selectOption('MA')
     await p.locator('#invoice-billing-postal-code').fill('02116')
-    await p.locator('#invoice-billing-phone').fill('+16175550177')
+    await p.locator('#invoice-billing-phone').fill('+16175552377')
     await p.getByTestId('invoice-method-pp_oceanpayment-klarna_oceanpayment').click()
 
     await p.getByTestId('invoice-pay-button').click()
@@ -2734,7 +2734,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
     assert.equal(await p.isChecked('[data-testid="invoice-method-pp_oceanpayment-klarna_oceanpayment"]'), true)
     await assertZeroPiiAndCardFieldsInStorage(
       p,
-      /modified\.payer|Claire|Brickell|Boylston|3055550188/i,
+      /modified\.payer|Claire|Brickell|Boylston|3055552388/i,
       [INVOICE_TOKEN_A, INVOICE_TOKEN_B]
     )
 
@@ -2813,7 +2813,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
     await p.locator('#card-shipping-city').fill('New York')
     await p.locator('#card-shipping-province').selectOption('NY')
     await p.locator('#card-shipping-postal-code').fill('10001')
-    await p.locator('#card-shipping-phone').fill('+12125550101')
+    await p.locator('#card-shipping-phone').fill('+12125552301')
     await p.getByTestId('card-same-billing-address').uncheck()
     await p.locator('#card-billing-first-name').fill('Bill')
     await p.locator('#card-billing-last-name').fill('Owner')
@@ -2821,7 +2821,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
     await p.locator('#card-billing-city').fill('New York')
     await p.locator('#card-billing-province').selectOption('NY')
     await p.locator('#card-billing-postal-code').fill('10002')
-    await p.locator('#card-billing-phone').fill('+12125550102')
+    await p.locator('#card-billing-phone').fill('+12125552302')
     await p.getByTestId('card-payment-method-paypal_ppcp').click()
     await p.getByTestId('card-pay-button').click()
     await p.waitForURL((u) => u.hostname === 'www.sandbox.paypal.com')
@@ -2975,7 +2975,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
     await p.locator('#shipping-city').fill('New York')
     await p.locator('#shipping-province').selectOption('NY')
     await p.locator('#shipping-postal-code').fill('10001')
-    await p.locator('#shipping-phone').fill('+12125550190')
+    await p.locator('#shipping-phone').fill('+12125552390')
     await p.getByTestId('checkout-shipping-options').getByText('FREE', { exact: true }).waitFor({ state: 'visible' })
     await p.getByTestId('payment-method-pp_oceanpayment-klarna_oceanpayment').click()
     await p.waitForTimeout(350) // let debounced save finish first
@@ -3029,7 +3029,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
             email: 'resume@example.test',
             shipping: {
               first_name: 'Res', last_name: 'Ume', address_1: '1 St', address_2: '',
-              city: 'NY', province: 'NY', country_code: 'US', postal_code: '10001', phone: '2125550100',
+              city: 'NY', province: 'NY', country_code: 'US', postal_code: '10001', phone: '2125552300',
             },
             sameAddress: true,
           },
@@ -3280,7 +3280,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
     await p.locator('#shipping-city').fill('New York')
     await p.locator('#shipping-province').selectOption('NY')
     await p.locator('#shipping-postal-code').fill('10001')
-    await p.locator('#shipping-phone').fill('+12125550191')
+    await p.locator('#shipping-phone').fill('+12125552391')
     await p.getByTestId('checkout-shipping-options').getByText('FREE', { exact: true }).waitFor({ state: 'visible' })
     await p.getByLabel('Add a note to your order').check()
     await p.getByLabel('Order note').fill('Retractable race note')
@@ -3439,7 +3439,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
     await p.locator('#card-shipping-city').fill('New York')
     await p.locator('#card-shipping-province').selectOption('NY')
     await p.locator('#card-shipping-postal-code').fill('10022')
-    await p.locator('#card-shipping-phone').fill('+12125550188')
+    await p.locator('#card-shipping-phone').fill('+12125552388')
     await p.getByTestId('card-same-billing-address').uncheck()
     await p.locator('#card-billing-first-name').fill('Lin')
     await p.locator('#card-billing-last-name').fill('Mei')
@@ -3447,7 +3447,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
     await p.locator('#card-billing-city').fill('New York')
     await p.locator('#card-billing-province').selectOption('NY')
     await p.locator('#card-billing-postal-code').fill('10017')
-    await p.locator('#card-billing-phone').fill('+12125550189')
+    await p.locator('#card-billing-phone').fill('+12125552389')
     await p.locator('[data-testid="deposit-optional-brief"] summary').click()
     for (const notesSample of [cjkNotes, emojiNotes]) {
       const saveUni = p.waitForResponse(
@@ -3478,7 +3478,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
     await p.locator('#card-shipping-city').fill('New York')
     await p.locator('#card-shipping-province').selectOption('NY')
     await p.locator('#card-shipping-postal-code').fill('10001')
-    await p.locator('#card-shipping-phone').fill('+12125550177')
+    await p.locator('#card-shipping-phone').fill('+12125552377')
     assert.equal((await saveCardForDel).status(), 200)
     await p.waitForTimeout(300) // settle final edit save
 
@@ -3557,7 +3557,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
             email: 'unpaid.new@example.test',
             shipping: {
               first_name: 'New', last_name: 'Bag', address_1: '10 New Bag Ave', address_2: '',
-              city: 'New York', province: 'NY', country_code: 'US', postal_code: '10001', phone: '+12125550133',
+              city: 'New York', province: 'NY', country_code: 'US', postal_code: '10001', phone: '+12125552333',
             },
             sameAddress: true,
           },
@@ -3942,7 +3942,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
       await p.locator('#shipping-city').fill('New York')
       await p.locator('#shipping-province').selectOption('NY')
       await p.locator('#shipping-postal-code').fill('10001')
-      await p.locator('#shipping-phone').fill('+12125550144')
+      await p.locator('#shipping-phone').fill('+12125552344')
       await p.getByTestId('checkout-shipping-options').getByText('FREE', { exact: true }).waitFor({ state: 'visible' })
       await p.getByTestId('payment-method-pp_oceanpayment-klarna_oceanpayment').click()
       await p.waitForTimeout(300)
@@ -4038,7 +4038,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
               email: 'taba.cart@example.test',
               shipping: {
                 first_name: 'Tab', last_name: 'A', address_1: '10 Cart St', address_2: '',
-                city: 'New York', province: 'NY', country_code: 'US', postal_code: '10001', phone: '+12125550111',
+                city: 'New York', province: 'NY', country_code: 'US', postal_code: '10001', phone: '+12125552311',
               },
               sameAddress: true,
             },

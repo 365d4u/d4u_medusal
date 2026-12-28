@@ -23,7 +23,7 @@ test('Invoice amount is calculated from validated line items, ignoring supplied 
 })
 test('Invoice address validates required fields and normalizes country',()=>{
   assert.throws(()=>cleanInvoiceAddress({country_code:'US'}))
-  const address={first_name:'Test',last_name:'Buyer',address_1:'1 Main St',city:'San Jose',country_code:'US',phone:'2025550100'}
+  const address={first_name:'Test',last_name:'Buyer',address_1:'1 Main St',city:'San Jose',country_code:'US',phone:'+12025552345'}
   assert.equal(cleanInvoiceAddress({...address,province:'CA',postal_code:'95110'}).country_code,'us')
   for (const country_code of ['US','ca']) {
     assert.throws(()=>cleanInvoiceAddress({...address,country_code,province:'  ',postal_code:'12345'}))
@@ -145,7 +145,7 @@ test('beginInvoicePayment ignores soft-deleted Ocean failure receipts when inspe
       `INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at,deleted_at) VALUES($1,$2,$3,now(),now(),now())`,
       ['rcpt_deleted', 'ocean-receipt:payses_sd_1', JSON.stringify({ payment_status: '0' })]
     )
-    const billing = { first_name: 'Test', last_name: 'Buyer', address_1: '1 Main St', address_2: '', city: 'San Jose', province: 'CA', postal_code: '95110', country_code: 'us', phone: '2025550100' }
+    const billing = { first_name: 'Test', last_name: 'Buyer', address_1: '1 Main St', address_2: '', city: 'San Jose', province: 'CA', postal_code: '95110', country_code: 'us', phone: '+12025552345' }
     const existingSession = {
       id: 'payses_sd_1',
       provider_id: 'pp_oceanpayment_oceanpayment',

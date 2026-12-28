@@ -55,7 +55,7 @@ const SAMPLE_SHIPPING = {
   province: 'NY',
   country_code: 'US',
   postal_code: '10022',
-  phone: '+12125550194',
+  phone: '+12125552394',
 }
 
 const SAMPLE_BILLING = {
@@ -67,7 +67,7 @@ const SAMPLE_BILLING = {
   province: 'NY',
   country_code: 'US',
   postal_code: '10017',
-  phone: '+12125550199',
+  phone: '+12125552399',
 }
 
 const SAMPLE_DRAFT: CheckoutDraft = {
@@ -375,7 +375,7 @@ describe('Checkout form refresh draft: proxy host trust, keepalive reload race, 
         )
         assert.doesNotMatch(
           rawEntries,
-          /buyer@example\.test|Wilson|Fifth Avenue|2125550194|Gift wrap|18K White Gold|card_number|cvv/i,
+          /buyer@example\.test|Wilson|Fifth Avenue|2125552394|Gift wrap|18K White Gold|card_number|cvv/i,
           `${entry.kind}: sessionStorage must contain zero plaintext PII`
         )
         const legacyIdx = JSON.parse(sessionStorage.getItem('d4u_checkout_draft_v1') || 'null')

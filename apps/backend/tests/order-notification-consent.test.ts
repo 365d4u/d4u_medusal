@@ -14,6 +14,9 @@ import {
   freezePaymentContact,
   readCardPaymentContact,
 } from '../src/modules/payment-shared/payment-contact'
+import { cleanInvoiceAddress } from '../src/lib/invoices'
+import { protectCartMetadata } from '../src/lib/storefront-cart-access'
+import { oceanHostedBillingFields } from '../src/modules/oceanpayment/session'
 import { recordCheckoutSmsConsentAudit } from '../src/modules/payment-shared/order-notification-consent'
 
 async function setupDb(includeSmsTable = true) {
@@ -49,7 +52,7 @@ test('Item 894: order_notification_consent freezes into d4u_payment_contact with
     province: 'NY',
     postal_code: '10022',
     country_code: 'us',
-    phone: '+1 (212) 555-0194',
+    phone: '+1 (310) 555-2345',
   }
   const contact = assertCardPaymentContact(
     { contact_version: 1, email: 'buyer@example.test', shipping_address: shipping, order_notification_consent: true },
@@ -150,7 +153,7 @@ test('Item 894: order_notification_consent freezes into d4u_payment_contact with
     first_name: shipping.first_name,
     last_name: shipping.last_name,
     email: 'BUYER@EXAMPLE.TEST',
-    phone: '+12125550194',
+    phone: '+13105552345',
     source_url: '/pay',
     ip_address: '203.0.113.10',
     user_agent: 'Mozilla/5.0 Test',
@@ -161,7 +164,7 @@ test('Item 894: order_notification_consent freezes into d4u_payment_contact with
   assert.equal(auditRows[0].sms_consent, true)
   assert.equal(auditRows[0].consent_copy_version, ORDER_NOTIFICATION_CONSENT_COPY_VERSION)
   assert.equal(auditRows[0].source_url, '/pay')
-  assert.equal(auditRows[0].phone_normalized, '+12125550194')
+  assert.equal(auditRows[0].phone_normalized, '+13105552345')
 
   // Opt-out (false) freezes granted=false & consented_at=null and never writes audit rows
   await freezePaymentContact(db, {
@@ -197,8 +200,102 @@ test('Item 894: order_notification_consent freezes into d4u_payment_contact with
     first_name: 'Ada',
     last_name: 'Test',
     email: 'ada@example.test',
-    phone: '2125550194',
+    phone: '3105552345',
     source_url: '/checkout',
   })
   assert.equal(skipped, false)
+})
+
+test('backend cart, invoice, and Oceanpayment boundaries enforce SMS-reachable E.164 phone normalization', () => {
+  // 1. Cart middleware normalizes valid phones to E.164 and preserves shipping_only payloads without phone
+  const runCartMiddleware = (body: Record<string, unknown>) => {
+    let statusCode = 200
+    let payload: unknown = null
+    let nextCalled = false
+    const req = { body, validatedBody: structuredClone(body) } as any
+    const res = {
+      status(code: number) {
+        statusCode = code
+        return this
+      },
+      json(data: unknown) {
+        payload = data
+        return this
+      },
+    } as any
+    protectCartMetadata(req, res, () => {
+      nextCalled = true
+    })
+    return { statusCode, payload, nextCalled, body: req.body, validatedBody: req.validatedBody }
+  }
+
+  const shippingOnly = runCartMiddleware({
+    shipping_address: { city: 'New York', province: 'NY', postal_code: '10022', country_code: 'us' },
+  })
+  assert.equal(shippingOnly.nextCalled, true)
+
+  const usCart = runCartMiddleware({
+    shipping_address: { country_code: 'US', phone: '(310) 555-2345' },
+    billing_address: { country_code: 'GB', phone: '07911 123456' },
+  })
+  assert.equal(usCart.nextCalled, true)
+  assert.equal(usCart.body.shipping_address.phone, '+13105552345')
+  assert.equal(usCart.validatedBody.shipping_address.phone, '+13105552345')
+  assert.equal(usCart.body.billing_address.phone, '+447911123456')
+
+  for (const badPhone of ['5552345', '123-456-7890', '000-000-0000', '(310) 555-0199', '(310) 555-2345 ext 12']) {
+    const res = runCartMiddleware({
+      shipping_address: { country_code: 'US', phone: badPhone },
+    })
+    assert.equal(res.nextCalled, false, `Expected cart middleware to reject ${badPhone}`)
+    assert.equal(res.statusCode, 400)
+  }
+
+  // 2. Invoice address cleaner normalizes US/GB/AU local numbers to E.164 and rejects invalid formats
+  const usInv = cleanInvoiceAddress({
+    first_name: 'Ada',
+    last_name: 'Lovelace',
+    address_1: '1 Main St',
+    city: 'Los Angeles',
+    province: 'CA',
+    postal_code: '90001',
+    country_code: 'US',
+    phone: '(310) 555-2345',
+  })
+  assert.equal(usInv.phone, '+13105552345')
+  const auInv = cleanInvoiceAddress({
+    first_name: 'Ada',
+    last_name: 'Lovelace',
+    address_1: '1 George St',
+    city: 'Sydney',
+    province: 'NSW',
+    postal_code: '2000',
+    country_code: 'AU',
+    phone: '0412 345 678',
+  })
+  assert.equal(auInv.phone, '+61412345678')
+  assert.throws(() =>
+    cleanInvoiceAddress({
+      ...usInv,
+      phone: '5552345',
+    })
+  )
+
+  // 3. Oceanpayment hosted billing fields receive canonical E.164 billing_phone
+  const ocean = oceanHostedBillingFields(
+    {
+      first_name: 'Ada',
+      last_name: 'Lovelace',
+      address_1: '1 Main St',
+      city: 'Los Angeles',
+      province: 'CA',
+      postal_code: '90001',
+      country_code: 'US',
+      phone: '(310) 555-2345',
+    },
+    'ada@example.test',
+    '198.51.100.10'
+  )
+  assert.ok(ocean)
+  assert.equal(ocean.billing_phone, '+13105552345')
 })
