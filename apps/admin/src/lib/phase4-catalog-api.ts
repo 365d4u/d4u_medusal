@@ -1,6 +1,11 @@
 import { AdminApiError } from './api-client'
 import { withBasePath } from './base-path'
 import type {
+  ProductOptionSuggestionsResponse,
+  ProductOptionSyncRequest,
+  ProductOptionSyncResponse,
+} from '../../../../packages/contracts/src/product-options.ts'
+import type {
   AdminProductSummary,
   AdminProductImage,
   AdminProductTag,
@@ -122,7 +127,7 @@ export interface RememberedVariantInventoryLink {
 // replaces the entire default scalar field set (`title`, `subtitle`, `handle`, `status`,
 // `description`, `thumbnail`).
 export const PHASE4_PRODUCT_DETAIL_FIELDS =
-  '*categories,*tags,*images,*options,*options.values,*variants,*variants.prices,*variants.prices.price_rules,*sales_channels,+metadata'
+  '*categories,*tags,*images,*options,*options.values,*variants,*variants.options,*variants.prices,*variants.prices.price_rules,*sales_channels,+metadata'
 
 export const PHASE4_PRODUCT_LIST_FIELDS =
   'id,title,subtitle,handle,status,thumbnail,*categories,*tags,*sales_channels,*variants,*variants.prices,+metadata,created_at,updated_at'
@@ -1778,6 +1783,30 @@ export const phase4CatalogApi = {
       method: 'POST',
       body: { title },
     })
+  },
+
+  // Item 909: Store-wide option value suggestions & atomic option-variant sync
+  listProductOptionSuggestions(
+    title: string,
+    signal?: AbortSignal
+  ): Promise<ProductOptionSuggestionsResponse> {
+    return phase4Request(
+      `/api/admin/products/option-suggestions${qs({ title: title.trim() })}`,
+      { signal }
+    )
+  },
+
+  syncProductOption(
+    productId: string,
+    optionId: string,
+    body: ProductOptionSyncRequest
+  ): Promise<
+    Omit<ProductOptionSyncResponse, 'product'> & { product?: Phase4ProductDetail }
+  > {
+    return phase4Request(
+      `/api/admin/products/${encodeURIComponent(productId)}/options/${encodeURIComponent(optionId)}/sync`,
+      { method: 'POST', body: body as unknown as Record<string, unknown> }
+    )
   },
 
   // Product Variants CRUD
