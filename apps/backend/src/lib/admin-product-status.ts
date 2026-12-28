@@ -27,6 +27,7 @@ export function internalProduct(product: Product) {
 export async function safeCatalogWrite(req: MedusaRequest, canPublish: boolean) {
   const path = req.originalUrl.split('?')[0].replace(/\/+$/, '')
   if (!/^\/admin\/(?:products|product-options)(?:\/|$)/.test(path) || path.endsWith('/status')) return true
+  if (/^\/admin\/products\/option-governance\/(?:library|merge\/(?:preview|apply))$/.test(path)) return true
   const body = (req.body ?? {}) as Record<string, any>
   const [, , family, id, resource, variantId, action] = path.split('/')
   if (body.id || body.product_id || (id && body.sales_channels !== undefined && !canPublish)) return false

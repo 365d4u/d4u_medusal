@@ -1,6 +1,14 @@
 import { AdminApiError } from './api-client'
 import { withBasePath } from './base-path'
 import type {
+  ProductOptionGovernanceProductsResponse,
+  ProductOptionGovernanceResponse,
+  ProductOptionLibrarySaveRequest,
+  ProductOptionLibrarySaveResponse,
+  ProductOptionMergeApplyRequest,
+  ProductOptionMergeApplyResponse,
+  ProductOptionMergePreviewRequest,
+  ProductOptionMergePreviewResponse,
   ProductOptionSuggestionsResponse,
   ProductOptionSyncRequest,
   ProductOptionSyncResponse,
@@ -1474,7 +1482,7 @@ function qs(
 async function phase4Request<T>(
   url: string,
   options: {
-    method?: 'GET' | 'POST' | 'DELETE'
+    method?: 'GET' | 'POST' | 'PUT' | 'DELETE'
     body?: Record<string, unknown>
     signal?: AbortSignal
   } = {}
@@ -1807,6 +1815,52 @@ export const phase4CatalogApi = {
       `/api/admin/products/${encodeURIComponent(productId)}/options/${encodeURIComponent(optionId)}/sync`,
       { method: 'POST', body: body as unknown as Record<string, unknown> }
     )
+  },
+
+  // Item 927: Store-wide option governance & standard library
+  getOptionGovernance(signal?: AbortSignal): Promise<ProductOptionGovernanceResponse> {
+    return phase4Request('/api/admin/products/option-governance', { signal })
+  },
+
+  listOptionGovernanceProducts(
+    params: { title: string; value: string; limit?: number },
+    signal?: AbortSignal
+  ): Promise<ProductOptionGovernanceProductsResponse> {
+    return phase4Request(
+      `/api/admin/products/option-governance/products${qs({
+        title: params.title.trim(),
+        value: params.value.trim(),
+        ...(params.limit !== undefined ? { limit: params.limit } : {}),
+      })}`,
+      { signal }
+    )
+  },
+
+  saveOptionLibrary(
+    body: ProductOptionLibrarySaveRequest
+  ): Promise<ProductOptionLibrarySaveResponse> {
+    return phase4Request('/api/admin/products/option-governance/library', {
+      method: 'PUT',
+      body: body as unknown as Record<string, unknown>,
+    })
+  },
+
+  previewOptionMerge(
+    body: ProductOptionMergePreviewRequest
+  ): Promise<ProductOptionMergePreviewResponse> {
+    return phase4Request('/api/admin/products/option-governance/merge/preview', {
+      method: 'POST',
+      body: body as unknown as Record<string, unknown>,
+    })
+  },
+
+  applyOptionMerge(
+    body: ProductOptionMergeApplyRequest
+  ): Promise<ProductOptionMergeApplyResponse> {
+    return phase4Request('/api/admin/products/option-governance/merge/apply', {
+      method: 'POST',
+      body: body as unknown as Record<string, unknown>,
+    })
   },
 
   // Product Variants CRUD

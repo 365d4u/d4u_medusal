@@ -201,6 +201,7 @@ export type OptionComboboxDropdownItem =
       value: string
       count: number
       normalizedKey: string
+      isStandard: boolean
       alreadySelected: false
     }
   | {
@@ -210,6 +211,7 @@ export type OptionComboboxDropdownItem =
       existingPillId: string
       count: number | null
       normalizedKey: string
+      isStandard: boolean
       alreadySelected: true
     }
   | {
@@ -218,6 +220,7 @@ export type OptionComboboxDropdownItem =
       value: string
       count: number
       normalizedKey: string
+      isStandard: boolean
       alreadySelected: boolean
       existingPillId?: string
     }
@@ -226,6 +229,7 @@ export type OptionComboboxDropdownItem =
       key: string
       value: string
       normalizedKey: string
+      isStandard: false
       alreadySelected: false
     }
 
@@ -286,7 +290,12 @@ export function buildOptionComboboxDropdown(params: {
         similarSuggestions.push(s)
       }
     }
-    similarSuggestions.sort((a, b) => b.count - a.count || a.canonical.localeCompare(b.canonical))
+    similarSuggestions.sort((a, b) => {
+      const aStd = a.is_standard === true ? 1 : 0
+      const bStd = b.is_standard === true ? 1 : 0
+      if (aStd !== bStd) return bStd - aStd
+      return b.count - a.count || a.canonical.localeCompare(b.canonical)
+    })
   }
 
   // Filter matching store suggestions
@@ -318,6 +327,9 @@ export function buildOptionComboboxDropdown(params: {
       const bStarts = b.canonical.toLowerCase().startsWith(queryLower) ? 1 : 0
       if (aStarts !== bStarts) return bStarts - aStarts
     }
+    const aStd = a.is_standard === true ? 1 : 0
+    const bStd = b.is_standard === true ? 1 : 0
+    if (aStd !== bStd) return bStd - aStd
     if (a.count !== b.count) return b.count - a.count
     return a.canonical.localeCompare(b.canonical)
   })
@@ -333,6 +345,7 @@ export function buildOptionComboboxDropdown(params: {
       value: exactStoreMatch.canonical,
       count: exactStoreMatch.count,
       normalizedKey: exactStoreMatch.normalizedKey,
+      isStandard: exactStoreMatch.is_standard === true,
       alreadySelected: false,
     })
     emittedKeys.add(exactStoreMatch.normalizedKey)
@@ -347,6 +360,7 @@ export function buildOptionComboboxDropdown(params: {
       existingPillId: matchedSelectedPill.id,
       count: exactStoreCandidate?.count ?? null,
       normalizedKey: queryKey,
+      isStandard: exactStoreCandidate?.is_standard === true,
       alreadySelected: true,
     })
     emittedKeys.add(queryKey)
@@ -365,6 +379,7 @@ export function buildOptionComboboxDropdown(params: {
       value: s.canonical,
       count: s.count,
       normalizedKey: s.normalizedKey,
+      isStandard: s.is_standard === true,
       alreadySelected: Boolean(selectedPill),
       existingPillId: selectedPill?.id,
     })
@@ -378,6 +393,7 @@ export function buildOptionComboboxDropdown(params: {
       key: `create:${queryKey}`,
       value: trimmedQuery,
       normalizedKey: queryKey,
+      isStandard: false,
       alreadySelected: false,
     })
   }
