@@ -1,3 +1,4 @@
+import {emailOverride} from './comms/email'
 import {bad,contentRecord,managementDb} from './store-management'
 import {invoiceEmailTemplate} from './invoice-email-template'
 import {mailEscape} from './mail-escape'
@@ -7,13 +8,13 @@ export const EMAIL_DEFAULTS:any={
  invoice_copy:{name:'Invoice sent - internal copy',enabled:true,subject:'We sent your invoice #{{ORDER_ID}}',html:'{{CONTENT}}',trigger:'After customer invoice email is accepted',recipient:'Existing environment-specific invoice copy address'},
  paid_notification:{name:'Internal payment success',enabled:true,subject:'Order Pay Success#{{ORDER_ID}}',html:'{{CONTENT}}',trigger:'Verified full capture or verified Klarna or Afterpay invoice approval',recipient:'Existing environment-specific payment notification address'},
  customer_processing_order:{name:'Payment received - customer',enabled:true,subject:'Your 365D4U order has been received!',html:'{{CONTENT}}',trigger:'Verified full payment after customer email activation; excludes manual Paypal Direct',recipient:'Payer email saved at checkout'},
- new_order:{name:'New order',enabled:false,subject:'[365D4U]: New order #{{ORDER_ID}}',html:'<h2>New order #{{ORDER_ID}}</h2>{{CONTENT}}',trigger:'Disabled in original WooCommerce settings',recipient:'Store administrator'},
- failed_order:{name:'Failed order - administrator',enabled:false,subject:'[365D4U]: Order #{{ORDER_ID}} has failed',html:'<h2>Order failed: #{{ORDER_ID}}</h2>{{CONTENT}}',trigger:'Disabled in original WooCommerce settings',recipient:'Store administrator'},
- customer_failed_order:{name:'Failed order - customer',enabled:false,subject:'Your order at 365D4U was unsuccessful',html:'<h2>Sorry, your order was unsuccessful</h2>{{CONTENT}}',trigger:'Disabled in original WooCommerce settings',recipient:'Order billing email'},
- cancelled_order:{name:'Cancelled order',enabled:false,subject:'[365D4U]: Order #{{ORDER_ID}} cancelled',html:'<h2>Order cancelled</h2>{{CONTENT}}',trigger:'Disabled in original WooCommerce settings',recipient:'Store administrator'},
- customer_on_hold_order:{name:'On-hold order',enabled:false,subject:'Your 365D4U order #{{ORDER_ID}} is on hold',html:'<h2>Order on hold</h2>{{CONTENT}}',trigger:'Disabled in original WooCommerce settings',recipient:'Order billing email'},
- customer_completed_order:{name:'Completed order',enabled:false,subject:'Your 365D4U order is now complete',html:'<h2>Order complete</h2>{{CONTENT}}',trigger:'Disabled in original WooCommerce settings',recipient:'Order billing email'},
- customer_refunded_order:{name:'Refunded order',enabled:false,subject:'Your 365D4U order #{{ORDER_ID}} has been refunded',html:'<h2>Refund</h2>{{CONTENT}}',trigger:'Disabled in original WooCommerce settings',recipient:'Order billing email'}
+ new_order:{name:'New order',enabled:false,subject:'[365D4U]: New order #{{ORDER_ID}}',html:'<h2>New order #{{ORDER_ID}}</h2>{{CONTENT}}',trigger:'Disabled',recipient:'Store administrator'},
+ failed_order:{name:'Failed order - administrator',enabled:false,subject:'[365D4U]: Order #{{ORDER_ID}} has failed',html:'<h2>Order failed: #{{ORDER_ID}}</h2>{{CONTENT}}',trigger:'Disabled',recipient:'Store administrator'},
+ customer_failed_order:{name:'Failed order - customer',enabled:false,subject:'Your order at 365D4U was unsuccessful',html:'<h2>Sorry, your order was unsuccessful</h2>{{CONTENT}}',trigger:'Disabled',recipient:'Order billing email'},
+ cancelled_order:{name:'Cancelled order',enabled:false,subject:'[365D4U]: Order #{{ORDER_ID}} cancelled',html:'<h2>Order cancelled</h2>{{CONTENT}}',trigger:'Disabled',recipient:'Store administrator'},
+ customer_on_hold_order:{name:'On-hold order',enabled:false,subject:'Your 365D4U order #{{ORDER_ID}} is on hold',html:'<h2>Order on hold</h2>{{CONTENT}}',trigger:'Disabled',recipient:'Order billing email'},
+ customer_completed_order:{name:'Completed order',enabled:false,subject:'Your 365D4U order is now complete',html:'<h2>Order complete</h2>{{CONTENT}}',trigger:'Disabled',recipient:'Order billing email'},
+ customer_refunded_order:{name:'Refunded order',enabled:false,subject:'Your 365D4U order #{{ORDER_ID}} has been refunded',html:'<h2>Refund</h2>{{CONTENT}}',trigger:'Disabled',recipient:'Order billing email'}
 }
 export async function emailTemplates(){const saved=await contentRecord('settings:email-templates');return {revision:saved?.revision||0,templates:Object.entries(EMAIL_DEFAULTS).map(([id,value]:any)=>({id,...value,...saved?.templates?.find((t:any)=>t.id===id),enabled:value.enabled}))}}
 export function validateTemplates(input:any){
@@ -30,7 +31,10 @@ export function renderMailTemplate(template:any,values:any,content=''){
  const replace=(s:string,html:boolean)=>s.replace(/\{\{([A-Z_]+)\}\}/g,(_:string,k:string)=>k==='CONTENT'?(html?content:''):html?mailEscape(values[k]):String(values[k]??''))
  return {subject:replace(template.subject,false),html:replace(template.html,true)}
 }
-export async function customizedMail(id:string,values:any,fallback:any){const saved=await contentRecord('settings:email-templates'),t=saved?.templates?.find((t:any)=>t.id===id);return t?{...fallback,...renderMailTemplate(t,values,fallback.html)}:fallback}
+export async function customizedMail(id:string,values:any,fallback:any){
+ const override=await emailOverride(id,values,fallback)
+ if(override)return override
+ const saved=await contentRecord('settings:email-templates'),t=saved?.templates?.find((t:any)=>t.id===id);return t?{...fallback,...renderMailTemplate(t,values,fallback.html)}:fallback}
 export async function listEmailLog(query:any){
  const limit=Math.min(100,Math.max(1,Number(query.limit)||25)),offset=Math.max(0,Number(query.offset)||0),q=String(query.q||'').slice(0,200),state=String(query.state||'')
  const cte=`WITH emails AS(SELECT id,key,created_at,updated_at,CASE WHEN key LIKE 'invoice-mail:%' THEN 'Invoice' WHEN payload->>'channel'='afterpay_approved_email' THEN 'Afterpay approved - internal'

@@ -342,6 +342,8 @@ if (process.env.FLOW_CUSTOMER_TEST_PG_DIR) test('PG17 CLI and real Medusa histor
     assert.deepEqual(await noise(),prior)
   })
 
+  // The following legacy onboarding assertions exercise explicit issuance rollback.
+  process.env.WEBSITE_CUS_ISSUANCE_ENABLED='true'
   await t.test('real OTP, password guest promotion and named Google registrations initialize both names once',async()=>{
     const check = async (id:string,name:string)=>{
       const {rows} = await db.query(`SELECT c.first_name,c.last_name,p.display_name FROM customer c
@@ -384,6 +386,9 @@ if (process.env.FLOW_CUSTOMER_TEST_PG_DIR) test('PG17 CLI and real Medusa histor
   })
 
   await t.test('WordPress archive uses the normalized prefix, ignores old names and respects denials',async t=>{
+    const oldEnv = process.env
+    process.env = {...oldEnv, NODE_ENV:'test', BUSINESS_ENVIRONMENT:'test', CONFIRM_LEGACY_IMPORT:'import-history'}
+    t.after(()=>{process.env=oldEnv})
     const previous = process.env.WORDPRESS_HISTORY_DIR
     t.after(()=>{ if (previous===undefined) delete process.env.WORDPRESS_HISTORY_DIR
       else process.env.WORDPRESS_HISTORY_DIR=previous })

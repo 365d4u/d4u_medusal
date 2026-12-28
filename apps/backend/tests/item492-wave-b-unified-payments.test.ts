@@ -371,6 +371,14 @@ test('Item 492 Wave B: /payit beginInvoicePayment allows editing contact and swi
   authorized.length=0
   paypalStatus='PAYER_ACTION_REQUIRED'
 
+  // Item 698: an expired redirect must be checked even with identical contact.
+  await pg.exec("UPDATE payment_session SET created_at=now()-interval '4 hours'")
+  paypalStatus='COMPLETED'
+  await assert.rejects(beginInvoicePayment(scope,record,{provider_id:existingSession.provider_id,payment_version:0,
+    email:existingSession.data.email,shipping_address:addr1},'192.0.2.10'),/Cancellation has not been confirmed/)
+  assert.equal(createdSessions.length,0)
+  paypalStatus='PAYER_ACTION_REQUIRED'
+
   // 1. Customer edits email & phone on an unpaid invoice with open PayPal session -> succeeds cleanly without deadlock!
   const updated = await beginInvoicePayment(
     scope,

@@ -11,6 +11,7 @@ import {
   LayoutGrid,
   Link2,
   LogOut,
+  Mail,
   MessageSquare,
   Plus,
   ReceiptText,
@@ -92,7 +93,8 @@ function resolveBreadcrumbs(
   if (pathname === '/analytics/tracking') return [{ label: t('财务与数据', 'Finance & Data') }, { label: t('流量与归因', 'Traffic & Attribution') }]
   if (pathname === '/settings/staff') return [{ label: t('系统设置', 'Settings') }, { label: t('员工与权限', 'Staff & Roles') }]
   if (pathname === '/settings/contact-channels') return [{ label: t('系统设置', 'Settings') }, { label: t('联系渠道', 'Contact Channels') }]
-  if (pathname === '/settings/store') return [{ label: t('系统设置', 'Settings') }, { label: t('店铺设置与邮件日志', 'Store & Email Log') }]
+  if (pathname === '/settings/comms') return [{ label: t('系统设置', 'Settings') }, { label: t('短信与邮件中心', 'SMS & Email Center') }]
+  if (pathname === '/settings/store') return [{ label: t('系统设置', 'Settings') }, { label: t('店铺设置', 'Store Settings') }]
   return [{ label: t('运营台', 'Console') }]
 }
 
@@ -348,6 +350,7 @@ function AdminSidebarBody() {
         {/* Settings (role-gated) */}
         {(permissions.canAccessSettingsStaff ||
           permissions.canAccessSettingsStore ||
+          permissions.canAccessComms ||
           permissions.canReadContactChannels) && (
           <SidebarGroup data-testid="nav-section-settings">
             <SidebarGroupLabel>{t('系统设置', 'Settings')}</SidebarGroupLabel>
@@ -378,17 +381,32 @@ function AdminSidebarBody() {
                   </SidebarMenuButton>
                 </SidebarMenuItem>
               )}
+              {permissions.canAccessComms && (
+                <SidebarMenuItem>
+                  <SidebarMenuButton
+                    active={pathname === '/settings/comms'}
+                    tooltip={t('短信与邮件中心', 'SMS & Email Center')}
+                    onClick={() => navigate('/settings/comms')}
+                    data-testid="nav-settings-comms"
+                  >
+                    <Mail className="h-4 w-4 shrink-0" />
+                    {open && (
+                      <span className="truncate">{t('短信与邮件中心', 'SMS & Email Center')}</span>
+                    )}
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+              )}
               {permissions.canAccessSettingsStore && (
                 <SidebarMenuItem>
                   <SidebarMenuButton
                     active={pathname === '/settings/store'}
-                    tooltip={t('店铺设置与邮件日志', 'Store & Email Log')}
+                    tooltip={t('店铺设置', 'Store Settings')}
                     onClick={() => navigate('/settings/store')}
                     data-testid="nav-settings-store"
                   >
                     <Settings className="h-4 w-4 shrink-0" />
                     {open && (
-                      <span className="truncate">{t('店铺设置与邮件日志', 'Store & Email')}</span>
+                      <span className="truncate">{t('店铺设置', 'Store Settings')}</span>
                     )}
                   </SidebarMenuButton>
                 </SidebarMenuItem>

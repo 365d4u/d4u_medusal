@@ -1,0 +1,24 @@
+# Install separately after worker:migrate. See docs/website-worker.md.
+[Unit]
+Description=365D4U website Graphile Worker
+After=network-online.target
+Wants=network-online.target
+RequiresMountsFor=/data/d4u_medusal /var/www
+
+[Service]
+Type=simple
+User=d4umedusa
+WorkingDirectory=/var/www/d4u_medusa/apps/backend
+Environment=NODE_ENV=production
+EnvironmentFile=/var/www/d4u_medusa/apps/backend/.env
+ExecStart=/data/d4u_medusal/shared/runtime/node-v22.22.2-linux-x64/bin/node .medusa/server/src/worker/index.js
+Restart=on-failure
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=150
+MemoryHigh=256M
+MemoryMax=384M
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

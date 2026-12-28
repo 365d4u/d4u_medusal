@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
@@ -8,11 +8,12 @@ import { buildSync } from 'esbuild'
 
 const scripts = dirname(fileURLToPath(import.meta.url))
 const root = dirname(scripts)
+const { version, min_version: defaultMinimum } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
 const { values } = parseArgs({ options: {
   'base-url': { type: 'string', default: 'https://madmin.365d4u.com/cli' },
   'out-dir': { type: 'string', default: join(root, '../../artifacts/cli-dist') },
-  'min-version': { type: 'string', default: '0.9.0' },
-  'upgrade-message': { type: 'string', default: 'v0.9.0 商品媒体上传自动记录旋转校正后的显示宽高。' },
+  'min-version': { type: 'string', default: defaultMinimum },
+  'upgrade-message': { type: 'string', default: 'v0.13.0 支持 Google / Meta / Pinterest 三平台商品目录 Feed 体检与刷新（feeds）。' },
 } })
 const url = new URL(values['base-url'])
 const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
@@ -22,7 +23,6 @@ if ((url.protocol !== 'https:' && !(local && url.protocol === 'http:')) ||
 const base = url.href.replace(/\/+$/, '').replaceAll("'", '%27')
 const out = resolve(values['out-dir'])
 const releases = join(out, 'releases')
-const { version } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
 const min_version = values['min-version']
 if (!/^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}$/.test(min_version) ||
     min_version.localeCompare(version, 'en', { numeric: true }) > 0)
@@ -41,7 +41,20 @@ mkdirSync(releases, { recursive: true })
 const stage = mkdtempSync(join(releases, '.pack-'))
 const hash = file => createHash('sha256').update(readFileSync(file)).digest('hex')
 try {
-  npm('pack', '--ignore-scripts', '--pack-destination', stage)
+  // Ship the quick start and all operational Skills. Keep contributor and backend setup in the repo.
+  const pkg = join(stage, 'package')
+  mkdirSync(pkg)
+  for (const entry of ['dist', 'skills', 'examples', 'package.json'])
+    cpSync(join(root, entry), join(pkg, entry), { recursive: true })
+  if (!existsSync(join(pkg, 'skills/d4u-stories/SKILL.md'))) throw new Error('Missing d4u-stories Skill')
+  if (!existsSync(join(pkg, 'skills/d4u-pins/SKILL.md'))) throw new Error('Missing d4u-pins Skill')
+  if (!existsSync(join(pkg, 'skills/d4u-tracking/SKILL.md'))) throw new Error('Missing d4u-tracking Skill')
+  if (!existsSync(join(pkg, 'skills/d4u-feeds/SKILL.md'))) throw new Error('Missing d4u-feeds Skill')
+  if (!existsSync(join(pkg, 'skills/d4u-lp/SKILL.md'))) throw new Error('Missing d4u-lp Skill')
+  const readme = readFileSync(join(root, 'README.md'), 'utf8').replaceAll('\r\n', '\n').split(/^## /m)
+  writeFileSync(join(pkg, 'README.md'), readme.filter((part, i) =>
+    !i || /^(Pins|Stories|分类页|一分钟上手|升级与 Codex Skills)\n/.test(part)).join('## '))
+  npm('pack', pkg, '--ignore-scripts', '--pack-destination', stage)
   const packed = join(stage, '365d4u-cli-' + version + '.tgz')
   const sha256 = hash(packed)
   const dest = join(out, tarball)

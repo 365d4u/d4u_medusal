@@ -5,8 +5,9 @@ import type { IPricingModuleService, MedusaContainer } from '@medusajs/framework
 import type { Pool } from 'pg'
 import { saleHoldUsage } from '../modules/storefront-checkout/holds'
 import type { CatalogProductCard, CatalogProductDetail, CatalogProductsQuery, CatalogProductsResponse } from '../shared/contracts'
-import { storefrontProductVideoUrl } from '../shared/contracts'
+import { highCustomPinMediaUrl, storefrontProductVideoUrl } from '../shared/contracts'
 import { managementDb } from './store-management'
+import type { HighCustomSelection } from './storefront-catalog-reads'
 import { catalogMediaFields } from './storefront-catalog-media'
 import { catalogRegion, hoverImages, priceBounds, productHeaders, productVariants, reviewBuckets, stockedVariants, variantCampaigns } from './storefront-catalog-reads'
 import { catalogOffer, comparePrice, priceAmount, pricedVariants, publicQuotePricing, quoteOnlyProduct, standardVariant } from './storefront-pricing'
@@ -126,6 +127,7 @@ function selectPage(entries: Candidate[], input: CatalogProductsQuery) {
 
 export function catalogPage(products: any[], reviews: any[], currency: string, input: CatalogProductsQuery, now = Date.now()): CatalogProductsResponse {
   const entries = products.filter(p=>{
+    if (input.exclude_product_ids?.includes(p.id)) return false
     const legacy = p.metadata?.legacy ?? {}
     if (input.legacy_collection && ![...(legacy.brand_slugs ?? []),...(legacy.brand_ids ?? [])].map(String).includes(input.legacy_collection)) return false
     if (input.tag && ![...(legacy.tag_slugs ?? []),...(p.tags ?? []).flatMap(t=>[t.id,t.value])].includes(input.tag)) return false
@@ -157,7 +159,7 @@ export async function catalogVariantBatch(scope: MedusaContainer, db: Pool, prod
   const rows = await productVariants(db,products.map(p=>p.id),projection)
   const variants = rows.filter(v=>v.price_set_id && standardVariant(v,byProduct.get(v.product_id)))
   const priceSets = Array.from(new Set<string>(variants.map(v=>v.price_set_id).filter(Boolean)))
-  const managed = variants.filter(v=>v.manage_inventory && !v.allow_backorder && v.metadata?.source_stock_status !== 'outofstock').map(v=>v.id)
+  const managed = variants.filter(v=>v.manage_inventory && !v.allow_backorder).map(v=>v.id)
   const grouped = new Map<string,any[]>()
   const limited = new Set<string>()
   for (const v of variants) {
@@ -176,7 +178,7 @@ export async function catalogVariantBatch(scope: MedusaContainer, db: Pool, prod
   ])
   const byPriceSet = new Map(prices.map(p=>[p.id,p] as const))
   for (const v of variants) v.calculated_price = byPriceSet.get(v.price_set_id)
-  return {grouped,stock,holds}
+  return {grouped,stock,holds,rows}
 }
 
 async function hydrateBatch(scope: MedusaContainer, db: Pool, entries: Candidate[], channels: string[], region: Region, now: number, detail = false) {
@@ -238,14 +240,34 @@ async function attachProductSpecs(db: Pool, entries: Candidate[]) {
   for (const entry of entries) entry.product.product_spec = specs.get(entry.id)
 }
 
-async function readCatalog(scope: MedusaContainer, channels: string[], input: CatalogProductsQuery): Promise<CatalogProductsResponse | null> {
+type CatalogRead = CatalogProductsResponse & {pinScopes?:Map<string,Set<string>>}
+export async function highCustomProductCards(scope: MedusaContainer, channels: string[], pins: HighCustomSelection): Promise<Pick<CatalogRead,'products'|'pinScopes'>> {
+  const limit = pins.ids.length + pins.handles.length
+  if (!limit) return {products:[]}
+  const result = await readCatalog(scope,channels,{limit,offset:0},{...pins,includePinScopes:pins.category === null})
+  if (!result) throw new Error('REGION_NOT_FOUND')
+  return result
+}
+
+async function readCatalog(scope: MedusaContainer, channels: string[], input: CatalogProductsQuery, pins?: HighCustomSelection): Promise<CatalogRead | null> {
   const db = managementDb()
   const [region,headers] = await Promise.all([
     catalogRegion(db,input.region_id),
-    productHeaders(db,channels,input),
+    productHeaders(db,channels,input,pins),
   ])
   if (!region) return null
   const now = Date.now()
+  // The standard detail-video adapter normalizes dot segments and fragments.
+  // Check original metadata first for pins, including legacy video fallbacks.
+  if (pins) for (const {metadata} of headers) {
+    for (const source of [metadata,metadata?.legacy]) {
+      if (source?.video) source.video = highCustomPinMediaUrl(source.video)
+    }
+    const gallery = metadata?.legacy?.gallery_images
+    if (Array.isArray(gallery)) {
+      metadata.legacy.gallery_images = gallery.filter(item=>item?.type !== 'video' || highCustomPinMediaUrl(item.url))
+    }
+  }
   let entries = headers.map(p=>candidate({...p,region_id:region.id}))
   if (input.feed === 'fresh') entries = entries.filter(fresh)
   const rankByFavorites = input.feed !== 'fresh' && input.sort === 'popularity'
@@ -273,7 +295,10 @@ async function readCatalog(scope: MedusaContainer, channels: string[], input: Ca
   ])
   const products = page.map(e=>({...e.card!,favorites_count:counts?.get(e.id) ?? e.favorites,
     hover_image:images.get(e.id) ?? null,rating_avg:e.rating,review_count:e.reviewCount}))
-  return {count,limit:input.limit,offset:input.offset,products}
+  const result:CatalogRead = {count,limit:input.limit,offset:input.offset,products}
+  // Keep ancestry separate from the public cards and their direct category handles.
+  if (pins?.includePinScopes) result.pinScopes = new Map(headers.map(p=>[p.id,new Set<string>(p.pin_scopes)]))
+  return result
 }
 
 export class CatalogPricesChanged extends Error {}

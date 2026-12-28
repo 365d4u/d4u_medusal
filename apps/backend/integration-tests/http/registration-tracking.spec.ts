@@ -4,6 +4,7 @@ import { asValue } from '@medusajs/framework/awilix'
 import { setTimeout as wait } from 'node:timers/promises'
 import { medusaAccount } from '../../src/adapters/medusa-account'
 import { registration } from '../../src/lib/tracking/authoritative'
+import { workerReaders } from '../../src/lib/tracking/worker-readers'
 import { dispatcher } from '../../src/lib/tracking/dispatcher'
 import type { AccountDependencies } from '../../src/modules/customer-account/account'
 import { accountDatabase } from '../../src/modules/customer-account/database'
@@ -65,6 +66,7 @@ medusaIntegrationTestRunner({
         const id = method==='otp' ? await auth('otp/verify',{email,code:otp,anonymous_id}) :
           await auth('google',{id_token:'google',anonymous_id})
         expect(await projected(id)).toMatchObject(source)
+        expect(await workerReaders(db).customer(id,true)).toHaveProperty('email',method+'@account.test')
         expect(await attribution(db,'customer',id)).toMatchObject({anonymous_id,customer_id:id,
           first_touch_json:first_touch,last_touch_json:last_touch,first_ad_id:first_touch.ad_id,last_ad_id:last_touch.ad_id,
           fbclid:first_touch.fbclid,gclid:last_touch.gclid,fbp:first_touch.fbp,fbc:first_touch.fbc})

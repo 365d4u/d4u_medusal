@@ -122,7 +122,7 @@ medusaIntegrationTestRunner({
         product_ids:['prod_saved',product.id],counts:[{product_id:product.id,favorites_count:1}]})
       expect((await api.post(merge,{},{...authenticated,validateStatus:()=>true})).data.code).toBe('INVALID_GUEST_TOKEN')
       expect((await api.get('/store/customers/me/wishlist',me)).data.ids).toEqual(['prod_saved',product.id])
-      expect((await api.get('/store/customers/me/legacy-orders',me)).data.orders).toEqual([])
+      await expect(api.get('/store/customers/me/legacy-orders',me)).rejects.toMatchObject({response:{status:410}})
       await post('auth/otp/request',{email,purpose:'password_reset'})
       await accountService(deps).drainAuthMailOutbox()
       expect(messages.at(-1)).toMatchObject({to:email,purpose:'password_reset'})

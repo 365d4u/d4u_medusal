@@ -73,7 +73,9 @@ test('only authoritative declines or voids release holds; expired Ocean payment 
     await pg.query(`INSERT INTO d4u_storefront_checkout_attempt(id,attempt_ref,capability_hash,idempotency_key,fingerprint_hash,cart_id,cart_revision,
       provider_id,return_profile,payment_collection_id,payment_session_id,amount_major,currency_code,state,expires_at)
       VALUES($1,$2,$3,$1,'fp','cart','rev',$4,'next_storefront','pc',$1,'10.00','usd','awaiting_provider',now()-interval '1 second')`,[id,ref,sha256(capability),provider])
-    await pg.query("INSERT INTO payment_session VALUES($1,'pc',$2,'pending',$3,null)",[id,provider,JSON.stringify({binding:{session_id:id}})])
+    const binding={session_id:id,attempt_ref:ref,order_id:'ORDER',amount:'10.00',currency:'USD'}
+    const data=i===1 ? {binding,seal:seal(binding,'secret')} : {binding:{session_id:id}}
+    await pg.query("INSERT INTO payment_session VALUES($1,'pc',$2,'pending',$3,null)",[id,provider,JSON.stringify(data)])
     await pg.query("INSERT INTO d4u_catalog_sale_hold(id,product_id,variant_id,sale_version,cart_id,attempt_id,quantity,status,expires_at) VALUES($1,'prod','var','v','cart',$1,1,'held',now()-interval '1 second')",[id])
     if(i===0) await pg.query("INSERT INTO d4u_content_record VALUES($1,$2,$3,null)",[id,'ocean-receipt:'+id,JSON.stringify({payment_status:'0'})])
     if(i===2) await expire({} as any)

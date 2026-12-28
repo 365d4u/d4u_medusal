@@ -219,11 +219,13 @@ export function formatAuditSourceLabel(
   const isEn = locale === 'en'
   if (sourceChannel === 'cli') {
     const ver = typeof cliVersion === 'string' ? cliVersion.trim().replace(/^v/i, '') : ''
-    return ver ? `CLI v${ver}` : 'CLI'
+    const source = isEn ? 'Publishing tool' : '发布工具'
+    return ver ? `${source} v${ver}` : source
   }
   if (sourceChannel === 'admin_web') {
     return isEn ? 'Admin' : '后台'
   }
+  if (sourceChannel === 'marketing_hub') return isEn ? 'Marketing Hub' : '营销中台'
   if (sourceChannel === 'crm') {
     return 'CRM'
   }
@@ -342,4 +344,101 @@ export function formatStaffAuditError(err: unknown, locale: AdminLocale = 'zh-CN
   return isEn
     ? 'Network request failed. Please check your connection and retry.'
     : '网络请求失败，请检查连接后重试。'
+}
+
+const storyActions = {
+  list: ['查看展示位置', 'View placements'],
+  get: ['查看短视频', 'View videos'],
+  validate: ['检查短视频', 'Check videos'],
+  diff: ['对比变更', 'Compare changes'],
+  history: ['查看历史版本', 'View version history'],
+  draft: ['保存草稿', 'Save draft'],
+  revoke: ['撤销草稿', 'Discard draft'],
+  prepend: ['置顶短视频', 'Add videos at the top'],
+  publish: ['发布短视频', 'Publish videos'],
+  rollback: ['恢复历史版本', 'Restore a previous version'],
+  prepare: ['准备上传素材', 'Prepare media upload'],
+  complete: ['完成素材上传', 'Complete media upload'],
+  media: ['上传素材', 'Upload media'],
+} as const
+
+export function formatStoriesAudit(
+  log: Pick<StaffAuditLog, 'resource_type' | 'resource_id' | 'http_method' | 'route_template' |
+    'cli_command' | 'action' | 'safe_summary_json'>,
+  locale: AdminLocale
+) {
+  if (log.resource_type !== 'stories') return null
+  const en = locale === 'en'
+  const details = log.safe_summary_json
+  const placement = log.resource_id ?? details?.placement
+  const page = placement === 'homepage' ? (en ? 'Homepage' : '首页')
+    : placement === 'high-custom' ? (en ? 'High Custom' : '高级定制') : null
+  const resource = [en ? 'Story Videos' : '故事短视频', page].filter(Boolean).join(' / ')
+
+  // Prefer the actual route over the optional, client-supplied command.
+  const path = log.route_template.replace(/\/+$/, '')
+  const last = path.split('/').pop() ?? ''
+  let key = Object.hasOwn(storyActions, last) ? last
+    : log.cli_command?.match(/^stories (\w+)/)?.[1] ?? log.action
+  if (key === 'draft' && log.http_method === 'DELETE') key = 'revoke'
+  if (log.http_method === 'GET' && !Object.hasOwn(storyActions, last)) {
+    key = last === 'stories' ? 'list' : 'get'
+  }
+  let action: string = Object.hasOwn(storyActions, key)
+    ? storyActions[key as keyof typeof storyActions][en ? 1 : 0]
+    : en ? 'Manage story videos' : '管理故事短视频'
+  const summary = details?.summary ?? ''
+  if (key === 'prepend' && /^Prepend \d+ and publish$/.test(summary)) {
+    action = en ? 'Add videos at the top and publish' : '置顶并发布短视频'
+  }
+  if (key === 'complete' && summary.startsWith('Complete video ')) action = en ? 'Upload video' : '上传视频'
+  if (key === 'complete' && summary.startsWith('Complete poster ')) action = en ? 'Upload cover' : '上传封面'
+
+  // Only display known fields. The original summary may contain file names.
+  const parts: string[] = []
+  const target = /^Rollback to version (\d+)$/.exec(summary)
+  if (key === 'rollback' && target) parts.push(en ? 'Restored version ' + target[1] : '恢复版本 ' + target[1])
+  if (Number.isInteger(details?.version)) {
+    const before = Number.isInteger(details.previous_version) && details.previous_version !== details.version
+      ? details.previous_version + ' → ' : ''
+    parts.push((en ? 'Live version ' : '线上版本 ') + before + details.version)
+  }
+  if (Number.isInteger(details?.revision)) parts.push((en ? 'Draft revision ' : '草稿版本 ') + details.revision)
+  if (Number.isInteger(details?.count)) parts.push((en ? 'Count ' : '数量 ') + details.count)
+  return { action, resource, summary: parts.join(' · ') || '—' }
+}
+
+const pinActions: Record<string, [string, string]> = {
+  list: ['查看置顶分类', 'View pinned categories'], get: ['查看置顶内容', 'View pinned items'],
+  validate: ['检查置顶内容', 'Check pinned items'], draft: ['保存置顶草稿', 'Save draft'],
+  revoke: ['撤销置顶草稿', 'Discard draft'], prepend: ['添加置顶内容', 'Pin items'],
+  diff: ['对比置顶变更', 'Compare changes'], history: ['查看置顶历史', 'View version history'],
+  publish: ['发布置顶内容', 'Publish pinned items'], reset: ['清空置顶并恢复默认排序', 'Restore default order'],
+  rollback: ['恢复历史版本', 'Restore a previous version'],
+}
+const pinCategories: Record<string, [string, string]> = {
+  all: ['全部', 'All'], pendant: ['吊坠', 'Pendants'], chain: ['项链', 'Chains'],
+  ring: ['戒指', 'Rings'], bracelet: ['手链', 'Bracelets'], earrings: ['耳饰', 'Earrings'],
+  grillz: ['牙饰', 'Grillz'], watch: ['手表', 'Watches'], glasses: ['眼镜', 'Glasses'],
+  'group-product': ['组合商品', 'Sets'],
+}
+
+export function formatContentAudit(log: Parameters<typeof formatStoriesAudit>[0], locale: AdminLocale) {
+  if (log.resource_type !== 'high-custom-pins' && log.resource_type !== 'high_custom_pins') return formatStoriesAudit(log, locale)
+  const en = locale === 'en'
+  const lang = en ? 1 : 0
+  const details = log.safe_summary_json
+  const last = log.route_template.replace(/\/+$/, '').split('/').pop() ?? ''
+  const key = last === 'draft' && log.http_method === 'DELETE' ? 'revoke'
+    : last === 'high-custom-pins' ? 'list' : Object.hasOwn(pinActions, last) ? last : 'get'
+  const action = key === 'prepend' && (details.action_kind === 'prepend_publish' || details.summary?.endsWith('and publish'))
+    ? (en ? 'Pin and publish items' : '置顶并发布') : pinActions[key][lang]
+  const scope = log.resource_id ?? ''
+  const category = Object.hasOwn(pinCategories, scope) ? pinCategories[scope][lang] : ''
+  const resource = [en ? 'High Custom pins' : '高级定制置顶', category].filter(Boolean).join(' / ')
+  const parts: string[] = []
+  if (Number.isInteger(details.version)) parts.push((en ? 'Live version ' : '线上版本 ') + details.version)
+  if (Number.isInteger(details.revision)) parts.push((en ? 'Draft revision ' : '草稿版本 ') + details.revision)
+  if (Number.isInteger(details.count)) parts.push((en ? 'Count ' : '数量 ') + details.count)
+  return { action, resource, summary: parts.join(' · ') || '—' }
 }

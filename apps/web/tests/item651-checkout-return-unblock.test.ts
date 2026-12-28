@@ -418,6 +418,59 @@ describe('Item 651: Editable checkout during unconfirmed returns and protection 
     }
   })
 
+  for (const response of ['conflict', 'timeout', 'expired']) {
+    it('Item 698 preserves the ' + response + ' payment notice after an immediate non-retryable status read', async () => {
+      const browser = setupBrowserWindow()
+      const router = { replace: assert.fail, push: assert.fail }
+      const cart = {
+        cart: SAMPLE_CART, cartConfirmedSeq: 1, cartSignalVersion: 1, getCartSignalVersion: () => 1,
+        loading: false, mutating: false, refreshCart: async () => SAMPLE_CART, getSessionEpoch: () => 1,
+        beginCartWrite: () => 1, setCartDirect: () => {}, clearCartLocal: () => {},
+      }
+      const blocked = {
+        attempt_ref: 'chk_698', cart_id: SAMPLE_CART.id, cart_revision: SAMPLE_CART.cart_revision,
+        provider_id: 'pp_paypal_paypal', state: 'expired', safe_to_retry: false, amount: '299.00', currency_code: 'usd',
+      }
+      let submitted = false, recoveryReads = 0
+      const render = mountCheckout('checkout/CheckoutPageClient', {
+        'next/navigation': { useRouter: () => router, useSearchParams: () => new URL(browser.getHref()).searchParams },
+        '@/components/cart/CartProvider': { useCart: () => cart },
+        '@/lib/cart-api': {
+          ...cartApi,
+          fetchCheckoutPaymentMethods: async () => ({ methods: ALL_METHODS, ocean: { enabled: true, threshold: 1000 } }),
+          saveCheckoutAddress: async () => ({
+            cart: SAMPLE_CART, shipping_options: [{ id: 'std_free', name: 'Free shipping', amount: '0.00', is_free: true }],
+          }),
+          prepareCheckoutPayment: async () => ({ prepared: true }),
+          createCheckoutPayment: async () => {
+            submitted = true
+            if (response === 'expired') return blocked
+            if (response === 'timeout') throw new storeApi.StoreApiError(503, 'PAYPAL_EVIDENCE_UNAVAILABLE', 'unavailable')
+            throw new storeApi.StoreApiError(409, 'CHECKOUT_ALREADY_IN_PROGRESS', 'conflict')
+          },
+          fetchCheckoutStatus: async () => {
+            if (submitted) recoveryReads++
+            return blocked
+          },
+        },
+      })
+      render()
+      await flushMicrotasks()
+      render()
+      await flushMicrotasks()
+      await find(render(), n => n.props?.id === 'checkout-form').props.onSubmit({ preventDefault() {} })
+      await flushMicrotasks()
+      const notice = response === 'conflict' ? /A payment is pending/ :
+        response === 'timeout' ? /couldn’t verify your previous PayPal payment/ : /couldn’t confirm your previous payment/
+      assert.match(collectText(render()), notice)
+      await flushMicrotasks()
+      assert.ok(recoveryReads > 0)
+      const restored = render()
+      assert.match(collectText(restored), notice)
+      assert.equal(find(restored, n => n.props?.['data-testid'] === 'checkout-pay-button').props.disabled, false)
+    })
+  }
+
   it('/checkout: return_ref silently checks once without disabling controls, clears URL when unpaid, redirects to /checkout/success if paid, and never kicks initiating/verifying to /checkout/return', async (t) => {
     // 1. Unpaid return_ref: silent status check clears URL, zero warnings, Pay & methods remain enabled
     {

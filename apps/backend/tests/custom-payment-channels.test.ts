@@ -1,3 +1,4 @@
+import { disabledRefund } from './historical-refund-fixture'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createCustomPaymentGateway } from '../src/adapters/custom-payment-gateway'
@@ -17,7 +18,7 @@ const holder = { type: 'card' as const, id: 'holder' }
 const storefront = 'https://store.example.test', backend = 'https://api.example.test'
 const secure = 'https://secure.oceanpayment.com'
 
-for (const plan of plans) test(plan.method + ' card checkout binds the trade, terminal, allocation and original refund', async t => {
+for (const plan of plans) test(plan.method + ' card checkout binds the trade, terminal, allocation and blocks refunds', async t => {
   const { rt, pg, draft, card } = await fixture()
   t.after(() => pg.close())
   const env = process.env
@@ -66,14 +67,7 @@ for (const plan of plans) test(plan.method + ' card checkout binds the trade, te
       await duringClose?.()
       return response({ account, terminal, payment_id, order_number, payment_status: '1', payment_details: '80103:closed' })
     }
-    const refund_number = f.refund_number, refund_id = 'refund-' + refund_number
-    if (pathname === '/service/applyRefund') {
-      assert.ok(trades.has(f.payment_id.slice(6)))
-      assert.equal(f.signValue, sha256(account + terminal + f.payment_id + refund_number + f.refund_type + f.refund_amount + f.refund_description + code))
-      return response({ account, terminal, payment_id: f.payment_id, refund_id, refund_number, refund_results: '02', refund_description: 'accepted' })
-    }
-    assert.equal(pathname, '/service/queryRefund')
-    return response({ account, terminal, refund_id, refund_number, refund_check: '00', refund_description: 'refunded' })
+    assert.fail('Unexpected Ocean request '+pathname)
   }
   delete rt.gateway
   rt.intentGateway = createCustomPaymentGateway({ transport, storefront, backend, connections: async () => config,
@@ -237,18 +231,17 @@ for (const plan of plans) test(plan.method + ' card checkout binds the trade, te
   assert.equal(rows[0].metadata_json.details.installment.bnpl_provider, provider)
   const refund = () => refundOrder(rt, { actor: finance, id: a.id,
     body: { idempotency_key: 'part', tranche_id: rows[0].id, amount_cents: 100, reason: 'adjustment' } })
-  assert.equal((await refund()).status, 'pending')
-  assert.equal((await refund()).status, 'succeeded')
+  await assert.rejects(refund(),disabledRefund)
   await assert.rejects(notify(second.intent_no), { code: 'UNALLOCATED_NEEDS_REFUND' })
   const reverse = () => refundUnallocatedIntent(rt, { actor: finance, id: second.id,
     body: { idempotency_key: 'extra', amount_cents: 501, reason: 'duplicate' } })
-  assert.equal((await reverse()).status, 'pending')
-  assert.equal((await reverse()).status, 'succeeded')
+  await assert.rejects(reverse(),disabledRefund)
+  assert.ok(!routes.some(path=>/refund/i.test(path)))
   assert.deepEqual((await pg.query('SELECT gateway_family,allocation_status FROM d4u_payment_gateway_evidence WHERE session_id=$1',
-    [second.intent_no])).rows, [{ gateway_family: 'ocean', allocation_status: 'resolved' }])
+    [second.intent_no])).rows, [{ gateway_family: 'ocean', allocation_status: 'manual_resolution_required' }])
   const query = { actor: finance, body: {} }
   const refunds = await listRefunds(rt, query)
-  assert.deepEqual(refunds.refunds.map(r => [r.provider, r.provider_family]), [[provider,'ocean'], [provider,'ocean']])
+  assert.deepEqual(refunds.refunds,[])
   const intents = await listFinancialRecords('payment_intents')(rt, query)
   assert.ok(intents.payment_intents.every(i => i.payment_provider === provider))
 })

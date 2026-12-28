@@ -43,6 +43,7 @@ export const ALLOWED_ADMIN_PROXY_PREFIXES = [
   'store-management',
   'tracking',
   'email-management',
+  'comms',
   'promotions',
   'price-lists',
 ] as const
@@ -66,6 +67,15 @@ const SHORT_LINK_NAMESPACE_RE = /^(?:p|pay|g)$/
 const SHORT_LINK_CODE_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{2,31}$/
 const ORDER_PROGRESS_ID_RE = /^[A-Za-z0-9_-]{1,80}$/
 const ORDER_PROGRESS_QUEUE_ORDER_ID_RE = /^[A-Za-z0-9_-]{1,128}$/
+const TRACKING_CHANNEL_SEGMENT_RE =
+  /^(?:ga4|google_ads|meta|pinterest|tiktok|clarity|gtm_restricted|site_verifications)$/
+const TRACKING_TEST_EVENT_CHANNEL_RE = /^(?:meta|pinterest|ga4)$/
+const TRACKING_EVENT_ID_SEGMENT_RE = /^[A-Za-z0-9_.:-]{1,128}$/
+const COMMS_CHANNEL_SEGMENT_RE = /^(?:email|sms)$/
+const COMMS_TEMPLATE_KEY_SEGMENT_RE = /^[a-z][a-z0-9_]{0,63}$/
+const COMMS_CONFIG_KEY_SEGMENT_RE = /^(?:sms_channel|internal_recipients)$/
+const COMMS_UUID_SEGMENT_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const COMMS_E164_SEGMENT_RE = /^\+[1-9]\d{6,14}$/
 
 export type ProxyMethodValidationResult =
   | { ok: true }
@@ -441,6 +451,117 @@ export function validateAdminProxySegments(
     }
   }
 
+  if (prefix === 'tracking') {
+    const len = normalized.length
+    const isOverview = len === 2 && normalized[1] === 'overview'
+    const isEventsList = len === 2 && normalized[1] === 'events'
+    const isEventDetail =
+      len === 3 && normalized[1] === 'events' && TRACKING_EVENT_ID_SEGMENT_RE.test(normalized[2])
+    const isEventReplay =
+      len === 4 &&
+      normalized[1] === 'events' &&
+      TRACKING_EVENT_ID_SEGMENT_RE.test(normalized[2]) &&
+      normalized[3] === 'replay'
+    const isAttributions = len === 2 && normalized[1] === 'attributions'
+    const isDispatch = len === 2 && normalized[1] === 'dispatch'
+    const isChannelsList = len === 2 && normalized[1] === 'channels'
+    const isChannelUpdate =
+      len === 3 && normalized[1] === 'channels' && TRACKING_CHANNEL_SEGMENT_RE.test(normalized[2])
+    const isChannelSecret =
+      len === 4 &&
+      normalized[1] === 'channels' &&
+      TRACKING_CHANNEL_SEGMENT_RE.test(normalized[2]) &&
+      normalized[3] === 'secret'
+    const isChannelTestEvent =
+      len === 4 &&
+      normalized[1] === 'channels' &&
+      TRACKING_TEST_EVENT_CHANNEL_RE.test(normalized[2]) &&
+      normalized[3] === 'test-event'
+    const isCatalogFeeds =
+      len === 3 &&
+      normalized[1] === 'feeds' &&
+      (normalized[2] === 'status' ||
+        normalized[2] === 'audit' ||
+        normalized[2] === 'sample' ||
+        normalized[2] === 'refresh')
+
+    if (
+      !isOverview &&
+      !isEventsList &&
+      !isEventDetail &&
+      !isEventReplay &&
+      !isAttributions &&
+      !isDispatch &&
+      !isChannelsList &&
+      !isChannelUpdate &&
+      !isChannelSecret &&
+      !isChannelTestEvent &&
+      !isCatalogFeeds
+    ) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'PROXY_PREFIX_FORBIDDEN',
+        message: 'Unsupported tracking admin route.',
+      }
+    }
+  }
+
+  if (prefix === 'comms') {
+    const len = normalized.length
+    const isOverview = len === 2 && normalized[1] === 'overview'
+    const isChannelsList = len === 2 && normalized[1] === 'channels'
+    const isChannelUpdate =
+      len === 3 &&
+      normalized[1] === 'channels' &&
+      COMMS_CONFIG_KEY_SEGMENT_RE.test(normalized[2])
+    const isTemplatesList = len === 2 && normalized[1] === 'templates'
+    const isTemplateDetail =
+      len === 4 &&
+      normalized[1] === 'templates' &&
+      COMMS_CHANNEL_SEGMENT_RE.test(normalized[2]) &&
+      COMMS_TEMPLATE_KEY_SEGMENT_RE.test(normalized[3])
+    const isTemplateAction =
+      len === 5 &&
+      normalized[1] === 'templates' &&
+      COMMS_CHANNEL_SEGMENT_RE.test(normalized[2]) &&
+      COMMS_TEMPLATE_KEY_SEGMENT_RE.test(normalized[3]) &&
+      (normalized[4] === 'reset' || normalized[4] === 'preview')
+    const isTestSend = len === 2 && normalized[1] === 'test-send'
+    const isLogsList = len === 2 && normalized[1] === 'logs'
+    const isLogRetry =
+      len === 4 &&
+      normalized[1] === 'logs' &&
+      COMMS_UUID_SEGMENT_RE.test(normalized[2]) &&
+      normalized[3] === 'retry'
+    const isSuppressionsList = len === 2 && normalized[1] === 'sms-suppressions'
+    const isSuppressionDelete =
+      len === 3 &&
+      normalized[1] === 'sms-suppressions' &&
+      COMMS_E164_SEGMENT_RE.test(normalized[2])
+
+    if (
+      !isOverview &&
+      !isChannelsList &&
+      !isChannelUpdate &&
+      !isTemplatesList &&
+      !isTemplateDetail &&
+      !isTemplateAction &&
+      !isTestSend &&
+      !isLogsList &&
+      !isLogRetry &&
+      !isSuppressionsList &&
+      !isSuppressionDelete
+    ) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'PROXY_PREFIX_FORBIDDEN',
+        message: 'Unsupported comms admin route.',
+      }
+    }
+  }
+
   if (prefix === 'staff') {
     if (normalized.length !== 2 || normalized[1] !== 'audit-logs') {
       return {
@@ -771,6 +892,163 @@ export function validateAdminProxyMethod(
       status: 405,
       code: 'METHOD_NOT_ALLOWED',
       allow: 'GET, POST',
+      message: '不支持的请求方法 / Method not allowed.',
+    }
+  }
+
+  if (prefix === 'tracking') {
+    const rest = adminPath.slice('/admin/tracking'.length)
+    if (
+      rest === '/overview' ||
+      rest === '/events' ||
+      rest === '/attributions' ||
+      rest === '/channels' ||
+      rest === '/feeds/status' ||
+      rest === '/feeds/audit' ||
+      rest === '/feeds/sample' ||
+      /^\/events\/[A-Za-z0-9_.:-]{1,128}$/.test(rest)
+    ) {
+      if (method !== 'GET') {
+        return {
+          ok: false,
+          status: 405,
+          code: 'METHOD_NOT_ALLOWED',
+          allow: 'GET',
+          message: '仅支持 GET 请求 / Only GET is allowed.',
+        }
+      }
+      return { ok: true }
+    }
+    if (
+      rest === '/dispatch' ||
+      rest === '/feeds/refresh' ||
+      /^\/events\/[A-Za-z0-9_.:-]{1,128}\/replay$/.test(rest) ||
+      /^\/channels\/(?:meta|pinterest|ga4)\/test-event$/.test(rest)
+    ) {
+      if (method !== 'POST') {
+        return {
+          ok: false,
+          status: 405,
+          code: 'METHOD_NOT_ALLOWED',
+          allow: 'POST',
+          message: '仅支持 POST 请求 / Only POST is allowed.',
+        }
+      }
+      return { ok: true }
+    }
+    if (
+      /^\/channels\/(?:ga4|google_ads|meta|pinterest|tiktok|clarity|gtm_restricted|site_verifications)(?:\/secret)?$/.test(
+        rest
+      )
+    ) {
+      if (method !== 'PUT') {
+        return {
+          ok: false,
+          status: 405,
+          code: 'METHOD_NOT_ALLOWED',
+          allow: 'PUT',
+          message: '仅支持 PUT 请求 / Only PUT is allowed.',
+        }
+      }
+      return { ok: true }
+    }
+    return {
+      ok: false,
+      status: 405,
+      code: 'METHOD_NOT_ALLOWED',
+      allow: 'GET, POST, PUT',
+      message: '不支持的请求方法 / Method not allowed.',
+    }
+  }
+
+  if (prefix === 'comms') {
+    const rest = adminPath.slice('/admin/comms'.length)
+    if (
+      rest === '/overview' ||
+      rest === '/channels' ||
+      rest === '/templates' ||
+      rest === '/logs'
+    ) {
+      if (method !== 'GET') {
+        return {
+          ok: false,
+          status: 405,
+          code: 'METHOD_NOT_ALLOWED',
+          allow: 'GET',
+          message: '仅支持 GET 请求 / Only GET is allowed.',
+        }
+      }
+      return { ok: true }
+    }
+    if (/^\/channels\/(?:sms_channel|internal_recipients)$/.test(rest)) {
+      if (method !== 'PUT') {
+        return {
+          ok: false,
+          status: 405,
+          code: 'METHOD_NOT_ALLOWED',
+          allow: 'PUT',
+          message: '仅支持 PUT 请求 / Only PUT is allowed.',
+        }
+      }
+      return { ok: true }
+    }
+    if (/^\/templates\/(?:email|sms)\/[a-z][a-z0-9_]{0,63}$/.test(rest)) {
+      if (method !== 'GET' && method !== 'PUT') {
+        return {
+          ok: false,
+          status: 405,
+          code: 'METHOD_NOT_ALLOWED',
+          allow: 'GET, PUT',
+          message: '仅支持 GET 或 PUT 请求 / Only GET or PUT is allowed.',
+        }
+      }
+      return { ok: true }
+    }
+    if (
+      /^\/templates\/(?:email|sms)\/[a-z][a-z0-9_]{0,63}\/(?:reset|preview)$/.test(rest) ||
+      rest === '/test-send' ||
+      /^\/logs\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/retry$/i.test(rest)
+    ) {
+      if (method !== 'POST') {
+        return {
+          ok: false,
+          status: 405,
+          code: 'METHOD_NOT_ALLOWED',
+          allow: 'POST',
+          message: '仅支持 POST 请求 / Only POST is allowed.',
+        }
+      }
+      return { ok: true }
+    }
+    if (rest === '/sms-suppressions') {
+      if (method !== 'GET' && method !== 'POST') {
+        return {
+          ok: false,
+          status: 405,
+          code: 'METHOD_NOT_ALLOWED',
+          allow: 'GET, POST',
+          message: '仅支持 GET 或 POST 请求 / Only GET or POST is allowed.',
+        }
+      }
+      return { ok: true }
+    }
+    if (/^\/sms-suppressions\/%2B[1-9]\d{6,14}$/i.test(rest)) {
+      if (method !== 'DELETE') {
+        return {
+          ok: false,
+          status: 405,
+          code: 'METHOD_NOT_ALLOWED',
+          allow: 'DELETE',
+          message: '仅支持 DELETE 请求 / Only DELETE is allowed.',
+        }
+      }
+      return { ok: true }
+    }
+    return {
+      ok: false,
+      status: 405,
+      code: 'METHOD_NOT_ALLOWED',
+      allow: 'GET, POST, PUT, DELETE',
       message: '不支持的请求方法 / Method not allowed.',
     }
   }

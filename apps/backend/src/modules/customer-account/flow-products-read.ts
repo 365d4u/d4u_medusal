@@ -77,13 +77,15 @@ function summary(row: SummaryRow): StudioOrder {
 export function familyOrderGrant(nos:'$1::text[]'|'f.nos') {
   // Prefer the live Item 517 directory. A CRM reassignment must also remove
   // access via the historical copy on the profile or its merge target.
-  const crm = `SELECT crm_id FROM public.d4u_flow_customer_staging WHERE flow_cus_id=ANY(${nos})
+  const crm = `SELECT s.crm_id FROM public.d4u_flow_customer_staging s JOIN public.d4u_customer_profile p
+      ON p.customer_no=s.flow_cus_id WHERE p.source='legacy_flow_migration' AND p.customer_no=ANY(${nos})
     UNION ALL SELECT p.crm_id FROM public.d4u_customer_profile p
-      WHERE p.customer_no=ANY(${nos}) AND p.crm_id IS NOT NULL
+      WHERE p.customer_no=ANY(${nos}) AND p.source='legacy_flow_migration' AND p.crm_id IS NOT NULL
         AND NOT EXISTS (SELECT 1 FROM public.d4u_flow_customer_staging c
           WHERE c.crm_id=p.crm_id OR c.flow_cus_id=ANY(${nos}))`
   return `s.link_source<>'hold' AND (
-    (s.flow_cus_id=ANY(${nos}) AND (s.crm_id IS NULL OR s.crm_id=ANY(ARRAY(${crm}))))
+    (s.flow_cus_id=ANY(${nos}) AND EXISTS (SELECT 1 FROM public.d4u_customer_profile own
+      WHERE own.customer_no=s.flow_cus_id AND own.source='legacy_flow_migration') AND (s.crm_id IS NULL OR s.crm_id=ANY(ARRAY(${crm}))))
     OR (s.flow_cus_id IS NULL AND s.crm_id=ANY(ARRAY(${crm})))
   )`
 }

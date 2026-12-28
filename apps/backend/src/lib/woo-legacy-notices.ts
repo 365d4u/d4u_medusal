@@ -4,6 +4,8 @@ import { database, decimal } from '../modules/payment-shared/security'
 import { oceanFinality } from '../modules/payment-shared/ocean-finality'
 import { verifyNotification } from '../modules/oceanpayment/protocol'
 import { PayPalClient, webhookVerification } from '../modules/paypal/client'
+import { recordEvidence } from '../modules/payment-shared/evidence'
+import { minorUnits } from '../modules/payment-shared/money-amount'
 import { invoicePayPath } from './invoices'
 import { legacyPaymentStatus } from './woo-invoice-links'
 
@@ -59,8 +61,9 @@ async function persist(r:Result,returning:boolean){
   const c=await db().connect()
   try{
     await c.query('BEGIN')
-    const {rows:[row]}=await c.query(`SELECT l.token,l.amount,l.deferred_ref,l.deferred_id,o.payload AS bill
+    const {rows:[row]}=await c.query(`SELECT l.token,l.amount,l.deferred_ref,l.deferred_id,o.payload AS bill,i.payload AS invoice
       FROM d4u_woo_payment_link l JOIN d4u_content_record o ON o.key='order:'||l.order_number AND o.deleted_at IS NULL
+      LEFT JOIN d4u_content_record i ON i.key='invoice:'||l.order_number AND i.deleted_at IS NULL
       WHERE l.order_number=$1 FOR UPDATE OF o`,[r.number])
     if(!row||r.currency!=='USD'||row.bill.currency!==r.currency||decimal(r.amount)!==decimal(row.amount)||
         Number(row.bill.total_amount)!==Number(row.amount)||!r.transaction||
@@ -76,12 +79,32 @@ async function persist(r:Result,returning:boolean){
         seen_at=now() WHERE d4u_woo_receipt.order_number=EXCLUDED.order_number AND d4u_woo_receipt.amount=EXCLUDED.amount
         RETURNING order_number`,[r.number,r.method,r.transaction,r.state,r.amount])
       if(!audit.rowCount)return invalid()
-      if(r.state==='refunded'&&row.bill.transaction_id===r.transaction){
+      const invoice=row.invoice
+      if (row.bill.medusa_invoice_id && row.bill.medusa_invoice_id!==invoice?.order_id) return invalid()
+      if (invoice && (invoice.created_by!=='api:woo-bill'||invoice.token!==row.token||
+          String(invoice.display_id)!==r.number||!invoice.order_id||!invoice.payment_collection_id||
+          decimal(invoice.amount)!==decimal(r.amount)||invoice.currency_code!=='usd')) return invalid()
+      let extra=false
+      if (invoice && r.state==='captured') {
+        // Include native captures from before the shared evidence ledger existed.
+        const prior=await c.query(`SELECT 1 FROM payment WHERE payment_collection_id=$1
+          AND captured_at IS NOT NULL AND deleted_at IS NULL LIMIT 1`,[invoice.payment_collection_id])
+        const status=await recordEvidence(c,{
+          family:r.method==='ppcp-gateway'?'paypal':'ocean',id:r.transaction,
+          targetType:'invoice',targetRef:invoice.order_id,session:'woo:'+r.number,
+          amount:minorUnits(r.amount),currency:r.currency,
+          extra:!!prior.rows.length || (wasPaid && row.bill.transaction_id!==r.transaction),
+        })
+        extra=status!=='allocated'
+      }
+      // Preserve the winning payment and its status for reconciliation.
+      if (extra) update.legacy_receipt_review=true
+      else if(r.state==='refunded'&&row.bill.transaction_id===r.transaction){
         update.status='wc-refunded'
       }else if(r.state==='captured'&&!wasPaid){
         Object.assign(update,{status:'wc-processing',legacy_capture_id:r.transaction,transaction_id:r.transaction,
           payment_date:new Date().toISOString(),payment_method:r.method,legacy_payment_hold:false})
-        if(row.bill.medusa_invoice_id)update.legacy_receipt_review=true
+        if(invoice)update.legacy_receipt_review=true
       }else if(r.state==='captured'&&row.bill.transaction_id!==r.transaction){
         update.legacy_receipt_review=true
       }else if(!wasPaid&&r.state==='pending'){

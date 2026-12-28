@@ -2,7 +2,6 @@ import type { Command } from '../../workflows/customization/orders'
 import { publicCard } from './queries'
 import { cardSharePath, resolveCustomStorefrontUrl } from './payment-urls'
 import { readRecordPage } from './pagination'
-import { eligibleForRefundClosure } from './refund-eligibility'
 import { CustomizationError, requireFinance, staff, type CustomizationRuntime, type PaymentCard, type Row } from './store'
 
 export function adminCard(card: PaymentCard, origin: string | null, snapshotStatus?: PaymentCard['status']) {
@@ -68,11 +67,11 @@ export async function listRefunds(rt: CustomizationRuntime, { actor, body }: Com
     coalesce(metadata_json->>'payment_method',provider) AS provider,provider_family,
     provider_refund_id,status,reason,actor_staff_id,failure_reason,completed_at,created_at,
     metadata_json->>'shipping_fee_bill_id' AS shipping_fee_bill_id,metadata_json->>'closed_by' AS closed_by,metadata_json->>'closed_at' AS closed_at,
-    metadata_json->>'closure_reason' AS closure_reason,metadata_json->>'lease_until' AS lease_until`,
+    metadata_json->>'closure_reason' AS closure_reason`,
     ['status', 'custom_order_id', 'payment_intent_id'], ['pending', 'succeeded', 'failed'])
-  const refunds = rows.map(({ lease_until, shipping_fee_bill_id, ...row }) => ({
+  const refunds = rows.map(({ shipping_fee_bill_id, ...row }) => ({
     ...row, ...(shipping_fee_bill_id && { shipping_fee_bill_id }),
-    amount_cents: Number(row.amount_cents), can_admin_close: eligibleForRefundClosure(row, lease_until),
+    amount_cents: Number(row.amount_cents), can_admin_close: false,
   }))
   return { refunds, ...page }
 }

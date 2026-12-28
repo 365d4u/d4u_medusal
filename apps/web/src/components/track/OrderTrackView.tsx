@@ -16,7 +16,7 @@ import {
   Sparkles,
 } from 'lucide-react'
 import { studioStages } from '@d4u/contracts/studio-order'
-import { StudioMediaPreview } from '@/components/account/StudioOrderMedia'
+import { StudioMediaPreview, StudioStageGallery } from '@/components/account/StudioOrderMedia'
 import { Button, ButtonLink } from '@/components/ui/Button'
 import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
 import { formatStorefrontCarrier } from '@/lib/storefront-carrier'
@@ -1065,19 +1065,14 @@ export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
                           <div
                             id={contentId}
                             data-testid={`track-gallery-body-${group.kind}`}
-                            className="border-t border-[#E5E2DC]/80 px-4 pb-4 pt-3"
+                            className="border-t border-[#E5E2DC]/80 px-3 pb-3.5 pt-3 sm:px-4 sm:pb-4"
                           >
-                            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
-                              {group.media.map((mediaItem, index) => (
-                                <StudioMediaPreview
-                                  key={mediaItem.url}
-                                  item={mediaItem}
-                                  label={`${group.label} · ${index + 1}`}
-                                  videoLabel="Play video"
-                                  triggerClassName="group relative block aspect-[4/3] w-full cursor-zoom-in overflow-hidden rounded-xl border border-[#E5E2DC] bg-[#F5F4F1] text-[#0B0B0B] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0B0B0B]"
-                                />
-                              ))}
-                            </div>
+                            <StudioStageGallery
+                              media={group.media}
+                              label={group.label}
+                              videoLabel="Play video"
+                              stageClassName="aspect-[4/5] min-h-[340px] sm:min-h-[560px]"
+                            />
                           </div>
                         ) : null}
                       </div>

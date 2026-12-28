@@ -6,8 +6,9 @@ import { randomBytes } from 'node:crypto'
 import type { Connection, Row } from '../customization/store'
 import { businessEnvironment } from '../payment-shared/environment'
 import { database } from '../payment-shared/security'
-import { allocateNextCustomerNo, ensureWebsiteCustomerProfile } from './customer-master'
-import { resolveRootCustomer } from './customer-root'
+import { allocateNextCustomerNo, ensureWebsiteCustomerProfile, websiteCusIssuanceEnabled } from './customer-master'
+import { cleanNativeCustomer } from './native-order-owner'
+import { resolveRootCustomer, resolveOrderRoot } from './customer-root'
 import { accountDatabase } from './database'
 import { allocateNextOrderNo } from './order-master'
 import { allocationRoot, eligibleTarget, allocations, nativeFacts, customFacts, type Fact, digest, lockFacts, lockOrders, refreshPaid, requireFact, sum,
@@ -36,15 +37,23 @@ async function customer(db:Connection,o:Row,standard:boolean) {
   const {rows:[a]}=await db.query('SELECT has_account,email FROM customer WHERE id=$1 AND deleted_at IS NULL',[o.customer_id])
   if (a?.has_account && !anonymous) {
     const no=await ensureWebsiteCustomerProfile(db,{medusa_customer_id:o.customer_id,email:a.email})
-    return no?root(db,no):null
+    if (no) {
+      const family=await resolveOrderRoot(db,{email:a.email,medusa_customer_id:o.customer_id})
+      if (family?.root_customer_no!==no || !family.active_medusa_customer_ids.includes(o.customer_id)) return null
+      return {no:await root(db,no)}
+    }
+    if (standard && !websiteCusIssuanceEnabled() && await cleanNativeCustomer(db,o.customer_id,a.email))
+      return {no:null}
+    return null
   }
   if ((!standard && !selfServe) || (o.customer_id && !a) || (await db.query(
     `SELECT 1 FROM d4u_customer_identity WHERE medusa_customer_id=$1 AND (NOT $2 OR status IN ('conflict','hold'))`,
     [o.customer_id,anonymous && a?.has_account===true])).rows.length) return null
+  if (!websiteCusIssuanceEnabled()) return null
   // No identity, email, or sign-in capability. The order source is the sole dedup key.
   const no=await allocateNextCustomerNo(db)
   await db.query('INSERT INTO d4u_customer_profile(customer_no) VALUES($1)',[no])
-  return no
+  return {no}
 }
 
 async function bindOrder(db:Connection,o:Row,standard:boolean,preferred?:Row,preview=false,scope?:MedusaContainer) {
@@ -60,7 +69,7 @@ async function bindOrder(db:Connection,o:Row,standard:boolean,preferred?:Row,pre
       prior.origin==='website_checkout' && prior.status==='review' && !prior.customer_no) {
     const owner=await customer(db,o,standard)
     if (owner) await db.query(`UPDATE d4u_order SET customer_no=$2,status='active',version=version+1,updated_at=now()
-      WHERE id=$1 AND status='review' AND customer_no IS NULL`,[prior.id,owner])
+      WHERE id=$1 AND status='review' AND customer_no IS NULL`,[prior.id,owner.no])
   }
   if (same && (preview || prior.line_items)) return String(prior.id)
   const lines=preview?null:JSON.stringify(standard?checkoutLines(o.spec_json.lines):[await customLine(db,o,scope)])
@@ -104,7 +113,7 @@ async function bindOrder(db:Connection,o:Row,standard:boolean,preferred?:Row,pre
       threshold_policy_code,threshold_policy_snapshot_json,custom_stage_thresholds_json,current_stage,
       shipping_at,delivered_at,detail_json,line_items)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$10::bigint+$11::bigint,$12,$13,$14,$15,$16,$17,$18,
-        '{"payment_basis":"links"}',$19)`,[id,no,o.order_no,o.medusa_order_id,owner,origin,standard?'standard':'bespoke',
+        '{"payment_basis":"links"}',$19)`,[id,no,o.order_no,o.medusa_order_id,owner?.no??null,origin,standard?'standard':'bespoke',
       o.title,owner?o.status??'active':'review',o.product_total_cents,o.shipping_fee_cents,
       standard?o.spec_json:{...o.spec_json,sku:o.sku,variant_id:o.variant_id,product_id:o.product_id},
       o.threshold_policy_code,o.threshold_policy_snapshot_json,o.custom_stage_thresholds_json,

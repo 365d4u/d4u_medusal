@@ -11,7 +11,7 @@ test('Ocean limit includes equality, rejects other currencies, and only explicit
   assert.throws(()=>oceanPolicy({OCEAN_ORDER_LIMIT:'NaN'}))
 })
 test('Business environment, not NODE_ENV, isolates test email and queue',()=>{
-  assert.deepEqual(notificationTargets({NODE_ENV:'production',BUSINESS_ENVIRONMENT:'test',STOREFRONT_URL:'https://testmedusa.365d4u.com'}),{environment:'test',email:'zsc@365d4u.com',queue:'order_paid_test'})
+  assert.deepEqual(notificationTargets({NODE_ENV:'production',BUSINESS_ENVIRONMENT:'test',STOREFRONT_URL:'https://testmedusa.365d4u.com'}),{environment:'test',email:'zsc@365d4u.top',queue:'order_paid_test'})
   assert.equal(notificationTargets({BUSINESS_ENVIRONMENT:'production',STOREFRONT_URL:'https://www.365d4u.com'}).queue,'order_paid')
   assert.equal(notificationTargets({BUSINESS_ENVIRONMENT:'production',STOREFRONT_URL:'https://medusa.365d4u.com'}).queue,'order_paid')
   assert.throws(()=>notificationTargets({BUSINESS_ENVIRONMENT:'production',STOREFRONT_URL:'https://testmedusa.365d4u.com'}))

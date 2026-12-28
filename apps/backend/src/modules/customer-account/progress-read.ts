@@ -1,15 +1,17 @@
+import { nativePrefix, progressItems, progressLinks } from './native-progress'
 import { flowTransitionCapabilities } from '../../lib/flow-transition-guards'
 import { CustomizationError, type Connection } from '../customization/store'
 import { sha256 } from '../payment-shared/security'
 import { studioMedia } from './flow-order-staging-projection'
 import { visibleOrderMediaBatch } from './order-stage-media'
 import { resolveOrderRoot, type CustomerRoot } from './customer-root'
-import { assertSameOwner, billingOwner, currentCharge, remainingCents, matchNumbers, issuedProgressOrders, manualProgressOrders, progressOwner, type ProgressOrder } from './progress-owner'
+import { assertSameOwner, verifyNativeUpgrade, billingOwner, currentCharge, remainingCents, matchNumbers, issuedProgressOrders, manualProgressOrders, progressOwner, type ProgressOrder } from './progress-owner'
 import { computeUnifiedOrderStageThresholds, mapStudioStageToThresholdStageNo, progressMilestoneLabels, orderMediaBuckets, orderProgressFocusStages, isProgressOrderNumber, studioStages, type AdminOrderProgressSearchResponse, type OrderProgressFocusStage, type AdminOrderProgressListRequest,
   type AdminOrderProgressListResponse, type AdminOrderProgressOrdersResponse, type AdminProgressOwner, type OrderProgressItem, type OrderProgressSummary,
   type OrderProgressTerms, type OrderProgressTrackItem, type OrderProgressTrackResponse } from '../../shared/contracts'
 
 export interface Link extends AdminProgressOwner {
+  native_notice?:boolean
   id:string
   currency_code:string
   expires_at:Date
@@ -36,8 +38,14 @@ export interface LinkItem extends OrderProgressTerms {
   settled:boolean
 }
 export async function readLink(db:Connection,token:string,lock=false) {
-  return (await db.query<Link>(`SELECT *,revoked_at IS NOT NULL OR expires_at<=clock_timestamp() AS expired
+  const formal=(await db.query<Link>(`SELECT *,revoked_at IS NOT NULL OR expires_at<=clock_timestamp() AS expired
     FROM public.d4u_order_progress_link WHERE token_hash=$1 ${lock?'FOR UPDATE':''}`,[sha256(token)])).rows[0]
+  if (formal) return formal
+  return (await db.query<Link>(`SELECT l.*,true native_notice,
+      l.revoked_at IS NOT NULL OR l.expires_at<=clock_timestamp() AS expired
+    FROM public.d4u_content_record r
+    CROSS JOIN LATERAL jsonb_populate_record(NULL::public.d4u_order_progress_link,r.payload) l
+    WHERE r.key=$1 AND r.deleted_at IS NULL ${lock?'FOR UPDATE OF r':''}`,[nativePrefix+sha256(token)])).rows[0]
 }
 export async function readItems(db:Connection,ids:string[],lock=false) {
   return (await db.query<LinkItem>(`SELECT i.*,i.paid_at_issue::text AS paid_at_issue,
@@ -45,7 +53,7 @@ export async function readItems(db:Connection,ids:string[],lock=false) {
     coalesce(i.card_paid_cents,i.paid_at_issue)::text AS card_paid_cents,coalesce(i.paid_at,c.paid_at) AS paid_at,
     c.status='paid' OR i.paid_at IS NOT NULL AS settled,
     c.status='open' AND c.access_token=i.payment_card_token AND (c.expires_at IS NULL OR c.expires_at>clock_timestamp()) AS payable
-    FROM public.d4u_order_progress_link_item i
+    FROM ${lock?'public.d4u_order_progress_link_item':progressItems(true)} i
     LEFT JOIN public.d4u_custom_payment_card c ON c.id=i.payment_card_id AND c.deleted_at IS NULL
     WHERE i.link_id=ANY($1::text[]) ORDER BY i.link_id,i.sort_order,i.id ${lock?'FOR UPDATE OF i':''}`,[ids])).rows
 }
@@ -56,7 +64,8 @@ export async function currentOrders(db:Connection,link:Link,items:LinkItem[],loc
     [items.map(i=>i.order_id)])
   if (!items.length || rows.length!==items.length || items.some(i=>!rows.some(o=>o.order_id===i.order_id && o.order_no===i.order_no)))
     throw new CustomizationError(409,'OWNER_CHANGED','Refresh the order assignment')
-  assertSameOwner(link,await progressOwner(db,rows,true),items.some(i=>i.next_amount_cents>0))
+  if (link.native_notice && rows.every(o=>!o.native_id)) await verifyNativeUpgrade(db,link,rows)
+  else assertSameOwner(link,await progressOwner(db,rows,true),items.some(i=>i.next_amount_cents>0))
   return new Map(rows.map(o=>[o.order_id,o]))
 }
 
@@ -186,11 +195,11 @@ export async function listProgressLinks(db:Connection,limit:number,offset:number
   const root=filters.customer_no && await resolveOrderRoot(db,{customer_no:filters.customer_no.toUpperCase()})
   const params=[root?root.all_customer_nos:filters.customer_no?[filters.customer_no.toUpperCase()]:null,
     filters.status??'all',filters.q??'']
-  const from=` FROM public.d4u_order_progress_link l
+  const from=` FROM ${progressLinks} l
     WHERE ($1::text[] IS NULL OR l.customer_no=ANY($1)) AND ($2='all' OR $2=CASE
       WHEN l.revoked_at IS NOT NULL THEN 'revoked' WHEN l.expires_at<=now() THEN 'expired' ELSE 'active' END)
     AND ($3='' OR strpos(lower(concat_ws(' ',l.id,l.short_url,l.customer_no,l.customer_email,l.crm_id)),lower($3))>0
-      OR EXISTS (SELECT 1 FROM public.d4u_order_progress_link_item i JOIN public.d4u_order o ON o.id=i.order_id
+      OR EXISTS (SELECT 1 FROM ${progressItems()} i JOIN public.d4u_order o ON o.id=i.order_id
         LEFT JOIN public.d4u_customer_profile p ON p.customer_no=o.customer_no
         WHERE i.link_id=l.id AND strpos(lower(concat_ws(' ',i.order_no,o.legacy_order_no,o.title,p.display_name)),lower($3))>0))`
   const {rows:[{count}]} = await db.query('SELECT count(*)::int AS count'+from,params)
@@ -214,14 +223,21 @@ export async function listProgressLinks(db:Connection,limit:number,offset:number
 
 export async function searchProgressCustomers(db:Connection,q:string):Promise<AdminOrderProgressSearchResponse> {
   const roots=new Map<string,CustomerRoot>()
+  const nativeKeys=new Set<string>()
   if (q.includes('@')) {
     const root=await resolveOrderRoot(db,{email:q})
     if (root) roots.set(root.root_customer_no,root)
+    else {
+      const {rows}=await db.query(`SELECT DISTINCT customer_no FROM (${manualProgressOrders}
+        AND native.email=lower($1)) matches`,[q])
+      for (const row of rows) nativeKeys.add(row.customer_no)
+    }
   } else {
     const {rows}=await db.query(`SELECT customer_no FROM d4u_customer_profile
       WHERE customer_no=upper($1) OR crm_id=$1
-      UNION SELECT customer_no FROM (${manualProgressOrders} AND ${matchNumbers}) matches`,[q,[q.toUpperCase()]])
+      UNION SELECT customer_no FROM (${manualProgressOrders} AND (native.owner_key=upper($1) OR ${matchNumbers})) matches`,[q,[q.toUpperCase()]])
     for (const {customer_no} of rows) {
+      if (customer_no.startsWith('WEB_')) { nativeKeys.add(customer_no); continue }
       const root=await resolveOrderRoot(db,{customer_no})
       if (root) roots.set(root.root_customer_no,root)
     }
@@ -231,7 +247,18 @@ export async function searchProgressCustomers(db:Connection,q:string):Promise<Ad
     const customer=await familyOrders(db,root)
     if (customer?.orders.length) customers.push(customer)
   }
+  for (const key of nativeKeys) {
+    const customer=await nativeOrders(db,key)
+    if (customer) customers.push(customer)
+  }
   return {customers}
+}
+
+async function nativeOrders(db:Connection,key:string) {
+  const {rows}=await db.query<ProgressOrder>(manualProgressOrders+
+    ' AND native.owner_key=$1 ORDER BY o.created_at DESC,o.id',[key])
+  if (!rows.length) return null
+  return customerOrders(db,await progressOwner(db,rows),rows,false)
 }
 
 async function familyOrders(db:Connection,root:CustomerRoot):Promise<AdminOrderProgressOrdersResponse|null> {
@@ -239,8 +266,13 @@ async function familyOrders(db:Connection,root:CustomerRoot):Promise<AdminOrderP
   if (!owner) return null
   const {rows}=await db.query<ProgressOrder>(manualProgressOrders+
     ' AND o.customer_no=ANY($1::text[]) ORDER BY o.created_at DESC,o.id',[root.all_customer_nos])
+  return customerOrders(db,owner,rows,!!owner.customer_email)
+}
+
+async function customerOrders(db:Connection,owner:AdminProgressOwner,rows:ProgressOrder[],can_collect:boolean):
+  Promise<AdminOrderProgressOrdersResponse> {
   const {groups,previews}=await mediaGroups(db,rows)
-  const payments = flowTransitionCapabilities().order_progress_payment_enabled
+  const payments = can_collect && flowTransitionCapabilities().order_progress_payment_enabled
   const orders=rows.map(o=>{
     const media_counts={sketch:0,cad:0,wax:0,casting:0,finished:0}
     for (const g of groups.get(o.order_id)!) media_counts[g.kind]=g.media.length
@@ -258,12 +290,13 @@ async function familyOrders(db:Connection,root:CustomerRoot):Promise<AdminOrderP
       remaining_cents:remaining?.toString() ?? null,suggested_payment_cents:payments?suggested:'0',
       paid_ratio_bps:o.paid_ratio_bps,thresholds}
   })
-  return {...owner,can_collect:!!owner.customer_email,orders}
+  return {...owner,can_collect,orders}
 }
 
 export async function progressCustomerOrders(db:Connection,customer_no:string) {
-  const root=await resolveOrderRoot(db,{customer_no})
-  const customer=root && await familyOrders(db,root)
+  const native=customer_no.startsWith('WEB_')
+  const root=!native && await resolveOrderRoot(db,{customer_no})
+  const customer=native ? await nativeOrders(db,customer_no) : root && await familyOrders(db,root)
   if (!customer) throw new CustomizationError(404,'CUSTOMER_NOT_FOUND','Customer unavailable')
   return customer
 }

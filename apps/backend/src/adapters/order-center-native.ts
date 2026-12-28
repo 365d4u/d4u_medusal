@@ -1,20 +1,16 @@
 import type { IOrderModuleService, MedusaContainer } from '@medusajs/framework/types'
 import { Modules } from '@medusajs/framework/utils'
 import { cancelOrderWorkflow, createOrderFulfillmentWorkflow, createOrderShipmentWorkflow,
-  markOrderFulfillmentAsDeliveredWorkflow, refundPaymentWorkflow } from '@medusajs/medusa/core-flows'
-import { majorAmount } from './order-refund-recovery'
+  markOrderFulfillmentAsDeliveredWorkflow } from '@medusajs/medusa/core-flows'
+import { denyAutomaticRefund } from '../modules/payment-shared/refund-guard'
 import type { OrderCommand, UnifiedOrder } from '../shared/contracts'
 import { conflict, type Connection, type Row } from '../modules/customization/store'
 
-// One successful capture on this payment is unambiguous. A payment total cannot
-// grant authority over any one of several captures.
-export async function requireCapture(db: Connection,id: string,payment: string) {
-  const {rows}=await db.query(`SELECT p.id FROM order_payment_collection l
-    JOIN payment p ON p.payment_collection_id=l.payment_collection_id
-    JOIN capture c ON c.payment_id=p.id AND c.deleted_at IS NULL
-    WHERE l.order_id=$1 AND p.id=$2 AND l.deleted_at IS NULL AND p.deleted_at IS NULL
-      AND p.captured_at IS NOT NULL AND p.canceled_at IS NULL`,[id,payment])
-  if (rows.length!==1) conflict('Missing unique capture')
+// Medusa's cancel workflow refunds captures. Only untouched unpaid orders
+// can enter it. Recheck on execution as well as when reserving the command.
+export function requireUnpaidCancellation(row: Row) {
+  if (row.payment_status !== 'unpaid' || Number(row.captured) !== 0 || row.open_authorization)
+    denyAutomaticRefund()
 }
 
 // Test the exact package on writes. For readiness, one unit or an entire
@@ -81,19 +77,17 @@ export async function requirePackage(db: Connection,id: string,fulfillmentId: st
 
 export async function validateNative(db: Connection,row: Row,cmd: OrderCommand) {
   switch (cmd.action) {
-    case 'refund':
-      if (cmd.offline_reference) conflict('Native refund requires payment workflow')
-      return requireCapture(db,row.id,cmd.allocation_id)
+    case 'refund': denyAutomaticRefund()
     case 'fulfill': return requireStock(db,row,cmd)
     case 'ship':
     case 'complete': return requirePackage(db,row.id,cmd.fulfillment_id,cmd.action==='complete')
-    case 'cancel':
+    case 'cancel': return requireUnpaidCancellation(row)
     case 'set_address': return
     default: conflict('Invalid operation')
   }
 }
 
-export async function applyNative(scope: MedusaContainer,row: Row,cmd: OrderCommand,staffId: string,key: string,reasonId?: string): Promise<string> {
+export async function applyNative(scope: MedusaContainer,row: Row,cmd: OrderCommand,staffId: string,key: string): Promise<string> {
   const common={order_id:row.id,created_by:staffId,no_notification:true}
   switch (cmd.action) {
     case 'set_address': {
@@ -101,12 +95,7 @@ export async function applyNative(scope: MedusaContainer,row: Row,cmd: OrderComm
       await orders.updateOrders(row.id,{shipping_address:cmd.address})
       return row.id
     }
-    case 'refund': {
-      const amount=majorAmount(cmd.amount_minor,row.minor_digits)
-      await refundPaymentWorkflow(scope).run({input:{payment_id:cmd.allocation_id,amount,
-        created_by:staffId,note:cmd.reason,idempotency_key:key,refund_reason_id:reasonId}})
-      return cmd.allocation_id
-    }
+    case 'refund': denyAutomaticRefund()
     case 'fulfill': {
       const {result}=await createOrderFulfillmentWorkflow(scope).run({input:{...common,items:cmd.items,
         location_id:cmd.location_id,metadata:{d4u_package:cmd.package_id,d4u_action:key}}})
@@ -122,6 +111,7 @@ export async function applyNative(scope: MedusaContainer,row: Row,cmd: OrderComm
         fulfillmentId:cmd.fulfillment_id!,no_notification:true}})
       return cmd.fulfillment_id!
     case 'cancel':
+      requireUnpaidCancellation(row)
       await cancelOrderWorkflow(scope).run({input:{...common,canceled_by:staffId}})
       return row.id
     default: conflict('Invalid operation')

@@ -61,7 +61,9 @@ if (process.env.CUSTOMER_SYNC_TEST_PG_DIR) test('PG17 silent account creation, c
     (SELECT count(*)::int FROM d4u_tracking_outbox_event) AS tracking`)).rows[0]
   const original = await protectedState()
   assert.deepEqual([original.mail,original.events,original.tracking],[0,0,0])
+  process.env.WEBSITE_CUS_ISSUANCE_ENABLED='true'
   const staff = await db.run(work=>createCustomerProfile(work,{display_name:'Ignored',email:'staff@example.test'},'staff'))
+  delete process.env.WEBSITE_CUS_ISSUANCE_ENABLED
   const bind = (email:string)=>db.run(work=>addCustomerIdentity(work,{...staff,actor_id:'staff',email}))
   for (const key of ['denied','hold','revoked','orphan','duplicate','other'])
     await assert.rejects(bind(key+'@example.test'),{code:'CUSTOMER_IDENTITY_CONFLICT'})

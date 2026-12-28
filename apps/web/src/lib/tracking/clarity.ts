@@ -4,10 +4,12 @@ import {
   sensitiveAdValue,
   STANDARD_AD_QUERY_PARAM_KEYS,
 } from './attribution.ts'
-import type {
-  ClarityAdapterConfig,
-  DispatchedWebEvent,
-  WebTrackingAdapter,
+import {
+  getRuntimeTrackingConfig,
+  resolveRuntimeChannelState,
+  type ClarityAdapterConfig,
+  type DispatchedWebEvent,
+  type WebTrackingAdapter,
 } from './types.ts'
 
 export const CLARITY_SCRIPT_ORIGIN = 'https://www.clarity.ms'
@@ -97,6 +99,9 @@ export type ClarityFunction = ((...args: unknown[]) => void) & {
 
 export interface ClarityBrowserWindow {
   d4uPixel?: string
+  d4uGtmContainer?: string
+  d4uPinterestTag?: string
+  d4uTikTokPixel?: string
   clarity?: ClarityFunction
   location?: {
     href?: string
@@ -398,9 +403,15 @@ function readStaticClarityEnv(env?: Record<string, string | undefined>): {
   }
 }
 
-// The public Pixel also needs a fresh document before private navigation.
+// The public Pixel, GTM, Pinterest, and TikTok tags also need a fresh document before private navigation.
 function hasPublicTracker(win: ClarityBrowserWindow, doc: Document) {
-  return !!win.d4uPixel || isClarityActiveInDocument(win, doc)
+  return (
+    !!win.d4uPixel ||
+    !!win.d4uGtmContainer ||
+    !!win.d4uPinterestTag ||
+    !!win.d4uTikTokPixel ||
+    isClarityActiveInDocument(win, doc)
+  )
 }
 
 export function isClarityActiveInDocument(
@@ -570,7 +581,7 @@ export function enforcePrivacyNavigationBoundary(
       isSensitiveQueryValue(pathname) ||
       hasSensitiveQueryParams(search)
     if (!isSensitiveTarget) return false
-    if (!isClarityActiveInDocument(win, doc) && /^\/checkout(?:\/success)?\/?$/.test(pathname) &&
+    if (!isClarityActiveInDocument(win, doc) && !win.d4uGtmContainer && /^\/checkout(?:\/success)?\/?$/.test(pathname) &&
         !hasSensitiveQueryParams(search)) return false
 
     if (!hasPublicTracker(win, doc)) {
@@ -753,12 +764,30 @@ export function createClarityAdapter(
 ): WebTrackingAdapter {
   const resolveConfig = () => {
     const envSnap = (runtime.readEnv ?? readStaticClarityEnv)(config.env)
-    const rawId = (config.projectId ?? envSnap.clarityProjectId ?? '').trim()
-    const validId = isValidClarityProjectId(rawId) ? rawId : ''
-    const enabled = config.enabled === false ? false : Boolean(validId)
+    if (
+      config.projectId !== undefined ||
+      config.enabled !== undefined ||
+      config.env !== undefined ||
+      runtime.readEnv !== undefined
+    ) {
+      const rawId = (config.projectId ?? envSnap.clarityProjectId ?? '').trim()
+      const validId = isValidClarityProjectId(rawId) ? rawId : ''
+      const enabled = config.enabled === false ? false : Boolean(validId)
+      return {
+        enabled,
+        projectId: validId,
+      }
+    }
+
+    const resolved = resolveRuntimeChannelState(
+      getRuntimeTrackingConfig()?.channels.clarity,
+      'project_id',
+      envSnap.clarityProjectId,
+      isValidClarityProjectId
+    )
     return {
-      enabled,
-      projectId: validId,
+      enabled: resolved.enabled,
+      projectId: resolved.id,
     }
   }
 

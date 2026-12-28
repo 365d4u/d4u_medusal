@@ -1,3 +1,4 @@
+import { disabledRefund, historicalRefund } from './historical-refund-fixture'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
@@ -62,27 +63,17 @@ test('server actions reconcile approved differences, allocations, authority and 
     assert.ok(!(await detail(id)).allowed_actions.includes('refund'))
     await pg.query('UPDATE d4u_custom_quote_revision SET prev_product_total_cents=100000 WHERE custom_order_id=$1 AND revision_no=1',[o.id])
     const valid=refund(first.tranche_id,30000)
-    await assert.rejects(act(id,valid,clerk),{httpStatus:403})
-    await assert.rejects(act(id,{...valid,amount_minor:30001}),{httpStatus:409})
-    await assert.rejects(act(id,{...valid,currency_code:'eur'}),{httpStatus:409})
-    await assert.rejects(refundOrder(rt,{actor:finance,id:o.id,body:{tranche_id:first.tranche_id,amount_cents:30001,
-      reason:'too much',offline_reference:'too-much',idempotency_key:'too-much'}}),{httpStatus:409})
-    const cmd=await input(id,valid)
-    const receipt=await execute(id,cmd)
-    assert.deepEqual(await execute(id,cmd),receipt)
-    await assert.rejects(execute(id,cmd,clerk),{httpStatus:403})
+    for (const cmd of [valid,{...valid,amount_minor:30001},{...valid,currency_code:'eur'}])
+      await assert.rejects(act(id,cmd),disabledRefund)
+    assert.equal((await detail(id)).amounts.net_minor,100000)
+    await historicalRefund(rt,30000,{order:o.id,tranche:first.tranche_id,
+      authorization:{purpose:'confirmed_reduction',revision:3,limit_minor:30000}})
     assert.equal((await detail(id)).finance.approved_difference_minor,0)
     assert.equal((await detail(id)).amounts.net_minor,70000)
-    await assert.rejects(act(id,valid),{httpStatus:409})
-    await assert.rejects(act(id,refund(first.tranche_id,30000)),{httpStatus:409})
-    assert.equal((await detail(id)).amounts.net_minor,70000)
-    assert.ok(!(await detail(id)).allowed_actions.includes('refund'))
-    const body={amount_cents:1,tranche_id:first.tranche_id,reason:'Adjustment',offline_reference:randomUUID(),idempotency_key:randomUUID()}
-    await assert.rejects(refundOrder(rt,{actor:finance,id:o.id,body}),{httpStatus:409})
-    const separate={...body,after_sales_reference:'case-1001'}
-    assert.equal((await refundOrder(rt,{actor:finance,id:o.id,body:separate})).status,'succeeded')
-    await assert.rejects(refundOrder(rt,{actor:finance,id:o.id,body:{...separate,
-      offline_reference:randomUUID(),idempotency_key:randomUUID()}}),{httpStatus:409})
+    const body={amount_cents:1,tranche_id:first.tranche_id,reason:'Adjustment',offline_reference:randomUUID(),
+      idempotency_key:randomUUID(),after_sales_reference:'case-1001'}
+    await assert.rejects(refundOrder(rt,{actor:finance,id:o.id,body}),disabledRefund)
+    await historicalRefund(rt,1,{order:o.id,tranche:first.tranche_id,authorization:{purpose:'after_sales',reference:'case-1001'}})
     await assert.rejects(quote(id,80000),{httpStatus:409})
     assert.ok((await detail(id)).review_reasons.includes('BALANCE_REVIEW'))
   })
@@ -99,11 +90,12 @@ test('server actions reconcile approved differences, allocations, authority and 
       let approved=30000
       for(const amount of amounts) {
         const fields=refund(paid.tranche_id,amount)
-        await act(id,fields)
+        await assert.rejects(act(id,fields),disabledRefund)
+        await historicalRefund(rt,amount,{order:o.id,tranche:paid.tranche_id,
+          authorization:{purpose:'confirmed_reduction',revision:2,limit_minor:approved}})
         approved-=amount
         assert.equal((await detail(id)).finance.approved_difference_minor,approved)
-        await assert.rejects(act(id,fields),{httpStatus:409})
-        await assert.rejects(act(id,refund(paid.tranche_id,approved+1)),{httpStatus:409})
+        await assert.rejects(act(id,refund(paid.tranche_id,approved+1)),disabledRefund)
       }
       await quote(id,next)
       await confirm(id,3)
@@ -124,7 +116,8 @@ test('server actions reconcile approved differences, allocations, authority and 
     const id=paid.medusa_order_id!
     await quote(id,70000)
     await confirm(id,1)
-    await act(id,refund(paid.tranche_id,30000))
+    await historicalRefund(rt,30000,{order:o.id,tranche:paid.tranche_id,
+      authorization:{purpose:'confirmed_reduction',revision:1,limit_minor:30000}})
     await quote(id,80000)
     await pg.query("UPDATE d4u_custom_refund SET metadata_json=metadata_json-'authorization' WHERE custom_order_id=$1",[o.id])
     await assert.rejects(confirm(id,2),{httpStatus:409})
@@ -142,10 +135,11 @@ test('server actions reconcile approved differences, allocations, authority and 
     const other=await detail('order_'+a.id)
     await quote(id,6000)
     await confirm(id,1)
-    await assert.rejects(act(id,refund(other.finance.allocations[0].allocation_id,4000)),{httpStatus:409})
+    await assert.rejects(act(id,refund(other.finance.allocations[0].allocation_id,4000)),disabledRefund)
     const allocation=(await detail(id)).finance.allocations[0].allocation_id
     const cmd=await input(id,refund(allocation,4000))
-    assert.deepEqual(await execute(id,cmd),await execute(id,cmd))
+    await assert.rejects(execute(id,cmd),disabledRefund)
+    await historicalRefund(rt,4000,{order:b.id,tranche:allocation,authorization:{purpose:'confirmed_reduction',revision:1,limit_minor:4000}})
     assert.equal((await detail(id)).amounts.net_minor+other.amounts.net_minor,76000)
     assert.equal((await detail(id,customer)).finance,undefined)
   })
@@ -192,22 +186,20 @@ test('server actions reconcile approved differences, allocations, authority and 
     assert.equal((await detail(id)).amounts.net_minor,100000)
     await quote(id,60000)
     await confirm(id,1)
-    psp.calls.loseRefundResponse=true
     const request=await input(id,{action:'refund',allocation_id:paid.tranche_id,amount_minor:40000,currency_code:'usd',reason:'return'})
-    const result=await execute(id,request)
-    assert.equal(result.status,'pending')
-    assert.deepEqual(await execute(id,request),result)
+    await assert.rejects(execute(id,request),disabledRefund)
+    await historicalRefund(rt,40000,{order:o.id,tranche:paid.tranche_id,status:'pending'})
     const after=await detail(id)
     assert.equal(after.finance.reserved_minor,40000)
     assert.equal(after.finance.approved_difference_minor,0)
     assert.ok(!after.allowed_actions.includes('refund'))
-    await assert.rejects(execute(id,{...request,version:after.version,idempotency_key:randomUUID()}),{httpStatus:409})
-    assert.equal(psp.refunds.size,1)
-    assert.equal((await pg.query<Row>('SELECT state FROM d4u_order_action WHERE id=$1',[result.action_id])).rows[0].state,'running')
+    await assert.rejects(execute(id,request),disabledRefund)
+    assert.equal(psp.operations.filter(path=>/refund/i.test(path)).length,0)
+    assert.deepEqual((await pg.query("SELECT id FROM d4u_order_action WHERE action='refund'")).rows,[])
     await assert.rejects(quote(id,110000),{httpStatus:409})
   })
   for (const status of ['succeeded','failed'] as const)
-    await t.test('asynchronous card refund pending replays converge to '+status,async()=>{
+    await t.test('historical card refund stays read only on replay: '+status,async()=>{
       const a=await draft({product_total_cents:70000,shipping_fee_cents:0})
       const b=await draft({product_total_cents:10000,shipping_fee_cents:0})
       const c=await card([{custom_order_id:a.id,amount_cents:70000},{custom_order_id:b.id,amount_cents:10000}])
@@ -223,23 +215,9 @@ test('server actions reconcile approved differences, allocations, authority and 
       await confirm(id,1)
       const allocation=(await detail(id)).finance.allocations[0].allocation_id
       const cmd=await input(id,{action:'refund',allocation_id:allocation,currency_code:'usd',amount_minor:4000,reason:'Credit'})
-      psp.calls.pendingRefund=true
-      const pending=await execute(id,cmd)
-      assert.equal(pending.status,'pending')
-      assert.deepEqual(await execute(id,cmd),pending)
-      await assert.rejects(act(id,{...cmd,idempotency_key:randomUUID(),version:(await detail(id)).version}),{httpStatus:409})
-      const gatewayRefund=[...psp.refunds.values()][0]
-      gatewayRefund.status=status==='succeeded'?'COMPLETED':'FAILED'
-      const completed=await refundOrder(rt,{actor:finance,id:b.id,body:{tranche_id:allocation,amount_cents:4000,
-        reason:'Credit',idempotency_key:pending.action_id}})
-      assert.equal(completed.status,status)
-      for(let i=0;i<2;i++) {
-        if (status==='failed') await assert.rejects(execute(id,cmd),{httpStatus:409})
-        else assert.equal((await execute(id,cmd)).status,'applied')
-      }
-      assert.equal(psp.refunds.size,1)
-      const record=await pg.query<Row>('SELECT state FROM d4u_order_action WHERE id=$1',[pending.action_id])
-      assert.equal(record.rows[0].state,status==='failed'?'rejected':'applied')
+      await historicalRefund(rt,4000,{order:b.id,tranche:allocation,status,key:cmd.idempotency_key})
+      for(let i=0;i<2;i++) await assert.rejects(execute(id,cmd),disabledRefund)
+      assert.equal(psp.operations.filter(path=>/refund/i.test(path)).length,0)
       assert.equal((await detail(id)).finance.reserved_minor,0)
       assert.equal((await detail(id)).amounts.net_minor+(await detail('order_'+a.id)).amounts.net_minor,status==='succeeded'?76000:80000)
     })

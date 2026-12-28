@@ -1,7 +1,7 @@
 import type { MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
 import { normalizeComparableVideoUrl, storefrontProductVideoUrl } from '../shared/contracts'
 import { productMediaPatch } from './product-media-dimensions'
-import { bad, managementDb, validAdminMediaUrl } from './store-management'
+import { bad, validAdminMediaUrl, withContentLocks } from './store-management'
 
 export const SAME_PRODUCT_VIDEO_ERROR =
   'Home & catalog cover video and product detail showcase video cannot use the same video URL.'
@@ -40,7 +40,7 @@ function mediaEdit(product: ProductInput) {
 }
 
 async function applyCheckedMetadata(product: ProductInput, existing?: ProductInput, create = false) {
-  if (!mediaEdit(product)) return existing
+  if (!mediaEdit(product) && (!existing || product?.metadata?.legacy === undefined)) return existing
   const old = existing?.metadata ?? {}
   const metadata = product.metadata ??= {}
   const cover = metadata.catalog_cover_video === undefined ? undefined : adminProductVideo(metadata.catalog_cover_video)
@@ -67,15 +67,16 @@ async function applyCheckedMetadata(product: ProductInput, existing?: ProductInp
     if (metadata.video !== undefined) metadata.video = ''
     dimensions.legacy.video = video ?? ''
   }
-  if (Object.keys(dimensions.legacy).length || metadata.legacy) {
-    metadata.legacy = {...old.legacy,...metadata.legacy,...dimensions.legacy}
+  if (Object.keys(dimensions.legacy).length || metadata.legacy !== undefined) {
+    const {seckill, sale_price_list_id, ...editable} = metadata.legacy ?? {}
+    metadata.legacy = {...old.legacy,...editable,...dimensions.legacy}
   }
   return {thumbnail:product.thumbnail === undefined ? existing?.thumbnail : product.thumbnail,
     metadata:{...old,...metadata}}
 }
 
 // Native create/update and batch routes also accept arbitrary product metadata.
-export async function validateNativeProductVideos(req: MedusaRequest, _res: MedusaResponse, next: () => void) {
+export async function validateNativeProductVideos(req: MedusaRequest, res: MedusaResponse, next: () => void) {
   const body = (req.validatedBody ?? req.body) as ProductInput & {create?:ProductInput[]; update?:ProductInput[]}
   const path = req.originalUrl.split('?')[0].replace(/\/+$/, '')
   const batch = path.toLowerCase() === '/admin/products/batch'
@@ -85,21 +86,30 @@ export async function validateNativeProductVideos(req: MedusaRequest, _res: Medu
   const updates = batch ? body?.update : create ? [] : [body]
   if (Array.isArray(updates)) {
     const idFor = (p: ProductInput) => batch ? p?.id : req.params?.id || decodeURIComponent(path.slice('/admin/products/'.length))
-    const ids = [...new Set(updates.filter(mediaEdit).map(idFor).filter(Boolean))]
-    const stored = new Map<string,ProductInput>()
+    const ids = [...new Set(updates.filter(p=>mediaEdit(p) || p?.metadata !== undefined)
+      .map(idFor).filter((id):id is string=>!!id))].sort()
     if (ids.length) {
-      const client = await managementDb().connect()
-      try {
+      // Medusa shallow-merges legacy as a single object. Serialize the read through
+      // the native save with catalog-sales, without locking Medusa's product row.
+      return withContentLocks(ids.map(id=>'catalog-metadata:'+id),async client=>{
         const {rows} = await client.query<ProductInput & {id:string}>(
           'SELECT id,thumbnail,metadata FROM product WHERE id=ANY($1::text[]) AND deleted_at IS NULL',[ids])
-        for (const row of rows) stored.set(row.id,row)
-      } finally { client.release() }
+        const stored = new Map<string,ProductInput>(rows.map(row=>[row.id,row]))
+        for (const product of updates) {
+          const id = idFor(product)
+          const result = await applyCheckedMetadata(product,id ? stored.get(id) : undefined)
+          if (id && result) stored.set(id,result)
+        }
+        if (res.destroyed || res.writableEnded) return
+        await new Promise<void>(resolve=>{
+          res.once('finish',resolve)
+          res.once('close',resolve)
+          next()
+        })
+      })
     }
-    for (const product of updates) {
-      const id = idFor(product)
-      const result = await applyCheckedMetadata(product,id ? stored.get(id) : undefined)
-      if (id && result) stored.set(id,result)
-    }
+    // Malformed batches without IDs still pass through media validation.
+    for (const product of updates) await applyCheckedMetadata(product)
   }
   next()
 }

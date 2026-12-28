@@ -15,10 +15,12 @@ import {
   isStorefrontPreviewViewPath,
 } from '@/lib/preview-orders-path'
 import type { NavMenuItem, TopAnnouncement } from '@/lib/storefront-api'
+import type { StoreTrackingPublicConfig } from '@/lib/tracking/types'
 
 export interface StorefrontProvidersProps {
   announcements: TopAnnouncement[]
   navItems: NavMenuItem[]
+  trackingConfig?: StoreTrackingPublicConfig | null
   children: ReactNode
 }
 
@@ -36,6 +38,7 @@ export interface StorefrontProvidersProps {
 export function StorefrontProviders({
   announcements,
   navItems,
+  trackingConfig,
   children,
 }: StorefrontProvidersProps) {
   const pathname = usePathname()
@@ -64,7 +67,7 @@ export function StorefrontProviders({
     <ContactChannelsProvider>
       <CartProvider>
         <LiveChatProvider>
-          <TrackingProvider />
+          <TrackingProvider trackingConfig={trackingConfig} />
           <SmsContactProvider>
             <StorefrontChrome
               announcement={announcements[0]}

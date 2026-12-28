@@ -3,6 +3,8 @@ import {
   CATALOG_CLI_DEFAULT_MIN_VERSION, CATALOG_CLI_VERSION_HEADER, compareSemver, isCatalogCliVersion,
   type CliStaffUser, type CliDomain, type StaffPermission, DEFAULT_CLI_LATEST_VERSION,
 } from '../../shared/contracts'
+import { PinsError } from '../../modules/high-custom-pins/validation'
+import { pinScope } from '../../shared/contracts/high-custom-pins'
 import { cliAuthorization, cliIdentity } from '../../modules/staff-iam/cli'
 import { audit, pool } from '../../modules/staff-iam/store'
 import { iamConfig, iamEnabled } from '../../modules/staff-iam/config'
@@ -17,7 +19,7 @@ export function acceptsCliVersion(req: MedusaRequest, res: MedusaResponse) {
   res.setHeader('Referrer-Policy', 'no-referrer')
   const current = req.get(CATALOG_CLI_VERSION_HEADER)
   const { D4U_CLI_MIN_VERSION: minimum, D4U_CLI_LATEST_VERSION: latest } = process.env
-  // Old release overrides must not accidentally readmit dimension-less writers.
+  // Old release overrides cannot lower the compiled floor.
   const minVersion = isCatalogCliVersion(minimum) && compareSemver(minimum,CATALOG_CLI_DEFAULT_MIN_VERSION) > 0
     ? minimum : CATALOG_CLI_DEFAULT_MIN_VERSION
   const release = isCatalogCliVersion(latest) ? latest : DEFAULT_CLI_LATEST_VERSION
@@ -133,14 +135,48 @@ export function canPublishCatalog(actor: CliStaffUser) {
   return actor.is_super_admin || (actor.permissions.includes('products') && actor.permissions.includes('products-publish'))
 }
 
+export function pinsPermissions(key:string, _body?:unknown):['for-you-select'|'for-you-manage'] | undefined {
+  const match = /^(GET|POST|PUT|DELETE) \/admin\/catalog-cli\/high-custom-pins(?:\/([\w-]+)(?:\/([\w-]+))?)?\/?$/.exec(key)
+  if (!match || !pinScope(match[2])) return
+  const [,method,scope,action] = match
+  if (method === 'GET' && (!action || action === 'diff')) return ['for-you-select']
+  if (!scope) return
+  if ((method === 'GET' && action === 'history') || (method === 'DELETE' && action === 'draft') ||
+      (method === 'POST' && ['reset','rollback'].includes(action))) return ['for-you-manage']
+  if ((method === 'PUT' && action === 'draft') ||
+      (method === 'POST' && ['validate','prepend','publish'].includes(action))) return ['for-you-select']
+}
+
+export function storiesPermissions(key:string, body:unknown):StaffPermission[] | undefined {
+  const route = key.replace(/^(GET|POST|PUT|DELETE) \/admin\/catalog-cli\/stories(?=\/|$)/,'$1 ')
+  if (route === key) return
+  if (/^GET (?:\/(?:high-custom|homepage)(?:\/(?:diff|history))?)?$/.test(route) ||
+      /^POST \/(?:high-custom|homepage)\/validate$/.test(route))
+    return ['stories-read','stories-edit','stories-publish']
+  if (/^(?:PUT|DELETE) \/(?:high-custom|homepage)\/draft$/.test(route) || /^POST \/media\/(?:prepare|complete)$/.test(route))
+    return ['stories-edit']
+  if (/^POST \/(?:high-custom|homepage)\/prepend$/.test(route))
+    return [(body as {publish?:unknown})?.publish === true ? 'stories-publish' : 'stories-edit']
+  if (/^POST \/(?:high-custom|homepage)\/(?:publish|rollback)$/.test(route)) return ['stories-publish']
+}
+
 export function catalogAccess(req: MedusaRequest, res: MedusaResponse, next: () => void) {
   const key = req.method + ' ' + req.originalUrl.split('?')[0]
-  const required = categoryPermissions(key) ?? landingPermissions(key)
+  const pins = pinsPermissions(key)
+  const tracking:StaffPermission[]|undefined =
+    /^GET \/admin\/catalog-cli\/tracking\/(channels|events|attributions|feeds\/(?:status|audit|sample))$/.test(key) ? ['tracking','tracking-manage'] :
+    /^(?:PUT \/admin\/catalog-cli\/tracking\/channels\/[a-z0-9_]+(?:\/secret)?|POST \/admin\/catalog-cli\/tracking\/(?:feeds\/refresh|channels\/[a-z0-9_]+\/test-event|events\/[\w.:-]{1,200}\/replay))$/.test(key)
+      ? ['tracking-manage'] : undefined
+  const required = tracking ?? pins ?? storiesPermissions(key,req.body) ?? categoryPermissions(key) ?? landingPermissions(key)
   if (required) {
     const actor = cliActor(req)
     if (!actor) return unauthorized(res)
     if (req.method === 'POST' && key.startsWith('POST /admin/catalog-cli/categories/')) trackCategory(req,res,actor)
     if (actor.is_super_admin || required.some(p => actor.permissions.includes(p))) return next()
+    if (pins) {
+      const error = PinsError.permission(pins[0])
+      return res.status(error.status).json({code:error.code,...error.details})
+    }
     return res.status(403).json({ permission: required.join(' or '), message: 'Missing CLI permission' })
   }
   const scope = routes.get(key)

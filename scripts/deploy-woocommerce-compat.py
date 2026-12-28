@@ -12,7 +12,7 @@ TARGETS={
  'test':{'root':'/var/www/d4u_medusa','origin':'https://testmedusa.365d4u.com','node':'/usr/bin/node'},
  'production':{'root':'/data/d4u_medusal','origin':'https://medusa.365d4u.com','node':'/data/d4u_medusal/shared/runtime/node-v22.22.2-linux-x64/bin/node'},
 }
-SOURCES=['lib/woocommerce-contract.ts','lib/woocommerce-repository.ts','lib/woocommerce-http.ts','lib/woocommerce-snapshot.ts','lib/woocommerce-logging.ts','lib/invoices.ts','lib/paid-notifications.ts','api/middlewares.ts','scripts/import-woocommerce-contract.ts','api/wp-json/wc/v3/orders/route.ts','api/wp-json/wc/v3/orders/[id]/route.ts','api/wp-json/cus365d/v1/get_order_status/route.ts','api/wp-json/cus365d/v1/auto_create_order/route.ts']
+SOURCES=['lib/woocommerce-contract.ts','lib/woocommerce-repository.ts','lib/woocommerce-http.ts','lib/woocommerce-snapshot.ts','lib/woocommerce-logging.ts','lib/invoices.ts','lib/paid-notifications.ts','api/middlewares.ts','lib/legacy-import.ts','scripts/import-woocommerce-contract.ts','api/wp-json/wc/v3/orders/route.ts','api/wp-json/wc/v3/orders/[id]/route.ts','api/wp-json/cus365d/v1/get_order_status/route.ts','api/wp-json/cus365d/v1/auto_create_order/route.ts']
 FILES=['apps/backend/src/'+p for p in SOURCES]+['apps/backend/.medusa/server/src/'+p.replace('.ts','.js') for p in SOURCES]+['apps/backend/medusa-config.ts','apps/backend/.medusa/server/medusa-config.js','apps/backend/package.json','apps/backend/package-lock.json','apps/backend/.medusa/server/package.json','docs/woocommerce-compatibility.md']
 
 def connect(target):
@@ -114,7 +114,6 @@ def stage_release(target,s):
   if relative.endswith('package-lock.json'):value['packages']['']['dependencies']['morgan']='1.12.1'
   else:
    value.setdefault('dependencies',{})['morgan']='1.12.1'
-   if relative=='apps/backend/package.json':value.setdefault('scripts',{})['import:woo-contract']='medusa exec ./src/scripts/import-woocommerce-contract.ts'
   path=stage/relative;path.parent.mkdir(parents=True,exist_ok=True);path.write_text(json.dumps(value,indent=2)+'\n',encoding='utf8');files.append(relative)
  for relative in ['docs/woocommerce-compatibility.md']:
   path=stage/relative;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes((ROOT/relative).read_bytes());files.append(relative)

@@ -1,3 +1,4 @@
+import { disabledRefund } from '../tests/historical-refund-fixture'
 // Run with "medusa exec ./integration-tests/customization-postgres.ts" on a migrated test database.
 import assert from 'node:assert/strict'
 import { createHmac, randomUUID } from 'node:crypto'
@@ -64,7 +65,7 @@ async function roundTripMigrations(sql: Client, fixture: {orderId:string;refundI
     await sql.query(`UPDATE d4u_custom_payment_intent SET status='captured_pending_allocation', failure_code='ALLOCATION_RETRY',
       expires_at=now()-interval '1 hour', updated_at=now() WHERE status='settled'`)
     await currentMigration('up')
-    assert.deepEqual((await sql.query('SELECT provider_family,status FROM d4u_custom_refund')).rows,[{provider_family:'paypal',status:'succeeded'}])
+    assert.deepEqual((await sql.query('SELECT provider_family,status FROM d4u_custom_refund')).rows,[{provider_family:'paypal',status:'pending'}])
     assert.equal((await sql.query('SELECT id FROM d4u_custom_payment_intent WHERE captured_at IS NOT NULL')).rowCount,1)
     assert.equal((await sql.query("SELECT id FROM d4u_custom_payment_intent WHERE status='captured_pending_allocation' AND captured_at IS NULL")).rowCount,1)
     assert.deepEqual([await run('down'),await run('up')],[0,10])
@@ -149,12 +150,13 @@ async function verifyGatewayLocksAndDelivery(rt: CustomizationRuntime, sql: Clie
   }
   console.log('One fully paid card tranche, one concurrent idempotent session, one unallocated second capture, 0 legacy order_paid queue entries.')
   probe = true
-  const correction = await refundUnallocatedIntent(runtime,{id:unallocated.id,actor,body:{idempotency_key:'return',amount_cents:150000,reason:'Second capture'}})
-  assert.equal(correction.status,'succeeded')
+  const beforeRefunds = probes
+  await assert.rejects(refundUnallocatedIntent(runtime,{id:unallocated.id,actor,body:{idempotency_key:'return',amount_cents:150000,reason:'Second capture'}}),disabledRefund)
   const command = { id:order.id,actor,body:{idempotency_key:'partial',amount_cents:100,
     tranche_id:outcome.receipts[0].tranche_id,reason:'Adjustment',after_sales_reference:randomUUID()}}
-  assert.equal((await refundOrder(runtime,command)).status,'succeeded')
-  assert.equal((await sql.query('SELECT refunded_total_cents AS n FROM d4u_custom_order WHERE id=$1',[order.id])).rows[0].n,100)
+  await assert.rejects(refundOrder(runtime,command),disabledRefund)
+  assert.equal(probes,beforeRefunds)
+  assert.equal((await sql.query('SELECT refunded_total_cents AS n FROM d4u_custom_order WHERE id=$1',[order.id])).rows[0].n,0)
 
   const single = await createCustomDraft(rt,{ actor,body:{customer_email:email,product_total_cents:150000} })
   const customer: Actor = { type:'customer',id:single.customer_id }
@@ -167,8 +169,8 @@ async function verifyGatewayLocksAndDelivery(rt: CustomizationRuntime, sql: Clie
   const intent = await createPaymentIntent(solo,{id:single.id,actor:customer,body:{amount_cents:200,idempotency_key:'capture',payment_provider:'paypal_ppcp'}})
   const receipt = await capturePaymentIntent(solo,{id:intent.id,actor:customer,body:{}})
   assert.equal(receipt.order.paid_total_cents,200)
-  assert.ok(probes>=7)
-  console.log('Independent PG NOWAIT lock probes passed during gateway session, verification, capture and refund calls:',probes)
+  assert.ok(probes>beforeRefunds)
+  console.log('Independent PG NOWAIT lock probes passed during session, verification and capture:',probes)
 
   const seen = new Set<string>()
   const transport: typeof fetch = async (_url,init) => {
@@ -348,7 +350,7 @@ export default async function verifyCustomization({ container }: ExecArgs) {
     await verifyGatewayLocksAndDelivery(rt, sql, container, actor, email)
     const receipts = await verifyConcurrentCapture(rt, draft)
     await roundTripMigrations(sql,receipts)
-    console.log('Concurrent confirmation sent 1 Capture POST; additional debit recorded and refunded once.')
+    console.log('Concurrent confirmation sent 1 Capture POST and held the additional debit for review.')
     await verifyInterruptedRecovery(rt, draft)
     console.log('Recovered lost PayPal session and unrecorded capture, reconciled Ocean without a session, expired unpaid orders and accepted a late debit.')
   } finally {

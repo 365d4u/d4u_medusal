@@ -1,3 +1,4 @@
+import { disabledRefund, historicalRefund } from './historical-refund-fixture'
 import assert from 'node:assert/strict'
 import type { GatewaySession, CustomProvider } from '../src/adapters/custom-payment-gateway'
 import { getOrder, type CustomOrder, type CustomizationRuntime } from '../src/modules/customization/store'
@@ -127,12 +128,10 @@ export async function verifyConcurrentCapture(rt: CustomizationRuntime, draft: D
   assert.equal((await getIntent(rt.reader,intent.id)).status,'settled')
   const events = await rt.reader.query("SELECT id FROM d4u_custom_outbox_event WHERE delivery_channel='webhook' AND aggregate_id=$1 AND event_type='custom_payment_intent.unallocated_needs_refund'",[exception.id])
   assert.equal(events.rows.length,1)
-  const refund = await refundUnallocatedIntent(runtime, {id:exception.id,actor:finance,body:{amount_cents:300,reason:'Additional debit',idempotency_key:'return'}})
-  assert.equal(refund.status,'succeeded')
-  assert.ok(psp.operations.includes('/v2/payments/captures/'+extraId+'/refund'))
-  const captures = psp.orders.get(intent.session!.order_id)!.purchase_units[0].payments.captures
-  captures.find(c => c.id === extraId).status = 'REFUNDED'
-  await assert.rejects(confirmCustomWebhook(runtime,'paypal',intent.intent_no,extra), {code:'CAPTURE_REFUNDED'})
+  await assert.rejects(refundUnallocatedIntent(runtime, {id:exception.id,actor:finance,body:{amount_cents:300,reason:'Additional debit',idempotency_key:'return'}}),disabledRefund)
+  assert.ok(!psp.operations.some(path=>path.endsWith('/refund')))
+  assert.equal((await getIntent(rt.reader,exception.id)).status,'unallocated_needs_refund')
+  const refund = await historicalRefund(runtime,300,{intent:exception.id,status:'pending'})
   assert.deepEqual(await capture(),paid)
   const ledger = await getOrder(rt.reader,order.id)
   assert.equal(ledger.paid_total_cents,300)

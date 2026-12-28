@@ -1,3 +1,4 @@
+import { disabledRefund } from './historical-refund-fixture'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { finance, clerk, fixture } from './customization-fixture'
@@ -61,18 +62,12 @@ test('mixed allocation rolls back all writes on interruption, then recovery and 
   assert.equal(current.product_total_cents,order.product_total_cents)
   assert.equal(publicCard(await getCard(rt.reader,issued.id)).receipt?.amount_cents,5950)
   assert.equal((await pg.query("SELECT 1 FROM d4u_custom_outbox_event WHERE delivery_channel='customer_email'")).rows.length,1)
-  psp.calls.loseRefundResponse=true
   const refund=(key:string,amount=950)=>refundShippingFeeBill(rt,{id:bill.id,actor:finance,body:{idempotency_key:key,amount_cents:amount,reason:'Return'}})
-  const pending=await refund('original')
-  assert.equal(pending.refund.status,'pending')
-  assert.equal(pending.bill.refunded_total_cents,0)
-  await assert.rejects(refund('other',1),{httpStatus:409})
-  await pg.query("UPDATE d4u_custom_refund SET updated_at=now()-interval '2 minutes' WHERE id=$1",[pending.refund.id])
-  await recoverPendingRefunds(rt)
-  const done=await refund('original')
-  assert.equal(done.bill.status,'refunded')
-  assert.equal(done.refund.status,'succeeded')
-  assert.equal(psp.refunds.size,1)
+  await assert.rejects(refund('original'),disabledRefund)
+  await assert.rejects(refund('other',1),disabledRefund)
+  assert.deepEqual(await recoverPendingRefunds(rt),[])
+  assert.equal((await getBill(rt.reader,bill.id)).refunded_total_cents,0)
+  assert.equal(psp.operations.filter(path=>/refund/i.test(path)).length,0)
   assert.equal((await getOrder(rt.reader,order.id)).refunded_total_cents,0)
   assert.equal((await getIntent(rt.reader,session.id)).status,'settled')
 })

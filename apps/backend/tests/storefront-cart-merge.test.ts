@@ -1,3 +1,4 @@
+import { mergeMetadata, Modules } from '@medusajs/framework/utils'
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 import { PGlite } from '@electric-sql/pglite'
@@ -12,8 +13,8 @@ import { migrateV9 } from './storefront-fixture'
 import { storefrontPostgres } from './storefront-postgres'
 
 const ddl = `
-  CREATE TABLE customer(id text PRIMARY KEY,has_account boolean,deleted_at timestamptz);
-  CREATE TABLE cart(id text PRIMARY KEY,customer_id text,sales_channel_id text DEFAULT 'sc_a',currency_code text DEFAULT 'usd',
+  CREATE TABLE customer(id text PRIMARY KEY,has_account boolean,deleted_at timestamptz,email text);
+  CREATE TABLE cart(id text PRIMARY KEY,customer_id text,email text,sales_channel_id text DEFAULT 'sc_a',currency_code text DEFAULT 'usd',
     region_id text DEFAULT 'reg_a',updated_at timestamptz DEFAULT now(),deleted_at timestamptz,completed_at timestamptz,metadata jsonb);
   CREATE TABLE cart_line_item(id text PRIMARY KEY,cart_id text REFERENCES cart(id),variant_id text,quantity int,metadata jsonb,
     product_id text DEFAULT 'p',is_custom_price boolean DEFAULT false,is_discountable boolean DEFAULT true,
@@ -96,8 +97,17 @@ async function setup(t: TestContext, postgres = false) {
       if (state.failRefresh) throw new Error('Native refresh unavailable')
     }
   }
+  const cartModule = {async updateCarts(selector,patch) {
+    const {rows} = await db.query('SELECT * FROM cart WHERE id=$1 AND customer_id=$2 AND completed_at IS NULL AND deleted_at IS NULL',
+      [selector.id,selector.customer_id])
+    for (const row of rows) {
+      if (patch.metadata) await db.query('UPDATE cart SET metadata=$2 WHERE id=$1',[row.id,mergeMetadata(row.metadata,patch.metadata)])
+      if (patch.email) await db.query('UPDATE cart SET email=$2 WHERE id=$1 AND email IS NOT DISTINCT FROM $3',[row.id,patch.email,selector.email])
+    }
+    return rows
+  }}
   function request(id?: string, actor='alice', query={}) {
-    return {scope:{resolve:key=>key==='query'?{graph}:{run}},params:{id},queryConfig:{fields:[]},query,
+    return {scope:{resolve:key=>key==='query'?{graph}:key===Modules.CART?cartModule:{run}},params:{id},queryConfig:{fields:[]},query,
       method:id?'POST':'GET',originalUrl:id?'/store/carts/'+id+'/customer':'/store/customers/me/active-cart',
       headers:{authorization:'Bearer valid'},publishable_key_context:{sales_channel_ids:['sc_a','sc_b']},
       auth_context:actor?{actor_id:actor,actor_type:'customer'}:undefined} as any
@@ -222,4 +232,14 @@ if (process.env.STOREFRONT_TEST_PG_URL) test('PG17 concurrent claims and recover
   assert.ok(results.every(r=>r.body.cart_id==='member'))
   assert.equal(calls.length,2)
   assert.equal((await call()).body.cart.items.find(i=>i.id==='m1').quantity,9)
+})
+
+test('member email backfill respects an existing address and ownership',async t=>{
+  const {db,call}=await setup(t)
+  await db.query("UPDATE customer SET email=' alice@example.test ' WHERE id='alice'")
+  assert.equal((await call('member')).body.cart.email,'alice@example.test')
+  await db.query("UPDATE cart SET email='gift@example.test' WHERE id='member'")
+  assert.equal((await call('member')).body.cart.email,'gift@example.test')
+  assert.equal((await call('foreign')).code,409)
+  assert.equal((await db.query("SELECT email FROM cart WHERE id='foreign'")).rows[0].email,null)
 })

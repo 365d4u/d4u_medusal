@@ -2,6 +2,7 @@
    Strictly solid/opaque overlays only — zero blur-filter surfaces. */
 
 .hc-page,
+.hc-stories-scope,
 .hc-overlay-root {
   --hc-edge: 20px;
   --hc-g: 20px;
@@ -31,6 +32,8 @@
 
 .hc-page button,
 .hc-page a,
+.hc-stories-scope button,
+.hc-stories-scope a,
 .hc-overlay-root button,
 .hc-overlay-root a {
   cursor: pointer;
@@ -38,12 +41,15 @@
 }
 
 .hc-page button:disabled,
+.hc-stories-scope button:disabled,
 .hc-overlay-root button:disabled {
   cursor: default;
 }
 
 .hc-page button:focus-visible,
 .hc-page a:focus-visible,
+.hc-stories-scope button:focus-visible,
+.hc-stories-scope a:focus-visible,
 .hc-overlay-root button:focus-visible,
 .hc-overlay-root a:focus-visible {
   outline: 2px solid #835bc3;
@@ -52,6 +58,8 @@
 
 .hc-page img,
 .hc-page video,
+.hc-stories-scope img,
+.hc-stories-scope video,
 .hc-overlay-root img,
 .hc-overlay-root video {
   display: block;
@@ -297,6 +305,10 @@
   scroll-margin-top: 24px;
 }
 
+.hc-recommend.hc-recommend-flush {
+  margin-top: 0;
+}
+
 .hc-filterline {
   justify-content: flex-start;
   gap: 24px;
@@ -401,6 +413,128 @@
   opacity: 0.55;
 }
 
+/* Solid monochrome / warm-stone loading skeletons & inline states (zero blur) */
+@keyframes hc-skeleton-pulse {
+  0%,
+  100% {
+    background-color: #f7f6f3;
+  }
+  50% {
+    background-color: #edeae3;
+  }
+}
+
+.hc-skeleton-feed {
+  pointer-events: none;
+  user-select: none;
+}
+
+.hc-skeleton-card {
+  pointer-events: none;
+}
+
+.hc-skeleton-photo {
+  width: 100%;
+  border-radius: 13px;
+  border: 1px solid #e5e2dc;
+  background-color: #f7f6f3;
+  animation: hc-skeleton-pulse 1.5s ease-in-out infinite;
+}
+
+.hc-skeleton-line {
+  border-radius: 6px;
+  background-color: #f7f6f3;
+  animation: hc-skeleton-pulse 1.5s ease-in-out infinite;
+}
+
+.hc-skeleton-line-title {
+  height: 15px;
+  width: 78%;
+  margin-top: 11px;
+}
+
+.hc-skeleton-line-sub {
+  height: 12px;
+  width: 48%;
+  margin-top: 7px;
+}
+
+.hc-products-loading {
+  margin-top: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 12px 18px;
+  border-radius: 12px;
+  border: 1px solid #e5e2dc;
+  background: #f7f6f3;
+  color: #44403c;
+  font-size: 13.5px;
+  font-weight: 500;
+}
+
+.hc-featured-notice {
+  margin: 0 0 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px solid #e5e2dc;
+  background: #f7f6f3;
+  color: #44403c;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.hc-featured-notice-text {
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.hc-featured-retry-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid #111111;
+  background: #ffffff;
+  color: #111111;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex: none;
+  transition: background 0.16s, color 0.16s;
+}
+
+.hc-featured-retry-btn:hover {
+  background: #111111;
+  color: #ffffff;
+}
+
+.hc-switch-error {
+  margin-top: 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 20px 24px;
+  border-radius: 14px;
+  border: 1px solid #e5e2dc;
+  background: #f7f6f3;
+  text-align: center;
+}
+
+.hc-switch-error-standalone {
+  margin-top: 0;
+  padding: 48px 24px;
+}
+
 .hc-col {
   min-width: 0;
 }
@@ -417,6 +551,21 @@
   text-decoration: none;
   color: inherit;
   border-radius: 14px;
+}
+
+.hc-daily-trigger {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  font: inherit;
+}
+
+.hc-daily-title-btn {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  font: inherit;
+  text-align: left;
 }
 
 .hc-photo {
@@ -892,6 +1041,7 @@
 
 @media (max-width: 1023px) {
   .hc-page,
+  .hc-stories-scope,
   .hc-overlay-root {
     --hc-edge: 20px;
     --hc-g: 16px;
@@ -941,6 +1091,7 @@
 
 @media (max-width: 767px) {
   .hc-page,
+  .hc-stories-scope,
   .hc-overlay-root {
     --hc-edge: 16px;
     --hc-g: 12px;
@@ -997,6 +1148,9 @@
   }
   .hc-recommend {
     margin-top: 25px;
+  }
+  .hc-recommend.hc-recommend-flush {
+    margin-top: 0;
   }
   .hc-filterline {
     display: grid;
@@ -1110,8 +1264,10 @@
 
 @media (prefers-reduced-motion: reduce) {
   .hc-page *,
+  .hc-stories-scope *,
   .hc-overlay-root * {
     scroll-behavior: auto !important;
     transition: none !important;
+    animation: none !important;
   }
 }

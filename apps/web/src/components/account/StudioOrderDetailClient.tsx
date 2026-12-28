@@ -16,7 +16,7 @@ import { useOrderReadContext } from './OrderReadContext'
 import { StudioGalleries, StudioMediaPreview } from './StudioOrderMedia'
 
 const stages: Record<StudioStage, string> = {
-  sketch: '2D Design', cad: '3D Design', production: 'Production',
+  sketch: 'Sketch', cad: '3D Design', production: 'Production',
   ready: 'Ready to ship', shipping: 'Shipping', delivered: 'Delivered',
 }
 
@@ -128,7 +128,8 @@ function Details({ order }: { order: StudioOrderDetail }) {
             <p className="text-xs font-semibold uppercase tracking-wider text-[#826434]">Order #{order.order_no}</p>
             <h1 className="text-xl font-semibold leading-tight sm:text-2xl">{order.title || 'Custom jewelry'}</h1>
             <p className="text-sm text-[#595959]">
-              {order.status || (order.current_stage ? stages[order.current_stage] : 'Contact us for a progress update.')}
+              {(order.status ? order.status.replace(/^flat design\b/i, 'Sketch') : '') ||
+                (order.current_stage ? stages[order.current_stage] : 'Contact us for a progress update.')}
             </p>
           </div>
         </header>

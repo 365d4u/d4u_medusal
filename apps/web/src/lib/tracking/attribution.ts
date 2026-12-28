@@ -2,11 +2,13 @@ import {
   AD_IDENTIFIER_TOUCH_KEYS,
   boundMetaFbc,
   freshMetaFbc,
+  getRuntimeTrackingConfig,
   isGaClientId,
   isGaSessionId,
   isMetaClickId,
   isMetaFbc,
   metaFbc,
+  resolveRuntimeChannelState,
   TOUCH_LIMITS,
   parseAttributionTouch,
   trackingAdIdentifier,
@@ -59,6 +61,12 @@ export const STANDARD_AD_QUERY_PARAM_KEYS: ReadonlySet<string> = new Set([
   'wbraid',
   'ttclid',
   'msclkid',
+  'epik',
+  'platform',
+  'ad_account_id',
+  'ad_id',
+  'adset_id',
+  'campaign_id',
   'utm_source',
   'utm_medium',
   'utm_campaign',
@@ -137,6 +145,9 @@ export const ATTRIBUTION_QUERY_PARAMS = [
   'gbraid',
   'wbraid',
   'ttclid',
+  'epik',
+  'platform',
+  'ad_account_id',
   'ad_id',
   'adset_id',
   'campaign_id',
@@ -148,6 +159,7 @@ const BROWSER_CLICK_COOKIES = [
   { cookie: '_fbp', field: 'fbp' },
   { cookie: '_fbc', field: 'fbc' },
   { cookie: '_ttp', field: 'ttp' },
+  { cookie: '_epik', field: 'epik' },
 ] as const
 
 export interface CookieStoreAdapter {
@@ -455,13 +467,19 @@ export function isValidatedStandardAdQueryParam(
     case 'wbraid':
     case 'ttclid':
     case 'msclkid':
+    case 'epik':
       return AD_CLICK_TOKEN_PATTERN.test(rawValue)
     case '_gl':
       return AD_GL_TOKEN_PATTERN.test(rawValue)
     case 'gad_source':
+    case 'platform':
       return AD_SHORT_TOKEN_PATTERN.test(rawValue)
     case 'gad_campaignid':
     case 'utm_id':
+    case 'ad_account_id':
+    case 'ad_id':
+    case 'adset_id':
+    case 'campaign_id':
       return AD_ID_TOKEN_PATTERN.test(rawValue)
     default:
       return AD_UTM_TOKEN_PATTERN.test(rawValue)
@@ -669,7 +687,10 @@ export function sanitizeAttributionTouch(raw: unknown): AttributionTouch {
       if (isGaSessionId(val)) out.ga_session_id = val
       continue
     }
-    if (AD_IDENTIFIER_KEY_SET.has(key)) {
+    if (
+      AD_IDENTIFIER_KEY_SET.has(key) ||
+      (key === 'utm_content' && typeof val === 'string' && /^\d{1,128}$/.test(val))
+    ) {
       if (key === 'fbclid' && !isMetaClickId(val)) continue
       if (key === 'fbc' && !isMetaFbc(val)) continue
       const id = sanitizeAdIdentifierValue(val, TOUCH_LIMITS[key])
@@ -680,6 +701,10 @@ export function sanitizeAttributionTouch(raw: unknown): AttributionTouch {
     if (clean) {
       out[key] = clean
     }
+  }
+
+  if (!out.ad_id && out.utm_content && /^\d{1,128}$/.test(out.utm_content)) {
+    out.ad_id = out.utm_content
   }
 
   return out
@@ -888,8 +913,8 @@ export function sanitizedAttributionTouches(snapshot: StoreAttributionSnapshot, 
 function readBrowserClickCookies(
   cookiesMap: Record<string, string>,
   nowMs: number = Date.now()
-): Partial<Pick<AttributionTouch, 'fbp' | 'fbc' | 'ttp'>> {
-  const result: Partial<Pick<AttributionTouch, 'fbp' | 'fbc' | 'ttp'>> = {}
+): Partial<Pick<AttributionTouch, 'fbp' | 'fbc' | 'ttp' | 'epik'>> {
+  const result: Partial<Pick<AttributionTouch, 'fbp' | 'fbc' | 'ttp' | 'epik'>> = {}
   for (const { cookie, field } of BROWSER_CLICK_COOKIES) {
     const raw = cookiesMap[cookie]
     if (!raw) continue
@@ -1166,15 +1191,30 @@ export function extractIncomingTouch(input: {
     const queryKey = key === 'campaign_id' && !params.has(key) ? 'utm_id' : key
     const raw = uniqueAdParam(params, queryKey)
     if (raw == null || (key === 'fbclid' && !isMetaClickId(raw))) continue
-    const clean = AD_IDENTIFIER_KEY_SET.has(key)
-      ? sanitizeAdIdentifierValue(raw, TOUCH_LIMITS[key])
-      : sanitizeFreeTextValue(raw, TOUCH_LIMITS[key])
+    const isNumericUtmContent = key === 'utm_content' && /^\d{1,128}$/.test(raw)
+    const clean =
+      AD_IDENTIFIER_KEY_SET.has(key) || isNumericUtmContent
+        ? sanitizeAdIdentifierValue(raw, TOUCH_LIMITS[key])
+        : sanitizeFreeTextValue(raw, TOUCH_LIMITS[key])
     if (clean) {
-      if (STANDARD_AD_QUERY_PARAM_KEYS.has(queryKey) && (sensitiveAdValue(queryKey, clean) ||
-          isNonPhoneSensitiveTrackingValue(clean))) continue
+      if (
+        !isNumericUtmContent &&
+        key !== 'ad_id' &&
+        key !== 'ad_account_id' &&
+        key !== 'adset_id' &&
+        key !== 'campaign_id' &&
+        STANDARD_AD_QUERY_PARAM_KEYS.has(queryKey) &&
+        (sensitiveAdValue(queryKey, clean) || isNonPhoneSensitiveTrackingValue(clean))
+      ) {
+        continue
+      }
       touch[key] = clean
       hasCampaignSignal = true
     }
+  }
+
+  if (!touch.ad_id && touch.utm_content && /^\d{1,128}$/.test(touch.utm_content)) {
+    touch.ad_id = touch.utm_content
   }
 
   const nowIso = sanitizeIsoTimestamp(input.nowIso) ?? new Date().toISOString()
@@ -1183,6 +1223,7 @@ export function extractIncomingTouch(input: {
   const clickCookies = readBrowserClickCookies(input.cookiesMap ?? {}, nowMs)
   if (clickCookies.fbp) touch.fbp = clickCookies.fbp
   if (clickCookies.ttp) touch.ttp = clickCookies.ttp
+  if (!touch.epik && clickCookies.epik) touch.epik = clickCookies.epik
   if (touch.fbclid) {
     // Isolate a genuine new URL fbclid from unrelated stored cookies; reuse an
     // existing fresh _fbc only when its suffix matches the exact same click ID.
@@ -2233,14 +2274,22 @@ let gaCache: (GaIds & { key: string; expires: number }) | undefined
 export function resolveGaMeasurementIdForSync(
   env?: Record<string, string | undefined>
 ): string | undefined {
-  const rawId = env
-    ? env.NEXT_PUBLIC_GA4_MEASUREMENT_ID
-    : typeof process !== 'undefined'
+  if (env) {
+    const rawId = env.NEXT_PUBLIC_GA4_MEASUREMENT_ID
+    if (typeof rawId !== 'string') return undefined
+    const trimmed = rawId.trim()
+    return GA4_MEASUREMENT_ID_PATTERN.test(trimmed) ? trimmed : undefined
+  }
+  const runtimeChannel = getRuntimeTrackingConfig()?.channels.ga4
+  const resolved = resolveRuntimeChannelState(
+    runtimeChannel,
+    'measurement_id',
+    typeof process !== 'undefined'
       ? process.env.NEXT_PUBLIC_GA4_MEASUREMENT_ID
-      : undefined
-  if (typeof rawId !== 'string') return undefined
-  const trimmed = rawId.trim()
-  return GA4_MEASUREMENT_ID_PATTERN.test(trimmed) ? trimmed : undefined
+      : undefined,
+    (v) => typeof v === 'string' && GA4_MEASUREMENT_ID_PATTERN.test(v.trim())
+  )
+  return resolved.enabled && resolved.id ? resolved.id : undefined
 }
 
 function isGaConsentAndEnabledForSync(

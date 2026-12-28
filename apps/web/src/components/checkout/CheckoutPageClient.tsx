@@ -94,7 +94,17 @@ import {
   scrollAndFocusField,
 } from '@/lib/checkout-validation'
 import { formatMajorDecimalCurrency, parseMajorToCents } from '@/lib/format'
-import { syncAttributionToBackend, trackBeginCheckout, trackAddShippingInfo, trackAddPaymentInfo } from '@/lib/tracking'
+import {
+  classifyCardFrameFailure,
+  classifySessionInitFailureCode,
+  mapValidationFieldToFailureCode,
+  safeTrackPaymentAttemptFailed,
+  safeTrackPaymentMethodSelected,
+  safeTrackPaymentSubmit,
+  syncAttributionToBackend,
+  trackAddShippingInfo,
+  trackBeginCheckout,
+} from '@/lib/tracking'
 import {
   notifyCartSynced,
   submitHostedApplePay,
@@ -273,6 +283,8 @@ export function CheckoutPageClient() {
   const [paymentMethodsLoading, setPaymentMethodsLoading] = useState(true)
   const [selectedProvider, setSelectedProvider] =
     useState<StorefrontProviderId | null>(null)
+  const selectedProviderRef = useRef<StorefrontProviderId | null>(null)
+  selectedProviderRef.current = selectedProvider
   const [pendingRecoveryHint, setPendingRecoveryHint] = useState(false)
   const [klarnaHandoff] = useState(createKlarnaHandoff)
   const queuedKlarnaReturn = useRef<KlarnaReturn | null>(null)
@@ -1127,7 +1139,10 @@ export function CheckoutPageClient() {
       if (currentCart ? attempt.cart_id !== currentCart.id : !fromReturn) return
       // A confirmed payment takes precedence even when a shopper has just
       // started another submission while the status request was in flight.
-      if (paymentConfirmed(attempt)) submitOpSeqRef.current++
+      if (paymentConfirmed(attempt)) {
+        submitOpSeqRef.current++
+        setPaymentError(null)
+      }
       setPendingRecoveryHint(false)
       if (attempt.state === 'completed' && attempt.order) {
         flow.setIsPaidSuccess(true)
@@ -1143,13 +1158,16 @@ export function CheckoutPageClient() {
         recordActiveAttemptRef(attempt.attempt_ref)
         setActiveAttempt(null)
         setPendingAttempt(attempt)
-        setPaymentError(null)
       } else {
+        // A background read can finish right after a failed submission.
+        // Only a confirmed resolution of this attempt clears its notice.
+        if (attempt.safe_to_retry) {
+          sentCardRef.current = null
+          if (latestAttemptRef.current === attempt.attempt_ref) setPaymentError(null)
+        }
         recordActiveAttemptRef(attempt.safe_to_retry ? null : attempt.attempt_ref)
-        if (attempt.safe_to_retry) sentCardRef.current = null
         setPendingAttempt(null)
         setActiveAttempt(null)
-        setPaymentError(null)
       }
     },
     [flow.setIsPaidSuccess, recordActiveAttemptRef, router, setPaymentError]
@@ -1277,8 +1295,12 @@ export function CheckoutPageClient() {
             (!stopped || (submitInFlight.current && paymentConfirmed(attempt)))) {
           restoreAttempt(attempt)
         }
-      } catch {
-        // A new bag may have no bound attempt.
+      } catch (error) {
+        // A new bag may have no bound attempt. Report an actual failed lookup.
+        if (!stopped && seq === recoveryRead.current && !sessionChanged(epoch, identity) &&
+            error instanceof StoreApiError && error.code === 'PAYPAL_EVIDENCE_UNAVAILABLE') {
+          setPaymentError(describeCheckoutError(error))
+        }
       }
       if (!stopped && pendingRef) timer = setTimeout(read, 12000)
     }
@@ -1701,6 +1723,15 @@ export function CheckoutPageClient() {
     setActiveAttempt(attempt)
     if (!inlineCard?.submit(action.fields, action.sandbox)) {
       sentCardRef.current = null
+      safeTrackPaymentAttemptFailed?.({
+        orderSource: 'standard',
+        provider: 'pp_oceanpayment_oceanpayment',
+        failureStage: 'session_init',
+        failureCode: 'session_error',
+        amountCents: parseMajorToCents(guard.cartTotal, { allowZero: true }),
+        currency: guard.cartCurrency,
+        attemptScopeKey: `cart:${guard.cartId}`,
+      })
       setPaymentError('The secure card form changed. Please review your details and try again.')
     }
   }
@@ -1720,8 +1751,26 @@ export function CheckoutPageClient() {
     const provider = express ? 'pp_paypal_paypal' : selectedProvider
     if (!provider || !enabledPaymentMethods.some((m) => m.id === provider)) return
     const check = validation.validateOnSubmit(express ? validateDetails(false).rawErrorMap : undefined)
-    if (!check.ok || initializedFormCartIdRef.current !== cart.id) return
+    if (!check.ok || initializedFormCartIdRef.current !== cart.id) {
+      if (!check.ok) {
+        safeTrackPaymentAttemptFailed?.({
+          orderSource: 'standard',
+          provider,
+          failureStage: 'client_validation',
+          failureCode: mapValidationFieldToFailureCode?.(check.issues[0]?.id) ?? 'invalid_form',
+          amountCents: parseMajorToCents(cart.total, { allowZero: true }),
+          currency: cart.currency_code,
+          attemptScopeKey: `cart:${cart.id}`,
+        })
+      }
+      return
+    }
     if (express) {
+      safeTrackPaymentMethodSelected?.({
+        orderSource: 'standard',
+        nextProvider: provider,
+        previousProvider: selectedProvider,
+      })
       providerManuallySelectedRef.current = true
       setSelectedProvider(provider)
     }
@@ -1736,6 +1785,13 @@ export function CheckoutPageClient() {
         const opSeq = ++submitOpSeqRef.current
         recordActiveAttemptRef(activeAttempt.attempt_ref)
         setPaymentError(null)
+        safeTrackPaymentSubmit?.({
+          orderSource: 'standard',
+          provider,
+          amountCents: parseMajorToCents(cart.total, { allowZero: true }),
+          currency: cart.currency_code,
+          attemptScopeKey: `cart:${cart.id}`,
+        })
         await submitCard(activeAttempt, {
           epoch: getSessionEpoch(),
           identityVersion: identityVersionRef.current,
@@ -1845,6 +1901,15 @@ export function CheckoutPageClient() {
         handleSessionRevoked()
         return
       }
+      safeTrackPaymentAttemptFailed?.({
+        orderSource: 'standard',
+        provider,
+        failureStage: 'session_init',
+        failureCode: classifySessionInitFailureCode?.(err) ?? 'session_error',
+        amountCents: parseMajorToCents(cart.total, { allowZero: true }),
+        currency: cart.currency_code,
+        attemptScopeKey: `cart:${cart.id}`,
+      })
       setAddressError(describeCheckoutError(err))
     } finally {
       if (!sessionChanged(epoch, identityVersion)) {
@@ -1927,9 +1992,12 @@ export function CheckoutPageClient() {
 
       const activeCartRevision = confirmedCart.cart_revision
       trackAddShippingInfo?.(confirmedCart.id, confirmedCart.items, confirmedCart.shipping_methods)
-      trackAddPaymentInfo?.({
-        amountCents: parseMajorToCents(cart.total, { allowZero: true }),
-        currency: cart.currency_code,
+      safeTrackPaymentSubmit?.({
+        orderSource: 'standard',
+        provider: selectedProvider,
+        amountCents: parseMajorToCents(confirmedCart.total, { allowZero: true }),
+        currency: confirmedCart.currency_code,
+        attemptScopeKey: `cart:${confirmedCart.id}`,
       })
 
       await prepareCheckoutPayment({
@@ -1969,6 +2037,9 @@ export function CheckoutPageClient() {
 
       if (attempt.klarna_approved || attempt.afterpay_approved ||
           attempt.state === 'initiating' || attempt.state === 'verifying') {
+        if (!attempt.klarna_approved && !attempt.afterpay_approved) {
+          setPaymentError('We’re checking your previous payment. Please try again shortly.')
+        }
         // The regular recovery effect checks status after submission. Never
         // replay a provider action or discard the submitted SDK reference.
         restoreAttempt(attempt)
@@ -1977,17 +2048,38 @@ export function CheckoutPageClient() {
 
       if (attempt.state === 'declined' || attempt.state === 'cancelled') {
         if (!attempt.safe_to_retry) {
+          setPaymentError('We’re checking your previous payment. Please try again shortly.')
           restoreAttempt(attempt)
           return
         }
+        safeTrackPaymentAttemptFailed?.({
+          orderSource: 'standard',
+          provider: selectedProvider,
+          failureStage: attempt.state === 'cancelled' ? 'gateway_cancelled' : 'gateway_declined',
+          failureCode: attempt.state === 'cancelled' ? 'cancelled' : 'declined',
+          amountCents: parseMajorToCents(confirmedCart.total, { allowZero: true }),
+          currency: confirmedCart.currency_code,
+          attemptScopeKey: `cart:${confirmedCart.id}`,
+        })
         if (attempt.state === 'cancelled') return
         setPaymentError('Payment could not be initialized. Please try again or choose another payment method.')
         return
       }
 
       if (attempt.state === 'expired') {
+        safeTrackPaymentAttemptFailed?.({
+          orderSource: 'standard',
+          provider: selectedProvider,
+          failureStage: 'gateway_declined',
+          failureCode: 'expired',
+          amountCents: parseMajorToCents(confirmedCart.total, { allowZero: true }),
+          currency: confirmedCart.currency_code,
+          attemptScopeKey: `cart:${confirmedCart.id}`,
+        })
         if (!attempt.safe_to_retry) {
+          setPaymentError('We couldn’t confirm your previous payment. Please try again shortly. If you already paid, do not pay again.')
           restoreAttempt(attempt)
+          setPendingRecoveryHint(true)
           return
         }
         setPaymentError('Your previous checkout session expired. Please refresh your bag or try another payment method.')
@@ -2008,6 +2100,7 @@ export function CheckoutPageClient() {
         }
         if (!isGuardCurrent(paymentGuard)) return
         if (!attempt.action || attempt.provider_id !== selectedProvider || attempt.cart_revision !== activeCartRevision) {
+          setPaymentError('We’re checking your previous payment. Please try again shortly.')
           restoreAttempt(attempt)
         } else if (selectedProvider === 'pp_oceanpayment_oceanpayment') {
           await submitCard(attempt, paymentGuard)
@@ -2017,6 +2110,15 @@ export function CheckoutPageClient() {
       }
     } catch (err) {
       if (sessionChanged(epoch, identityVersion)) return
+      safeTrackPaymentAttemptFailed?.({
+        orderSource: 'standard',
+        provider: selectedProvider,
+        failureStage: 'session_init',
+        failureCode: classifySessionInitFailureCode?.(err) ?? 'session_error',
+        amountCents: parseMajorToCents(cart.total, { allowZero: true }),
+        currency: cart.currency_code,
+        attemptScopeKey: `cart:${cart.id}`,
+      })
       setPaymentError(describeCheckoutError(err))
       if (err instanceof StoreApiError) {
         if (err.code === 'CART_OWNERSHIP_CONFLICT') {
@@ -2055,6 +2157,21 @@ export function CheckoutPageClient() {
 
   const handleOceanError = useCallback(
     (msg: string, options?: { clearAttempt?: boolean }) => {
+      const currentProvider = selectedProviderRef.current ?? 'pp_oceanpayment_oceanpayment'
+      const currentCart = latestCartRef.current
+      const classified = classifyCardFrameFailure?.(msg, {
+        isApplePay: currentProvider === 'pp_oceanpayment-applepay_oceanpayment',
+        clearAttempt: options?.clearAttempt,
+      }) ?? { failureStage: 'gateway_declined' as const, failureCode: 'declined' as const }
+      safeTrackPaymentAttemptFailed?.({
+        orderSource: 'standard',
+        provider: currentProvider,
+        failureStage: classified.failureStage,
+        failureCode: classified.failureCode,
+        amountCents: currentCart ? parseMajorToCents(currentCart.total, { allowZero: true }) : null,
+        currency: currentCart?.currency_code,
+        attemptScopeKey: currentCart?.id ? `cart:${currentCart.id}` : undefined,
+      })
       setPaymentError(sanitizeCardFrameMessage(msg))
       if (sentCardRef.current || options?.clearAttempt) {
         setActiveAttempt(null)
@@ -2533,6 +2650,11 @@ export function CheckoutPageClient() {
             isProcessing={processing}
             onSelect={(id) => {
               const nextProvider = id as StorefrontProviderId
+              safeTrackPaymentMethodSelected?.({
+                orderSource: 'standard',
+                nextProvider,
+                previousProvider: selectedProvider,
+              })
               userInteractedRef.current = true
               flow.draft.markEdited()
               providerManuallySelectedRef.current = true

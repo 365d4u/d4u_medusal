@@ -66,10 +66,14 @@ iOS 26.1 的热销榜请求 `GET /wp-json/wc-analytics/reports/products?extended
 ```powershell
 # 文件必须留在私有目录；内容是 Woo GET /orders 返回的原始对象数组。
 $env:WORDPRESS_ORDER_API_SNAPSHOT = 'E:\d4u_medusal\.private\woo-orders-page.json'
-npm --prefix apps/backend run import:woo-contract
+$env:BUSINESS_ENVIRONMENT = 'test'
+$env:NODE_ENV = 'development'
+$env:CONFIRM_LEGACY_IMPORT = 'import-woocommerce-contract'
+Set-Location apps/backend
+npx medusa exec ./src/scripts/import-woocommerce-contract.ts
 ```
 
-从后端目录执行也可：`npm run import:woo-contract`。需由该环境的后端加载正确 DATABASE_URL。每个文件 1–10000 条，允许按原 API 分页分文件导入。
+仅允许在隔离测试库执行，先确认 DATABASE_URL 指向测试库。每个文件 1–10000 条，允许按原 API 分页分文件导入。
 
 导入器只给已存在的 shop_order 归档补入 `woo_rest`，不创建新 Medusa 订单，不触发工作流/收款/通知。验证 ID 唯一、必需字段和时间，拒绝比归档旧的快照；一份文件在一个事务内完成，任一缺失归档/错误都会整批回滚。重复导入同版本安全。响应优先使用完整快照，查询索引逻辑也使用快照的创建/更新时间、状态和金额。
 

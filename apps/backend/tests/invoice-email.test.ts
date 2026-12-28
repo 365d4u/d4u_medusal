@@ -29,7 +29,7 @@ test('Invoice mail escapes customer text and requires a matching direct or unifi
  assert.notEqual(invoiceMailKey('test',200001,'a@b.com'),invoiceMailKey('production',200001,'a@b.com'))
 })
 test('Invoice copy recipients are isolated from production and old internal notes stay private',()=>{
- assert.equal(invoiceEmailSettings({BUSINESS_ENVIRONMENT:'test',STOREFRONT_URL:'https://testmedusa.365d4u.com'}).copy_to,'zsc@365d4u.com')
+ assert.equal(invoiceEmailSettings({BUSINESS_ENVIRONMENT:'test',STOREFRONT_URL:'https://testmedusa.365d4u.com'}).copy_to,'zsc@365d4u.top')
  assert.equal(invoiceEmailSettings({BUSINESS_ENVIRONMENT:'production',STOREFRONT_URL:'https://medusa.365d4u.com'}).copy_to,'salted_fish@foxmail.com')
  assert.throws(()=>invoiceEmailSettings({BUSINESS_ENVIRONMENT:'production',STOREFRONT_URL:'https://testmedusa.365d4u.com'}))
  const record={token:'a'.repeat(64),display_id:200001,amount:1,currency_code:'usd',note:'Old internal note'},order={items:[],payment_collections:[],metadata:{}}
@@ -41,4 +41,23 @@ test('Invoice delivery requires SMTP acceptance and uses a stable Message-ID wit
  t.mock.method(nodemailer,'createTransport',()=>({sendMail:async(options:any)=>{assert.equal(options.to,'buyer@example.com');assert.equal(options.messageId,'<fixture-message@testmedusa.365d4u.com>');return {accepted:accepted?['buyer@example.com']:[]}},close:()=>closed++}))
  const envelope={environment:'test',channel:'customer',recipient:'buyer@example.com',message_id:'fixture-message',mail:{subject:'Invoice fixture',html:'<p>Fixture</p>'}}
  try{await assert.rejects(deliverInvoiceEmail(envelope),/did not accept/);accepted=true;await deliverInvoiceEmail(envelope);assert.equal(closed,2);await assert.rejects(deliverInvoiceEmail({...envelope,channel:'admin_copy'}),/target mismatch/)}finally{for(const key of Object.keys(process.env))if(!(key in previous))delete process.env[key];Object.assign(process.env,previous)}
+})
+
+test('invoice task requires explicit engine and mail opt-in and sanitizes failures',async t=>{
+ const {websiteTasks}=require('../src/worker/registry')
+ const previous={...process.env}
+ t.after(()=>{process.env=previous})
+ const db={query:async()=>{throw Error('private@example.test')}}
+ const task=()=>websiteTasks(db)['invoice.send_email']
+ process.env.INVOICE_EMAIL_ENABLED='true'
+ for(const engine of ['legacy','GRAPHILE_WORKER','']){
+  process.env.INVOICE_EMAIL_DELIVERY_ENGINE=engine
+  assert.equal(task(),undefined)
+ }
+ process.env.INVOICE_EMAIL_DELIVERY_ENGINE='graphile_worker'
+ process.env.INVOICE_EMAIL_ENABLED='false'
+ assert.equal(task(),undefined)
+ Object.assign(process.env,{INVOICE_EMAIL_ENABLED:'true',BUSINESS_ENVIRONMENT:'test',STOREFRONT_URL:'https://testmedusa.365d4u.com'})
+ await assert.rejects(task()({record_id:'private@example.test'}),{message:'Invalid invoice job'})
+ await assert.rejects(task()({record_id:'invmail_'+ 'a'.repeat(36)}),{message:'Invoice delivery failed'})
 })

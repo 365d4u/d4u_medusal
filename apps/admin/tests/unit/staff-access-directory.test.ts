@@ -4,6 +4,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
+import { hasConsoleAccess, resolveNavPermissions } from '../../src/lib/permissions.ts'
 import { validateAdminProxySegments } from '../../src/lib/bff/proxy-guard.ts'
 import {
   STAFF_PERMISSION_CODES,
@@ -99,7 +100,7 @@ const sampleDepartments: StaffDepartmentNode[] = [
 test('Wave 1 contract parity: STAFF_PERMISSION_CODES matches packages/contracts/src/staff-access.ts', () => {
   const contractPath = path.join(REPO_ROOT, 'packages/contracts/src/staff-access.ts')
   const contractSrc = readFileSync(contractPath, 'utf8')
-  assert.equal(STAFF_PERMISSION_CODES.length, 30)
+  assert.equal(STAFF_PERMISSION_CODES.length, 35)
   for (const code of STAFF_PERMISSION_CODES) {
     assert.ok(
       contractSrc.includes(`'${code}'`),
@@ -111,7 +112,7 @@ test('Wave 1 contract parity: STAFF_PERMISSION_CODES matches packages/contracts/
   const grouped = groupPermissionCodes(STAFF_PERMISSION_CODES)
   const totalGrouped = grouped.reduce((sum, g) => sum + g.items.length, 0)
   assert.equal(totalGrouped, STAFF_PERMISSION_CODES.length)
-  assert.equal(getPermissionLabel('content-read', 'zh-CN'), '内容只读查阅（CLI）')
+  assert.equal(getPermissionLabel('content-read', 'zh-CN'), '内容查阅')
   assert.equal(getPermissionLabel('short-links', 'zh-CN'), '短链管理')
 })
 
@@ -588,7 +589,7 @@ test('Static UI guard: staff workbench files have zero backdrop-blur/filter and 
 test('Permission matrix follows console navigation and isolates CLI tasks', () => {
   const groups = groupPermissionCodes()
   assert.deepEqual(groups.map(group => group.zh), [
-    '订单、推进与账单', '商品、库存与营销', '客户与评价', '数据与店铺设置', '关键审批与财务职责', 'CLI 内容与页面工作流',
+    '订单、推进与账单', '商品、库存与营销', '客户与评价', '数据与店铺设置', '关键审批与财务职责', '内容与页面', '素材库',
   ])
   assert.deepEqual(groups.map(group => group.items.map(item => item.code)), [
     ['orders', 'custom-orders', 'short-links', 'invoices', 'create_invoices'],
@@ -596,7 +597,8 @@ test('Permission matrix follows console navigation and isolates CLI tasks', () =
     ['customers', 'reviews', 'product-reviews'],
     ['tracking', 'tracking-manage', 'store-settings', 'store-settings-edit', 'contact-channels-edit', 'email-log', 'email-manage'],
     ['manage_payment_limit', 'custom_order.supervisor', 'custom_order.finance', 'custom_order.admin'],
-    ['catalog-read', 'content-read', 'category-preview', 'category-edit', 'category-publish', 'landing-preview', 'landing-edit'],
+    ['catalog-read', 'content-read', 'category-preview', 'category-edit', 'category-publish', 'stories-read', 'stories-edit', 'stories-publish', 'landing-preview', 'landing-edit'],
+    ['for-you-select', 'for-you-manage'],
   ])
 })
 
@@ -605,6 +607,7 @@ test('Single and filtered group edits add prerequisites and clear all dependent 
     ['invoices', 'create_invoices'], ['products', 'products-publish'], ['products', 'inventory'],
     ['store-settings', 'store-settings-edit'], ['tracking', 'tracking-manage'], ['email-log', 'email-manage'],
     ['category-preview', 'category-edit'], ['category-preview', 'category-publish'], ['landing-preview', 'landing-edit'],
+    ['stories-read', 'stories-edit'], ['stories-read', 'stories-publish'], ['for-you-select', 'for-you-manage'],
   ] as const) {
     const selected = changePermissionSelection(['orders'], [child], true)
     assert.deepEqual(selected, ['orders', parent, child])
@@ -615,6 +618,25 @@ test('Single and filtered group edits add prerequisites and clear all dependent 
   const filtered = changePermissionSelection(['create_invoices'], ['inventory', 'products-publish'], true)
   assert.deepEqual(filtered, ['create_invoices', 'products', 'inventory', 'products-publish'])
   assert.deepEqual(changePermissionSelection(filtered, ['products'], false), ['create_invoices'])
+})
+
+test('For You role and direct grants share the Material Library matrix without console access', () => {
+  const codes = ['for-you-select', 'for-you-manage'] as const
+  const group = groupPermissionCodes().find(group => group.key === 'material_library')
+  assert.equal(group?.en, 'Material Library')
+  assert.deepEqual(group?.items.map(item => item.en), ['For You Curated Selection', 'For You Curated Management'])
+  const both = changePermissionSelection([], ['for-you-manage'], true)
+  for (const permissions of [both, changePermissionSelection(both, ['for-you-select'], false)]) {
+    const role = buildSaveRoleBody('1', { name: '素材库', description: '', permissions, subjects: [] })
+    const employee = buildSaveEmployeeBody('1', 'person', { roleIds: [], directGrant: { isSuperAdmin: false, permissions } })
+    assert.deepEqual(role.role.permissions, permissions)
+    assert.deepEqual(employee.employee.directGrant.permissions, permissions)
+  }
+  for (const pages of [...codes.map(code => [code]), both]) {
+    const grant = { enabled: true, super_admin: false, pages, create_invoices: false, manage_payment_limit: false }
+    assert.equal(hasConsoleAccess(grant), false)
+    assert.deepEqual(resolveNavPermissions(grant), resolveNavPermissions(null))
+  }
 })
 
 test('Console actions use the same permission as their navigation entry', () => {
@@ -632,5 +654,5 @@ test('Console actions use the same permission as their navigation entry', () => 
   assert.match(reviews, /canWritePolicy = settingsSection === 'reviews' \? canWriteStore : canWriteProduct/)
   assert.match(src('components/settings/store-settings-panel'), /canWriteWebsite && <DailySyncPanel/)
   assert.match(src('components/tracking/tracking-workbench'), /canManageTracking && replayable/)
-  assert.match(src('app/(console)/settings/store/page'), /EmailTemplatesPanel canEdit=\{permissions\.canManageEmail\}/)
+  assert.match(src('components/settings/comms/comms-center-workbench'), /const canManage = canManageComms\(session\)/)
 })

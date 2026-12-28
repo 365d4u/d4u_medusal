@@ -1,4 +1,6 @@
-import { guardedPayPalRefund } from '../payment-shared/refund-guard'
+import { isPayPalAdjustment, recordExternalNotice } from '../payment-shared/external-notices'
+import { denyAutomaticRefund } from '../payment-shared/refund-guard'
+import { checkoutInitialization, type CheckoutInitialization } from './initialization'
 import { notifyInvoiceHold } from '../../lib/invoice-hold-email'
 import { managedInvoice } from '../payment-shared/invoice-reference'
 import { paymentCurrency } from '../payment-shared/money-amount'
@@ -36,20 +38,42 @@ export default class PayPalProvider extends AbstractPaymentProvider<Options> {
     const options = await configuredPaymentOptions('paypal', this.options, undefined, true)
     const sessionId = String(input.data?.session_id || input.context?.idempotency_key || "")
     if (!sessionId.startsWith("payses_")) throw new Error("Medusa session ID is required")
+    const current = checkoutInitialization.getStore()
+    const trace = current && current.ref===input.data?.attempt_ref && input.data?.return_profile==='next_storefront' ? current : undefined
+    if (trace) {
+      if (trace.session) trace.repeated=true
+      trace.session=sessionId
+      trace.stage='bind'
+      trace.unissuedSession=undefined
+    }
+    try {
+      return await this.createOrder(input,options,sessionId,trace)
+    } catch (error) {
+      trace?.providerFailed(error)
+      throw error
+    }
+  }
+  private async createOrder(input: InitiatePaymentInput, options: Options, sessionId: string, trace?: CheckoutInitialization): Promise<InitiatePaymentOutput> {
     const profile = await bindStorefrontProfile(this.options.database_url,this.options.session_secret,sessionId,input.data)
+    if (trace) trace.stage='catalog'
     await assertCatalogSession(this.options.database_url,sessionId,!!profile,true)
+    if (trace) trace.stage='payload'
     const amount = decimal(input.amount), currency = paymentCurrency(input.currency_code)
     const invoice = profile ? null : await managedInvoice(this.options.database_url,sessionId,'pp_paypal_paypal',input.data)
     const reference = invoice ? {invoice_id:invoice.number} : {}
+    if (trace) trace.stage='create_order'
     const order = await this.request("/v2/checkout/orders", "POST", { intent: "CAPTURE", purchase_units: [{ custom_id: sessionId, ...reference, amount: { currency_code: currency, value: amount } }], payment_source: { paypal: { experience_context: { brand_name: "365D4U", user_action: "PAY_NOW", return_url: profile?.success ?? paymentReturnUrl(this.options.storefront_url,input.data?.return_path,"/payment/return/"), cancel_url: profile?.cancel ?? paymentReturnUrl(this.options.storefront_url,input.data?.cancel_path,"/checkout/") } } } }, sessionId, options)
+    if (trace) trace.stage='approval_url'
     const binding = { session_id: sessionId, order_id: order.id, ...reference, ...(profile && {attempt_ref:profile.ref}), amount, currency, ...(options.config_revision !== undefined ? { config_revision: options.config_revision } : {}) }
     const approval_url = order.links?.find((link: any) => ["payer-action","approve"].includes(link.rel))?.href
     if (profile) {
       const approval = new URL(approval_url)
       if (approval.protocol !== 'https:' || !['www.paypal.com','www.sandbox.paypal.com','paypal.com','sandbox.paypal.com'].includes(approval.host) || approval.username || approval.password)
         throw new Error('Invalid PayPal approval URL')
+      if (trace) trace.stage='save_action'
       await saveStorefrontAction(this.options.database_url,this.options.session_secret,profile.ref,sessionId,{kind:'paypal_redirect',approval_url},binding)
     }
+    if (trace) trace.stage='workflow'
     return { id: order.id, status: PaymentSessionStatus.PENDING, data: { binding, seal: seal(binding, this.options.session_secret), approval_url } }
   }
   private async order(data?: Record<string,unknown>, evidence = false) {
@@ -78,20 +102,23 @@ export default class PayPalProvider extends AbstractPaymentProvider<Options> {
   async checkoutEvidence(data: Record<string,unknown>, sessionId: string, source: 'checkout' | 'invoice' = 'checkout') {
     const {binding,order} = await this.order(data,source==='checkout')
     if (binding.session_id !== sessionId) throw new Error('Payment session mismatch')
-    const captures = order.purchase_units[0].payments?.captures ?? []
+    const payments = order.purchase_units[0].payments
+    if (payments !== undefined && (!payments || typeof payments !== 'object' || Array.isArray(payments) ||
+        (payments.captures !== undefined && !Array.isArray(payments.captures)) ||
+        (payments.authorizations !== undefined && !Array.isArray(payments.authorizations)))) return 'unknown' as const
+    const captures = payments?.captures ?? []
     if (captures.some(c=>c.status==='COMPLETED')) {
       const allocated = await this.confirmedCaptures(order,binding)
       return allocated.length ? 'captured' as const : source === 'checkout' ? 'processing' as const : 'unknown' as const
     }
-    // A failed capture alone cannot release an approved or completed invoice.
-    // Keep cart evidence and its cancellation policy unchanged.
+    // A contradictory or incomplete payment record cannot prove non-payment.
+    if (payments?.authorizations?.length || captures.some(c=>!failedCapture(c.status))) return 'processing' as const
     if (source === 'invoice' && order.status === 'APPROVED') return 'approved' as const
-    if (source === 'invoice' && order.status === 'COMPLETED') return 'completed' as const
-    if (order.status === 'VOIDED') return 'cancelled' as const
+    if (order.status === 'COMPLETED' || order.status === 'CAPTURED') return 'completed' as const
+    if (order.status === 'VOIDED' || order.status === 'EXPIRED') return 'cancelled' as const
     if (captures.length && captures.every(c=>c.status === 'DECLINED' || c.status === 'DENIED')) return 'declined' as const
     if (!captures.length && order.status === 'APPROVED') return 'approved' as const
-    if (order.status === 'COMPLETED' || order.status === 'APPROVED' || captures.some(c=>c.status==='PENDING'))
-      return 'processing' as const
+    if (order.status === 'APPROVED') return 'processing' as const
     if (!captures.length && ['CREATED','SAVED','PAYER_ACTION_REQUIRED'].includes(order.status)) return 'pending' as const
     return 'unknown' as const
   }
@@ -171,24 +198,9 @@ export default class PayPalProvider extends AbstractPaymentProvider<Options> {
     return { data: input.data }
   }
   async deletePayment(input: DeletePaymentInput): Promise<DeletePaymentOutput> { return this.cancelPayment(input) }
-  async refundPayment(input: RefundPaymentInput): Promise<RefundPaymentOutput> {
-    const amount = decimal(input.amount)
-    if ('currency_code' in input) paymentCurrency(input.currency_code)
-    const key = input.context?.idempotency_key
-    if (!key?.trim()) throw new Error('Refund requires an idempotency key')
-    const { order, binding, options } = await this.order(input.data)
-    const payments = order.purchase_units[0].payments
-    const captures = (payments?.captures ?? []).filter(c=>['COMPLETED','PARTIALLY_REFUNDED','REFUNDED'].includes(c.status)
-      && (!input.data?.capture_id || c.id===input.data.capture_id))
-    const capture = captures[0]
-    if (captures.length!==1 || !capture.id || decimal(capture.amount.value)!==binding.amount ||
-        paymentCurrency(capture.amount.currency_code)!==binding.currency) throw new Error('Refund requires a matching capture')
-    const id = await guardedPayPalRefund(this.options.database_url, {
-      key, amount, total:binding.amount, session:binding.session_id, currency:binding.currency, capture:capture.id,
-      fullyRefunded:capture.status==='REFUNDED', previous:payments.refunds ?? [],
-    }, requestId=>this.request(`/v2/payments/captures/${encodeURIComponent(capture.id)}/refund`, 'POST',
-      { amount: { value: amount, currency_code: binding.currency } }, requestId, options))
-    return { data: { ...input.data, last_refund_id: id } }
+  // Includes Medusa complete-cart compensation after a captured payment.
+  async refundPayment(_input: RefundPaymentInput): Promise<RefundPaymentOutput> {
+    denyAutomaticRefund()
   }
   async getWebhookActionAndData(payload: ProviderWebhookPayload["payload"]): Promise<WebhookActionResult> {
     const headers = payload.headers as Record<string,string>, event: any = payload.data
@@ -220,16 +232,31 @@ export default class PayPalProvider extends AbstractPaymentProvider<Options> {
     }
     const relatedOrder = resource?.supplementary_data?.related_ids?.order_id
     let sessionId = resource?.custom_id
-    if (captureEvents.has(event.event_type) && !sessionId && typeof relatedOrder === 'string' && /^[A-Z0-9]{1,20}$/.test(relatedOrder)) {
+    const adjustment = isPayPalAdjustment(event)
+    if ((adjustment || captureEvents.has(event.event_type)) && !sessionId && typeof relatedOrder === 'string' && /^[A-Z0-9]{1,20}$/.test(relatedOrder)) {
       const { rows } = await database(this.options.database_url).query(`SELECT id FROM payment_session WHERE provider_id='pp_paypal_paypal'
         AND deleted_at IS NULL AND data#>>'{binding,order_id}'=$1`, [relatedOrder])
       if (rows.length === 1) sessionId = rows[0].id
     }
     const session = captureEvents.has(event.event_type) && typeof sessionId === 'string' && sessionId.startsWith('payses_')
       ? await verifySession(this.options.database_url, sessionId, 'pp_paypal_', resource.amount?.value, resource.amount?.currency_code) : undefined
-    const options = await configuredPaymentOptions('paypal', this.options, session?.data)
+    // Partial refunds do not equal the original session amount. Resolve the
+    // original verification credentials without treating the event as a sale.
+    const original = adjustment && typeof sessionId==='string' && sessionId.startsWith('payses_')
+      ? (await database(this.options.database_url).query(
+        "SELECT data FROM payment_session WHERE id=$1 AND provider_id='pp_paypal_paypal'",[sessionId])).rows[0]
+      : session
+    const options = await configuredPaymentOptions('paypal', this.options, original?.data)
+    if (adjustment && (!options.webhook_id ||
+        !['paypal-auth-algo','paypal-cert-url','paypal-transmission-id','paypal-transmission-sig','paypal-transmission-time']
+          .every(key=>typeof headers[key]==='string' && headers[key].trim())))
+      throw new Error('Invalid PayPal adjustment')
     const result = await this.request("/v1/notifications/verify-webhook-signature", "POST", webhookVerification(options.webhook_id, headers, event), undefined, options)
     if (result.verification_status !== "SUCCESS") throw new Error("Invalid PayPal webhook signature")
+    if (adjustment) {
+      await recordExternalNotice(database(this.options.database_url),'paypal',event)
+      return {action:'not_supported'}
+    }
     if (!session || (event.event_type !== 'PAYMENT.CAPTURE.COMPLETED' && !session.data?.invoice_number)) return { action: 'not_supported' }
     // Read the authoritative capture so a delayed pending event cannot undo a decline or settlement.
     const { order, binding } = await this.order(session.data)

@@ -1,15 +1,23 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import { apiClient,integer,required,type State } from './api'
-import { readOnly,snapshot,streams,summary,type Watermarks } from './source'
+import { readOnly,replayOrders,snapshot,streams,summary,type Watermarks } from './source'
 import { mediaOnce } from './media'
 
-export async function syncOnce(dry=false,reconcile=false) {
+export async function syncOnce(dry=false,reconcile=false,since?:Date) {
   const api=apiClient()
-  const state=await api<State>('state?media_limit=0'+(reconcile?'&reconcile=1':'&conflicts=1'))
+  const state=await api<State>('state?media_limit=0'+(reconcile?'&reconcile=1':since?'':'&conflicts=1'))
   const marks:Watermarks=Object.fromEntries(state.streams.map(s=>[s.stream_key,s.cursor_ts]))
   const times=streams.map(s=>marks[s]).filter((t):t is string=>!!t).map(Date.parse)
   const expected_watermark=times.length?new Date(Math.max(...times)).toISOString():null
   const url=required('FLOW_DATABASE_URL')
+  if (since) {
+    // Only replay the selected products. Never move any incremental checkpoint.
+    const {orders,skipped}=await readOnly(url,db=>replayOrders(db,since))
+    const size=integer('BATCH_SIZE',100,250)
+    if (!dry) for (let i=0;i<orders.length;i+=size)
+      await api('apply-batch',{expected_watermark,orders:orders.slice(i,i+size)})
+    return {dry_run:dry,since:since.toISOString(),skipped:{orders:skipped},counts:{orders:orders.length}}
+  }
   if (reconcile) {
     const source=await readOnly(url,summary)
     const lag_seconds=Math.max(0,Math.floor((Date.now()-Math.min(...times))/1000))
@@ -42,6 +50,14 @@ export async function syncOnce(dry=false,reconcile=false) {
 
 async function main(args:string[]) {
   const command=args[0]?.startsWith('-')?'sync':args.shift()??'sync'
+  const start=args.indexOf('--since')
+  let since:Date|undefined
+  if (start!==-1) {
+    const [,date]=args.splice(start,2)
+    if (command!=='sync' || !args.includes('--once') || !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+      new Date(date).toISOString().slice(0,10)!==date) throw new Error('Invalid replay')
+    since=new Date(date+'T00:00:00+08:00')
+  }
   const dry=args.includes('--dry-run')
   const daemon=args.includes('--daemon') || (!dry && !args.includes('--once') && command!=='reconcile')
   if (!['sync','media','reconcile'].includes(command) || args.some(a=>!['--daemon','--once','--dry-run'].includes(a)) ||
@@ -49,7 +65,7 @@ async function main(args:string[]) {
     throw new Error('Invalid arguments')
   do {
     try {
-      const result=command==='media'?await mediaOnce():await syncOnce(dry,command==='reconcile')
+      const result=command==='media'?await mediaOnce():await syncOnce(dry,command==='reconcile',since)
       console.log(JSON.stringify({command,...result}))
       if (!daemon && ('alert' in result && result.alert || 'failed' in result && result.failed)) process.exitCode=2
     } catch {

@@ -9,7 +9,9 @@ import { insertSilentCustomers,lockAccountOwners,silentOwner,type SilentCustomer
 type Snapshot=NonNullable<FlowBatch['conflict_snapshot']>
 const directory='jsonb_to_recordset($1) d(email text,customer_nos text[])'
 // Backfill copied both automated and manual mirror records under the same source.
-const automatic=`i.source IN ('flow','legacy_flow_migration','flow_reconciled') AND i.verified_at IS NULL
+const automatic=`EXISTS (SELECT 1 FROM public.d4u_customer_profile own
+    WHERE own.customer_no=i.customer_no AND own.source='legacy_flow_migration')
+  AND i.source IN ('flow','legacy_flow_migration','flow_reconciled') AND i.verified_at IS NULL
   AND NOT EXISTS (SELECT 1 FROM public.d4u_flow_customer_email manual
     WHERE manual.id=i.source_id AND manual.source='admin_manual')`
 

@@ -1,6 +1,7 @@
 import {
   ALLOWED_CATALOG_SORTS,
   fetchCatalogProductsPage,
+  parseExcludeProductIdsParam,
   type CatalogFeed,
   type CatalogSort,
 } from './catalog-api.ts'
@@ -143,6 +144,15 @@ export async function handleCatalogProductsQuery(
     q = clean
   }
 
+  const rawExcludeValues = sp.getAll('exclude_product_ids')
+  if (rawExcludeValues.length > 1) {
+    return jsonResponse({ error: 'Invalid exclude_product_ids parameter.' }, 400)
+  }
+  const excludeParsed = parseExcludeProductIdsParam(rawExcludeValues[0])
+  if (!excludeParsed.ok) {
+    return jsonResponse({ error: 'Invalid exclude_product_ids parameter.' }, 400)
+  }
+
   const result = await fetchCatalogProductsPage(
     {
       category_id: categoryId,
@@ -151,6 +161,7 @@ export async function handleCatalogProductsQuery(
       collection,
       feed,
       q,
+      exclude_product_ids: excludeParsed.value,
       limit: limitParsed.value,
       offset: offsetParsed.value,
     },

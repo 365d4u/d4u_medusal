@@ -156,7 +156,7 @@ test('471 • Apple Pay preview can be revoked before signing, never after dispa
 test('471 • PayPal observation is never capture, hides capture ID, fences uncertain leases and requires exact 404',async t=>{
   const {rt,pg,issue,psp}=await setup(t)
   const {start,check,cardToken,pending}=await issue()
-  for (const status of ['CREATED','SAVED','PAYER_ACTION_REQUIRED','VOIDED']) {
+  for (const status of ['CREATED','SAVED','PAYER_ACTION_REQUIRED','VOIDED','EXPIRED']) {
     const each=await start(status)
     psp.orders.get(each.session!.order_id)!.status=status
     assert.equal((await check(each.id,{cancelled:true})).safe_to_retry,true)
@@ -193,6 +193,16 @@ test('471 • PayPal observation is never capture, hides capture ID, fences unce
   assert.equal((await cancel()).safe_to_retry,false)
   await pg.query("UPDATE d4u_custom_payment_intent SET settlement_receipt_json=NULL WHERE id=$1",[id])
   assert.equal((await cancel()).safe_to_retry,true)
+
+  // Direct resubmission must use the same verified-missing retirement as cancel.
+  const stale=await another.start('stale')
+  const saved=(await getIntent(pg,stale.id)).gateway_session_json!
+  await pg.query(`UPDATE d4u_custom_payment_intent SET provider_session_id='ABC698',created_at=now()-interval '4 hours',
+    gateway_session_json=$2 WHERE id=$1`,[stale.id,{...saved,id:'ABC698',checkout:{...saved.checkout,order_id:'ABC698'}}])
+  const retry=await another.start('replacement')
+  assert.notEqual(retry.id,stale.id)
+  assert.equal(recovery(await getIntent(pg,stale.id)).retired,true)
+  assert.equal((await another.check(stale.id,{cancelled:true})).safe_to_retry,false,'the replacement is now active')
   assert.ok(!psp.operations.some(s=>s.endsWith('/capture')))
 })
 

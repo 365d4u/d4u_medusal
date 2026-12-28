@@ -771,11 +771,16 @@ export function VariantInventoryPanel({
       const res = await phase4CatalogApi.saveInventoryLocationStock(
         inventoryItem,
         locationId,
-        parsed.value
+        parsed.value,
+        canWrite ? { productId: product.id, variant } : undefined
       )
       if (!mountedRef.current) return
       if (!res.inventory_item?.id) {
         void loadInventoryData()
+      }
+      if (res.stockFlagPending) {
+        toast.warning(t('库存已保存，旧缺货标记未清除。', 'Stock saved. The old out-of-stock flag could not be cleared.'))
+        return
       }
       toast.success(
         res.mode === 'create'

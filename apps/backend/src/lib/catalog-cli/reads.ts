@@ -108,7 +108,8 @@ export async function snapshots(scope: MedusaContainer, products: CatalogProduct
   return products.map(product => {
     const { id, title, handle, status, metadata, variants } = product
     const spec = specs.get(id)
-    const context = { ...product, is_high_custom: contexts.get(id)?.is_high_custom, product_spec: spec }
+    const context = { ...product, is_high_custom: contexts.get(id)?.is_high_custom,
+      has_native_categories: contexts.get(id)?.has_native_categories, product_spec: spec }
     const quote = quoteOnlyProduct(context)
     const amounts = variants.filter(v => standardVariant(v, context))
       .map(v => usd.get(v.price_set?.id ?? '') ?? 0).filter(n => Number.isFinite(n) && n > 0)

@@ -1,3 +1,4 @@
+import { disabledRefund } from './historical-refund-fixture'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import type { TestContext } from 'node:test'
@@ -64,14 +65,9 @@ export async function shippingPaymentCases(t: TestContext, runtime: Customizatio
     assert.deepEqual([posted.paid_total_cents,posted.shipping_fee_cents,amounts.total_minor,amounts.captured_minor],[10000,0,10000,10000])
     const refund = (amount_cents:number,idempotency_key:string) => refundShippingFeeBill(rt,{actor:finance,id:b.id,
       body:{amount_cents,idempotency_key,reason:'Shipping adjustment'}})
-    const results = await Promise.allSettled([refund(500,'first'),refund(500,'second')])
-    assert.equal(results.filter(r=>r.status==='fulfilled').length,1)
-    const key = results[0].status==='fulfilled'?'first':'second'
-    assert.equal((await refund(500,key)).bill.refunded_total_cents,500)
-    await assert.rejects(refund(200,key),{httpStatus:409})
-    assert.equal((await refund(400,'rest')).bill.status,'refunded')
-    assert.equal((await refund(400,'rest')).refund.status,'succeeded')
-    assert.equal(psp.refunds.size,2)
+    await Promise.all(['first','second'].map(key=>assert.rejects(refund(500,key),disabledRefund)))
+    assert.equal((await getBill(rt.reader,b.id)).refunded_total_cents,0)
+    assert.equal(psp.operations.filter(path=>/refund/i.test(path)).length,0)
     assert.deepEqual(await snapshot(),amounts)
     const extra = await create({source_order_type:'custom_order',source_order_id:order.id,source_order_no:order.order_no})
     const ship = (body: Row) => shipCustomOrder(rt,{actor:admin,id:order.id,body:{shipping_carrier:'Local',tracking_number:'ABC',...body}})

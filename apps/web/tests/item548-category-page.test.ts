@@ -263,16 +263,21 @@ describe('Item 548: Declarative Category Page (0.00 CLS, Silent Fallback, Revali
     assert.equal(tags.length, 0)
     assert.equal(paths.length, 0)
 
-    // Valid signed request -> 200 and executes revalidateTag + revalidatePath
+    // Valid signed request -> 200 and executes revalidateTag + revalidatePath (including Stories targets)
     const okRes = await run(
       signedRevalidateRequest({
-        tags: ['category-page:pcat_hc', 'category-index'],
-        paths: ['/product-category/high-custom'],
+        tags: ['category-page:pcat_hc', 'category-index', 'stories:high-custom', 'stories:homepage'],
+        paths: ['/product-category/high-custom', '/'],
       })
     )
     assert.equal(okRes.status, 200)
-    assert.deepEqual(tags, ['category-page:pcat_hc', 'category-index'])
-    assert.deepEqual(paths, ['/product-category/high-custom'])
+    assert.deepEqual(tags, [
+      'category-page:pcat_hc',
+      'category-index',
+      'stories:high-custom',
+      'stories:homepage',
+    ])
+    assert.deepEqual(paths, ['/product-category/high-custom', '/'])
   })
 
   it('uses the production admin /app route for handoff and preserves explicit admin base paths', () => {
@@ -465,6 +470,15 @@ describe('Item 548: Declarative Category Page (0.00 CLS, Silent Fallback, Revali
       },
       'lucide-react': {
         X: (props: Record<string, unknown>) => React.createElement('svg', props),
+      },
+      '@/components/hot/HighCustomHotStoriesRail': {
+        HighCustomHotStoriesRail: ({ videos }: { videos?: Array<{ id: string }> }) =>
+          videos && videos.length > 0
+            ? React.createElement('section', {
+                'data-testid': 'high-custom-hot-section',
+                'data-story-ids': videos.map((v) => v.id).join(','),
+              })
+            : null,
       },
       '@/components/storefront/StorefrontMediaPlaybackProvider': {
         StorefrontMediaPlaybackProvider: ({ children }: { children: React.ReactNode }) =>

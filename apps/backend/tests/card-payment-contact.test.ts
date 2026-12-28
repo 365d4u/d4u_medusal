@@ -72,6 +72,12 @@ test('later allocations never overwrite shipped or conflicting addresses, and a 
   await attach()
   assert.equal(await current(),'partial')
   await pg.exec("UPDATE order_address SET first_name='Recipient'")
+  await assert.rejects(rt.transaction(async tx=>{
+    await attachCardShipping(tx,active,nativeId,address)
+    throw new Error('allocation rolled back')
+  }),/allocation rolled back/)
+  assert.equal(await current(),'partial')
+  assert.equal((await pg.query('SELECT id FROM order_address')).rows.length,1)
   await attach()
   assert.notEqual(await current(),'partial')
   assert.equal((await pg.query<Row>('SELECT * FROM order_address WHERE id=$1',[await current()])).rows[0].address_1,address.address_1)

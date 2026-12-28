@@ -1,15 +1,26 @@
 import { resolveCustomProductPricingDisplay } from '@/lib/custom-product-pricing'
 import { normalizeFavoritesCount } from '@/lib/format'
-import type { CategoryNode } from '@/lib/catalog-api'
+import {
+  buildCatalogHref,
+  type CategoryNode,
+  type ShopBrowseParams,
+} from '@/lib/catalog-api'
+import type {
+  HighCustomPinItem,
+  HighCustomPinnedDailyStoryItem,
+} from '@/lib/high-custom-pins-api'
 import type { CatalogProductCard } from '@/lib/storefront-api'
 import {
   computeWaterfallAspectRatio,
   type WaterfallMeasuredRatioLookup,
+  type WaterfallMediaDimensions,
 } from '@/lib/waterfall-layout'
 
 export type HotStoryCategory =
   | 'Nameplates'
   | 'Initials'
+  | 'Vertical'
+  | 'Logos'
   | 'Vertical Sets'
   | 'Custom Logos'
   | 'Photo & Charms'
@@ -21,11 +32,11 @@ export interface HotStoryVideoItem {
   readonly id: string
   readonly name: string
   readonly shortTitle: string
-  readonly category: HotStoryCategory
+  readonly category: string
   readonly categoryUrl: string
-  readonly tones: readonly HotMetalTone[]
-  readonly primaryTone: HotMetalTone | 'Multi-Tone'
-  readonly note: string
+  readonly tones: readonly string[]
+  readonly primaryTone: string
+  readonly note?: string
   readonly videoUrl: string
   readonly posterUrl: string
   readonly width: number
@@ -38,6 +49,8 @@ export interface HotStoryVideoItem {
 export const HOT_STORY_CATEGORY_URL_MAP: Readonly<Record<HotStoryCategory, string>> = {
   Nameplates: '/product-category/high-custom/pendant',
   Initials: '/product-category/high-custom/pendant',
+  Vertical: '/product-category/high-custom/pendant',
+  Logos: '/product-category/high-custom/pendant',
   'Vertical Sets': '/product-category/high-custom/pendant',
   'Custom Logos': '/product-category/high-custom/pendant',
   'Photo & Charms': '/product-category/high-custom/pendant',
@@ -45,10 +58,24 @@ export const HOT_STORY_CATEGORY_URL_MAP: Readonly<Record<HotStoryCategory, strin
 }
 
 /**
- * Curated display order for the flat 39-card Hot video rail on `/product-category/high-custom`.
- * Leads with flagship 2027 drops, signature script nameplates, and bold 3D initials.
+ * Curated display order for the flat 53-card Hot video rail on `/product-category/high-custom`.
+ * The December 24 releases precede the original curated lineup.
  */
 export const HOT_STORY_VIDEO_ORDER: readonly string[] = [
+  'hot-40',
+  'hot-41',
+  'hot-42',
+  'hot-43',
+  'hot-44',
+  'hot-45',
+  'hot-46',
+  'hot-47',
+  'hot-48',
+  'hot-49',
+  'hot-50',
+  'hot-51',
+  'hot-52',
+  'hot-53',
   'hot-32',
   'hot-38',
   'hot-04',
@@ -847,6 +874,290 @@ export const HOT_VIDEOS: readonly HotStoryVideoItem[] = [
     "ratio": 0.563,
     "durationSec": 10.73,
     "durationText": "0:11"
+  },
+  {
+    "id": "hot-40",
+    "name": "The Hottest Snake-Wrap 'COBRA' Set",
+    "shortTitle": "Hottest Snake 'COBRA'",
+    "category": "Vertical",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Silver",
+      "Rose Gold"
+    ],
+    "primaryTone": "Two-Tone",
+    "note": "Vertical iced COBRA pendant wrapped in rose-gold diamond snake on Cuban chain",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-40.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-40.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.562,
+    "durationSec": 16.28,
+    "durationText": "0:16"
+  },
+  {
+    "id": "hot-41",
+    "name": "3D Layered 'SS' Iced Cuban Pendant",
+    "shortTitle": "3D Layered 'SS' Pendant",
+    "category": "Initials",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Gold",
+      "Silver"
+    ],
+    "primaryTone": "Two-Tone",
+    "note": "3D layered custom SS initial pendant from CAD to finished iced piece",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-41.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-41.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.562,
+    "durationSec": 18.81,
+    "durationText": "0:19"
+  },
+  {
+    "id": "hot-42",
+    "name": "Custom Script Nameplate Sets From $400",
+    "shortTitle": "Script Sets From $400",
+    "category": "Nameplates",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Gold",
+      "Rose Gold",
+      "Silver"
+    ],
+    "primaryTone": "Multi-Tone",
+    "note": "Custom script nameplate sets starting from $400 in gold, rose gold & silver",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-42.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-42.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.562,
+    "durationSec": 15.83,
+    "durationText": "0:16"
+  },
+  {
+    "id": "hot-43",
+    "name": "3-Inch 5–6 Letter 'SWERV' Custom ($590)",
+    "shortTitle": "3\" 'SWERV' $590 Custom",
+    "category": "Nameplates",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Silver",
+      "Rose Gold"
+    ],
+    "primaryTone": "Two-Tone",
+    "note": "3-inch 5–6 letter custom two-tone iced nameplate set at $590",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-43.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-43.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.562,
+    "durationSec": 15.11,
+    "durationText": "0:15"
+  },
+  {
+    "id": "hot-44",
+    "name": "AI Design to Final Piece – 'J$D' Pendant",
+    "shortTitle": "AI to Reality 'J$D'",
+    "category": "Logos",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Silver",
+      "Rose Gold"
+    ],
+    "primaryTone": "Multi-Tone",
+    "note": "Custom J$D emblem turned from AI concept directly into iced final piece",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-44.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-44.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.562,
+    "durationSec": 14.37,
+    "durationText": "0:14"
+  },
+  {
+    "id": "hot-45",
+    "name": "Any 2-Letter Custom Sets From $4XX",
+    "shortTitle": "Any 2 Letters From $4XX",
+    "category": "Initials",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Silver",
+      "Rose Gold",
+      "Gold"
+    ],
+    "primaryTone": "Multi-Tone",
+    "note": "Any 2-letter iced custom pendants on Cuban chains starting from $4XX",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-45.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-45.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.562,
+    "durationSec": 14.88,
+    "durationText": "0:15"
+  },
+  {
+    "id": "hot-46",
+    "name": "2.5-Inch Butterfly Heart 'LEAH' ($5XX)",
+    "shortTitle": "2.5\" Butterfly 'LEAH'",
+    "category": "Nameplates",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Rose Gold",
+      "Silver"
+    ],
+    "primaryTone": "Two-Tone",
+    "note": "2.5-inch butterfly accented rose-gold & diamond heart-bail nameplate",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-46.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-46.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.562,
+    "durationSec": 15.97,
+    "durationText": "0:16"
+  },
+  {
+    "id": "hot-47",
+    "name": "Vertical 'GVPC' Pendant + $399 Cuban",
+    "shortTitle": "Vertical 'GVPC' + Cuban",
+    "category": "Vertical",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Gold",
+      "Silver"
+    ],
+    "primaryTone": "Two-Tone",
+    "note": "4-letter vertical iced pendant paired with $399 Cuban chain",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-47.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-47.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.562,
+    "durationSec": 15.49,
+    "durationText": "0:15"
+  },
+  {
+    "id": "hot-48",
+    "name": "Custom Special-Design 'TS' Set From $6XX",
+    "shortTitle": "Iced Gothic 'TS' ($6XX)",
+    "category": "Initials",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Rose Gold",
+      "Silver"
+    ],
+    "primaryTone": "Two-Tone",
+    "note": "All-iced rose-gold & silver Gothic two-letter custom pendant set from $6XX",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-48.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-48.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.562,
+    "durationSec": 16.74,
+    "durationText": "0:17"
+  },
+  {
+    "id": "hot-49",
+    "name": "Gothic Cross-Accent 'BY' + Free Rope",
+    "shortTitle": "Cross-Cut 'BY' + Rope",
+    "category": "Initials",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Rose Gold",
+      "Silver"
+    ],
+    "primaryTone": "Two-Tone",
+    "note": "Two-tone Gothic cross-cut double initial with free rope chain",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-49.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-49.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.562,
+    "durationSec": 22.94,
+    "durationText": "0:23"
+  },
+  {
+    "id": "hot-50",
+    "name": "For Him & For Her Custom Iced Pendants",
+    "shortTitle": "For Him & For Her Ice",
+    "category": "Nameplates",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Silver",
+      "Rose Gold"
+    ],
+    "primaryTone": "Multi-Tone",
+    "note": "Holiday custom couple pendant picks for him and for her",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-50.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-50.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.562,
+    "durationSec": 13.49,
+    "durationText": "0:13"
+  },
+  {
+    "id": "hot-51",
+    "name": "More Ice, More Choices – Sets From $4XX",
+    "shortTitle": "More Ice Sets From $4XX",
+    "category": "Nameplates",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Silver",
+      "Gold",
+      "Rose Gold"
+    ],
+    "primaryTone": "Multi-Tone",
+    "note": "Studio host showcase of ready-to-customize iced Cuban sets from $4XX",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-51.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-51.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.562,
+    "durationSec": 21.31,
+    "durationText": "0:21"
+  },
+  {
+    "id": "hot-52",
+    "name": "Customize Before CNY – Free Gifts & Sets",
+    "shortTitle": "CNY Custom + Free Gifts",
+    "category": "Nameplates",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Silver",
+      "Gold"
+    ],
+    "primaryTone": "Multi-Tone",
+    "note": "Pre-CNY custom jewelry slots with free gifts showcase",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-52.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-52.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.562,
+    "durationSec": 17.79,
+    "durationText": "0:18"
+  },
+  {
+    "id": "hot-53",
+    "name": "Christmas Giveaway Party – Win Custom Ice",
+    "shortTitle": "Holiday Giveaway Party",
+    "category": "Nameplates",
+    "categoryUrl": "/product-category/high-custom/pendant",
+    "tones": [
+      "Silver",
+      "Gold",
+      "Rose Gold"
+    ],
+    "primaryTone": "Multi-Tone",
+    "note": "Holiday giveaway party wall of custom iced pendants",
+    "videoUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-53.mp4",
+    "posterUrl": "https://img.3654u.top/c365/site-assets/hot/v1/hot-53.webp",
+    "width": 720,
+    "height": 1280,
+    "ratio": 0.562,
+    "durationSec": 21.31,
+    "durationText": "0:21"
   }
 ] as const
 
@@ -924,6 +1235,225 @@ export function distributeCatalogMasonryColumns(
       cssAspectRatio: aspect.cssAspectRatio,
     })
     heights[shortest] = heights[shortest]! + safeWidth / safeRatio + captionHeight
+  })
+
+  return buckets
+}
+
+export type HighCustomFeedItem =
+  | {
+      readonly kind: 'product'
+      readonly key: string
+      readonly pinned: boolean
+      readonly pinId?: string
+      readonly pinPosition?: number
+      readonly product: CatalogProductCard
+    }
+  | {
+      readonly kind: 'daily_story'
+      readonly key: string
+      readonly pinned: true
+      readonly pinId: string
+      readonly pinPosition: number
+      readonly story: HighCustomPinnedDailyStoryItem
+    }
+
+export interface HighCustomIndexedFeedItem {
+  readonly item: HighCustomFeedItem
+  readonly index: number
+  readonly ratio: number
+  readonly cssAspectRatio: string
+}
+
+export function isHighCustomPinsEligibleParams(
+  params: Pick<
+    ShopBrowseParams,
+    'sort' | 'q' | 'tag' | 'collection' | 'feed' | 'page'
+  >
+): boolean {
+  return (
+    params.sort === 'menu_order' &&
+    !params.q &&
+    !params.tag &&
+    !params.collection &&
+    !params.feed &&
+    params.page === 1
+  )
+}
+
+export function toDailyStoryWaterfallMediaDimensions(
+  story: HighCustomPinnedDailyStoryItem
+): WaterfallMediaDimensions {
+  return {
+    id: story.id,
+    image: story.cover_image_url,
+    image_width: story.cover_image_width,
+    image_height: story.cover_image_height,
+    cover_video_url: story.cover_video_url,
+    cover_video_width: story.cover_video_width,
+    cover_video_height: story.cover_video_height,
+    video_url: story.full_video_url,
+    video_width: story.full_video_width,
+    video_height: story.full_video_height,
+  }
+}
+
+function formatDurationLabel(durationSec: number | null): string {
+  if (
+    typeof durationSec !== 'number' ||
+    !Number.isFinite(durationSec) ||
+    durationSec <= 0
+  ) {
+    return ''
+  }
+  const totalSec = Math.round(durationSec)
+  const mins = Math.floor(totalSec / 60)
+  const secs = totalSec % 60
+  return `${mins}:${String(secs).padStart(2, '0')}`
+}
+
+export function toDailyStoryPlayerItem(
+  story: HighCustomPinnedDailyStoryItem
+): HotStoryVideoItem {
+  const videoUrl = story.full_video_url ?? story.cover_video_url ?? ''
+  const posterUrl = story.cover_image_url ?? ''
+  const width =
+    story.full_video_width ??
+    story.cover_video_width ??
+    story.cover_image_width ??
+    720
+  const height =
+    story.full_video_height ??
+    story.cover_video_height ??
+    story.cover_image_height ??
+    1280
+  const safeRatio =
+    width > 0 && height > 0 ? Number((width / height).toFixed(3)) : 0.563
+  return {
+    id: story.id,
+    name: story.title,
+    shortTitle: story.title,
+    category: story.category ?? 'Custom',
+    categoryUrl: story.category
+      ? `/product-category/high-custom/${encodeURIComponent(story.category)}`
+      : '/product-category/high-custom',
+    tones: [],
+    primaryTone: '',
+    videoUrl,
+    posterUrl,
+    width,
+    height,
+    ratio: safeRatio,
+    durationSec: story.duration_sec ?? 0,
+    durationText: formatDurationLabel(story.duration_sec),
+  }
+}
+
+export function buildHighCustomFeedItems(
+  pins: readonly HighCustomPinItem[],
+  products: readonly CatalogProductCard[]
+): HighCustomFeedItem[] {
+  const feed: HighCustomFeedItem[] = []
+  const seenProductIds = new Set<string>()
+  const seenStoryIds = new Set<string>()
+
+  const orderedPins = pins
+    .map((pin, idx) => ({ pin, idx }))
+    .sort((a, b) =>
+      a.pin.position !== b.pin.position
+        ? a.pin.position - b.pin.position
+        : a.idx - b.idx
+    )
+
+  for (const { pin } of orderedPins) {
+    if (pin.kind === 'product') {
+      if (seenProductIds.has(pin.product.id)) continue
+      seenProductIds.add(pin.product.id)
+      feed.push({
+        kind: 'product',
+        key: `pin:${pin.pin_id}`,
+        pinned: true,
+        pinId: pin.pin_id,
+        pinPosition: pin.position,
+        product: pin.product,
+      })
+    } else {
+      if (seenStoryIds.has(pin.id)) continue
+      seenStoryIds.add(pin.id)
+      feed.push({
+        kind: 'daily_story',
+        key: `pin:${pin.pin_id}`,
+        pinned: true,
+        pinId: pin.pin_id,
+        pinPosition: pin.position,
+        story: pin,
+      })
+    }
+  }
+
+  for (const product of products) {
+    if (seenProductIds.has(product.id)) continue
+    seenProductIds.add(product.id)
+    feed.push({
+      kind: 'product',
+      key: product.id,
+      pinned: false,
+      product,
+    })
+  }
+
+  return feed
+}
+
+export function distributeHighCustomFeedColumns(
+  items: readonly HighCustomFeedItem[],
+  columnCount: number,
+  estimatedColumnWidth: number,
+  isMobile: boolean,
+  measuredRatios?: WaterfallMeasuredRatioLookup | null
+): HighCustomIndexedFeedItem[][] {
+  const cols = Math.max(1, Math.floor(columnCount))
+  const safeWidth = estimatedColumnWidth > 0 ? estimatedColumnWidth : 280
+  const heights = Array.from({ length: cols }, () => 0)
+  const buckets: HighCustomIndexedFeedItem[][] = Array.from(
+    { length: cols },
+    () => []
+  )
+
+  items.forEach((item, index) => {
+    let shortest = 0
+    for (let c = 1; c < cols; c += 1) {
+      if (heights[c]! < heights[shortest]!) {
+        shortest = c
+      }
+    }
+    const mediaTarget: WaterfallMediaDimensions =
+      item.kind === 'product'
+        ? item.product
+        : toDailyStoryWaterfallMediaDimensions(item.story)
+    const aspect = computeWaterfallAspectRatio(
+      mediaTarget,
+      'natural',
+      measuredRatios
+    )
+    const safeRatio = aspect.ratio > 0 ? aspect.ratio : 1
+    const hasTitle =
+      item.kind === 'product' ? true : item.story.title.trim().length > 0
+    const captionHeight = hasTitle
+      ? isMobile
+        ? 64
+        : 78
+      : isMobile
+        ? 48
+        : 56
+    buckets[shortest]!.push({
+      item,
+      index,
+      ratio: safeRatio,
+      cssAspectRatio: aspect.cssAspectRatio,
+    })
+    heights[shortest] =
+      heights[shortest]! + safeWidth / safeRatio + captionHeight
   })
 
   return buckets
@@ -1013,4 +1543,216 @@ export function computeOptimisticFavoritesCount(
 ): number {
   const safeCurrent = normalizeFavoritesCount(currentCount)
   return Math.max(0, safeCurrent + (nextSaved ? 1 : -1))
+}
+
+export const MAX_DEDUP_BACKFILL_ATTEMPTS = 3
+
+/**
+ * Local link builder for `/product-category/high-custom` sort/filter links that
+ * preserves the active `?sub=<handle>` subcategory (removing `sub` when on `All`).
+ */
+export function buildHighCustomFilterHref(
+  basePath: string,
+  params: Partial<ShopBrowseParams>,
+  overrides: Partial<
+    Record<keyof ShopBrowseParams, string | number | undefined | null>
+  > = {},
+  subHandle?: string | null
+): string {
+  const baseHref = buildCatalogHref(basePath, params, overrides)
+  const cleanSub = subHandle?.trim()
+  if (!cleanSub || cleanSub.toLowerCase() === 'all') {
+    return baseHref
+  }
+  const [pathname, existingQuery = ''] = baseHref.split('?')
+  const qs = new URLSearchParams(existingQuery)
+  qs.set('sub', cleanSub)
+  const query = qs.toString()
+  return query ? `${pathname}?${query}` : pathname
+}
+
+/**
+ * Pure horizontal scroll target calculation inside `.hc-pills` so selecting or
+ * deep-linking a subcategory pill never scrolls outer ancestor containers vertically.
+ */
+export function computePillContainerScrollLeft(metrics: {
+  containerScrollLeft: number
+  containerClientWidth: number
+  containerScrollWidth: number
+  containerLeft: number
+  pillLeft: number
+  pillRight: number
+  paddingPx?: number
+}): number | null {
+  const padding = metrics.paddingPx ?? 16
+  const maxScroll = Math.max(
+    0,
+    metrics.containerScrollWidth - metrics.containerClientWidth
+  )
+  if (maxScroll <= 0) return null
+  const pillRelLeft =
+    metrics.pillLeft - metrics.containerLeft + metrics.containerScrollLeft
+  const pillRelRight =
+    metrics.pillRight - metrics.containerLeft + metrics.containerScrollLeft
+  const visibleLeft = metrics.containerScrollLeft + padding
+  const visibleRight =
+    metrics.containerScrollLeft + metrics.containerClientWidth - padding
+  if (pillRelLeft >= visibleLeft && pillRelRight <= visibleRight) {
+    return null
+  }
+  const pillWidth = Math.max(0, pillRelRight - pillRelLeft)
+  const centered = pillRelLeft - (metrics.containerClientWidth - pillWidth) / 2
+  return Math.max(0, Math.min(maxScroll, Math.round(centered)))
+}
+
+/**
+ * Computes the accurate mixed feed total so pinned products beyond the 60-ID
+ * query exclusion cap (positions 61–120 in `All`) are never double-counted.
+ */
+export function computeHighCustomDisplayTotal(input: {
+  feedItemCount: number
+  pinnedItemCount: number
+  serverTotalCount: number
+  allPinnedProductCount: number
+  queryExcludedProductCount: number
+  clientFilteredDuplicateCount: number
+  hasMore: boolean
+}): number {
+  const safeFeedCount = Math.max(0, Math.floor(input.feedItemCount))
+  if (!input.hasMore) {
+    return safeFeedCount
+  }
+  const overflowPinnedProducts = Math.max(
+    0,
+    input.allPinnedProductCount - input.queryExcludedProductCount
+  )
+  const duplicateOverlap = Math.max(
+    overflowPinnedProducts,
+    Math.max(0, input.clientFilteredDuplicateCount)
+  )
+  const estimatedRemainingCatalog = Math.max(
+    0,
+    input.serverTotalCount - duplicateOverlap
+  )
+  return Math.max(
+    safeFeedCount,
+    Math.max(0, input.pinnedItemCount) + estimatedRemainingCatalog
+  )
+}
+
+export interface FetchCatalogBackfillOptions {
+  startOffset: number
+  limit: number
+  seenProductIds: ReadonlySet<string>
+  fetchPage: (
+    offset: number,
+    limit: number
+  ) => Promise<{
+    products: CatalogProductCard[]
+    count: number
+  }>
+  isStale?: () => boolean
+  maxBackfillAttempts?: number
+}
+
+export interface FetchCatalogBackfillResult {
+  aborted: boolean
+  freshProducts: CatalogProductCard[]
+  nextOffset: number
+  totalCount: number
+  filteredDuplicateCount: number
+  exhausted: boolean
+  attempts: number
+}
+
+/**
+ * Advances `offset` by raw server batch length (`incoming.length`) and dedups
+ * against the full pinned+loaded Set. If an entire page is filtered out by
+ * overflow pins (#61–120) while more server pages remain, automatically
+ * backfills up to `maxBackfillAttempts` (default 3) and stops immediately on
+ * empty batch, exhaustion, or stale/aborted request.
+ */
+export async function fetchCatalogProductsWithBackfill(
+  options: FetchCatalogBackfillOptions
+): Promise<FetchCatalogBackfillResult> {
+  const maxBackfills = Math.max(
+    0,
+    Math.floor(options.maxBackfillAttempts ?? MAX_DEDUP_BACKFILL_ATTEMPTS)
+  )
+  const seen = new Set(options.seenProductIds)
+  const freshProducts: CatalogProductCard[] = []
+  let nextOffset = Math.max(0, Math.floor(options.startOffset))
+  let totalCount = nextOffset
+  let filteredDuplicateCount = 0
+  let exhausted = false
+  let attempts = 0
+
+  while (true) {
+    if (options.isStale?.()) {
+      return {
+        aborted: true,
+        freshProducts,
+        nextOffset,
+        totalCount,
+        filteredDuplicateCount,
+        exhausted,
+        attempts,
+      }
+    }
+    attempts += 1
+    const page = await options.fetchPage(nextOffset, options.limit)
+    if (options.isStale?.()) {
+      return {
+        aborted: true,
+        freshProducts,
+        nextOffset,
+        totalCount,
+        filteredDuplicateCount,
+        exhausted,
+        attempts,
+      }
+    }
+
+    const incoming = Array.isArray(page.products) ? page.products : []
+    totalCount =
+      typeof page.count === 'number' && Number.isFinite(page.count)
+        ? Math.max(0, page.count)
+        : nextOffset + incoming.length
+
+    if (incoming.length === 0) {
+      exhausted = true
+      break
+    }
+
+    nextOffset += incoming.length
+    for (const item of incoming) {
+      if (seen.has(item.id)) {
+        filteredDuplicateCount += 1
+        continue
+      }
+      seen.add(item.id)
+      freshProducts.push(item)
+    }
+
+    if (nextOffset >= totalCount) {
+      exhausted = true
+      break
+    }
+    if (freshProducts.length > 0) {
+      break
+    }
+    if (attempts - 1 >= maxBackfills) {
+      break
+    }
+  }
+
+  return {
+    aborted: false,
+    freshProducts,
+    nextOffset,
+    totalCount,
+    filteredDuplicateCount,
+    exhausted,
+    attempts,
+  }
 }

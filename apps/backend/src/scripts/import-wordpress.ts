@@ -1,3 +1,4 @@
+import { requireLegacyImport } from '../lib/legacy-import'
 import fs from "node:fs"
 import path from "node:path"
 import type { ExecArgs } from "@medusajs/framework/types"
@@ -11,6 +12,7 @@ import {
 import { LEGACY_CONTENT } from "../modules/legacy-content"
 
 export default async function importWordPress({ container }: ExecArgs) {
+  requireLegacyImport('import-wordpress')
   const source = process.env.WORDPRESS_IMPORT_FILE
   if (!source) throw new Error("WORDPRESS_IMPORT_FILE is required")
   const data = JSON.parse(fs.readFileSync(path.resolve(source), "utf8"))

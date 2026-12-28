@@ -6,7 +6,7 @@ import { currentProductView } from './pdp-context.ts'
 export { registerProductContext } from './pdp-context.ts'
 import { safeShippingTier } from './ga4.ts'
 import { CHAT_HISTORY_AUTH, type ChatHistoryAuthAction } from './types.ts'
-import type { ContactChannel, ContactPlacement, ContactWidgetAction, DispatchedWebEvent, TrackingItem, WebTrackingItem } from './types.ts'
+import type { ContactChannel, ContactPlacement, ContactWidgetAction, DispatchedWebEvent, TrackingItem, TrackingPropertyValue, WebTrackingItem } from './types.ts'
 
 export const MAX_SEARCH_QUERY_CHARS = 120
 const MAX_PENDING_SEARCH_QUEUE = 8
@@ -476,12 +476,14 @@ export function trackAddPaymentInfo(input: {
   amountCents: number | null
   currency: string
   kind?: 'custom' | 'invoice'
+  properties?: Record<string, TrackingPropertyValue>
 }, options?: TrackDispatchOptions) {
   if (input.amountCents == null || !Number.isSafeInteger(input.amountCents) || input.amountCents < 0) return null
   return track({
     event_name: 'add_payment_info',
     isolated_attribution: !!input.kind,
     metadata: { page_type: input.kind ? 'payment_card_' + input.kind : 'checkout' },
+    ...(input.properties ? { properties: input.properties } : {}),
     value_cents: input.amountCents,
     currency: input.currency,
   }, options)
@@ -704,6 +706,7 @@ export function trackPaymentCardViewed(
     amountCents?: number | null
     currency?: string | null
     items?: TrackingItem[]
+    properties?: Record<string, TrackingPropertyValue>
   },
   options?: TrackDispatchOptions
 ): DispatchedWebEvent | null {
@@ -727,6 +730,7 @@ export function trackPaymentCardViewed(
         page_type: pageType,
       },
       properties: {
+        ...(input.properties ?? {}),
         card_kind: input.kind,
         payment_card_id: input.cardRef,
         ...(input.cardNo ? { card_no: input.cardNo } : {}),

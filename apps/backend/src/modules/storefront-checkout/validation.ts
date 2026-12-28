@@ -37,7 +37,7 @@ export async function validateCheckoutHolds(cart: any, scope: MedusaContainer) {
   // Existing native sessions can predate V9. Admit their limited lines under
   // the same product lock before the native workflow authorizes payment.
   if (!attempt) {
-    if (sessions.length===1) await assertCatalogSession(process.env.DATABASE_URL!,sessions[0])
+    if (sessions.length===1) await assertCatalogSession(process.env.DATABASE_URL!,sessions[0],false,false,scope)
     else if (!await standardCartItemsEligible(db,cart.id,'cart'))
       throw new MedusaError(MedusaError.Types.CONFLICT,'ITEM_NOT_ELIGIBLE_FOR_STANDARD_CHECKOUT')
   }

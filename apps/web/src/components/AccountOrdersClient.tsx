@@ -48,7 +48,7 @@ function statusBadge(order: PublicCustomOrder): {
     return { label: 'Deposit Received · Onboarding', variant: 'dark' }
   }
   const labels = [
-    'Stage 1 · Concept Sketch',
+    'Stage 1 · Sketch',
     'Stage 2 · 3D CAD Design',
     'Stage 3 · In Production',
     'Stage 4 · Ready for Insured Delivery',

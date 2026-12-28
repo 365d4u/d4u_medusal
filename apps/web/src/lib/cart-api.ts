@@ -181,6 +181,8 @@ export function describeCheckoutError(error: unknown): string {
       case 'CHECKOUT_ALREADY_IN_PROGRESS':
       case 'PAYMENT_SESSION_ALREADY_EXISTS':
         return 'A payment is pending. Check its status before paying again.'
+      case 'PAYPAL_EVIDENCE_UNAVAILABLE':
+        return 'We couldn’t verify your previous PayPal payment. Please try again in a moment. If you already paid, do not pay again.'
       case 'CANCELLATION_UNCONFIRMED':
         return `Cancellation has not been confirmed. Please check the payment status or contact ${SITE_CONTACT_CONFIG.email.displayValue} before paying again.`
       case 'ITEM_NOT_ELIGIBLE_FOR_STANDARD_CHECKOUT':

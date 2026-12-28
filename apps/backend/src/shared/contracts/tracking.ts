@@ -35,7 +35,7 @@ export const SERVER_TRACKING_EVENTS = [
 export const TRACKING_EVENTS = [...STORE_TRACKING_EVENTS,...SERVER_TRACKING_EVENTS] as const
 export const TRACKING_ENTITIES = ['cart','order','custom_order','invoice','customer','session'] as const
 export const TRACKING_MODES = ['dry_run','test','production'] as const
-export const TRACKING_ADAPTERS = ['zernio','meta_capi','google_ads','ga4_mp'] as const
+export const TRACKING_ADAPTERS = ['zernio','zernio_google_ads','zernio_ga4','zernio_pinterest','zernio_tiktok','meta_capi','pinterest_capi','google_ads','ga4_mp'] as const
 export const TRACKING_STATUSES = ['pending','sent','partial_failed','failed','skipped_dry_run'] as const
 export const TRACKING_ORDER_TYPES = ['standard','custom','invoice'] as const
 export const TRACKING_PAYMENT_STAGES = [
@@ -53,12 +53,14 @@ export type TrackingPaymentStage = typeof TRACKING_PAYMENT_STAGES[number]
 
 export const TOUCH_LIMITS = {
   utm_source:128, utm_medium:128, utm_campaign:256, utm_content:256, utm_term:256, utm_adset:256,
-  fbclid:512, gclid:512, gbraid:512, wbraid:512, ttclid:512, ad_id:128, adset_id:128, campaign_id:128,
+  fbclid:512, gclid:512, gbraid:512, wbraid:512, ttclid:512, epik:512, platform:64, ad_account_id:128, ad_id:128, adset_id:128, campaign_id:128,
   fbp:256, fbc:532, ttp:256, landing_page:1024, referrer:1024, captured_at:40,
   ga_client_id:41, ga_session_id:16,
 } as const
 export type AttributionTouch = Partial<Record<keyof typeof TOUCH_LIMITS,string | null>>
-export interface AttributionSnapshot {
+export type TrackingAttributionTouch = AttributionTouch
+const adFields = ['epik','platform','ad_account_id','ad_id','adset_id','campaign_id'] as const
+export interface AttributionSnapshot extends Pick<AttributionTouch,typeof adFields[number]> {
   anonymous_id?: string | null
   first_touch?: AttributionTouch | null
   last_touch?: AttributionTouch | null
@@ -67,6 +69,11 @@ export interface AttributionSnapshot {
 }
 export interface TrackingItem { item_id: string; sku?: string; quantity: number; price_cents?: number }
 export interface StandardTrackingEvent {
+  order_id?: string
+  payment_id?: string
+  invoice_no?: string
+  external_id?: string
+  crm_customer_id?: string
   page_url?: string
   event_id: string
   event_name: StandardTrackingEventName
@@ -99,12 +106,14 @@ export interface StoreTrackingEventRequest {
 export interface StoreTrackingEventResponse { event_id: string; queued: boolean }
 export interface TrackingPage { limit: number; offset: number }
 export interface AdminTrackingEventsQuery extends Partial<TrackingPage> {
+  channel?: TrackingChannelKey
   status?: TrackingOutboxStatus
   event_name?: StandardTrackingEventName
   order_type?: TrackingOrderType
   q?: string
 }
 export interface AdminTrackingAttributionsQuery extends Partial<TrackingPage> {
+  id?: string
   entity_type?: TrackingEntityType
   entity_id?: string
   ad_id?: string
@@ -151,6 +160,10 @@ export interface TrackingAttributionRecord extends StoreTrackingAttributionRespo
   last_utm_source: string | null
   last_utm_medium: string | null
   last_utm_campaign: string | null
+  epik: string | null
+  platform: string | null
+  ad_account_id: string | null
+  ad_id: string | null
   last_ad_id: string | null
   last_adset_id: string | null
   last_campaign_id: string | null
@@ -169,6 +182,7 @@ export interface AdminTrackingAttributionsResponse extends TrackingPage { attrib
 export interface AdminTrackingEventParams { id: string }
 export interface AdminTrackingEventResponse { event: TrackingOutboxEvent; deliveries: TrackingDeliveryLog[] }
 export type TrackingAdapterCard =
+  | { key:'meta_capi'|'pinterest_capi'; status:'active'|'dry_run'|'test'|'disabled'; mode:TrackingMode; enabled:boolean; implemented:true; note:string }
   | { key: 'zernio'; status: 'active' | 'dry_run' | 'test' | 'disabled'; mode: TrackingMode; enabled: boolean
       implemented: true; covers: ['meta_capi_relay']; missing_env: string[]; note: string }
   | { key: 'ga4_mp'; status: 'active' | 'dry_run' | 'test' | 'unconfigured' | 'disabled'; mode: TrackingMode
@@ -231,7 +245,7 @@ export function trackingText(value: unknown, limit = 200) {
   return text
 }
 const adIdentifiers = new Set<keyof AttributionTouch>([
-  'ad_id','adset_id','campaign_id','fbclid','gclid','gbraid','wbraid','ttclid','fbp','fbc','ttp',
+  ...adFields,'fbclid','gclid','gbraid','wbraid','ttclid','fbp','fbc','ttp',
 ])
 export const META_FBC_MAX_AGE_MS = 90 * 24 * 60 * 60 * 1000
 const metaClockSkewMs = 5 * 60 * 1000
@@ -376,15 +390,16 @@ export function parseAttributionTouch(value: unknown): AttributionTouch {
     if (key==='fbclid' && (typeof raw!=='string' || !clickFormat.test(raw))) invalid(key)
     if (key==='fbc' && (typeof raw!=='string' || !cookieFormat.test(raw))) invalid(key)
     if (key === 'landing_page' || key === 'referrer') result[key] = publicPage(input[key],limit)
-    else if (adIdentifiers.has(key)) result[key] = trackingAdIdentifier(input[key],limit)
+    else if (adIdentifiers.has(key) || (key==='utm_content' && typeof raw==='string' && /^\d{1,128}$/.test(raw))) result[key] = trackingAdIdentifier(input[key],limit)
     else {
       const text = trackingText(input[key],limit)
       result[key] = key === 'captured_at' ? trackingIsoTime(text) : text
     }
   }
+  if (!result.ad_id && result.utm_content && /^\d{1,128}$/.test(result.utm_content)) result.ad_id = result.utm_content
   return result
 }
-const snapshotFields = ['anonymous_id','first_touch','last_touch','crm_contact_id','zernio_visitor_id']
+const snapshotFields = [...adFields,'anonymous_id','first_touch','last_touch','crm_contact_id','zernio_visitor_id']
 export function parseAttributionSnapshot(value: unknown, trusted = false): AttributionSnapshot {
   const input = trackingObject(value,snapshotFields)
   const result: AttributionSnapshot = {}
@@ -395,6 +410,11 @@ export function parseAttributionSnapshot(value: unknown, trusted = false): Attri
     if (input[key] == null) continue
     const touch = parseAttributionTouch(input[key])
     if (Object.keys(touch).length) result[key] = touch
+  }
+  for (const key of adFields) if (input[key]!=null) {
+    const id = trackingAdIdentifier(input[key],TOUCH_LIMITS[key])
+    result[key] = id
+    result.last_touch = {...result.last_touch,[key]:id}
   }
   return result
 }
@@ -530,4 +550,78 @@ export function purchaseSignals(value: unknown): PurchaseSignal[] {
         ...(captured_at!==undefined && {captured_at:trackingIsoTime(captured_at)})}]
     } catch { return [] }
   })
+}
+
+export const TRACKING_CHANNELS = ['ga4','google_ads','meta','pinterest','tiktok','clarity','gtm_restricted','site_verifications'] as const
+export type TrackingChannelKey = typeof TRACKING_CHANNELS[number]
+export const TRACKING_DELIVERY_MODES = ['disabled',...TRACKING_MODES] as const
+export type TrackingDeliveryMode = typeof TRACKING_DELIVERY_MODES[number]
+export const TRACKING_ENGINES = ['direct','zernio'] as const
+export type TrackingDeliveryEngine = typeof TRACKING_ENGINES[number]
+export const SITE_VERIFICATION_NAMES = ['p:domain_verify','facebook-domain-verification','google-site-verification',
+  'msvalidate.01','tiktok-developers-site-verification'] as const
+const labelKeys = ['purchase','lead','begin_checkout','add_to_cart','sign_up'] as const
+export interface StoreTrackingPublicConfig {
+  version: number
+  updated_at: string | null
+  environment: 'development' | 'test' | 'production'
+  channels: {
+    ga4: { enabled:boolean; measurement_id:string|null }
+    google_ads: { enabled:boolean; conversion_id:string|null; enhanced_conversions_enabled:boolean
+      labels: Partial<Record<typeof labelKeys[number],string>> }
+    meta: { enabled:boolean; pixel_id:string|null; advanced_matching_enabled:boolean }
+    pinterest: { enabled:boolean; tag_id:string|null; enhanced_match_enabled:boolean }
+    tiktok: { enabled:boolean; pixel_id:string|null }
+    clarity: { enabled:boolean; project_id:string|null }
+    /** Never load a container on payment or account pages. */
+    gtm_restricted: { enabled:boolean; container_id:string|null }
+  }
+  site_verifications: Array<{name:string;content:string}>
+}
+
+export type TrackingPublicChannels = StoreTrackingPublicConfig['channels'] & Pick<StoreTrackingPublicConfig,'site_verifications'>
+export interface AdminTrackingChannel {
+  channel: TrackingChannelKey
+  public_config: TrackingPublicChannels[TrackingChannelKey]
+  delivery_engine: TrackingDeliveryEngine
+  mode: TrackingDeliveryMode
+  test_event_code: string|null
+  version: number
+  has_secret: boolean
+  secret_hint: string|null
+  stats_24h: {sent:number;failed:number;rate:number|null;p95_ms:number|null;last_error:string|null}
+  production_gates: {node_env:boolean;business_environment:boolean;https_origin:boolean;allowed_host:boolean}
+}
+export interface AdminTrackingChannelsResponse { channels: AdminTrackingChannel[] }
+
+export function parseTrackingPublicConfig<K extends TrackingChannelKey>(key:K,value:unknown): TrackingPublicChannels[K] {
+  if (key==='site_verifications') {
+    if (!Array.isArray(value) || value.length>SITE_VERIFICATION_NAMES.length) invalid(key)
+    const seen = new Set<string>()
+    return value.map(item=>{
+      const entry = trackingObject(item,['name','content'])
+      const name = trackingOption(entry.name,SITE_VERIFICATION_NAMES)
+      if (seen.has(name) || typeof entry.content!=='string' || !/^[a-zA-Z0-9_+./=-]{1,512}$/.test(entry.content)) invalid(key)
+      seen.add(name)
+      return {name,content:entry.content}
+    }) as TrackingPublicChannels[K]
+  }
+  const formats = {
+    ga4:['measurement_id',/^G-[A-Z0-9]{4,20}$/],
+    google_ads:['conversion_id',/^AW-\d{4,20}$/,'enhanced_conversions_enabled'],
+    meta:['pixel_id',/^\d{4,24}$/,'advanced_matching_enabled'],
+    pinterest:['tag_id',/^\d{4,24}$/,'enhanced_match_enabled'],
+    tiktok:['pixel_id',/^[A-Za-z0-9]{8,32}$/],
+    clarity:['project_id',/^[a-zA-Z0-9]{6,20}$/],
+    gtm_restricted:['container_id',/^GTM-[A-Z0-9]{4,20}$/],
+  } as const
+  const [field,pattern,flag] = formats[key as keyof typeof formats]
+  const input = trackingObject(value,['enabled',field,...(flag ? [flag] : []),...(key==='google_ads' ? ['labels'] : [])])
+  const id = input[field] ?? null
+  if ((id!==null && (typeof id!=='string' || !pattern.test(id))) || (input.enabled && !id)) invalid(field)
+  for (const prop of ['enabled',flag]) if (prop && input[prop]!==undefined && typeof input[prop]!=='boolean') invalid(prop)
+  const labels = trackingObject(input.labels===undefined ? {} : input.labels,labelKeys)
+  for (const label of Object.values(labels)) if (typeof label!=='string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(label)) invalid('label')
+  return {enabled:input.enabled===true,[field]:id,...(flag && {[flag]:input[flag]===true}),
+    ...(key==='google_ads' && {labels})} as TrackingPublicChannels[K]
 }

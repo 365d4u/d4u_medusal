@@ -18,6 +18,11 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
       status,NULL,psp_refund_id,updated_at FROM d4u_payment_refund_guard
       WHERE business_env=$1 AND status IN ('pending_reconciliation','in_progress')
     UNION ALL
+    SELECT 'external_notice',payload->>'family',payload->>'capture','notice',
+      coalesce(payload->>'dispute',payload->>'event_id',key),payload->>'reference',
+      (payload->>'amount_minor')::numeric,payload->>'currency','pending_reconciliation',payload->>'event',payload->>'refund',updated_at
+    FROM d4u_content_record WHERE deleted_at IS NULL AND key LIKE 'psp-notice:'||$1||':%'
+    UNION ALL
     SELECT 'checkout',e.gateway_family,e.psp_transaction_id,'storefront_checkout',a.cart_id,a.payment_session_id,
       (a.amount_major::numeric*100)::bigint,a.currency_code,a.recovery_status,a.failure_code,NULL,a.updated_at
     FROM d4u_storefront_checkout_attempt a LEFT JOIN d4u_payment_gateway_evidence e

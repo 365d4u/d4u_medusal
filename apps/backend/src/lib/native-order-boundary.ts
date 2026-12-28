@@ -1,19 +1,15 @@
 import { recordShippingOverride, shippingGuard, UnpaidShippingBills, type ShippingOverride } from '../modules/customization/shipping-guard'
 import { randomUUID } from 'node:crypto'
-import type { RequestHandler, Response } from 'express'
+import type { RequestHandler } from 'express'
 import type { AuthenticatedMedusaRequest } from '@medusajs/framework/http'
-import { ContainerRegistrationKeys } from '@medusajs/framework/utils'
-import { customizationRuntime } from '../adapters/medusa-customization-acl'
-import { executeOrderCommand } from '../workflows/order-center'
-import { ContractValidationError } from '../shared/contracts'
-import { orderAccess } from './order-center-http'
+import { AUTOMATIC_PSP_REFUND_DISABLED, denyAutomaticRefund } from '../modules/payment-shared/refund-guard'
 import { accountDatabase } from '../modules/customer-account/database'
 import { database, sha256 } from '../modules/payment-shared/security'
 import { businessEnvironment } from '../modules/payment-shared/environment'
 import { conflict, CustomizationError, type Connection, type Row } from '../modules/customization/store'
 import { authoritativeOrder, internalAccess } from '../modules/customization/order-authority'
 import { summary } from '../modules/customization/order-center'
-import { requireCapture, requirePackage, requireStock } from '../adapters/order-center-native'
+import { requireUnpaidCancellation, requirePackage, requireStock } from '../adapters/order-center-native'
 import { isCustomNativeOrder } from './custom-native-order'
 
 export const nativeOrderPaths=/^\/(?:admin\/(?:orders|draft-orders|payment-collections|payments|order-changes|order-edits|returns|claims|exchanges|fulfillments)|store\/(?:orders|returns|payment-collections))(?:\/.*)?$/i
@@ -106,6 +102,7 @@ function nativeMinor(value: unknown,digits:number) {
 // Raw Medusa writes keep their normal auth and workflow. They must not turn a
 // physical anchor into a second sales ledger or ship against stale approval.
 export async function guardNativeOperation(db: Connection,path: string,body: Row,lock?: (id:string)=>Promise<void>) {
+  if (/^\/admin\/payments\/[^/]+\/refund\/?$/i.test(path)) denyAutomaticRefund()
   const {ids,family,target,operation,pack}=await resolveNativeTargets(db,path,body)
   if (!ids.length) return // Unbound cart collection or a standalone resource, no order target.
   for (const id of ids) await lock?.(id)
@@ -115,8 +112,7 @@ export async function guardNativeOperation(db: Connection,path: string,body: Row
   const charge=(family==='payments' && operation==='capture') ||
     (family==='payment-collections' && ['mark-as-paid','payment-sessions'].includes(operation)) ||
     (family==='orders' && operation==='payment-sessions')
-  const action=family==='payments' && operation==='refund' ? 'refund' :
-    family!=='orders' ? null : operation==='fulfillments' ?
+  const action=family!=='orders' ? null : operation==='fulfillments' ?
       !pack ? 'fulfill' : lowerPath.endsWith('/shipments') ? 'ship' : lowerPath.endsWith('/mark-as-delivered') ? 'complete' : null
       : operation==='cancel' ? 'cancel' : null
   if (!action && !charge) return
@@ -140,14 +136,8 @@ export async function guardNativeOperation(db: Connection,path: string,body: Row
       }
       continue
     }
+    if (action==='cancel' && row.order_kind!=='custom') requireUnpaidCancellation(row)
     if (!action || !summary(row,internalAccess).allowed_actions.includes(action)) conflict('Blocked order operation')
-    if (action==='refund') {
-      await requireCapture(db,id,target)
-      const payment=row.allocations?.find((p:Row)=>p.allocation_id===target)
-      const available=payment && Number(payment.captured_minor)-Number(payment.refunded_minor)-Number(payment.reserved_minor)
-      const amount=body.amount===undefined ? available : nativeMinor(body.amount,row.minor_digits)
-      if (!available || !Number.isSafeInteger(amount) || amount<=0 || amount>available) conflict('Invalid refund amount')
-    }
     if (action==='fulfill') {
       if (body.delivery_address || !body.location_id || !Array.isArray(body.items) || !body.items.length ||
         body.items.some((i:Row)=>!i.id || !Number.isSafeInteger(i.quantity) || i.quantity<=0)) conflict('Invalid fulfillment')
@@ -155,49 +145,6 @@ export async function guardNativeOperation(db: Connection,path: string,body: Row
     }
     if (action==='ship' || action==='complete') await requirePackage(db,id,pack,action==='complete')
   }
-}
-
-// Medusa's optional key is the public order command key. Never release a
-// claim or advance a refund from response events. This handler owns the
-// workflow promise even when the requesting socket has disappeared.
-async function delegateRefund(req: AuthenticatedMedusaRequest,res: Response,db: Connection,path: string) {
-  const body=(req.body??{}) as Row
-  const {ids,target}=await resolveNativeTargets(db,path,body)
-  if (!ids.length) return false
-  if (ids.length!==1 || Object.keys(body).some(k=>!['note','amount','idempotency_key','refund_reason_id'].includes(k)) ||
-      (body.amount!==undefined && typeof body.amount!=='number') ||
-      (body.note!==undefined && typeof body.note!=='string') ||
-      (body.refund_reason_id!==undefined && (typeof body.refund_reason_id!=='string' || !body.refund_reason_id)))
-    conflict('Invalid refund')
-  const access=await orderAccess(req,'admin')
-  const actorId=req.auth_context.actor_id
-  const row=await authoritativeOrder(db,ids[0],access)
-  if (row.order_kind==='custom' || !access.nativeAdmin) conflict('Invalid native refund')
-  const rawKey=body.idempotency_key===undefined ? randomUUID() : body.idempotency_key
-  if (typeof rawKey!=='string' || !rawKey.trim() || rawKey.length>255) conflict('Invalid refund key')
-  const key=/^[a-zA-Z0-9_.:-]{1,128}$/.test(rawKey)?rawKey:'native:'+sha256(rawKey)
-  const {rows:[prior]}=await db.query(`SELECT a.previous_version,r.amount FROM d4u_order_action a
-    LEFT JOIN refund r ON r.idempotency_key=a.id AND r.payment_id=$4
-    WHERE a.business_env=$1 AND a.actor_type='staff' AND a.actor_id=$2 AND a.request_key=$3`,
-    [businessEnvironment(),actorId,key,target])
-  const payment=row.allocations?.find((p:Row)=>p.allocation_id===target)
-  const amount=body.amount??prior?.amount
-  const amount_minor=amount===undefined || amount===null
-    ? payment && Number(payment.captured_minor)-Number(payment.refunded_minor)-Number(payment.reserved_minor)
-    : nativeMinor(amount,row.minor_digits)
-  const cmd={action:'refund',allocation_id:target,version:prior?.previous_version??summary(row,access).version,
-    idempotency_key:key,amount_minor,currency_code:row.currency_code,reason:body.note?.trim()||'Refund'}
-  res.setHeader('Idempotency-Key',key)
-  const receipt=await executeOrderCommand(customizationRuntime(req.scope),req.scope,
-    {type:'staff',id:actorId,role:'admin',is_superadmin:true},access,ids[0],cmd,req.ip,body.refund_reason_id)
-  if (!res.destroyed) {
-    const fields=req.queryConfig?.fields??['id','currency_code','amount','captured_at','payment_collection_id',
-      'payment_session_id','captures.id','captures.amount','refunds.id','refunds.amount','refunds.note',
-      'refunds.payment_id','refunds.refund_reason.label','refunds.refund_reason.code']
-    const {data}=await req.scope.resolve(ContainerRegistrationKeys.QUERY).graph({entity:'payment',fields,filters:{id:target}})
-    res.status(receipt.status==='pending'?202:200).json({payment:data[0]})
-  }
-  return true
 }
 
 export const protectNativeOrders: RequestHandler=async(req,res,next)=>{
@@ -210,19 +157,13 @@ export const protectNativeOrders: RequestHandler=async(req,res,next)=>{
       return decoded
     }).join('/')
   } catch { res.status(400).json({code:'INVALID_ORDER_ACTION'}); return }
-  const pool=database(process.env.DATABASE_URL!)
-  if (req.method==='POST' && /^\/admin\/payments\/[^/]+\/refund$/i.test(path)) {
-    try {
-      if (await delegateRefund(req as AuthenticatedMedusaRequest,res,pool,path)) return
-    } catch (error) {
-      if (res.destroyed) return
-      if ((error instanceof CustomizationError || error instanceof ContractValidationError) && error.httpStatus<500) {
-        const status=[401,403].includes(error.httpStatus)?error.httpStatus:409
-        res.status(status).json({code:status===409?'ORDER_ACTION_CONFLICT':'ORDER_ACCESS_DENIED'})
-      } else res.status(503).json({code:'ORDER_SOURCE_UNAVAILABLE'})
-      return
-    }
+  // Includes standalone payments with no order link. Never fall through
+  // to the built-in Medusa refund handler.
+  if (/^\/admin\/payments\/[^/]+\/refund$/i.test(path)) {
+    res.status(403).json({code:AUTOMATIC_PSP_REFUND_DISABLED})
+    return
   }
+  const pool=database(process.env.DATABASE_URL!)
   try {
     const shipping=req.method==='POST' && /^\/admin\/orders\/[^/]+\/fulfillments(?:\/[^/]+\/shipments)?$/i.test(path)
     let override: ShippingOverride | undefined
@@ -290,7 +231,9 @@ export const protectNativeOrders: RequestHandler=async(req,res,next)=>{
     } as typeof res.end
     next()
   } catch (error) {
-    if (error instanceof UnpaidShippingBills) res.status(409).json(error.response())
+    if (error instanceof CustomizationError && error.code===AUTOMATIC_PSP_REFUND_DISABLED)
+      res.status(403).json({code:error.code})
+    else if (error instanceof UnpaidShippingBills) res.status(409).json(error.response())
     else if (error instanceof CustomizationError || (error as Row)?.code==='23505')
       res.status(409).json({code:'ORDER_ACTION_CONFLICT'})
     else res.status(503).json({code:'ORDER_SOURCE_UNAVAILABLE'})

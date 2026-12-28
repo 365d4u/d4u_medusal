@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events'
 import {test,type TestContext} from 'node:test'
 import assert from 'node:assert/strict'
 import {PGlite} from '@electric-sql/pglite'
@@ -254,13 +255,18 @@ test('Native product metadata validates single and batch writes (including all 4
  const encodedCover='https://img.365d4u.com/%63over.mp4'
  const detail='https://img.365d4u.com/detail.mp4'
  const encodedDetail='https://img.365d4u.com/%64etail.mp4'
- const existing={catalog_cover_video:cover,legacy:{video:detail},marker:true}
+ const existing={catalog_cover_video:cover,legacy:{video:detail,seckill:{sold:7,total:2},sale_price_list_id:'list'},marker:true}
  await productFixture(t,url,'prod_Native1',existing)
  const check=async(originalUrl:string,body:unknown,validated=false,params?:Record<string,string>)=>{
   let called=false
-  await validateNativeProductVideos({originalUrl,params,[validated?'validatedBody':'body']:body} as any,{} as any,()=>{called=true})
+  const res=new EventEmitter()
+  await validateNativeProductVideos({originalUrl,params,[validated?'validatedBody':'body']:body} as any,res as any,()=>{called=true;res.emit('finish')})
   assert.ok(called)
  }
+ const stale={metadata:{legacy:{video:detail,seckill:{sold:0,total:9},sale_price_list_id:'old'}}}
+ await check('/admin/products/prod_Native1',stale)
+ assert.deepEqual(stale.metadata.legacy.seckill,existing.legacy.seckill)
+ assert.equal(stale.metadata.legacy.sale_price_list_id,'list')
  const invalid={metadata:{catalog_cover_video:'https://img.365d4u.com/cover.jpg'}}
  for(const path of ['/admin/products','/admin/products/prod_Native1']){
   await assert.rejects(()=>check(path,invalid),/HTTPS MP4/)

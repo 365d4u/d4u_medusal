@@ -1,3 +1,4 @@
+import { isOceanAdjustment, isPayPalAdjustment, recordExternalNotice } from '../../modules/payment-shared/external-notices'
 import { assertNoPending, canCancel, closed, logRecovery, paid, pendingIntent, probeId, recovery, recoveryView, type Observation, type Recovery } from '../../modules/customization/card-recovery'
 import { recordEvidence, updateCustomEvidence } from '../../modules/payment-shared/evidence'
 import { cardContactFingerprint, freezePaymentContact, readCardPaymentContact } from '../../modules/payment-shared/payment-contact'
@@ -187,7 +188,7 @@ export async function createPaymentIntent(rt: CustomizationRuntime, { actor, id,
           const obs = await observePayment(rt, existing, false)
           if (obs.capture) {
             await finishAllocation(rt, await rememberCapture(rt, existing.id, obs.capture))
-          } else if (!obs.authorized && (['unapproved', 'signed_no_order', 'confirmed_failed_or_closed'].includes(obs.classification) || !!obs.closableTrade)) {
+          } else if (!obs.authorized && (['unapproved', 'paypal_not_found', 'signed_no_order', 'confirmed_failed_or_closed'].includes(obs.classification) || !!obs.closableTrade)) {
             await cancelReturnedIntent(rt, existing, obs, true)
           }
         } catch {
@@ -809,6 +810,11 @@ export async function confirmCustomWebhook(rt: CustomizationRuntime, kind: 'payp
         if (!paid(current) && !closed(current)) await saveRecovery(tx,current,{webhook_seen:true,authorized:true,classification:'in_flight_or_authorized'})
       })
     throw error
+  }
+  // The adapter verifies the notice against the original merchant revision.
+  if (kind==='paypal' ? isPayPalAdjustment(notification.body) : isOceanAdjustment(notification.body)) {
+    await rt.transaction(tx=>recordExternalNotice(tx,kind,notification.body))
+    return
   }
   if (capture) await finishAllocation(rt, await rememberCapture(rt, row.id, capture))
 }

@@ -139,7 +139,19 @@ import { Alert } from '@/components/ui/Alert'
 import { Badge } from '@/components/ui/Badge'
 import { Button, ButtonLink } from '@/components/ui/Button'
 import { detectIosInAppBrowser } from './PaymentMethodSelector'
-import { trackAddPaymentInfo, trackConfirmedPurchases, trackPaymentCardViewed } from '@/lib/tracking'
+import {
+  classifySessionInitFailureCode,
+  mapValidationFieldToFailureCode,
+  resolveCardOrderSource,
+  resolveCardViewState,
+  safeTrackPaymentAttemptFailed,
+  safeTrackPaymentCardViewed,
+  safeTrackPaymentMethodSelected,
+  safeTrackPaymentSubmit,
+  trackConfirmedPurchases,
+  type PaymentAuthState,
+  type PaymentOrderSource,
+} from '@/lib/tracking'
 import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
 
 export type { DepositCheckoutProduct }
@@ -296,6 +308,12 @@ export function CardCheckoutClient({
     token ? `token:${token}` : `deposit:${depositProduct?.id ?? 'direct'}`
   )
   const trackedCardNoRef = useRef<string | null>(null)
+  const wasGatewayReturnRef = useRef(false)
+  const trackedOceanLimitCardRef = useRef<string | null>(null)
+  const providerRef = useRef<CustomProvider>(provider)
+  providerRef.current = provider
+  const cardOrderSourceRef = useRef<PaymentOrderSource>('custom_card')
+  const cardAuthStateRef = useRef<PaymentAuthState | undefined>(undefined)
   const conflictedShippingIdsRef = useRef<string[]>([])
   const unallocatedCaptureRef = useRef<CapturedReviewLock | null>(null)
   const selectedIdsRef = useRef<string[]>([])
@@ -550,27 +568,6 @@ export function CardCheckoutClient({
     if (card?.effective_status === 'paid') {
       trackConfirmedPurchases?.(card.receipt?.tracking_purchases, true)
     }
-    if (!card || !card.card_no) return
-    if (trackedCardNoRef.current === card.card_no) return
-    trackedCardNoRef.current = card.card_no
-
-    const stableCardRef =
-      typeof (card as PublicPaymentCard & { id?: unknown }).id === 'string' &&
-      (card as PublicPaymentCard & { id?: string }).id?.trim()
-        ? (card as PublicPaymentCard & { id?: string }).id!.trim()
-        : card.card_no
-    trackPaymentCardViewed?.({
-      kind: 'custom',
-      cardRef: stableCardRef,
-      cardNo: card.card_no,
-      amountCents: card.total_amount_cents,
-      currency: card.currency_code,
-      items: card.items.map((item) => ({
-        item_id: paymentTargetId(item),
-        quantity: 1,
-        price_cents: item.amount_cents,
-      })),
-    })
   }, [card])
 
   useEffect(() => {
@@ -657,6 +654,7 @@ export function CardCheckoutClient({
         const handoff =
           readCardPaymentHandoff(currentToken) ??
           (handoffRef.current?.token === currentToken ? handoffRef.current.payment : null)
+        wasGatewayReturnRef.current = Boolean(handoff)
         let retryAt: number | undefined
         const outcome = handoff
           ? await confirmStatelessPaymentReturn({ return_ref: handoff.ref }).catch((error) => {
@@ -734,6 +732,51 @@ export function CardCheckoutClient({
           }
         }
         setCard(data)
+        if (handoff && confirmedUnpaid) {
+          const loadedOrderSource =
+            resolveCardOrderSource?.({
+              isPendingDeposit: false,
+              isSingleCustomDeposit:
+                data.items.length === 1 &&
+                !data.items.some(isShippingFeeBillItem) &&
+                !data.items.some(isFlowMilestoneItem) &&
+                (data.items[0]?.item_kind === 'new_draft_deposit' ||
+                  (data.items[0]?.item_kind as string | undefined) === 'draft_deposit'),
+              cardId: (data as PublicPaymentCard & { id?: string }).id,
+              isShippingOnly:
+                data.items.some(isShippingFeeBillItem) &&
+                data.items.every(isShippingFeeBillItem),
+              isMixed:
+                data.items.some(isShippingFeeBillItem) &&
+                data.items.some((item) => !isShippingFeeBillItem(item)),
+              hasFlowMilestone: data.items.some(isFlowMilestoneItem),
+            }) ?? 'custom_card'
+          const returnStatus = returnOutcome?.status
+          safeTrackPaymentAttemptFailed?.({
+            orderSource: loadedOrderSource,
+            provider: returnOutcome?.method ?? providerRef.current,
+            failureStage:
+              returnStatus === 'cancelled'
+                ? 'gateway_cancelled'
+                : returnStatus === 'failed' || (returnStatus as string) === 'expired'
+                  ? 'gateway_declined'
+                  : 'returned_unpaid',
+            failureCode:
+              returnStatus === 'cancelled'
+                ? 'cancelled'
+                : (returnStatus as string) === 'expired'
+                  ? 'expired'
+                  : returnStatus === 'failed'
+                    ? 'declined'
+                    : 'returned_unpaid',
+            amountCents: data.total_amount_cents,
+            currency: data.currency_code,
+            attemptScopeKey: data.card_no ? `card:${data.card_no}` : undefined,
+            ...(loadedOrderSource === 'custom_deposit'
+              ? { authState: data.requires_matching_email ? 'guest' : 'member' }
+              : {}),
+          })
+        }
         if (handoff && (confirmedUnpaid || returnOutcome?.status === 'settled')) {
           clearPaymentContext({ intent_id: handoff.intentId, ref: handoff.ref })
           clearCardPaymentHandoff(currentToken, handoff.intentId)
@@ -852,6 +895,9 @@ export function CardCheckoutClient({
     const scopeKey = token ? `token:${token}` : `deposit:${depositProduct?.id ?? ''}`
     if (initializedScopeRef.current === scopeKey) return
     initializedScopeRef.current = scopeKey
+    trackedCardNoRef.current = null
+    wasGatewayReturnRef.current = false
+    trackedOceanLimitCardRef.current = null
     submitSeqRef.current += 1
     verifySeqRef.current += 1
     inFlightRef.current = false
@@ -1106,6 +1152,96 @@ export function CardCheckoutClient({
   }, [card, computedSelection.totalCents])
 
   const effectiveOceanBlocked = serverOceanBlocked || policyOceanBlocked
+
+  const cardOrderSource =
+    resolveCardOrderSource?.({
+      isPendingDeposit,
+      isSingleCustomDeposit: cardComposition.isSingleCustomDeposit,
+      isSelfServeDepositReceipt: isSelfServeDepositReceipt(
+        card?.receipt,
+        (card?.deselected_order_ids ?? []).length
+      ),
+      cardId: (card as (PublicPaymentCard & { id?: string }) | null)?.id,
+      isShippingOnly: cardComposition.isShippingOnly,
+      isMixed: cardComposition.isMixed,
+      hasFlowMilestone: cardComposition.hasFlowMilestone,
+    }) ?? 'custom_card'
+  const cardAuthState: PaymentAuthState | undefined =
+    cardOrderSource === 'custom_deposit'
+      ? isPendingDeposit
+        ? 'guest'
+        : card?.requires_matching_email
+          ? 'guest'
+          : 'member'
+      : undefined
+  cardOrderSourceRef.current = cardOrderSource
+  cardAuthStateRef.current = cardAuthState
+
+  useEffect(() => {
+    if (!card) return
+    const depositViewKey = depositProduct ? `deposit:${depositProduct.id}` : null
+    if (depositViewKey && trackedCardNoRef.current === depositViewKey) return
+    const viewKey = card.card_no || depositViewKey
+    if (!viewKey || trackedCardNoRef.current === viewKey) return
+    trackedCardNoRef.current = viewKey
+
+    const stableCardRef =
+      typeof (card as PublicPaymentCard & { id?: unknown }).id === 'string' &&
+      (card as PublicPaymentCard & { id?: string }).id?.trim()
+        ? (card as PublicPaymentCard & { id?: string }).id!.trim()
+        : viewKey
+    safeTrackPaymentCardViewed?.({
+      kind: 'custom',
+      cardRef: stableCardRef,
+      cardNo: card.card_no || undefined,
+      amountCents: card.total_amount_cents,
+      currency: card.currency_code,
+      orderSource: cardOrderSource,
+      cardViewState:
+        resolveCardViewState?.({
+          kind: 'custom',
+          status: effectiveStatus ?? card.effective_status,
+          hasReceipt: Boolean(card.receipt),
+          isGatewayReturn: wasGatewayReturnRef.current,
+        }) ?? 'first_open',
+      ...(cardAuthState ? { authState: cardAuthState } : {}),
+      items: card.items.map((item) => ({
+        item_id: paymentTargetId(item),
+        quantity: 1,
+        price_cents: item.amount_cents,
+      })),
+    })
+  }, [card, cardAuthState, cardOrderSource, depositProduct, effectiveStatus])
+
+  useEffect(() => {
+    if (!card || effectiveStatus !== 'open' || !effectiveOceanBlocked) return
+    const limitScopeKey = card.card_no || (depositProduct ? `deposit:${depositProduct.id}` : 'card')
+    if (trackedOceanLimitCardRef.current === limitScopeKey) return
+    trackedOceanLimitCardRef.current = limitScopeKey
+
+    safeTrackPaymentAttemptFailed?.({
+      orderSource: cardOrderSource,
+      provider: 'ocean_card',
+      failureStage: 'ocean_limit_blocked',
+      failureCode: 'ocean_limit_1000',
+      amountCents: computedSelection.totalCents,
+      currency: card.currency_code,
+      attemptScopeKey: card.card_no
+        ? `card:${card.card_no}`
+        : depositProduct
+          ? `deposit:${depositProduct.id}`
+          : undefined,
+      ...(cardAuthState ? { authState: cardAuthState } : {}),
+    })
+  }, [
+    card,
+    cardAuthState,
+    cardOrderSource,
+    computedSelection.totalCents,
+    depositProduct,
+    effectiveOceanBlocked,
+    effectiveStatus,
+  ])
 
   const availableChannels = useMemo(
     () =>
@@ -1487,21 +1623,63 @@ export function CardCheckoutClient({
         }
         // Remount the secure input after the SDK finishes without taking payment.
         setCardEpoch((n) => n + 1)
+        const currentCardForFailure = cardRef.current
+        const failureScopeKey = target.cardNo ? `card:${target.cardNo}` : undefined
         if (target.sdkEvent === 'validation') {
+          safeTrackPaymentAttemptFailed?.({
+            orderSource: cardOrderSourceRef.current,
+            provider: target.method ?? 'ocean_card',
+            failureStage: 'client_validation',
+            failureCode: 'incomplete_card',
+            amountCents: currentCardForFailure?.total_amount_cents,
+            currency: currentCardForFailure?.currency_code,
+            attemptScopeKey: failureScopeKey,
+            ...(cardAuthStateRef.current ? { authState: cardAuthStateRef.current } : {}),
+          })
           setInlineError(true)
         } else {
           setInlineError(false)
           if (target.sdkEvent === 'wallet_closed') {
+            safeTrackPaymentAttemptFailed?.({
+              orderSource: cardOrderSourceRef.current,
+              provider: 'ocean_applepay',
+              failureStage: 'wallet_closed',
+              failureCode: 'wallet_closed',
+              amountCents: currentCardForFailure?.total_amount_cents,
+              currency: currentCardForFailure?.currency_code,
+              attemptScopeKey: failureScopeKey,
+              ...(cardAuthStateRef.current ? { authState: cardAuthStateRef.current } : {}),
+            })
             setSubmitError('Apple Pay sheet was closed. Choose a payment method to try again.')
           } else if (
             !cancel &&
             (target.sdkEvent === 'decline' ||
+              target.sdkEvent === 'error' ||
               result.status === 'cancelled' ||
-              result.status === 'failed')
+              result.status === 'failed' ||
+              (result.status as string) === 'expired')
           ) {
-            setSubmitError(
-              'Your payment was declined or cancelled. Please check your details or choose another payment method.'
-            )
+            const isCancelled = result.status === 'cancelled' && target.sdkEvent !== 'decline'
+            const isExpired = (result.status as string) === 'expired'
+            safeTrackPaymentAttemptFailed?.({
+              orderSource: cardOrderSourceRef.current,
+              provider: target.method ?? providerRef.current,
+              failureStage: isCancelled ? 'gateway_cancelled' : 'gateway_declined',
+              failureCode: isCancelled ? 'cancelled' : isExpired ? 'expired' : 'declined',
+              amountCents: currentCardForFailure?.total_amount_cents,
+              currency: currentCardForFailure?.currency_code,
+              attemptScopeKey: failureScopeKey,
+              ...(cardAuthStateRef.current ? { authState: cardAuthStateRef.current } : {}),
+            })
+            if (
+              target.sdkEvent === 'decline' ||
+              result.status === 'cancelled' ||
+              result.status === 'failed'
+            ) {
+              setSubmitError(
+                'Your payment was declined or cancelled. Please check your details or choose another payment method.'
+              )
+            }
           }
         }
         // Keep the handoff and the same idempotency key until the server
@@ -1632,6 +1810,16 @@ export function CardCheckoutClient({
       const active = activeEmbeddedRef.current
       if (!active) return
       if (active.method === 'ApplePay' && !active.submittedToSdk && !options?.clearAttempt) {
+        safeTrackPaymentAttemptFailed?.({
+          orderSource: cardOrderSourceRef.current,
+          provider: 'ocean_applepay',
+          failureStage: 'wallet_closed',
+          failureCode: 'wallet_closed',
+          amountCents: active.amountCents,
+          currency: active.currencyCode,
+          attemptScopeKey: active.cardNo ? `card:${active.cardNo}` : undefined,
+          ...(cardAuthStateRef.current ? { authState: cardAuthStateRef.current } : {}),
+        })
         discardUnsubmittedEmbeddedIntent()
         setSubmitError('Apple Pay sheet was closed. Choose a payment method to try again.')
         return
@@ -1663,6 +1851,11 @@ export function CardCheckoutClient({
   const handleSelectProvider = useCallback(
     (next: CustomProvider, meta?: { isFallback?: boolean }) => {
       if (!meta?.isFallback) {
+        safeTrackPaymentMethodSelected?.({
+          orderSource: cardOrderSourceRef.current,
+          nextProvider: next,
+          previousProvider: providerRef.current,
+        })
         userInteractedRef.current = true
         flow.draft.markEdited()
         restoredProviderRef.current = next
@@ -1875,11 +2068,40 @@ export function CardCheckoutClient({
     setSubmitError(null)
 
     const check = validation.validateOnSubmit()
-    if (!check.ok || fieldError || !contactValidation.normalized || !termsAccepted) return
+    if (!check.ok || fieldError || !contactValidation.normalized || !termsAccepted) {
+      safeTrackPaymentAttemptFailed?.({
+        orderSource: cardOrderSource,
+        provider: currentProvider,
+        failureStage: 'client_validation',
+        failureCode:
+          mapValidationFieldToFailureCode?.(
+            check.issues[0]?.id ?? (!termsAccepted ? 'card-terms' : null)
+          ) ?? 'invalid_form',
+        amountCents: expectedTotalCents,
+        currency: currentCard.currency_code,
+        attemptScopeKey: currentCard.card_no
+          ? `card:${currentCard.card_no}`
+          : depositProduct
+            ? `deposit:${depositProduct.id}`
+            : undefined,
+        ...(cardAuthState ? { authState: cardAuthState } : {}),
+      })
+      return
+    }
 
     const briefValidation =
       !currentToken && depositProduct ? validateSelfServeDepositBrief(depositBrief) : null
     if (briefValidation && !briefValidation.valid) {
+      safeTrackPaymentAttemptFailed?.({
+        orderSource: 'custom_deposit',
+        provider: currentProvider,
+        failureStage: 'client_validation',
+        failureCode: 'invalid_deposit_brief',
+        amountCents: expectedTotalCents,
+        currency: currentCard.currency_code,
+        attemptScopeKey: depositProduct ? `deposit:${depositProduct.id}` : undefined,
+        authState: cardAuthState ?? 'guest',
+      })
       setDepositBriefErrors(briefValidation.errors)
       const firstBriefField = (
         ['metal_preference', 'size_note', 'preferred_contact', 'notes'] as const
@@ -1909,6 +2131,20 @@ export function CardCheckoutClient({
       return
     }
     if (isOceanProvider(currentProvider) && effectiveOceanBlocked) {
+      safeTrackPaymentAttemptFailed?.({
+        orderSource: cardOrderSource,
+        provider: currentProvider,
+        failureStage: 'ocean_limit_blocked',
+        failureCode: 'ocean_limit_1000',
+        amountCents: expectedTotalCents,
+        currency: currentCard.currency_code,
+        attemptScopeKey: currentCard.card_no
+          ? `card:${currentCard.card_no}`
+          : depositProduct
+            ? `deposit:${depositProduct.id}`
+            : undefined,
+        ...(cardAuthState ? { authState: cardAuthState } : {}),
+      })
       setSubmitError(
         'Card, Apple Pay, and installment options are unavailable for this total. Please select PayPal or adjust your selection.'
       )
@@ -1996,6 +2232,16 @@ export function CardCheckoutClient({
                 depositAttemptKeyRef.current = null
                 depositLastSnapshotRef.current = null
               }
+              safeTrackPaymentAttemptFailed?.({
+                orderSource: 'custom_deposit',
+                provider: currentProvider,
+                failureStage: 'session_init',
+                failureCode: classifySessionInitFailureCode?.(guestErr) ?? 'session_error',
+                amountCents: expectedTotalCents,
+                currency: currentCard.currency_code,
+                attemptScopeKey: depositProduct ? `deposit:${depositProduct.id}` : undefined,
+                authState: 'guest',
+              })
               setSubmitError(guestClassified.message)
               return
             }
@@ -2004,6 +2250,16 @@ export function CardCheckoutClient({
               depositAttemptKeyRef.current = null
               depositLastSnapshotRef.current = null
             }
+            safeTrackPaymentAttemptFailed?.({
+              orderSource: 'custom_deposit',
+              provider: currentProvider,
+              failureStage: 'session_init',
+              failureCode: classifySessionInitFailureCode?.(depositErr) ?? 'session_error',
+              amountCents: expectedTotalCents,
+              currency: currentCard.currency_code,
+              attemptScopeKey: depositProduct ? `deposit:${depositProduct.id}` : undefined,
+              authState: preferMemberEndpoint ? 'member' : 'guest',
+            })
             setSubmitError(classified.message)
             return
           }
@@ -2012,6 +2268,16 @@ export function CardCheckoutClient({
         if (!mountedRef.current || submitSeqRef.current !== seq) return
         const verifiedDeposit = validateSelfServeDepositResponse(rawDepositResponse)
         if (!verifiedDeposit.ok) {
+          safeTrackPaymentAttemptFailed?.({
+            orderSource: 'custom_deposit',
+            provider: currentProvider,
+            failureStage: 'session_init',
+            failureCode: 'session_error',
+            amountCents: expectedTotalCents,
+            currency: currentCard.currency_code,
+            attemptScopeKey: depositProduct ? `deposit:${depositProduct.id}` : undefined,
+            authState: preferMemberEndpoint ? 'member' : 'guest',
+          })
           setSubmitError(
             'We received an unexpected checkout response. No payment was charged — please try again.'
           )
@@ -2093,6 +2359,17 @@ export function CardCheckoutClient({
           policy: loadedCard.payment_policy,
         })
         if (isOceanProvider(currentProvider) && loadedOceanBlocked) {
+          safeTrackPaymentAttemptFailed?.({
+            orderSource: 'custom_deposit',
+            provider: currentProvider,
+            failureStage: 'ocean_limit_blocked',
+            failureCode: 'ocean_limit_1000',
+            amountCents: loadedCard.total_amount_cents,
+            currency: loadedCard.currency_code,
+            attemptScopeKey: loadedCard.card_no ? `card:${loadedCard.card_no}` : `deposit:${depositProduct.id}`,
+            carryOverAttemptScopeKey: `deposit:${depositProduct.id}`,
+            authState: loadedCard.requires_matching_email ? 'guest' : 'member',
+          })
           setServerOceanBlocked(true)
           setProvider('paypal_ppcp')
           setSubmitError(
@@ -2138,10 +2415,50 @@ export function CardCheckoutClient({
         return
       }
 
-      trackAddPaymentInfo?.({
+      const submitOrderSource =
+        resolveCardOrderSource?.({
+          isPendingDeposit: false,
+          isSingleCustomDeposit:
+            Boolean(depositProduct) ||
+            (currentCard.items.length === 1 &&
+              !currentCard.items.some(isShippingFeeBillItem) &&
+              !currentCard.items.some(isFlowMilestoneItem) &&
+              (currentCard.items[0]?.item_kind === 'new_draft_deposit' ||
+                (currentCard.items[0]?.item_kind as string | undefined) === 'draft_deposit')),
+          cardId: (currentCard as PublicPaymentCard & { id?: string }).id,
+          isShippingOnly:
+            currentCard.items.some(isShippingFeeBillItem) &&
+            currentCard.items.every(isShippingFeeBillItem),
+          isMixed:
+            currentCard.items.some(isShippingFeeBillItem) &&
+            currentCard.items.some((item) => !isShippingFeeBillItem(item)),
+          hasFlowMilestone: currentCard.items.some(isFlowMilestoneItem),
+        }) ?? 'custom_card'
+      const submitAuthState: PaymentAuthState | undefined =
+        submitOrderSource === 'custom_deposit'
+          ? currentCard.requires_matching_email
+            ? 'guest'
+            : depositProduct
+              ? signedInEmailRef.current &&
+                signedInEmailRef.current.trim().toLowerCase() ===
+                  normalizedContact.email.trim().toLowerCase()
+                ? 'member'
+                : 'guest'
+              : 'member'
+          : undefined
+      safeTrackPaymentSubmit?.({
         kind: 'custom',
+        orderSource: submitOrderSource,
+        provider: currentProvider,
         amountCents: expectedTotalCents,
         currency: currentCard.currency_code,
+        attemptScopeKey: currentCard.card_no
+          ? `card:${currentCard.card_no}`
+          : depositProduct
+            ? `deposit:${depositProduct.id}`
+            : undefined,
+        carryOverAttemptScopeKey: depositProduct ? `deposit:${depositProduct.id}` : undefined,
+        ...(submitAuthState ? { authState: submitAuthState } : {}),
       })
       const sortedSelected = [...currentSelectedIds].sort()
       const fingerprint = buildCardPaymentAttemptFingerprint({
@@ -2366,6 +2683,16 @@ export function CardCheckoutClient({
             activeEmbeddedRef.current = active
             setActiveEmbeddedIntent(active)
             if (!isWallet && !inlineCard?.submit(fields, sandbox)) {
+              safeTrackPaymentAttemptFailed?.({
+                orderSource: submitOrderSource,
+                provider: currentProvider,
+                failureStage: 'session_init',
+                failureCode: 'session_error',
+                amountCents: expectedTotalCents,
+                currency: currentCard.currency_code,
+                attemptScopeKey: currentCard.card_no ? `card:${currentCard.card_no}` : undefined,
+                ...(submitAuthState ? { authState: submitAuthState } : {}),
+              })
               setInlineError(true)
               activeEmbeddedRef.current = { ...active, submittedToSdk: false }
               discardUnsubmittedEmbeddedIntent()
@@ -2409,8 +2736,25 @@ export function CardCheckoutClient({
       ) {
         return
       }
+      const catchOrderSource = cardOrderSourceRef.current
+      const catchAuthState = cardAuthStateRef.current
+      const catchScopeKey = currentCard.card_no
+        ? `card:${currentCard.card_no}`
+        : depositProduct
+          ? `deposit:${depositProduct.id}`
+          : undefined
       if (err instanceof StoreApiError) {
         if (err.code === 'DEPOSIT_EMAIL_MISMATCH') {
+          safeTrackPaymentAttemptFailed?.({
+            orderSource: catchOrderSource,
+            provider: currentProvider,
+            failureStage: 'client_validation',
+            failureCode: 'invalid_email',
+            amountCents: expectedTotalCents,
+            currency: currentCard.currency_code,
+            attemptScopeKey: catchScopeKey,
+            ...(catchAuthState ? { authState: catchAuthState } : {}),
+          })
           setSubmitError(depositEmailHelp)
           return
         }
@@ -2419,8 +2763,29 @@ export function CardCheckoutClient({
           return
         }
         if (err.code === 'OCEAN_LIMIT_EXCEEDED') {
+          safeTrackPaymentAttemptFailed?.({
+            orderSource: catchOrderSource,
+            provider: currentProvider,
+            failureStage: 'ocean_limit_blocked',
+            failureCode: 'ocean_limit_1000',
+            amountCents: expectedTotalCents,
+            currency: currentCard.currency_code,
+            attemptScopeKey: catchScopeKey,
+            ...(catchAuthState ? { authState: catchAuthState } : {}),
+          })
           setServerOceanBlocked(true)
           setProvider('paypal_ppcp')
+        } else if (err.code !== 'UNALLOCATED_NEEDS_REFUND') {
+          safeTrackPaymentAttemptFailed?.({
+            orderSource: catchOrderSource,
+            provider: currentProvider,
+            failureStage: 'session_init',
+            failureCode: classifySessionInitFailureCode?.(err) ?? 'session_error',
+            amountCents: expectedTotalCents,
+            currency: currentCard.currency_code,
+            attemptScopeKey: catchScopeKey,
+            ...(catchAuthState ? { authState: catchAuthState } : {}),
+          })
         }
         if (err.code === 'SHIPPING_BILL_NOT_PAYABLE') {
           const selectedShippingIds = currentCard.items
@@ -2456,6 +2821,17 @@ export function CardCheckoutClient({
         if (err.code === 'COMBINED_PAYMENT_CONFLICT' && err.conflicts?.length) {
           setConflicts(err.conflicts)
         }
+      } else {
+        safeTrackPaymentAttemptFailed?.({
+          orderSource: catchOrderSource,
+          provider: currentProvider,
+          failureStage: 'session_init',
+          failureCode: classifySessionInitFailureCode(err),
+          amountCents: expectedTotalCents,
+          currency: currentCard.currency_code,
+          attemptScopeKey: catchScopeKey,
+          ...(catchAuthState ? { authState: catchAuthState } : {}),
+        })
       }
       setSubmitError(describeStoreError(err))
     } finally {
@@ -2855,7 +3231,23 @@ export function CardCheckoutClient({
               fallbackCopy:
                 'Continue to our secure card payment page to enter your card details.',
               onInlineCardChange: setInlineCard,
-              onBeforeDispatchError: () => setInlineError(true),
+              onBeforeDispatchError: () => {
+                setInlineError(true)
+                safeTrackPaymentAttemptFailed?.({
+                  orderSource: cardOrderSourceRef.current,
+                  provider: 'ocean_card',
+                  failureStage: 'client_validation',
+                  failureCode: 'incomplete_card',
+                  amountCents: cardRef.current?.total_amount_cents,
+                  currency: cardRef.current?.currency_code,
+                  attemptScopeKey: cardRef.current?.card_no
+                    ? `card:${cardRef.current.card_no}`
+                    : depositProduct
+                      ? `deposit:${depositProduct.id}`
+                      : undefined,
+                  ...(cardAuthStateRef.current ? { authState: cardAuthStateRef.current } : {}),
+                })
+              },
               onGatewayRedirect: handleGatewayRedirect,
               onProcessingChange: handleOceanProcessing,
               onDeclinedOrError: handleOceanDeclinedOrError,

@@ -20,6 +20,8 @@ for (const scenario of ['success', 'retry', ...reopenedTotals.keys(), 'already-d
       CREATE TABLE d4u_content_record(id text PRIMARY KEY, key text, payload jsonb, created_at timestamptz, updated_at timestamptz, deleted_at timestamptz);
       CREATE UNIQUE INDEX content_key ON d4u_content_record(key) WHERE deleted_at IS NULL;
       CREATE TABLE product(id text PRIMARY KEY, metadata jsonb, updated_at timestamptz, deleted_at timestamptz);
+      CREATE TABLE product_variant(id text PRIMARY KEY, product_id text, metadata jsonb, deleted_at timestamptz);
+      INSERT INTO product_variant VALUES ('silver','prod_seckill_2','{"catalog_pricing":{"sale":{"price":77}}}',null);
     `)
     await pg.query(
       `INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at) VALUES($1,$2,$3,now(),now())`,
@@ -89,10 +91,12 @@ for (const scenario of ['success', 'retry', ...reopenedTotals.keys(), 'already-d
     const orderData = {
       id: 'order_seckill_1',
       created_at: '2026-06-01T00:00:00Z',
-      total: 286,
+      currency_code: 'usd', total: 286,
       items: [
-        { product_id: 'prod_seckill_1', quantity: 2 },
-        { product_id: 'prod_seckill_2', quantity: 1 },
+        { product_id: 'prod_seckill_1', quantity: 2, unit_price: 99 },
+        { product_id: 'prod_seckill_1', quantity: 3, unit_price: 199 },
+        { product_id: 'prod_seckill_2', variant_id:'silver', quantity: 1, unit_price: 77 },
+        { product_id: 'prod_seckill_2', variant_id:'silver', quantity: 4, unit_price: 88 },
       ],
       payment_collections: [{ captured_amount: 286 }],
     }
@@ -123,7 +127,7 @@ for (const scenario of ['success', 'retry', ...reopenedTotals.keys(), 'already-d
           INSERT INTO payment(id,payment_collection_id) VALUES ('pay_new','collection_new');
         `)
         await pg.query("INSERT INTO order_payment_collection(order_id,payment_collection_id) VALUES ($1,'collection_new')", [orderData.id])
-        orderData.items = [{ product_id: 'prod_seckill_2', quantity: 2 }]
+        orderData.items = [{ product_id: 'prod_seckill_2', quantity: 2, unit_price: 88 }]
         await pg.query("UPDATE product SET metadata=jsonb_set(metadata, '{legacy,seckill,enabled}', 'false') WHERE id='prod_seckill_1'")
         await pg.query('INSERT INTO d4u_content_record(id,key,payload) VALUES ($1,$1,$2)', [
           'catalog-price-list-pending:plist_sale_1', JSON.stringify({ product_id: 'prod_seckill_1' }),
@@ -167,7 +171,7 @@ for (const scenario of ['success', 'retry', ...reopenedTotals.keys(), 'already-d
 
       // Product 1 quota reached 0 -> disabled and price list deactivated via workflow
       const prod1 = (await pg.query('SELECT metadata FROM product WHERE id=$1', ['prod_seckill_1'])).rows[0] as any
-      assert.equal(prod1.metadata.legacy.seckill.sold, 7)
+      assert.equal(prod1.metadata.legacy.seckill.sold, scenario==='already-disabled' ? 5 : 7)
       assert.deepEqual(prod1.metadata.legacy.seckill.total, totalAfterDrain)
       assert.equal(prod1.metadata.legacy.seckill.enabled, reopened)
 
@@ -195,7 +199,7 @@ for (const scenario of ['success', 'retry', ...reopenedTotals.keys(), 'already-d
       if (scenario === 'success') {
         // A later checkout reuses the same ledger entry for a new campaign on the same list.
         pricingState.get('plist_sale_1')!.status = PriceListStatus.ACTIVE
-        await pg.query(`UPDATE product SET metadata=jsonb_set(metadata, '{legacy,seckill}', '{"enabled":true,"total":1,"sold":7}')
+        await pg.query(`UPDATE product SET metadata=jsonb_set(metadata, '{legacy,seckill}', '{"enabled":true,"total":1,"sold":7,"price":99}')
                         WHERE id='prod_seckill_1'`)
         orderData.id = 'order_seckill_next'
         await catalogSalesHandler({ ...event, event: { name: 'order.placed', data: { id: orderData.id } } })

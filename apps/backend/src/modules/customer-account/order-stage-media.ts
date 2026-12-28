@@ -6,7 +6,7 @@ import { evaluateOrderStageMediaAccess, type OrderStageMediaGroup, type OrderSta
 // key is authoritative, even if the displayed number differs. An unresolved key
 // must wait for backfill. Scan staging once per batch of fallback numbers, since
 // the legacy product column has no normalized index.
-const owners = `unique_numbers AS MATERIALIZED (
+export const stageMediaOwners = `unique_numbers AS MATERIALIZED (
     SELECT upper(btrim(order_no)) AS number,min(id) AS order_id FROM public.d4u_order
     WHERE upper(btrim(order_no)) IN (
       SELECT upper(btrim(order_no)) FROM batch WHERE legacy_staging_id IS NULL
@@ -44,7 +44,7 @@ export function visibleOrderMediaBatch(db:Connection,ids:string[]) {
 // Reuse the exact same ownership checks during cold start. The caller supplies files.
 export const ownedMediaCtes = `batch AS (
     SELECT * FROM files WHERE source_system<>'website_admin'
-  ), ${owners}, owned AS (
+  ), ${stageMediaOwners}, owned AS (
     SELECT order_id,${mediaColumns} FROM resolved WHERE owner_id=order_id
     UNION ALL SELECT order_id,${mediaColumns} FROM files WHERE source_system='website_admin'
   )`
@@ -83,15 +83,22 @@ const fields = ['order_id','legacy_staging_id','order_no','gallery_kind','media_
   'crop_index','sort_order','is_visible','captured_at','snapshot_at']
 const assignments = fields.map(k=>k+'=excluded.'+k).join(',')
 const tuple = (alias:string)=>'('+fields.map(k=>alias+'.'+k).join(',')+')'
+// The upstream staging table's source_system default and the sync writer's selector.
+export const mirroredMediaSource = 'croper'
 
 // Read the persisted post-hide state. Hold source rows in the same transaction
 // so an older backfill cannot win a race with a live hide.
 export async function mirrorOrderMedia(db:Connection,ids:string[]) {
   if (!ids.length) return {inserted:0,updated:0}
-  const {rows} = await db.query(`WITH batch AS (
+  const batch = `WITH batch AS (
       SELECT *,staging_id AS legacy_staging_id,flow_product_no AS order_no
       FROM public.d4u_flow_order_stage_media WHERE id=ANY($1) ORDER BY id FOR SHARE
-    ), ${owners}
+    ), ${stageMediaOwners}`
+  // Serialize with imports. A replay (including an unchanged upstream report)
+  // must take a fresh snapshot after the lock, or it could resurrect replaced media.
+  await db.query(`${batch} SELECT id FROM public.d4u_order WHERE id IN
+    (SELECT owner_id FROM resolved) ORDER BY id FOR UPDATE`,[ids])
+  const {rows} = await db.query(`${batch}
     INSERT INTO public.d4u_order_stage_media AS m
       (id,source_system,source_report_id,${fields.join(',')})
     SELECT id,source_system,source_report_id,
@@ -100,10 +107,13 @@ export async function mirrorOrderMedia(db:Connection,ids:string[]) {
       ) THEN owner_id END,legacy_staging_id,coalesce(legacy_order_no,order_no),
       gallery_kind,media_type,
       media_role,media_url,crop_index,sort_order,is_visible,captured_at,snapshot_at FROM resolved
+    WHERE source_system<>$2 OR NOT EXISTS (
+      SELECT 1 FROM public.d4u_order_stage_media p WHERE p.source_system='pds_order_media'
+        AND p.order_id=resolved.owner_id AND p.gallery_kind=resolved.gallery_kind)
     ON CONFLICT (source_system,source_report_id) DO UPDATE SET ${assignments},updated_at=now()
       WHERE m.snapshot_at<=excluded.snapshot_at AND (m.is_visible OR NOT excluded.is_visible)
         AND ${tuple('m')} IS DISTINCT FROM ${tuple('excluded')}
-    RETURNING xmax=0 AS inserted`,[ids])
+    RETURNING xmax=0 AS inserted`,[ids,mirroredMediaSource])
   const inserted = rows.filter(row=>row.inserted).length
   return {inserted,updated:rows.length-inserted}
 }

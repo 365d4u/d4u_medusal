@@ -20,6 +20,30 @@ import {
   isValidGa4MeasurementId,
 } from './ga4.ts'
 import {
+  GOOGLE_ADS_CSP_ALLOWLIST,
+  createGoogleAdsTagAdapter,
+  isValidGoogleAdsConversionId,
+} from './google-ads.ts'
+import {
+  GTM_CSP_ALLOWLIST,
+  createGtmRestrictedAdapter,
+  isValidGtmContainerId,
+} from './gtm-restricted.ts'
+import {
+  PINTEREST_CSP_ALLOWLIST,
+  createPinterestTagAdapter,
+  isValidPinterestTagId,
+} from './pinterest.ts'
+import {
+  getRuntimeTrackingConfig,
+  resolveRuntimeChannelState,
+} from './runtime-config.ts'
+import {
+  TIKTOK_CSP_ALLOWLIST,
+  createTikTokPixelAdapter,
+  isValidTikTokPixelId,
+} from './tiktok.ts'
+import {
   ALLOWED_STORE_METADATA_KEYS, trackingPageUrl,
   RESERVED_SERVER_EVENT_ID_PREFIXES,
   SERVER_TRACKING_EVENTS,
@@ -34,6 +58,7 @@ import {
   type StoreEventMetadata,
   type StoreTrackingEventName,
   type StoreTrackingEventRequest,
+  type StoreTrackingPublicConfig,
   type TrackingItem,
   type WebTrackingAdapter,
   type ZernioWebAdapterConfig,
@@ -69,6 +94,11 @@ export interface PublicTrackingEnvSnapshot {
   ga4MeasurementId: string | undefined
   ga4DebugMode: string | undefined
   clarityProjectId: string | undefined
+  metaPixelId: string | undefined
+  pinterestTagId: string | undefined
+  googleAdsConversionId: string | undefined
+  tiktokPixelId: string | undefined
+  gtmContainerId: string | undefined
 }
 
 /**
@@ -89,6 +119,11 @@ export function readPublicTrackingEnv(
       ga4MeasurementId: env.NEXT_PUBLIC_GA4_MEASUREMENT_ID,
       ga4DebugMode: env.NEXT_PUBLIC_GA4_DEBUG_MODE,
       clarityProjectId: env.NEXT_PUBLIC_CLARITY_PROJECT_ID,
+      metaPixelId: env.NEXT_PUBLIC_META_PIXEL_ID,
+      pinterestTagId: env.NEXT_PUBLIC_PINTEREST_TAG_ID,
+      googleAdsConversionId: env.NEXT_PUBLIC_GOOGLE_ADS_CONVERSION_ID,
+      tiktokPixelId: env.NEXT_PUBLIC_TIKTOK_PIXEL_ID,
+      gtmContainerId: env.NEXT_PUBLIC_GTM_CONTAINER_ID,
     }
   }
   return {
@@ -120,6 +155,26 @@ export function readPublicTrackingEnv(
     clarityProjectId:
       typeof process !== 'undefined'
         ? process.env.NEXT_PUBLIC_CLARITY_PROJECT_ID
+        : undefined,
+    metaPixelId:
+      typeof process !== 'undefined'
+        ? process.env.NEXT_PUBLIC_META_PIXEL_ID
+        : undefined,
+    pinterestTagId:
+      typeof process !== 'undefined'
+        ? process.env.NEXT_PUBLIC_PINTEREST_TAG_ID
+        : undefined,
+    googleAdsConversionId:
+      typeof process !== 'undefined'
+        ? process.env.NEXT_PUBLIC_GOOGLE_ADS_CONVERSION_ID
+        : undefined,
+    tiktokPixelId:
+      typeof process !== 'undefined'
+        ? process.env.NEXT_PUBLIC_TIKTOK_PIXEL_ID
+        : undefined,
+    gtmContainerId:
+      typeof process !== 'undefined'
+        ? process.env.NEXT_PUBLIC_GTM_CONTAINER_ID
         : undefined,
   }
 }
@@ -563,39 +618,143 @@ export const ANALYTICS_CSP_DIRECTIVES: AnalyticsCspDirectives = {
   imgSrc: [...GA4_CSP_ALLOWLIST.imgSrc, ...CLARITY_CSP_ALLOWLIST.imgSrc],
 }
 
+export const ALL_TRACKING_CSP_DIRECTIVES: AnalyticsCspDirectives = {
+  scriptSrc: Array.from(
+    new Set([
+      ...GA4_CSP_ALLOWLIST.scriptSrc,
+      ...CLARITY_CSP_ALLOWLIST.scriptSrc,
+      ...PINTEREST_CSP_ALLOWLIST.scriptSrc,
+      ...GOOGLE_ADS_CSP_ALLOWLIST.scriptSrc,
+      ...TIKTOK_CSP_ALLOWLIST.scriptSrc,
+      ...GTM_CSP_ALLOWLIST.scriptSrc,
+    ])
+  ),
+  connectSrc: Array.from(
+    new Set([
+      ...GA4_CSP_ALLOWLIST.connectSrc,
+      ...CLARITY_CSP_ALLOWLIST.connectSrc,
+      ...PINTEREST_CSP_ALLOWLIST.connectSrc,
+      ...GOOGLE_ADS_CSP_ALLOWLIST.connectSrc,
+      ...TIKTOK_CSP_ALLOWLIST.connectSrc,
+      ...GTM_CSP_ALLOWLIST.connectSrc,
+    ])
+  ),
+  imgSrc: Array.from(
+    new Set([
+      ...GA4_CSP_ALLOWLIST.imgSrc,
+      ...CLARITY_CSP_ALLOWLIST.imgSrc,
+      ...PINTEREST_CSP_ALLOWLIST.imgSrc,
+      ...GOOGLE_ADS_CSP_ALLOWLIST.imgSrc,
+      ...TIKTOK_CSP_ALLOWLIST.imgSrc,
+      ...GTM_CSP_ALLOWLIST.imgSrc,
+    ])
+  ),
+}
+
 export const ANALYTICS_CSP_ALLOWLIST = ANALYTICS_CSP_DIRECTIVES
 
 export function buildAnalyticsCspDirectives(
-  env?: Record<string, string | undefined>
+  env?: Record<string, string | undefined>,
+  runtimeConfig?: StoreTrackingPublicConfig | null
 ): AnalyticsCspDirectives {
   const snap = readPublicTrackingEnv(env)
-  const ga4On = isValidGa4MeasurementId(snap.ga4MeasurementId)
-  const clarityOn = isValidClarityProjectId(snap.clarityProjectId)
+  const cfg =
+    runtimeConfig !== undefined
+      ? runtimeConfig
+      : env !== undefined
+        ? null
+        : getRuntimeTrackingConfig()
 
-  const metaId = env ? env.NEXT_PUBLIC_META_PIXEL_ID : process.env.NEXT_PUBLIC_META_PIXEL_ID
-  const metaOn = /^\d{10,20}$/.test(metaId?.trim() ?? '')
+  const ga4On = resolveRuntimeChannelState(
+    cfg?.channels.ga4,
+    'measurement_id',
+    snap.ga4MeasurementId,
+    isValidGa4MeasurementId
+  ).enabled
+  const clarityOn = resolveRuntimeChannelState(
+    cfg?.channels.clarity,
+    'project_id',
+    snap.clarityProjectId,
+    isValidClarityProjectId
+  ).enabled
+  const metaOn =
+    resolveRuntimeChannelState(
+      cfg?.channels.meta,
+      'pixel_id',
+      snap.metaPixelId,
+      (v) => typeof v === 'string' && /^\d{10,20}$/.test(v.trim())
+    ).enabled ||
+    Boolean(
+      cfg?.channels.meta.enabled &&
+        cfg.channels.meta.pixel_id &&
+        /^\d{4,24}$/.test(cfg.channels.meta.pixel_id)
+    )
+  const pinterestOn = resolveRuntimeChannelState(
+    cfg?.channels.pinterest,
+    'tag_id',
+    snap.pinterestTagId,
+    isValidPinterestTagId
+  ).enabled
+  const googleAdsOn = resolveRuntimeChannelState(
+    cfg?.channels.google_ads,
+    'conversion_id',
+    snap.googleAdsConversionId,
+    isValidGoogleAdsConversionId
+  ).enabled
+  const tiktokOn = resolveRuntimeChannelState(
+    cfg?.channels.tiktok,
+    'pixel_id',
+    snap.tiktokPixelId,
+    isValidTikTokPixelId
+  ).enabled
+  const gtmOn = resolveRuntimeChannelState(
+    cfg?.channels.gtm_restricted,
+    'container_id',
+    snap.gtmContainerId,
+    isValidGtmContainerId
+  ).enabled
+
   const dedupe = (list: string[]) => Array.from(new Set(list))
   return {
     scriptSrc: dedupe([
-      ...(metaOn && metaId ? ['https://connect.facebook.net'] : []),
+      ...(metaOn ? ['https://connect.facebook.net'] : []),
       ...(ga4On ? GA4_CSP_ALLOWLIST.scriptSrc : []),
       ...(clarityOn ? CLARITY_CSP_ALLOWLIST.scriptSrc : []),
+      ...(pinterestOn ? PINTEREST_CSP_ALLOWLIST.scriptSrc : []),
+      ...(googleAdsOn ? GOOGLE_ADS_CSP_ALLOWLIST.scriptSrc : []),
+      ...(tiktokOn ? TIKTOK_CSP_ALLOWLIST.scriptSrc : []),
+      ...(gtmOn ? GTM_CSP_ALLOWLIST.scriptSrc : []),
     ]),
     connectSrc: dedupe([
       ...(metaOn ? ['https://www.facebook.com'] : []),
       ...(ga4On ? GA4_CSP_ALLOWLIST.connectSrc : []),
       ...(clarityOn ? CLARITY_CSP_ALLOWLIST.connectSrc : []),
+      ...(pinterestOn ? PINTEREST_CSP_ALLOWLIST.connectSrc : []),
+      ...(googleAdsOn ? GOOGLE_ADS_CSP_ALLOWLIST.connectSrc : []),
+      ...(tiktokOn ? TIKTOK_CSP_ALLOWLIST.connectSrc : []),
+      ...(gtmOn ? GTM_CSP_ALLOWLIST.connectSrc : []),
     ]),
     imgSrc: dedupe([
       ...(metaOn ? ['https://www.facebook.com'] : []),
       ...(ga4On ? GA4_CSP_ALLOWLIST.imgSrc : []),
       ...(clarityOn ? CLARITY_CSP_ALLOWLIST.imgSrc : []),
+      ...(pinterestOn ? PINTEREST_CSP_ALLOWLIST.imgSrc : []),
+      ...(googleAdsOn ? GOOGLE_ADS_CSP_ALLOWLIST.imgSrc : []),
+      ...(tiktokOn ? TIKTOK_CSP_ALLOWLIST.imgSrc : []),
+      ...(gtmOn ? GTM_CSP_ALLOWLIST.imgSrc : []),
     ]),
   }
 }
 
-// --- Direct GA4 & Microsoft Clarity Adapters (Zero Zernio Dependency) ---
-export { createGa4Adapter, createClarityAdapter }
+// --- Direct GA4, Clarity, Meta, Pinterest, Google Ads, TikTok & Restricted GTM Adapters ---
+export {
+  createGa4Adapter,
+  createClarityAdapter,
+  createPinterestTagAdapter,
+  createGoogleAdsTagAdapter,
+  createTikTokPixelAdapter,
+  createGtmRestrictedAdapter,
+}
 
 export { createMetaPixelAdapter } from './meta-pixel.ts'
 

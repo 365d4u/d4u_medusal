@@ -1,3 +1,6 @@
+import { isPayPalAdjustment } from '../modules/payment-shared/external-notices'
+import { hubPath, requireMarketingHubAuth } from '../lib/marketing-hub/auth'
+import { errorHandler } from '@medusajs/framework/http'
 import { staffAudit } from '../lib/staff-audit'
 import { approvedPayPalWebhook } from '../lib/paypal-approval'
 import { wooMobileMiddlewares } from '../compat/woo-mobile/middlewares'
@@ -23,6 +26,7 @@ import { protectGenericProduct } from '../lib/generic-custom-product'
 import { validateNativeProductVideos } from '../lib/admin-product-video'
 import { guardNativeProductStatus } from '../lib/admin-product-status'
 import { catalogAccess, requireCliStaffAuth } from '../lib/catalog-cli/auth'
+import { requirePdsOrderMedia } from '../lib/pds-order-media-http'
 import { guardLanding, guardCategory } from '../lib/landing-preview'
 import { guardPreview } from '../lib/storefront-preview'
 
@@ -77,7 +81,23 @@ const protectCustomOrderFields: express.RequestHandler = (req, res, next) => {
   next()
 }
 
-export default defineMiddlewares({ routes: [
+const defaultError = errorHandler()
+export default defineMiddlewares({
+  errorHandler(error,req,res,next) {
+    if (!hubPath.test(req.originalUrl.split('?')[0])) return void defaultError(error,req,res,next)
+    // Parser errors precede route middleware and may carry the entire original body.
+    staffAudit(req,res,()=>{})
+    if (process.env.MARKETING_HUB_S2S_ENABLED!=='true') {
+      res.status(503).json({code:'MARKETING_HUB_DISABLED'})
+      return
+    }
+    const status = error.status===413 ? 413 : error.status>=400 && error.status<500 ? 400 : 500
+    res.status(status).json({code:status===500 ? 'MARKETING_HUB_ERROR' : 'INVALID_BODY'})
+  },
+  routes: [
+  { matcher: '/webhooks/comms/telnyx', method:'POST', bodyParser:{preserveRawBody:true,sizeLimit:'128kb'} },
+  { matcher: hubPath, method:['POST','PUT','DELETE','GET'], bodyParser:{preserveRawBody:true,sizeLimit:'1mb'} },
+  { matcher: hubPath, middlewares:[requireMarketingHubAuth] },
   { matcher: /^\/store\/internal\/landing-preview.*$/i, bodyParser: false, middlewares: [guardLanding] },
   { matcher: '/store/internal/landing-preview/exchange', method: 'POST',
     middlewares: [express.json({ limit: '2kb', inflate: false })] },
@@ -174,6 +194,8 @@ export default defineMiddlewares({ routes: [
   ] },
   { matcher: '/store/staff/*', middlewares: [authenticate('invoice_staff',['bearer']),requireFeishuAccess] },
   { matcher: '/admin/catalog-cli/*', middlewares: [requireCliStaffAuth, catalogAccess] },
+  { matcher: '/admin/catalog-cli/high-custom-pins/*', method: ['POST','PUT'], bodyParser: { sizeLimit: '1mb' } },
+  { matcher: '/admin/catalog-cli/stories/*', method: ['POST','PUT'], bodyParser: { sizeLimit: '2mb' } },
   { matcher: '/admin/catalog-cli/categories/*', method: 'POST', bodyParser: { sizeLimit: '256kb' } },
   { matcher: '/admin/category-preview/handoff', method: 'POST', bodyParser: { sizeLimit: '2kb' } },
   { matcher: '/admin/catalog-cli/landing/*', method: 'POST', bodyParser: { sizeLimit: '128kb' } },
@@ -184,7 +206,9 @@ export default defineMiddlewares({ routes: [
   { matcher: /^\/admin\/unified-orders(?:\/|$)/i, middlewares: [privateAccountHeaders] },
   { matcher: /^\/admin\/customer-profiles(?:\/|$)/i, middlewares: [privateAccountHeaders] },
   { matcher: '/admin/internal/flow-sync/apply-batch', method:'POST', bodyParser:{sizeLimit:'2mb'} },
-  { matcher: /^\/admin(?!\/catalog-cli(?:\/|$)|\/internal\/flow-sync\/(?:state|apply-batch|media-transferred)\/?$)(?=\/|$)/i, middlewares: [authenticateStaffIam, adminIntegrationAccess] },
+  { matcher: '/admin/order-media/pds-import/*', method:'POST', bodyParser:{sizeLimit:'2mb'},
+    middlewares:[authenticateStaffIam,requirePdsOrderMedia] },
+  { matcher: /^\/admin(?!\/marketing-hub(?:\/|$)|\/catalog-cli(?:\/|$)|\/order-media\/pds-import\/(?:plan|presign|commit)\/?$|\/internal\/flow-sync\/(?:state|apply-batch|media-transferred)\/?$)(?=\/|$)/i, middlewares: [authenticateStaffIam, adminIntegrationAccess] },
   { matcher: '/admin/products/:id/status', method: 'POST', bodyParser: { sizeLimit: '2kb' } },
   { matcher: /^\/admin\/products(?:\/[^/]+)?\/?$/i, method: 'POST', middlewares: [protectGenericProduct, validateNativeProductVideos, guardNativeProductStatus] },
   { matcher: '/auth/staff/iam/cli/*', method: 'POST', bodyParser: { sizeLimit: '4kb' } },
@@ -243,12 +267,13 @@ export default defineMiddlewares({ routes: [
       return
     }
     const no = event?.resource?.custom_id
-    if (event?.event_type !== 'PAYMENT.CAPTURE.COMPLETED') return next()
+    const adjustment = isPayPalAdjustment(event)
+    if (!adjustment && event?.event_type !== 'PAYMENT.CAPTURE.COMPLETED') return next()
     if (customIntentNumber(no)) {
       await customPaymentWebhook(req, res, 'paypal', no, event)
       return
     }
-    if (typeof no!=='string' || !no.startsWith('payses_')) return next()
+    if (!adjustment && (typeof no!=='string' || !no.startsWith('payses_'))) return next()
     try {
       await consumeNativeNotice(req,'paypal_paypal',event,req.rawBody ?? '')
       res.type('text/plain').send('OK')

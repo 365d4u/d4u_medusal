@@ -1,11 +1,13 @@
 import { isSensitiveTrackingValue, sanitizeFreeTextValue } from './attribution.ts'
 import { hasSensitiveQueryParams, hasSensitiveReferrer, isSensitivePrivacyRoute } from './clarity.ts'
 import {
+  getRuntimeTrackingConfig,
   isContactWidgetMetadata,
   metaProductContentId,
   purchaseSignals,
   trackingMetadataValue,
   type DispatchedWebEvent,
+  type StoreTrackingPublicConfig,
   type WebTrackingAdapter,
 } from './types.ts'
 
@@ -47,13 +49,24 @@ interface QueuedPayment {
   callbacks?: DeliveryCallbacks
 }
 
-export function metaPixelId() {
+export function metaPixelId(runtimeConfig?: StoreTrackingPublicConfig | null) {
+  const cfg = runtimeConfig !== undefined ? runtimeConfig : getRuntimeTrackingConfig()
+  const runtimeMeta = cfg?.channels.meta
+  if (runtimeMeta) {
+    const dbId = typeof runtimeMeta.pixel_id === 'string' ? runtimeMeta.pixel_id.trim() : ''
+    if (runtimeMeta.enabled) {
+      return /^\d{4,24}$/.test(dbId) ? dbId : undefined
+    }
+    if (dbId) {
+      return undefined
+    }
+  }
   const id = typeof process !== 'undefined' ? process.env.NEXT_PUBLIC_META_PIXEL_ID?.trim() : undefined
   return id && /^\d{10,20}$/.test(id) ? id : undefined
 }
 
-export function metaPixelScriptUrl() {
-  return process.env.NEXT_PUBLIC_META_PIXEL_ID ? 'https://connect.facebook.net/en_US/fbevents.js' : ''
+export function metaPixelScriptUrl(pixelId?: string) {
+  return (pixelId ?? metaPixelId()) ? 'https://connect.facebook.net/en_US/fbevents.js' : ''
 }
 
 // The bootstrap sets loaded=true before the SDK is available. Only a real
@@ -71,7 +84,7 @@ function publicPixel(win: PixelWindow, id: string): Pixel {
     const script = document.createElement('script')
     script.async = true
     script.referrerPolicy = 'no-referrer'
-    script.src = metaPixelScriptUrl()
+    script.src = metaPixelScriptUrl(id)
     const waiting = new Set<() => void>()
     loading.set(queue, waiting)
     const finish = () => {

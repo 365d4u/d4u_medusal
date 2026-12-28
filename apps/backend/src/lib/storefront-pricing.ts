@@ -13,13 +13,18 @@ export function comparePrice(x: number | null, y: number | null, descending: boo
   return descending ? y-x : x-y
 }
 
+export function hasNativeCategories(product:any): boolean {
+  return !!(product.has_native_categories || product.category_handles?.length || product.categories?.length)
+}
+
 export function legacyHighCustom(product: any) {
+  if (product.product_spec) return product.product_spec.pricing_mode === 'custom_quote'
   const metadata = product.metadata
   const ready = metadata?.is_ready_to_ship ?? metadata?.legacy?.is_ready_to_ship
   const legacySlugs = metadata?.legacy?.category_slugs
   return ready !== true && (product.is_high_custom === true || product.category_handles?.includes('high-custom') === true ||
     product.categories?.some(c=>c.handle === 'high-custom' && c.is_active !== false && !c.deleted_at) === true ||
-    (Array.isArray(legacySlugs) && legacySlugs.includes('high-custom')))
+    (!hasNativeCategories(product) && Array.isArray(legacySlugs) && legacySlugs.includes('high-custom')))
 }
 
 export function quoteOnlyProduct(product: any): boolean {
@@ -31,8 +36,11 @@ export function publicQuotePricing(spec?: CustomProductPricingSpec | null) {
   return normalizeCustomProductPricingInput(spec ?? {pricing_mode:'custom_quote'})
 }
 
-export function importedStockAvailable(metadata: Record<string,unknown> | null | undefined, allowBackorder: boolean) {
-  return metadata?.source_stock_status !== 'outofstock' || allowBackorder === true
+export function importedStockAvailable(variant: {
+  metadata?: Record<string,unknown> | null; manage_inventory?: boolean; allow_backorder?: boolean
+}) {
+  return variant.manage_inventory === true || variant.allow_backorder === true ||
+    variant.metadata?.source_stock_status !== 'outofstock'
 }
 
 function depositValue(value: unknown) {
@@ -46,10 +54,14 @@ export function standardVariant(variant: any, product: any) {
   const options = Object.fromEntries(values.map(v => [
     v.option?.title ?? product.options?.find(o => o.id === v.option_id)?.title ?? '', v.value,
   ]))
+  const depositTitle = (title:unknown) => String(title ?? '').split(/[\/|–—-]/).some(depositValue)
+  if (depositTitle(variant.title) || values.some(v=>depositValue(v.value)) || isDeposit({title:variant.title,options})) return false
+  // Only an explicit reclassification can retire an archive-only marker.
+  // A generic native title alone does not prove the deposit was converted.
+  if (variant.metadata?.is_deposit === false) return true
   const imported = variant.metadata?.catalog_pricing ?? {}
-  const depositTitle = [variant.title,imported.title].some(title=>String(title ?? '').split(/[\/|–—-]/).some(depositValue))
-  return !depositTitle && !values.some(v=>depositValue(v.value)) &&
-    !Object.values(imported.options ?? {}).some(depositValue) && !isDeposit({title:variant.title,options}) && !isDeposit(imported)
+  return variant.metadata?.is_deposit !== true && !depositTitle(imported.title) &&
+    !Object.values(imported.options ?? {}).some(depositValue) && !isDeposit(imported)
 }
 
 export function saleVersion(legacy: any, sale: any) {
@@ -64,14 +76,15 @@ export function catalogOffer(product: any, variant: any, price: number, currency
   const sale = campaign ?? own
   if (!sale || (!campaign && !own?.enabled) || currency.toLowerCase() !== 'usd') return null
   const unit = priceAmount(own?.price ?? sale.price)
-  const regular = priceAmount(variant.metadata?.catalog_pricing?.regular_price ?? variant.calculated_price?.original_amount)
+  const regular = priceAmount(variant.calculated_price?.original_amount)
   if (unit == null || unit !== price) return null
   const end = Math.min(...[own?.end_ts,campaign?.end_ts].map(Number).filter(x=>x>0),Infinity)
   const productLimit = priceAmount(campaign?.total)
   const variantLimit = priceAmount(own?.total)
   const remaining = Math.min(productLimit ?? Infinity, variantLimit ?? Infinity)
   const expired = !sale.enabled || end * 1000 <= now
-  if (expired && regular === price) return null
+  if ((expired || remaining === 0) && regular !== null &&
+      priceAmount(variant.calculated_price?.calculated_amount) === regular) return null
   return {
     active: !expired && remaining > 0,
     expired,
@@ -97,7 +110,7 @@ export function pricedVariants(p: any, variants: any[], holds: any[], currency: 
       offer.active = offer.active && offer.remaining>0
     }
     if (offer && !offer.active) return []
-    const availableIn = (channel: string) => !!v.allow_backorder || (v.metadata?.source_stock_status !== 'outofstock' &&
+    const availableIn = (channel: string) => !!v.allow_backorder || (importedStockAvailable(v) &&
       (!v.manage_inventory || (stock ? stock.has(channel+'/'+v.id) : v.inventory_quantity > 0)))
     return [{price,original,offer,availableIn,v,id:v.id}]
   }).sort((a,b)=>a.price-b.price || a.id.localeCompare(b.id))

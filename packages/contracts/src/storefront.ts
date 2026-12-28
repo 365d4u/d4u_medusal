@@ -6,6 +6,7 @@ import type { WishlistResult } from './account'
 export type CatalogSort = 'menu_order' | 'popularity' | 'rating' | 'date' | 'price' | 'price-desc'
 export interface CatalogProductsQuery {
   ids?: string[]
+  exclude_product_ids?: string[]
   q?: string
   category_id?: string
   collection_id?: string
@@ -201,7 +202,7 @@ export function parseActiveCartQuery(value: unknown): ActiveCartQuery {
 }
 export function parseCatalogProductsQuery(value: unknown): CatalogProductsQuery {
   const keys = ['q','category_id','collection_id','legacy_collection','tag','region_id'] as const
-  const r = record(value,[...keys,'sort','feed','limit','offset','ids'])
+  const r = record(value,[...keys,'sort','feed','limit','offset','ids','exclude_product_ids'])
   const result: CatalogProductsQuery = { limit: r.limit === undefined ? 24 : integer(r.limit,'limit',1,100),
     offset: r.offset === undefined ? 0 : integer(r.offset,'offset',0,100000) }
   for (const k of keys) if (r[k] !== undefined) result[k] = string(r[k],k,k === 'q' ? 120 : 200)
@@ -212,6 +213,13 @@ export function parseCatalogProductsQuery(value: unknown): CatalogProductsQuery 
     result.ids = [...new Set(ids)]
     if (r.limit === undefined) result.limit = result.ids.length
     if (r.region_id !== undefined) invalid('region_id')
+  }
+  if (r.exclude_product_ids !== undefined && r.exclude_product_ids !== '') {
+    const raw = r.exclude_product_ids
+    if (typeof raw !== 'string' || raw.length > 60 * 126) invalid('exclude_product_ids')
+    const ids = raw.split(',')
+    if (ids.length > 60 || ids.some(id=>!/^prod_[A-Za-z0-9_-]{1,120}$/.test(id))) invalid('exclude_product_ids')
+    result.exclude_product_ids = [...new Set(ids)]
   }
   if (r.sort !== undefined) {
     if (!['menu_order','popularity','rating','date','price','price-desc'].includes(String(r.sort)) || typeof r.sort !== 'string') invalid('sort')

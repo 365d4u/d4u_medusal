@@ -1,3 +1,4 @@
+import { disabledRefund, historicalRefund } from './historical-refund-fixture'
 import { importedHighCustomSku, migrateV9, saleCart } from './storefront-fixture'
 import { cartRevision } from '../src/modules/storefront-checkout/cart'
 import { assertCatalogSession, standardCartItemsEligible } from '../src/lib/catalog-checkout'
@@ -119,7 +120,7 @@ test('Medusa file router serves all custom order endpoints with live staff grant
     for (const suffix of ['', '/drafts', '/piece/quote-revisions', '/piece/advance-stage', '/piece/ship',
       '/piece/complete', '/piece/cancel', '/piece/payments', '/piece/refunds']) {
       const response=await request(admin+suffix,403,'admin',{offline_reference:'offline'})
-      assert.equal(response.code,'TRANSITION_MANAGED_BY_FLOW')
+      assert.equal(response.code,suffix==='/piece/refunds' ? disabledRefund.code : 'TRANSITION_MANAGED_BY_FLOW')
     }
   })
   await t.test('Retired card API handlers return 404 with valid credentials', async () => {
@@ -199,6 +200,8 @@ test('Medusa file router serves all custom order endpoints with live staff grant
     await pg.query("INSERT INTO product_sales_channel VALUES($1,'sc_primary',null)",[productId])
     await pg.query("INSERT INTO product_variant VALUES($1,$2,$3,'{}',null,$4)",[variantId,title,productId,sku])
     await pg.query("INSERT INTO cart_line_item VALUES('test-cart',$1,$2,null,1,$3)",[productId,variantId,price])
+    const pricingScope = {resolve:()=>({graph:async ({entity})=>({data:[entity==='cart'
+      ? {id:'test-cart',currency_code:'usd'} : {id:variantId,product_id:productId,title,sku,calculated_price:{calculated_amount:price}}]})})} as any
     const lockUrl = new URL(url)
     lockUrl.searchParams.set('application_name','d4u_storefront_locks')
     t.mock.method(database(lockUrl.href),'connect',async()=>({query,release(){}}))
@@ -248,7 +251,7 @@ test('Medusa file router serves all custom order endpoints with live staff grant
       assert.equal(retail.display,null)
       assert.equal(retail.spec.deposit_cents,null)
       assert.equal(await standardCartItemsEligible(pg,'test-cart','cart'),true)
-      await assertCatalogSession(url,'native-session')
+      await assertCatalogSession(url,'native-session',false,false,pricingScope)
       await request(path,200,'admin',{pricing_mode:'custom_quote'},'PUT')
       await rejectNative()
       for (const [url,items] of [['/store/carts',{items:[{variant_id:variantId,quantity:1}]}],
@@ -282,7 +285,7 @@ test('Medusa file router serves all custom order endpoints with live staff grant
     await pg.exec('UPDATE product_variant SET allow_backorder=true')
     assert.equal(await standardCartItemsEligible(pg,'collection','collection'),true)
     assert.equal(await standardCartItemsEligible(pg,'test-cart','cart'),true)
-    await assertCatalogSession(url,'native-session')
+    await assertCatalogSession(url,'native-session',false,false,pricingScope)
     assert.equal(await standardCartItemsEligible(pg,'unlinked-invoice','collection'),true)
     await assertCatalogSession(url,'invoice-session')
     await pg.exec("UPDATE product_sales_channel SET sales_channel_id='sc_foreign'")
@@ -625,15 +628,14 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   }
   const rf = {idempotency_key:'refund',amount_cents:50,reason:'Adjustment',tranche_id:receipt.tranche_id}
   await request(admin+'/'+draft2.id+'/refunds',403,'employee',{...rf,...forged})
-  const succeeded = await request(admin+'/'+draft2.order_no+'/refunds',200,'finance',rf)
-  assert.deepEqual(await request(admin+'/'+draft2.id+'/refunds',200,'finance',rf), succeeded)
-  assert.equal(succeeded.status,'succeeded')
+  for (const ref of [draft2.order_no,draft2.id])
+    assert.equal((await request(admin+'/'+ref+'/refunds',403,'finance',rf)).code,disabledRefund.code)
+  const previous={order:draft2.id,tranche:receipt.tranche_id,intent:session.id}
+  const succeeded=await historicalRefund(rt,50,previous)
   const otherPayment = await request(admin+'/'+draft2.id+'/payments', 200, 'finance',
     { amount_cents: 75, idempotency_key: 'separate-tranche', note: 'Cash' })
 
-  psp.calls.refundHttpStatus = 503
-  const held = await request(admin+'/'+draft2.id+'/refunds',200,'finance',{...rf,amount_cents:20,idempotency_key:'uncertain'})
-  assert.equal(held.status,'pending')
+  const held=await historicalRefund(rt,20,{...previous,status:'pending'})
   const trancheAmounts = async () => {
     const detail = await request(admin+'/'+draft2.order_no,200,'finance')
     const rows = detail.payments
@@ -648,7 +650,7 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   assert.deepEqual(await trancheAmounts(), [50, 20, 30])
   await pg.query('UPDATE d4u_custom_refund SET deleted_at=now() WHERE id=$1', [held.id])
   assert.deepEqual(await trancheAmounts(), [50, 20, 30])
-  await request(admin+'/'+draft2.id+'/refunds', 409, 'finance', { ...rf, idempotency_key: 'reserved-headroom', amount_cents: 31 })
+  await request(admin+'/'+draft2.id+'/refunds', 403, 'finance', { ...rf, idempotency_key: 'reserved-headroom', amount_cents: 31 })
   await pg.query('UPDATE d4u_custom_refund SET deleted_at=NULL WHERE id=$1', [held.id])
   const close = admin+'/refunds/'+held.id+'/close'
   await t.test('Finance refund pages expose audit fields and the same closure eligibility as the command', async () => {
@@ -663,8 +665,11 @@ test('Medusa file router serves all custom order endpoints with live staff grant
       assert.deepEqual([count, limit, offset], [1, 20, 0])
       assert.equal(rows.length, 1)
       assert.ok(rows[0].created_at)
-      assert.deepEqual(rows[0], { ...held, provider_family: 'paypal', actor_staff_id: 'finance', reason: 'Adjustment',
-        created_at: rows[0].created_at, can_admin_close: false, closed_by: null, closed_at: null, closure_reason: null })
+      assert.equal(rows[0].id,held.id)
+      assert.equal(rows[0].provider_family,'paypal')
+      assert.equal(rows[0].actor_staff_id,'finance')
+      assert.equal(rows[0].can_admin_close,false)
+      assert.doesNotMatch(JSON.stringify(rows[0]), /metadata_json|lease_token|lease_until|idempotency_key/)
     }
     assert.deepEqual((await request(refunds + '?status=succeeded', 200, 'finance')).refunds.map(r => r.id), [succeeded.id])
     assert.equal((await request(pending.replace(draft2.id, draft.id), 200, 'finance')).count, 0)
@@ -672,7 +677,7 @@ test('Medusa file router serves all custom order endpoints with live staff grant
     assert.deepEqual(await request(refunds + '?limit=1&offset=2', 200, 'finance'), { refunds: [], count: 2, limit: 1, offset: 2 })
     await request(refunds + '?offset=-1', 400, 'finance')
     await request(refunds + '?status=refunded', 400, 'finance')
-    await request(close, 409, 'order-admin', {reason: 'Merchant evidence'})
+    await request(close,403,'order-admin',{reason:'Merchant evidence'})
     await pg.query("UPDATE d4u_custom_refund SET created_at=now()-interval '6 hours', provider_refund_id='reference' WHERE id=$1", [held.id])
     const eligible = async () => (await request(pending, 200, 'finance')).refunds[0].can_admin_close
     assert.equal(await eligible(), false)
@@ -680,21 +685,12 @@ test('Medusa file router serves all custom order endpoints with live staff grant
       metadata_json=jsonb_build_object('lease_until',now()+interval '1 minute','lease_token','private-lease') WHERE id=$1`, [held.id])
     assert.equal(await eligible(), false)
     await pg.query("UPDATE d4u_custom_refund SET metadata_json='{}' WHERE id=$1", [held.id])
-    assert.equal(await eligible(), true)
-    await request(close,403,'employee',{reason:'Merchant evidence'})
-    await request(close,403,'finance',{reason:'Merchant evidence'})
-    await request(close,400,'admin',{reason:' '})
-    const reason = 'Merchant confirmed refund was never executed'
-    assert.equal((await request(close,200,'order-admin',{reason})).status,'failed')
-    assert.deepEqual(await trancheAmounts(), [50, 0, 50])
-    const closed = await request(refunds + '?status=failed', 200, 'finance')
-    assert.equal(closed.count, 1)
-    const [row] = closed.refunds
-    assert.deepEqual([row.id, row.can_admin_close, row.closed_by, row.closure_reason], [held.id, false, 'order-admin', reason])
-    assert.equal(Date.parse(row.closed_at), Date.parse(row.completed_at))
-    assert.doesNotMatch(JSON.stringify(row), /metadata_json|lease_token|lease_until|idempotency_key/)
+    assert.equal(await eligible(), false)
+    for (const role of ['employee','finance','admin','order-admin'])
+      assert.equal((await request(close,403,role,{reason:'No ID'})).code,disabledRefund.code)
+    assert.deepEqual(await trancheAmounts(), [50, 20, 30])
+    assert.equal((await request(refunds + '?status=failed', 200, 'finance')).count,0)
   })
-  psp.calls.refundHttpStatus = 0
 
   const tokenCard = await request('/admin/payment-cards',201,'employee',{items:[{custom_order_id:draft2.id,amount_cents:200}]})
   const tokenSession = '/store/payment-cards/'+tokenCard.access_token+'/payment-intents'
@@ -740,10 +736,9 @@ test('Medusa file router serves all custom order endpoints with live staff grant
   assert.deepEqual(exceptions.payment_intents.map(i=>i.id),[cardIntent.id])
   const correction = {idempotency_key:'correct',amount_cents:200,reason:'Card cancelled'}
   await request(intents+'/'+cardIntent.id+'/refund',403,'employee',correction)
-  assert.equal((await request(intents+'/'+cardIntent.id+'/refund',200,'finance',correction)).status,'pending')
-  assert.equal((await request(intents+'/'+cardIntent.id+'/refund',200,'finance',correction)).status,'succeeded')
+  assert.equal((await request(intents+'/'+cardIntent.id+'/refund',403,'finance',correction)).code,disabledRefund.code)
   await ack(oceanEvent.body)
-  assert.equal((await request(cardCapture,409,undefined ,{})).code,'CAPTURE_REFUNDED')
+  assert.equal((await request(cardCapture,409,undefined ,{})).code,'UNALLOCATED_NEEDS_REFUND')
   const outbox = admin+'/outbox'
   const events = await request(outbox+'?delivery_channel=webhook&aggregate_id='+cardIntent.id+'&event_type=custom_payment_intent.unallocated_needs_refund&status=pending',200,'finance')
   assert.equal(events.events.length,1)
@@ -932,13 +927,10 @@ test('Medusa file router serves all custom order endpoints with live staff grant
     await request(path,403,'finance-only',input)
     await request(path+'/'+bill.id+'/cancel',403,'finance-only',{reason:'Test'})
     await request(issue,403,'finance-only',{items:[item]})
-    const refunded=await request(refundPath,200,'finance-only',refund)
-    assert.equal(refunded.bill.refunded_total_cents,500)
-    assert.equal(refunded.bill.status,'paid')
-    assert.deepEqual(await request(refundPath,200,'finance',refund),refunded)
-    await request(refundPath,409,'finance',{...refund,amount_cents:1251,idempotency_key:'excess'})
-    assert.equal((await request(refundPath,200,'finance',{...refund,amount_cents:1250,idempotency_key:'rest'})).bill.status,'refunded')
-    await request(path+'/'+bill.id+'/cancel',409,'employee',{reason:'Refunded'})
+    for (const role of ['finance-only','finance'])
+      assert.equal((await request(refundPath,403,role,refund)).code,disabledRefund.code)
+    assert.deepEqual((await request(path+'/'+bill.id,200,'finance-only')).bill,paid)
+    assert.equal(psp.operations.filter(path=>/refund/i.test(path)).length,0)
   })
 
   await t.test('CRM Inbox scope, atomic identity binding, channel privacy and stateless PSP returns', async () => {

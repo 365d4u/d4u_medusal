@@ -4,7 +4,7 @@ import { database } from '../modules/payment-shared/security'
 import type { AuthenticatedMedusaRequest, MedusaStoreRequest, MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
 import { parseAttributionV1, StorefrontInputError, type AttributionV1 } from '../shared/contracts'
 import { validateAccountAccess } from './account-http'
-import { highCustomTree } from './storefront-categories'
+import { hasActiveCategorySql, highCustomTree } from './storefront-categories'
 import { standardVariant } from './storefront-pricing'
 import { standardCartItemsEligible } from './catalog-checkout'
 import type { Connection } from '../modules/customization/store'
@@ -53,7 +53,7 @@ export function cartOwnerConflict(cart: { customer_id?: string | null; customer?
 async function variantAccessError(db: Connection, ids: string[], channel?: string) {
   if (!ids.length) return
   const {rows} = await db.query(`WITH RECURSIVE ${highCustomTree}
-    SELECT v.title,v.metadata,v.sku,p.metadata AS product_metadata,spec.pricing_mode,
+    SELECT v.title,v.metadata,v.sku,p.metadata AS product_metadata,${hasActiveCategorySql('p.id')},spec.pricing_mode,
       EXISTS (SELECT 1 FROM product_category_product pc JOIN high_custom h ON h.id=pc.product_category_id
         WHERE pc.product_id=p.id) AS is_high_custom,
       EXISTS (SELECT 1 FROM product_sales_channel sc WHERE sc.product_id=p.id
@@ -65,7 +65,7 @@ async function variantAccessError(db: Connection, ids: string[], channel?: strin
     LEFT JOIN d4u_custom_product_spec spec ON spec.product_id=p.id AND spec.deleted_at IS NULL
     WHERE v.id=ANY($1::text[]) AND v.deleted_at IS NULL`,[ids,channel ?? null])
   if (channel && rows.some(r=>!r.in_channel)) return 'CART_SALES_CHANNEL_MISMATCH'
-  if (rows.some(r=>!standardVariant(r,{metadata:r.product_metadata,is_high_custom:r.is_high_custom,
+  if (rows.some(r=>!standardVariant(r,{metadata:r.product_metadata,is_high_custom:r.is_high_custom,has_native_categories:r.has_native_categories,
     product_spec:r.pricing_mode && {pricing_mode:r.pricing_mode}}))) return 'ITEM_NOT_ELIGIBLE_FOR_STANDARD_CHECKOUT'
 }
 

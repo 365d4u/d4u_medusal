@@ -98,8 +98,10 @@ import {
   trackingStatusVariant,
   type ReplayTarget,
 } from './tracking-drawers'
+import { TrackingChannelsPanel } from './tracking-channels-panel'
+import { TrackingCatalogFeedsPanel } from './tracking-catalog-feeds-panel'
 
-type TrackingTabKey = 'overview' | 'events' | 'attributions' | 'dispatch'
+type TrackingTabKey = 'overview' | 'channels' | 'feeds' | 'events' | 'attributions' | 'dispatch'
 type DispatchQueueFilter = 'issues' | 'all' | TrackingOutboxStatus
 type FetchStatus = 'loading' | 'loaded' | 'error'
 
@@ -859,6 +861,12 @@ export function TrackingWorkbench() {
           <TabsTrigger value="overview" data-testid="tracking-tab-overview">
             {t('概览', 'Overview')}
           </TabsTrigger>
+          <TabsTrigger value="channels" data-testid="tracking-tab-channels">
+            {t('渠道与像素', 'Channels & Pixels')}
+          </TabsTrigger>
+          <TabsTrigger value="feeds" data-testid="tracking-tab-feeds">
+            {t('商品目录 Feed', 'Catalog Feeds')}
+          </TabsTrigger>
           <TabsTrigger value="events" data-testid="tracking-tab-events">
             {t('事件流', 'Event Stream')}
             <span className="ml-1.5 text-[11px] text-muted-foreground tabular-nums">
@@ -1172,6 +1180,53 @@ export function TrackingWorkbench() {
                             )
                           }
 
+                          if (card.status === 'delegated') {
+                            return (
+                              <div
+                                key={card.key}
+                                className="flex flex-col justify-between gap-3 rounded-xl border border-[#E5E2DC] bg-[#FFFFFF] p-4 dark:border-border dark:bg-card"
+                                data-testid={`tracking-adapter-card-${card.key}`}
+                              >
+                                <div className="space-y-3">
+                                  <div className="flex items-start justify-between gap-2">
+                                    <div className="flex items-start gap-2 min-w-0">
+                                      <ArrowRightLeft className={`mt-0.5 h-4 w-4 shrink-0 ${iconTone}`} />
+                                      <div className="min-w-0">
+                                        <div className="text-sm font-semibold text-foreground leading-snug">
+                                          {t('Meta CAPI（直连通道）', 'Meta CAPI (Direct)')}
+                                        </div>
+                                        <div className="font-mono text-[11px] text-muted-foreground">
+                                          {card.key}
+                                        </div>
+                                      </div>
+                                    </div>
+                                    <Badge
+                                      variant={statusBadgeVariant}
+                                      data-testid={`tracking-adapter-status-${card.key}`}
+                                    >
+                                      {translateTrackingAdapterCardStatus(card.status, locale)}
+                                    </Badge>
+                                  </div>
+
+                                  <div className="rounded-lg border border-[#E5E2DC] bg-[#F7F6F3] px-3 py-2 text-xs text-foreground dark:border-border dark:bg-muted">
+                                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                      <span className="text-[11px] font-medium text-muted-foreground">
+                                        {t('承接转发通道', 'Delegated To')}
+                                      </span>
+                                      <code className="rounded border border-[#E5E2DC] bg-[#FFFFFF] px-1.5 py-0.5 font-mono text-[11px] text-foreground dark:border-border dark:bg-card">
+                                        {card.delegated_to}
+                                      </code>
+                                    </div>
+                                  </div>
+                                </div>
+
+                                <p className="m-0 border-t border-[#E5E2DC] pt-2.5 text-xs leading-relaxed text-muted-foreground dark:border-border">
+                                  {translateTrackingAdapterNote(card.note, locale)}
+                                </p>
+                              </div>
+                            )
+                          }
+
                           return (
                             <div
                               key={card.key}
@@ -1181,10 +1236,12 @@ export function TrackingWorkbench() {
                               <div className="space-y-3">
                                 <div className="flex items-start justify-between gap-2">
                                   <div className="flex items-start gap-2 min-w-0">
-                                    <ArrowRightLeft className={`mt-0.5 h-4 w-4 shrink-0 ${iconTone}`} />
+                                    <Radio className={`mt-0.5 h-4 w-4 shrink-0 ${iconTone}`} />
                                     <div className="min-w-0">
                                       <div className="text-sm font-semibold text-foreground leading-snug">
-                                        {t('Meta CAPI（直连通道）', 'Meta CAPI (Direct)')}
+                                        {card.key === 'pinterest_capi'
+                                          ? t('Pinterest 转化 API（直连）', 'Pinterest Conversions API (Direct)')
+                                          : t('Meta 转化 API（直连）', 'Meta Conversions API (Direct)')}
                                       </div>
                                       <div className="font-mono text-[11px] text-muted-foreground">
                                         {card.key}
@@ -1199,15 +1256,15 @@ export function TrackingWorkbench() {
                                   </Badge>
                                 </div>
 
-                                <div className="rounded-lg border border-[#E5E2DC] bg-[#F7F6F3] px-3 py-2 text-xs text-foreground dark:border-border dark:bg-muted">
-                                  <div className="flex flex-wrap items-center justify-between gap-1.5">
-                                    <span className="text-[11px] font-medium text-muted-foreground">
-                                      {t('承接转发通道', 'Delegated To')}
-                                    </span>
-                                    <code className="rounded border border-[#E5E2DC] bg-[#FFFFFF] px-1.5 py-0.5 font-mono text-[11px] text-foreground dark:border-border dark:bg-card">
-                                      {card.delegated_to}
-                                    </code>
-                                  </div>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <Badge variant={trackingModeVariant(card.mode)} className="text-[11px]">
+                                    {t('模式：', 'Mode: ')}
+                                    {translateTrackingMode(card.mode, locale)}
+                                  </Badge>
+                                  <Badge variant={card.enabled ? 'outline' : 'muted'} className="text-[11px]">
+                                    {t('开关：', 'Flag: ')}
+                                    {card.enabled ? t('已开启', 'Enabled') : t('未开启', 'Off')}
+                                  </Badge>
                                 </div>
                               </div>
 
@@ -1305,6 +1362,24 @@ export function TrackingWorkbench() {
               </CardContent>
             </Card>
           )}
+        </TabsContent>
+
+        {/* Tab 1.5: Channels & Pixels */}
+        <TabsContent value="channels" className="space-y-5" data-testid="tracking-panel-channels">
+          <TrackingChannelsPanel
+            canManageTracking={canManageTracking}
+            refreshTick={refreshTick}
+            onAuthError={handleAuthError}
+          />
+        </TabsContent>
+
+        {/* Tab 1.75: Catalog Feeds */}
+        <TabsContent value="feeds" className="space-y-5" data-testid="tracking-panel-feeds">
+          <TrackingCatalogFeedsPanel
+            canManageTracking={canManageTracking}
+            refreshTick={refreshTick}
+            onAuthError={handleAuthError}
+          />
         </TabsContent>
 
         {/* Tab 2: Event Stream */}

@@ -58,6 +58,9 @@ export function summary(row: Row, access: OrderAccess): OrderSummary {
       row.order_status==='active' && row.reasons.every((r:string)=>r==='INVOICE_MANUAL'),
     hasRemaining:row.has_remaining,hasUnshipped:row.has_unshipped,hasUndelivered:row.has_undelivered,
   })
+  // Keep financial history and amounts visible without offering a PSP action.
+  actions.allowed_actions = actions.allowed_actions.filter(action => action !== 'refund')
+  actions.blocked_actions.refund = 'FORBIDDEN'
   const updated_at = new Date(row.changed_at).toISOString()
   const version = createHash('sha256').update(JSON.stringify([row.id,row.native_version,row.custom_version,
     updated_at,states,row.reserved,row.reasons,row.custom_stage,row.quote_revision,row.pending_review,

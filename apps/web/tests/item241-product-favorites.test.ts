@@ -22,8 +22,6 @@ import {
 } from '../src/lib/bff-auth.ts'
 import {
   projectCanonicalProductDetail,
-  projectHydratedWishlistProduct,
-  projectProductDetail,
 } from '../src/lib/catalog-api.ts'
 import {
   formatFavoritesAriaLabel,
@@ -145,7 +143,7 @@ describe('Item 241 Wave 2: Favorites DTO, formatter & BFF passthrough', () => {
     assert.equal(formatFavoritesAriaLabel(1240), '1,240 favorites')
   })
 
-  it('passes favorites_count through projectProductCard, projectCanonicalProductDetail, projectProductDetail, and projectHydratedWishlistProduct with 0 fallback', () => {
+  it('passes favorites_count through projectProductCard and projectCanonicalProductDetail with 0 fallback', () => {
     const positiveCard = projectProductCard({
       id: 'prod_fav_1',
       handle: 'diamond-pendant',
@@ -253,30 +251,6 @@ describe('Item 241 Wave 2: Favorites DTO, formatter & BFF passthrough', () => {
     )
     assert.ok(canonicalMissingDetail)
     assert.equal(canonicalMissingDetail.favoritesCount, 0)
-
-    const nativeDetail = projectProductDetail(
-      {
-        id: 'prod_native_42',
-        handle: 'native-ring',
-        title: 'Native Ring',
-        requires_quote: true,
-        favorites_count: 42,
-      },
-      []
-    )
-    assert.ok(nativeDetail)
-    assert.equal(nativeDetail.favoritesCount, 42)
-
-    const hydratedWishlist = projectHydratedWishlistProduct({
-      id: 'prod_wish_1240',
-      handle: 'wish-chain',
-      title: 'Wish Chain',
-      requires_quote: true,
-      favorites_count: 1240,
-      variants: [],
-    })
-    assert.ok(hydratedWishlist)
-    assert.equal(hydratedWishlist.favoritesCount, 1240)
   })
 
   it('preserves authoritative favorites_count through POST/GET /account/api/wishlist BFF and account-api helpers', async () => {
@@ -709,6 +683,7 @@ describe('Item 241 Wave 2: Real Next.js + Playwright Chromium regressions (cards
   let failNextWishlistPost = false
   let forceWishlistGetStatus: number | null = null
   let forceWishlistShareStatus: number | null = null
+  let sessionRevoked = false
   let forceDynamicDetailBaseOnly = false
   const forceWishlistPostStatusByProduct = new Map<string, number>()
   const capturedWishlistMutations: Array<{ product_id?: string; action?: string }> = []
@@ -735,6 +710,7 @@ describe('Item 241 Wave 2: Real Next.js + Playwright Chromium regressions (cards
   }
 
   function resetWishlistMockState() {
+    sessionRevoked = false
     savedSet.clear()
     guestSavedByToken.clear()
     wishlistPostCount = 0
@@ -859,7 +835,7 @@ describe('Item 241 Wave 2: Real Next.js + Playwright Chromium regressions (cards
 
       if (url.pathname === '/store/account/profile' && req.method === 'GET') {
         const auth = req.headers.authorization ?? ''
-        if (!auth.startsWith('Bearer at_fav_valid')) {
+        if (sessionRevoked || !auth.startsWith('Bearer at_fav_valid')) {
           res.statusCode = 401
           res.end(JSON.stringify({ code: 'UNAUTHORIZED', message: 'Unauthorized' }))
           return
@@ -890,6 +866,9 @@ describe('Item 241 Wave 2: Real Next.js + Playwright Chromium regressions (cards
       }
 
       if (url.pathname === '/store/account/auth/refresh' && req.method === 'POST') {
+        // After revocation, a fresh hydration must not see the old member's saved IDs.
+        // POSTs already held at the gate still deliver their original late success.
+        sessionRevoked = true
         res.statusCode = 401
         res.end(JSON.stringify({ code: 'SESSION_REVOKED', message: 'Session expired' }))
         return
@@ -897,7 +876,7 @@ describe('Item 241 Wave 2: Real Next.js + Playwright Chromium regressions (cards
 
       if (url.pathname === '/store/customers/me/wishlist' && req.method === 'GET') {
         const auth = req.headers.authorization ?? ''
-        if (!auth.startsWith('Bearer at_fav_valid') || forceWishlistGetStatus === 401) {
+        if (sessionRevoked || !auth.startsWith('Bearer at_fav_valid') || forceWishlistGetStatus === 401) {
           res.statusCode = 401
           res.end(JSON.stringify({ code: 'UNAUTHORIZED', message: 'Unauthorized' }))
           return
@@ -908,7 +887,7 @@ describe('Item 241 Wave 2: Real Next.js + Playwright Chromium regressions (cards
 
       if (url.pathname === '/store/customers/me/wishlist' && req.method === 'POST') {
         const auth = req.headers.authorization ?? ''
-        if (!auth.startsWith('Bearer at_fav_valid')) {
+        if (sessionRevoked || !auth.startsWith('Bearer at_fav_valid')) {
           res.statusCode = 401
           res.end(JSON.stringify({ code: 'UNAUTHORIZED', message: 'Unauthorized' }))
           return
@@ -1238,7 +1217,7 @@ describe('Item 241 Wave 2: Real Next.js + Playwright Chromium regressions (cards
     })
     await page.route('**/*', (route) => {
       const url = route.request().url()
-      if (url.startsWith(origin)) {
+      if (url.startsWith(origin) && !url.startsWith(origin + '/_next/image?')) {
         void route.continue()
         return
       }
@@ -1885,7 +1864,7 @@ describe('Item 241 Wave 2: Real Next.js + Playwright Chromium regressions (cards
       target.setDefaultTimeout(10000)
       await target.route('**/*', (route) => {
         const url = route.request().url()
-        if (url.startsWith(origin)) {
+        if (url.startsWith(origin) && !url.startsWith(origin + '/_next/image?')) {
           void route.continue()
           return
         }

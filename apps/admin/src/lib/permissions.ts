@@ -23,7 +23,6 @@ export interface NavPermissions {
   canAccessPaymentWorkbench: boolean
   canAccessLegacyWp: boolean
   canAccessLegacyInvoices: boolean
-  canAccessLegacyOrders: boolean
   canAccessPromotions: boolean
   canAdjustInventory: boolean
   canAccessProducts: boolean
@@ -39,6 +38,7 @@ export interface NavPermissions {
   canAccessFinance: boolean
   canAdminCustomOrders: boolean
   canWriteWebsite: boolean
+  canAccessComms: boolean
   canManageEmail: boolean
   canManageTracking: boolean
   canAccessAnalytics: boolean
@@ -77,6 +77,22 @@ function extractActiveGrant(input: StaffGrantOrSession): StaffGrant | null {
   return input.enabled === true ? input : null
 }
 
+export function canReadComms(input: StaffGrantOrSession): boolean {
+  const grant = extractActiveGrant(input)
+  if (!grant) return false
+  if (grant.super_admin === true) return true
+  const pages = grant.pages || []
+  return pages.includes('email-log') || pages.includes('email-manage')
+}
+
+export function canManageComms(input: StaffGrantOrSession): boolean {
+  const grant = extractActiveGrant(input)
+  if (!grant) return false
+  if (grant.super_admin === true) return true
+  const pages = grant.pages || []
+  return pages.includes('email-manage')
+}
+
 export function canReadContactChannels(input: StaffGrantOrSession): boolean {
   const grant = extractActiveGrant(input)
   if (!grant) return false
@@ -112,8 +128,18 @@ export function canAccessSettings(grant: StaffGrant | null | undefined): boolean
   )
 }
 
+const nonConsolePages = new Set(['catalog-read', 'content-read', 'stories-read', 'stories-edit', 'stories-publish', 'for-you-select', 'for-you-manage'])
+
+export function hasConsoleAccess(grant: StaffGrant | null | undefined): grant is StaffGrant {
+  if (grant?.enabled !== true) return false
+  if (grant.super_admin === true || grant.create_invoices === true || grant.manage_payment_limit === true ||
+      grant.can_supervise === true || grant.custom_order_role === 'supervisor' ||
+      grant.custom_order_role === 'finance' || grant.custom_order_role === 'admin') return true
+  return Array.isArray(grant.pages) && grant.pages.some(page => !nonConsolePages.has(page))
+}
+
 export function resolveNavPermissions(grant: StaffGrant | null | undefined): NavPermissions {
-  if (!grant || grant.enabled !== true) {
+  if (!hasConsoleAccess(grant)) {
     return {
       hasActiveGrant: false,
       isSuperAdmin: false,
@@ -133,7 +159,6 @@ export function resolveNavPermissions(grant: StaffGrant | null | undefined): Nav
       canAccessPaymentWorkbench: false,
       canAccessLegacyWp: false,
       canAccessLegacyInvoices: false,
-      canAccessLegacyOrders: false,
       canAccessPromotions: false,
       canAdjustInventory: false,
       canAccessProducts: false,
@@ -149,6 +174,7 @@ export function resolveNavPermissions(grant: StaffGrant | null | undefined): Nav
       canAccessFinance: false,
       canAdminCustomOrders: false,
       canWriteWebsite: false,
+      canAccessComms: false,
       canManageEmail: false,
       canManageTracking: false,
       canAccessAnalytics: false,
@@ -214,7 +240,6 @@ export function resolveNavPermissions(grant: StaffGrant | null | undefined): Nav
     canAccessPaymentWorkbench: paymentWorkbench,
     canAccessLegacyWp: legacyWp,
     canAccessLegacyInvoices: legacyInvoices,
-    canAccessLegacyOrders: legacyWp || legacyInvoices,
     canAccessPromotions: superAdmin || pages.has('promotions'),
     canAdjustInventory: superAdmin || pages.has('inventory'),
     canAccessProducts: products,
@@ -222,6 +247,7 @@ export function resolveNavPermissions(grant: StaffGrant | null | undefined): Nav
     canAccessReviews: reviews,
     canWriteNativeProducts: products,
     canWriteWebsite: superAdmin || pages.has('store-settings-edit'),
+    canAccessComms: superAdmin || pages.has('email-log') || pages.has('email-manage'),
     canManageEmail: superAdmin || pages.has('email-manage'),
     canManageTracking: superAdmin || pages.has('tracking-manage'),
     canPublishProducts: publishProducts,
@@ -253,6 +279,7 @@ export function getVisibleNavSections(grant: StaffGrant | null | undefined): Nav
   if (
     perms.canAccessSettingsStaff ||
     perms.canAccessSettingsStore ||
+    perms.canAccessComms ||
     perms.canReadContactChannels
   ) {
     sections.push('settings')

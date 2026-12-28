@@ -1,3 +1,4 @@
+import { confirmNativeNotice, nativeLinkInsert } from './native-progress'
 import { requireProgressPayment } from '../../lib/flow-transition-guards'
 import { checkedOrigin, shortLinkRequest } from '../../lib/short-links'
 import { randomBytes } from 'node:crypto'
@@ -76,6 +77,8 @@ export async function issueProgressLink(db:Connection,raw:unknown,
   })
   if (new Set(orders.map(o=>o.order_id)).size!==orders.length) fail(400,'DUPLICATE_PRODUCT','Select each product once')
   const owner = await progressOwner(db,orders)
+  const native=!!orders[0].native_id
+  if (collecting && native) fail(400,'CUSTOMER_PROFILE_REQUIRED','Native notices cannot request payment')
   orders.forEach((o,n)=>checkCharge(o,entries[n].next_amount_cents))
   if (collecting) {
     if (!owner.customer_id && owner.customer_email && ensure) {
@@ -125,11 +128,10 @@ export async function issueProgressLink(db:Connection,raw:unknown,
         next_amount_cents:entry.next_amount_cents,sort_order:n}
     })
     // A single statement activates the credential and all of its allocations atomically.
-    const {rows:[link]} = await tx.query<{expires_at:Date}>(`WITH link AS (
-      INSERT INTO public.d4u_order_progress_link
+    const insert=native ? nativeLinkInsert : `INSERT INTO public.d4u_order_progress_link
         (id,token_hash,customer_id,customer_email,customer_no,crm_id,currency_code,short_code,short_url,expires_at,created_by)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,now()+$10::int*interval '24 hours',$11) RETURNING id,expires_at
-      ), terms AS (
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,now()+$10::int*interval '24 hours',$11) RETURNING id,expires_at`
+    const {rows:[link]} = await tx.query<{expires_at:Date}>(`WITH link AS (${insert}), terms AS (
         SELECT * FROM jsonb_to_recordset($12::jsonb) x(id text,order_id text,order_no text,paid_at_issue bigint,
           focus_stage text,milestone_label text,next_amount_cents int,sort_order int,notify_bucket text,
           version_no int,stage_version_id text,latest_media_at timestamptz)
@@ -137,7 +139,7 @@ export async function issueProgressLink(db:Connection,raw:unknown,
         INSERT INTO public.d4u_order_progress_link_item
           (id,link_id,order_id,order_no,paid_at_issue,focus_stage,milestone_label,next_amount_cents,sort_order)
         SELECT x.id,l.id,x.order_id,x.order_no,x.paid_at_issue,x.focus_stage,x.milestone_label,x.next_amount_cents,x.sort_order
-        FROM link l CROSS JOIN terms x
+        FROM link l CROSS JOIN terms x WHERE ${native?'false':'true'}
       ), notified AS (
         INSERT INTO public.d4u_order_progress_queue
           (order_id,customer_no,notify_bucket,version_no,stage_version_id,latest_media_at,status,trigger_source,latest_link_id,notified_at)
@@ -184,12 +186,16 @@ export async function confirmProgressLinkItems(rt:CustomizationRuntime,raw:Order
     const {rows:cards} = await tx.query(`SELECT id,status,paid_at,provider_payment_id FROM d4u_custom_payment_card
       WHERE id IN (SELECT payment_card_id FROM public.d4u_order_progress_link_item WHERE link_id=$1)
       ORDER BY id FOR UPDATE`,[link.id])
-    const rows = await readItems(tx,[link.id],true)
+    const rows = await readItems(tx,[link.id],!link.native_notice)
     if (link.expires_at.getTime()<=Date.now()) fail(410,'EXPIRED','Link expired')
     if (item_ids?.some(id=>!rows.some(i=>i.id===id))) fail(400,'INVALID_ITEM','Unknown item')
     const orders = await currentOrders(tx,link,rows,true)
     repriceProgressItems(rows,orders)
     const selected = rows.filter(i=>mode==='all' || i.id===item_ids![0])
+    if (link.native_notice) {
+      await confirmNativeNotice(tx,link.id,selected)
+      return {status:'confirmed_no_payment',item_ids:selected.map(i=>i.id),total_amount_cents:0,payment_url:null}
+    }
     const unpaid = selected.filter(i=>!i.settled)
     const charges = unpaid.filter(i=>i.next_amount_cents>0)
     // Links issued before cutover must not create or reuse a charge while disabled.

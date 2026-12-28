@@ -1,0 +1,93 @@
+# 网站后台任务与 Tracking 切换
+
+网站共用一个 `d4u-medusa-worker` 进程和同库 `d4u_medusa.graphile_worker`。业务状态、操作台统计和脱敏投递记录仍来自 `d4u_tracking_outbox_event` 和 `d4u_tracking_delivery_log`。不对 Medusa 表做 DDL 或增加触发器。独立进程只读查询客户、订单和账单所需字段，复用原有付款人核验和 Adapter，不加载 Medusa 的应用启动流程。
+
+| 后端和 Worker 配置 | 默认值 | 作用 |
+| --- | --- | --- |
+| `TRACKING_DELIVERY_ENGINE` | `legacy` | 仅精确值 `graphile_worker` 启用新链路。默认后端不访问任务 Schema。没有启用的任务时独立进程正常退出。 |
+| `CUSTOM_ORDER_OUTBOX_DELIVERY_ENGINE` | `legacy` | 定制单出站。仅精确值 `graphile_worker` 切换。 |
+| `ORDER_CENTER_EVENTS_DELIVERY_ENGINE` | `legacy` | 订单中心事件出站。仅精确值 `graphile_worker` 切换。 |
+| `WEBSITE_WORKER_CONCURRENCY` | `5` | 单进程并发数，1 到 100。共享 PG 池上限为并发数加 3。 |
+| `WEBSITE_WORKER_POLL_INTERVAL_MS` | `2000` | 通知之外的兜底轮询间隔，正整数毫秒。 |
+| `WEBSITE_WORKER_AUTO_MIGRATE` | `false` | 仅 `true` 允许启动时自动建表或升级。默认要求迁移版本与依赖匹配。 |
+
+## 上线、观察与回滚
+
+1. 按[现有发布流程](production-deployment.md)打包 backend，保留默认引擎。确认同一 Release 含更新后的锁文件、生产依赖及 `.medusa/server/src/worker/{migrate,index}.js`。主机无需编译。核对模板的服务账号、Node 路径、内存限额和数据库连接预算。现有工作流不负责安装或重启新增 unit。
+2. 在已授权的环境，使用对应版本 Node 和后端工作目录 `apps/backend`，确认 `DATABASE_URL` 指向目标业务库。单独执行一次 `npm run worker:migrate`，调用官方幂等迁移。确认任务 Schema 的权限与版本可用，再启用生产者。不要在尚未迁移的库启用新引擎，否则 Outbox 与任务会一起回滚。
+3. 在隔离环境先验证 `ANALYTICS_ZERNIO_ENABLED=false`、`ANALYTICS_ZERNIO_MODE=dry_run` 和 GA4 dry run。核对两进程的 `NODE_ENV`、`BUSINESS_ENVIRONMENT`、`ANALYTICS_STOREFRONT_ORIGIN`、`ANALYTICS_ZERNIO_ALLOWED_PROD_HOSTS`、各渠道开关、凭据和模式一致。生产切换只改引擎，保持原有渠道配置。切勿用生产待发记录演练 dry run，预览会进入需手动重放的终态。
+4. 将环境文件的引擎改为 `graphile_worker`，安装[服务模板](../deploy/systemd/d4u-medusa-worker.service)，重载 systemd 后启用单个 Worker，等价入口为 `npm run start:worker`。确认日志出现 `started`，再滚动重启 backend。旧进程保留旧环境，过渡期共享同一业务租约。每次切换 backend Release 都要同步重启 Worker，核对实际进程目录与版本。
+5. 在 `/app/tracking` 核对各渠道结果、队列积压、失败率和重放。巡检每分钟最多恢复 25 条停留两分钟以上的到期记录，跳过仍有任务或有效租约的记录。后台批量 dispatch 立即补入到期孤儿，单条 replay 重置重试计数并替换为立即执行。两者的 processed 均表示已安排数。Worker 日志只记录固定事件和级别，诊断时只查任务数量、锁龄与业务脱敏摘要。
+6. 回滚时先停 Worker，等 `draining`、`stopped`，再将引擎改为 `legacy` 并滚动重启 backend，确认恢复分钟轮询。不删除任务或 Schema。恢复新引擎时，已完成或终态的旧任务会空操作。若进程被强杀，业务租约两分钟过期，Graphile 自身的异常锁可能需四小时以上才自动释放，需监测各队列锁龄。
+
+## 开发与验证
+
+- 新业务在 `src/worker/registry.ts` 注册任务，标识按 `业务域.动作` 命名。将事务中的 `pg.PoolClient` 直接传入 `enqueueWebsiteJob`，独立任务可传 Pool。只传业务行 ID，禁止把客户资料、密钥放入 job、队列名或异常。定时任务可用 Graphile crontab 指向同一注册表。
+- 优先级从高到低为 10（验证码和回执）、20（订单通知）、50（转化）、80（维护）。同名队列串行。Tracking 使用两条 server 队列和一条 Store 队列，默认保留两个并发位置供其他业务使用。每条事件并行分发，按渠道和模式跳过成功记录，沿用原有 HTTP 超时。
+- 默认首次加六次重试。可重试失败落业务日志后抛出固定异常，Graphile 负责指数退避。业务表镜像预计重试时间供操作台和回滚使用。供应商要求更长等待时按 Retry-After 延后。终态失败保留 `failed` 或 `partial_failed` 且 `next_retry_at IS NULL`。外部服务已接收而进程未写完日志就崩溃时，仍需依靠目标端事件 ID 去重。
+- 本地准备 Node 22.22+ 和 PATH 中的 PostgreSQL 17 工具，按后端构建配置执行 `npm ci`、`npm run build`、`npm run test:tracking-worker`。测试只使用临时 Unix socket，自动初始化、停止并删除 PG 数据目录。升级 Graphile 时重测迁移保护、退避时间与队列行为，升级 Medusa 时复核 Tracking HTTP 集成测试中的只读投影。
+
+## PDS 订单媒体增量同步
+
+默认关闭，独立于 Tracking。先在目标环境应用客户账户迁移 `Migration20261226180900` 和 `npm run worker:migrate`。仅在授权启用正式媒体写入后，将 Cloudflare Worker 的 `POC_ONLY` 显式设为字符串 `false`，再单独配置并重启网站 Worker。保留现有 R2 HEAD 读取配置。回滚时关闭 PDS 开关并重启 Worker，保留追踪表、待执行任务和旧 R2 对象。
+
+| 变量 | 默认及用途 |
+| --- | --- |
+| `PDS_AUTO_SYNC_ENABLED` | 仅精确值 `true` 注册四个任务与定时器，默认 `false` |
+| `PDS_BASE_URL` | `https://bj21063.api.aliyunfile.com` |
+| `PDS_API_KEY` | 仅网站 Worker 持有，需有目标盘搜索、文件元数据和获取下载链接权限 |
+| `PDS_AUTO_SYNC_INTERVAL_MINUTES` | 默认 10，Graphile 分钟字段步长 1–59，建议选 60 的约数 |
+| `PDS_AUTO_SYNC_LOOKBACK_MINUTES` | 默认 90，从上次扫描开始时刻向前重叠，首次只取最近窗口 |
+| `PDS_AUTO_SYNC_DRIVES` | 默认 `1070,1040`，分别负责前四阶段与 B每日出货成品 |
+| `PDS_AUTO_SYNC_MAX_FILES_PER_SCAN` | 默认 100，限制每轮新增加工任务数，达到上限时保留水位 |
+| `MEDIA_PROCESSOR_URL` | HTTPS 服务根地址，如 `https://d4u-media-processor.team-gpt.workers.dev` |
+| `MEDIA_PROCESSOR_HMAC_SECRET` | 与 Cloudflare Worker 配置相同的签名密钥 |
+| `MEDIA_PROCESSOR_KEY_PREFIX` | 默认 `c365/order-media`。POC 键隔离到复核，绝不发布为订单媒体 |
+
+Graphile 用结构化 crontab 注册带点任务名。四项优先级均为 80。`pds.scan_recent` 分页搜索 UTC 创建和更新时间，`pds.process_file` 在 `pds_media_dispatch` 队列串行换取 900 秒链接并提交，429 由 Graphile 退避。网站 Worker 只处理 JSON 和 R2 HEAD。首次延迟 5 秒，后续每 8 秒调 `pds.poll_file`，最多 35 次。过期或处理失败允许重新提交两次，坏媒体和轮询耗尽隔离。作业参数不含签名 URL 和文件名。
+
+`pds.commit_stage` 先核对 R2 大小、类型、缓存和可用的校验和，再在订单锁内重读保护状态。人工上传、隐藏和其他来源保留，只有 croper 可被整批替换。改稿复用现有版本判定。同盘同文件仅在已建立唯一媒体映射且旧 URL 和更新时间仍匹配时原地更新。宽高、字节数、时长记录在追踪表。历史手工导入文件需要先通过相同加工哈希建立映射，无法仅凭文件名识别。不会写进度队列。
+
+巡检 `d4u_pds_sync_state` 的水位、计数和错误码，按 `d4u_pds_media_file.status` 汇总失败、卡住和复核数量。文件名可能包含客户信息，避免打印整行或任务请求。仅在新建的空白本机 PG17 库 `media_809` 完成上述迁移及后台构建后，以 `BUSINESS_ENVIRONMENT=test`、`DATABASE_URL` 指向 127.0.0.1 高端口、`PDS_MEDIA_TEST_PG_DIR` 指向该实例数据目录运行 `node --test tests/pds-auto-sync.pg.cjs`。测试使用真实 Graphile 和模拟远端服务，完成后销毁临时实例。
+
+## 账单邮件（P20）
+
+后端与 Worker 的 `INVOICE_EMAIL_DELIVERY_ENGINE` 默认均为 `legacy`，只有精确值 `graphile_worker` 启用新链路。两端都必须设置 `INVOICE_EMAIL_ENABLED=true` 并核对 `BUSINESS_ENVIRONMENT`、`STOREFRONT_URL` 与 SMTP 配置。默认由分钟任务直接投递，Worker 不注册账单任务。使用既有任务 Schema，无需新增迁移。
+
+新链路先启动 Worker，再切换后端。新建、联系人更新、重发与缺失账本补偿在同一事务内保存两份邮件与对应的 `invoice.send_email` 任务。串行队列 `invoice_email` 使用优先级 20，任务仅含 `record_id`，键为 `invoice_email:<record_id>`。Worker 读取账本内已渲染的模板快照并复核最新订单和收件人，客户信成功后才允许内部抄送。
+
+分钟任务只补入队，不调用 SMTP。每轮最多补 25 条到期且缺少有效任务的账本记录。SMTP 退避由账本控制，明确未提交或拒收后等待至少一小时，最多尝试两次。两分钟租约过期或结果不明时记为 `uncertain`，人工核查后再决定是否重发。Graphile 仅对基础设施异常重试，最多三次，不能绕过账本状态。监控到期积压、队列锁龄、`failed` 和 `uncertain` 数量，禁止输出邮件内容。
+
+回滚时把两端引擎改回 `legacy` 并重启进程，等待 Worker 优雅退出，保留其他任务配置。分钟任务按原租约继续处理，已完成账本不会被残留任务重发。构建后执行 `node --test tests/invoice-email-worker.pg.cjs`，使用临时 PG17 私有套接字与模拟 SMTP。
+
+## 支付回执和收款通知（P10、P20）
+
+后端和 `d4u-medusa-worker` 的 `PAID_NOTIFICATIONS_DELIVERY_ENGINE` 默认为 `legacy`。仅精确值 `graphile_worker` 启用队列。两端都需设置 `PAID_NOTIFICATIONS_ENABLED=true`，保持相同的业务环境、站点、`PAID_NOTIFICATIONS_START_AT`、`CUSTOMER_PAID_EMAIL_START_AT` 及原 SMTP 和 relay 配置。分期客户通知仍沿用首次启用时间。复用现有任务 Schema、通知账本和复核表，无新增迁移。
+
+| 通知 | 优先级 |
+| --- | --- |
+| 客户全额确认邮件（含 PDF）、所有 `order-paid-relay` 推送（含自助单） | P10 |
+| 内部收款邮件、自助单内部邮件、挂起、Klarna 和 Afterpay 批准或失败通知、客户分期重试提醒 | P20 |
+
+先启用 Worker，再切换后端。新建待发账本和 `paid_notifications.deliver` 任务同事务提交。任务仅含 `{record_id}`，键为 `paid_notification:<record_id>`。终态不入队。Worker 从账本读取邮件快照、附件或推送内容，复核最新订单、付款人和交易状态。订阅器和回执触发器只负责生成通知。此模式禁用调用 `deliverNotification` 的手工直发脚本。
+
+分钟任务补建缺失账本，每轮最多补入 25 条到期且缺少有效任务的记录，另可将 25 条过期 SMTP 租约转入复核。消费者按 ID 用 `SKIP LOCKED` 领取两分钟租约。SMTP 明确失败时至少间隔一小时，最多尝试两次。结果不明或租约过期时标记 `uncertain`，同时写入 `d4u_notification_review`（`job=paid-delivery`），人工核查前切勿重发。relay 必须同时确认 `routed=true` 和原 `message_id`，失败按账本指数退避，总计最多六次。Graphile 仅对基础设施错误最多尝试三次。关注积压、锁龄、复核和失败数量，禁止打印账本内容。
+
+回滚时将两端引擎切回 `legacy` 并重启相应进程，保留其他任务开关、旧任务和账本。切换依赖进程重新加载环境配置。在途投递仍受同一租约保护，恢复新引擎时终态任务会直接结束。构建后在后端目录执行 `node --test tests/paid-notifications-worker.pg.cjs`，使用自动清理的 PG17 私有套接字、模拟 SMTP 和模拟 relay。
+
+## 定制单与订单中心出站（P10、P20）
+
+两个开关独立。默认由原后端投递，两个模块均不写 Graphile，Worker 也不注册相应任务。启用前确认业务库已有 Graphile Schema，版本与当前 Worker 匹配。本阶段没有新迁移。核对两端的数据库、业务环境、启用时间、渠道开关、目标地址、队列和凭据一致。先切换并启动 Worker，确认 `started` 后再切换后端。入队失败会回滚所属业务事务。
+
+| 模块 | 任务与唯一键 | 载荷 | 优先级 |
+| --- | --- | --- | --- |
+| 定制单 | `custom_outbox.deliver_event`，`custom_outbox:<id>` | `{event_id}` 对应 `d4u_custom_outbox_event.id` | 定金及其余客户收款回执邮件 P10。飞书、AMQP、签名 Webhook 全部 P20 |
+| 订单中心 | `order_center.deliver_event`，`order_center:<id>` | `{delivery_id}` 对应 `d4u_order_delivery.id` | 每个目标独立 P20，含全款和退款结算 |
+
+队列模式下，定制渠道记录与任务同事务写入，定金不再注册提交后快发。订单中心订阅器和原投影事务为每个待发目标入队。分钟任务继续扫描缺失事件，补齐缺失目标，保留已存事件的发生时间。仅待发目标入队。两项巡检均不直发，每分钟每个已启用渠道或目标最多补入 20 条到期且缺少有效任务的记录。不会覆盖已锁定或仍在退避的任务。Worker 按 ID 回读业务表，以 `SKIP LOCKED` 领取两分钟租约，仅持有对应租约的进程能写回结果。业务失败沿用原账本退避，Graphile 仅对基础设施异常尝试至多三次。
+
+- 定制单保留 `CUSTOM_ORDER_NOTIFY_SINCE` 对客户邮件和定金飞书的双时间核验，以及发信前的归属、账本与退款核验。SMTP 结果不明或租约过期转 `suppressed`，错误码 `SMTP_UNCONFIRMED`，需人工核查。其他渠道沿用 `max_attempts` 和死信规则。
+- 订单中心保留 `ORDER_CENTER_EVENTS_START_AT`、目标指纹、签名 Webhook、AMQP confirm 和发货资格复核。最多投递八次。回执未知或发送租约过期转 `held`，错误码 `DELIVERY_OUTCOME_UNKNOWN`。核对远端回执后才可通过原有审计入口按单一目标 replay。普通巡检不会释放该状态。
+- 回滚任一模块时，将该开关在两端改回 `legacy`，优雅重启 Worker 和后端，保留其他开关、业务记录与队列。进程重新加载配置后恢复原投递方式，旧任务再次运行时跳过终态。监测到期积压、任务锁龄、死信和待人工核查数量，勿打印载荷或凭据。
+
+构建后在后端目录执行 `node --test tests/outbox-worker.pg.cjs`。测试使用自动清理的 PG17 私有套接字和模拟传输。可将 `OUTBOX_WORKER_ROOT` 指向含独立 `npm ci --omit=dev` 依赖及同版 `.medusa/server/src` 的目录，用该目录的生产入口消费终态任务并验证 SIGTERM。

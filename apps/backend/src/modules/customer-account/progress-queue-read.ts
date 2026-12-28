@@ -1,3 +1,5 @@
+import { nativeProgressJoin } from './native-order-owner'
+import { progressLinks } from './native-progress'
 import {
   computeUnifiedOrderStageThresholds, type AdminOrderProgressQueueCustomerGroup,
   type AdminOrderProgressQueueItem, type AdminOrderProgressQueueRequest, type AdminOrderProgressQueueResponse,
@@ -34,16 +36,16 @@ export async function listProgressQueue(db:Connection,input:AdminOrderProgressQu
   const {status='pending',bucket='all',q='',limit=20,offset=0}=input
   // Page whole customer families, never individual rows. Compute global badges even on empty pages.
   const {rows:[page]}=await db.query<Page>(`WITH RECURSIVE candidates AS (
-      SELECT o.customer_no,o.order_no,o.legacy_order_no,o.title,q.order_id,q.status,q.notify_bucket,q.latest_media_at
-      FROM public.d4u_order_progress_queue q JOIN public.d4u_order o ON o.id=q.order_id
+      SELECT o.customer_no,native.owner_key native_key,native.email native_email,o.order_no,o.legacy_order_no,o.title,q.order_id,q.status,q.notify_bucket,q.latest_media_at
+      FROM public.d4u_order_progress_queue q JOIN public.d4u_order o ON o.id=q.order_id ${nativeProgressJoin}
       WHERE ${progressEligible} AND (o.fulfillment_mode='bespoke' OR q.notify_bucket='finished')
     ), ${queueRoots}, entries AS (
-      SELECT c.*,r.customer_no root,r.display_name FROM candidates c JOIN roots r ON r.member=c.customer_no
+      SELECT c.*,r.customer_no root,r.display_name FROM candidates c JOIN roots r ON r.member=coalesce(c.customer_no,c.native_key)
     ), matching AS (
       SELECT root customer_no,display_name customer_name,max(latest_media_at) latest_media_at,
         array_agg(order_id ORDER BY latest_media_at DESC NULLS LAST,order_id) ids
       FROM entries e WHERE ($1='all' OR e.status=$1) AND ($2='all' OR notify_bucket=$2)
-        AND ($3='' OR strpos(lower(concat_ws(' ',root,customer_no,display_name,order_no,legacy_order_no,title)),lower($3))>0
+        AND ($3='' OR strpos(lower(concat_ws(' ',root,customer_no,display_name,native_email,order_no,legacy_order_no,title)),lower($3))>0
           OR EXISTS (SELECT 1 FROM public.d4u_customer_identity i
             WHERE i.customer_no IN (e.root,e.customer_no) AND i.status='active'
               AND strpos(i.email_normalized,lower($3))>0))
@@ -76,19 +78,20 @@ export async function listProgressQueue(db:Connection,input:AdminOrderProgressQu
       q.stage_version_id,q.trigger_source,q.latest_media_at,q.updated_at
     FROM (${progressOrders} AND o.id=ANY($1::text[])) o
     JOIN public.d4u_order_progress_queue q ON q.order_id=o.order_id
-    LEFT JOIN public.d4u_order_progress_link l ON l.id=q.latest_link_id`,[ids])
+    LEFT JOIN ${progressLinks} l ON l.id=q.latest_link_id`,[ids])
   const byId=new Map(rows.map(o=>[o.order_id,o]))
   const media=await mediaGroups(db,rows)
   for (const {customer_no,customer_name,latest_media_at,ids} of customers) {
     // Reuse the same mailbox conflict and ownership decisions as manual issuance.
-    const root=await resolveOrderRoot(db,{customer_no})
+    const native=byId.get(ids[0])?.native_email
+    const root=native ? null : await resolveOrderRoot(db,{customer_no})
     const owner=root && await billingOwner(db,root)
     const orders=ids.map((order_id):AdminOrderProgressQueueItem=>{
       const o=byId.get(order_id)!
       const view=display(o)
       const remaining=remainingCents(o)
       const terms=suggestion(o,o.notify_bucket,remaining)
-      if (!transition_capabilities.order_progress_payment_enabled) terms.suggested_amount_cents='0'
+      if (native || !transition_capabilities.order_progress_payment_enabled) terms.suggested_amount_cents='0'
       const stage=media.stages.get(order_id+':'+o.notify_bucket)
       return {order_id,fulfillment_mode:o.fulfillment_mode,order_no:o.order_no,title:view.product_title,customer_no,customer_name,current_stage:view.current_stage,
         notify_bucket:o.notify_bucket,stage_version_id:stage?stage.stage_version_id:o.stage_version_id,
@@ -101,7 +104,7 @@ export async function listProgressQueue(db:Connection,input:AdminOrderProgressQu
         latest_link_id:o.latest_link_id,latest_short_url:o.latest_short_url,notified_at:o.notified_at,
         confirmed_at:o.confirmed_at,updated_at:o.updated_at}
     })
-    groups.push({customer_no,customer_name,customer_email:owner?.customer_email??null,can_collect:!!owner?.customer_email,
+    groups.push({customer_no,customer_name,customer_email:native??owner?.customer_email??null,can_collect:!!owner?.customer_email,
       orders,total_suggested_cents:orders.reduce((sum,o)=>sum+BigInt(o.suggested_amount_cents),0n).toString(),latest_media_at})
   }
   return {...totals,groups}

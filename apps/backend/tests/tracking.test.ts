@@ -1,10 +1,13 @@
+import { disabledRefund, historicalRefund } from './historical-refund-fixture'
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
+import { openTracking } from '../src/lib/tracking/envelope'
+import { createHash, randomBytes } from 'node:crypto'
 import { PGlite } from '@electric-sql/pglite'
+import { trackingChannelSchema } from '../src/modules/tracking/schema-v2'
 import { trackingSchema } from '../src/modules/tracking/schema-v1'
 import TrackingService, { attribution, mergeAttribution, enqueue, publicEvent, type TrackingDatabase } from '../src/modules/tracking/service'
-import { purchaseEventId, registration } from '../src/lib/tracking/authoritative'
+import { customReceipt, purchaseEventId, registration } from '../src/lib/tracking/authoritative'
 import { paidCardReceipt } from '../src/modules/customization/queries'
 import { getCard } from '../src/modules/customization/store'
 import { capturePublicIntent } from '../src/lib/customization-http'
@@ -38,8 +41,14 @@ import type { Row } from '../src/modules/customization/store'
 import { SERVER_TRACKING_EVENTS, parseStoreTrackingEvent } from '../src/shared/contracts'
 
 async function setup(t: TestContext, pg = new PGlite()) {
-  t.after(()=>pg.close())
-  for (const sql of trackingSchema) await pg.query(sql)
+  const key = process.env.TRACKING_CONFIG_ENCRYPTION_KEY
+  process.env.TRACKING_CONFIG_ENCRYPTION_KEY = randomBytes(32).toString('hex')
+  t.after(()=>{
+    if (key) process.env.TRACKING_CONFIG_ENCRYPTION_KEY = key
+    else delete process.env.TRACKING_CONFIG_ENCRYPTION_KEY
+    return pg.close()
+  })
+  for (const sql of [...trackingSchema,...trackingChannelSchema]) await pg.query(sql)
   return pg
 }
 const rows = async (db: TrackingDatabase) => (await db.query('SELECT * FROM d4u_tracking_outbox_event ORDER BY created_at')).rows
@@ -70,8 +79,10 @@ test('custom workflows publish each posted allocation and refund once and preser
   await pay(order.id,118500,'last')
   const cmd = {actor:finance,id:order.id,body:{tranche_id:middle.tranche_id,amount_cents:1000,
     reason:'Adjustment',offline_reference:'audited',idempotency_key:'refund'}}
-  const refund = await refundOrder(rt,cmd)
-  await refundOrder(rt,cmd)
+  await assert.rejects(refundOrder(rt,cmd),disabledRefund)
+  const refund=await historicalRefund(rt,1000,{order:order.id,tranche:middle.tranche_id})
+  for(let n=0;n<2;n++) await customReceipt(pg,order,{payment_id:middle.tranche_id,refund_id:refund.id,
+    value_cents:1000,payment_stage:'refund',time:refund.completed_at})
   const failed = await draft()
   failOn(failed.id)
   await assert.rejects(pay(failed.id,500,'rollback'))
@@ -239,7 +250,7 @@ test('cart inheritance, terminal native captures, invoice payments and successfu
   assert.deepEqual(await http(pg)(storeEvent,{body:view}),{status:202,data:{event_id:view.event_id,queued:true}})
   for (let i=0;i<2;i++) {
     await projectNativeOrder(pg,order,'cart')
-    await projectNativeOrder(pg,{...order,id:invoiceId,metadata:{is_invoice:true},
+    await projectNativeOrder(pg,{...order,id:invoiceId,display_id:9001,metadata:{is_invoice:true},
       payment_collections:[{payments:[{...payment,id:'inv',refunds:[]}]}]})
     await projectNativeOrder(pg,{...order,id:'anchor',metadata:{custom_order_id:'custom'}})
   }
@@ -250,6 +261,10 @@ test('cart inheritance, terminal native captures, invoice payments and successfu
   assert.equal(results[0].payload_json.items[0].item_id,'variant_1')
   assert.equal(results[1].payload_json.metadata.original_event_id,'std_pay_pay')
   assert.equal(results[2].payment_stage,'invoice_full')
+  assert.equal(results[2].payload_json.invoice_no,'9001')
+  assert.equal(results[2].payload_json.order_id,invoiceId)
+  assert.equal(results[2].payload_json.payment_id,'inv')
+  assert.equal(results[0].payload_json.payment_id,'pay')
   payment.captured_at='2000-01-01'
   assert.deepEqual(capturedPurchases(order,'standard'),[])
   payment.captured_at=new Date().toISOString()
@@ -456,7 +471,7 @@ test('GA retries sign-up automatically and refund by replay without repeating Ze
   assert.deepEqual(ga.slice(2),ga.slice(0,2))
   assert.equal(ga[0].client_id,hints.ga_client_id)
   assert.deepEqual(ga[0].events,[{name:'sign_up',params:{method:'google',session_id:1767225650,engagement_time_msec:1}}])
-  assert.deepEqual(ga[1].events,[{name:'refund',params:{transaction_id:'std_pay_pay_123',currency:'USD',value:3.25,engagement_time_msec:1,session_id:1767225650}}])
+  assert.deepEqual(ga[1].events,[{name:'refund',params:{transaction_id:'std_pay_pay_123',currency:'USD',value:3.25,order_source:'standard',engagement_time_msec:1,session_id:1767225650}}])
   assert.ok((await rows(pg)).every(r=>r.status==='sent'))
   const logs = (await pg.query<Row>('SELECT * FROM d4u_tracking_delivery_log')).rows
   for (const row of [signup,refund]) {
@@ -477,8 +492,9 @@ test('GA-only dispatch previews sign-up and custom card receipts, leaving manual
   const manual = await pay(order.id,25000,'manual')
   await registration(pg,'cus_test')
   for (const tranche_id of [deposit.receipts[0].tranche_id,manual.tranche_id]) {
-    await refundOrder(rt,{actor:finance,id:order.id,body:{tranche_id,amount_cents:1010,
-      reason:'Adjustment',offline_reference:'offline_'+tranche_id,idempotency_key:'refund_'+tranche_id}})
+    const r=await historicalRefund(rt,1010,{order:order.id,tranche:tranche_id})
+    await customReceipt(pg,order,{payment_id:tranche_id,refund_id:r.id,value_cents:1010,payment_stage:'refund',
+      card_id:tranche_id===manual.tranche_id?undefined:issued.id,time:r.completed_at})
   }
   const send = t.mock.method(globalThis,'fetch',async()=>{throw new Error('No network')})
   const scope = {resolve:(key:string)=>key==='tracking' ? {db:pg} : {graph:async()=>({data:[]})}} as any
@@ -496,8 +512,12 @@ test('GA-only dispatch previews sign-up and custom card receipts, leaving manual
   assert.equal(wire.name,'purchase')
   assert.equal(wire.params.transaction_id,all[0].event_id)
   assert.equal(wire.params.value,100)
+  assert.equal(wire.params.order_source,'custom_card')
+  assert.equal(wire.params.payment_method,'paypal')
+  assert.equal(wire.params.payment_type,'paypal')
+  assert.equal(wire.params.payment_stage,'custom_deposit')
   assert.deepEqual(signup,{name:'sign_up',params:{method:'unknown',engagement_time_msec:1}})
-  assert.deepEqual(refund,{name:'refund',params:{transaction_id:wire.params.transaction_id,currency:'USD',value:10.1,engagement_time_msec:1}})
+  assert.deepEqual(refund,{name:'refund',params:{transaction_id:wire.params.transaction_id,currency:'USD',value:10.1,order_source:'custom_card',payment_method:'paypal',payment_type:'paypal',engagement_time_msec:1}})
   assert.doesNotMatch(JSON.stringify(logs),/ga-private|RING|api_secret|@example/)
   process.env.ANALYTICS_ZERNIO_MODE='dry_run'
   assert.deepEqual(await dispatcher(scope).dispatch(),{processed:2})
@@ -872,8 +892,10 @@ test('Contact keeps controlled metadata, captures server context and isolates pa
   const source = {anonymous_id:'visitor',first_touch:{fbclid:'first'}}
   await call(storeAttribution,{body:source,headers})
   const saved = await attribution(pg,'session','visitor')
-  assert.equal((saved.last_touch_json as Row).client_ip_address,'2001:db8::1')
-  assert.equal((saved.last_touch_json as Row).client_user_agent.length,512)
+  assert.doesNotMatch(JSON.stringify(saved),/2001:db8|browser\//)
+  const hints = openTracking('device',(saved.last_touch_json as Row).client_enc)
+  assert.equal(hints.client_ip_address,'2001:db8::1')
+  assert.equal(hints.client_user_agent.length,512)
   const metadata = {channel:'whatsapp',placement:'pdp_custom_quote',product_id:'prod_1',product_handle:'ring'}
   const body = {event_name:'contact',event_id:'web_contact',source:'web',metadata,attribution:source}
   assert.equal((await call(storeEvent,{headers:{...headers,'x-forwarded-for':'bad'},body})).data.queued,true)
@@ -886,8 +908,9 @@ test('Contact keeps controlled metadata, captures server context and isolates pa
   assert.equal(payment.payload_json.value_cents,1234)
   assert.equal(payment.payload_json.currency,'USD')
   assert.deepEqual(contact.payload_json.metadata,metadata)
-  assert.equal(contact.payload_json.client.client_ip_address,'192.0.2.2')
-  assert.equal(payment.payload_json.client.client_ip_address,'2001:db8::1')
+  assert.doesNotMatch(JSON.stringify([contact,payment]),/192\.0\.2|2001:db8|browser\//)
+  assert.equal(openTracking('device',contact.payload_json.client.client_enc).client_ip_address,'192.0.2.2')
+  assert.equal(openTracking('device',payment.payload_json.client.client_enc).client_ip_address,'2001:db8::1')
   assert.equal(payment.customer_id,null)
   assert.equal(view.payload_json.client,undefined)
   assert.doesNotMatch(JSON.stringify([publicEvent(contact as any),publicEvent(payment as any)]),/client_ip_address|client_user_agent/)
@@ -1002,14 +1025,16 @@ test('Item 455 direct cart sync without campaign preserves hints through the nat
     headers:{'x-forwarded-for':'127.0.0.1, 192.0.2.82','user-agent':'Cart browser'}})
   assert.equal(result.status,200)
   const direct = await attribution(pg,'cart','cart_direct')
-  assert.deepEqual(direct.last_touch_json,{client_ip_address:'192.0.2.82',client_user_agent:'Cart browser'})
+  assert.deepEqual(openTracking('device',(direct.last_touch_json as Row).client_enc),{client_ip_address:'192.0.2.82',client_user_agent:'Cart browser'})
   const campaign = {utm_source:'paid',captured_at:new Date().toISOString()}
   await mergeAttribution(pg,{entity_type:'cart',entity_id:'other'},{last_touch:campaign})
   await http(pg)(storeAttribution,{body:{cart_id:'other'},auth_context:{actor_type:'customer',actor_id:'owner'},
     headers:{'x-forwarded-for':'192.0.2.82','user-agent':'Cart browser'}})
   const updated = await attribution(pg,'cart','other')
   assert.equal(updated.last_utm_source,'paid')
-  assert.deepEqual(updated.last_touch_json,{...campaign,...direct.last_touch_json})
+  assert.deepEqual(openTracking('device',(updated.last_touch_json as Row).client_enc),
+    openTracking('device',(direct.last_touch_json as Row).client_enc))
+  assert.deepEqual(updated.last_touch_json,{...campaign,client_enc:(updated.last_touch_json as Row).client_enc})
   await projectNativeOrder(pg,{id:'order_direct',customer_id:'owner',currency_code:'usd',items:[],
     payment_collections:[{payments:[{id:'paid',currency_code:'usd',captured_at:new Date().toISOString(),
       captures:[{amount:12}],refunds:[]}]}]},'cart_direct')
@@ -1099,6 +1124,14 @@ test('v3 native receipts preserve exact cents, applied coupons and normalized pa
     assert.equal(row.payload_json.metadata.shipping_cents,undefined)
     assert.equal(row.payload_json.metadata.tax_cents,undefined)
   }
+  await projectNativeOrder(pg,{...order,payment_collections:[{payments:[{...payment,
+    refunds:[{id:'ref_std_1',status:'succeeded',amount:10,created_at:new Date().toISOString()}]}]}]},undefined,{refundOnly:true})
+  await projectNativeOrder(pg,{...order,id:'ord_two',metadata:{is_invoice:true},payment_collections:[{payments:[
+    {...payment,id:'pay_two',provider_id:'pp_paypal_paypal',data:undefined,
+      refunds:[{id:'ref_inv_1',status:'succeeded',amount:12,created_at:new Date().toISOString()}]}]}]},undefined,{refundOnly:true})
+  const refunds = (await rows(pg)).filter(r=>r.event_name==='order_refunded')
+  assert.deepEqual(refunds.map(r=>[r.order_type,r.payload_json.metadata.payment_method]),
+    [['standard','apple_pay'],['invoice','paypal']])
 })
 
 test('customer login retains GA hints only on the claimed public session and matching touch',async t=>{
@@ -1140,4 +1173,64 @@ test('preview headers and paths short circuit both tracking endpoints before any
   }
   assert.equal((await rows(pg)).length,0)
   assert.equal((await pg.query('SELECT * FROM d4u_attribution_record')).rows.length,0)
+})
+
+test('Store ad fields reach attribution columns and the order payload without touching payment links',async t=>{
+  const pg = await setup(t)
+  const call = http(pg)
+  const fields = {epik:'pin-1',platform:'pinterest',ad_account_id:'567',ad_id:'123456789012345'}
+  const anonymous_id = 'pin-visitor'
+  const body = {event_name:'view_item',event_id:'view-pin',source:'web',
+    attribution:{anonymous_id,platform:'pinterest',ad_account_id:'567',last_touch:{epik:'pin-1',utm_content:fields.ad_id}}}
+  assert.equal((await call(storeEvent,{body})).data.queued,true)
+  const session = await attribution(pg,'session',anonymous_id)
+  for (const [key,value] of Object.entries(fields)) assert.equal(session[key as keyof typeof fields],value)
+  await call(storeAttribution,{body:{cart_id:'cart',anonymous_id},auth_context:{actor_type:'customer',actor_id:'owner'}})
+  await projectNativeOrder(pg,{id:'order',currency_code:'usd',items:[],payment_collections:[{payments:[
+    {id:'pay',currency_code:'usd',captures:[{amount:1}],captured_at:new Date().toISOString(),refunds:[]}]}]},'cart')
+  assert.deepEqual((await rows(pg))[1].payload_json.attribution.last_touch,{...fields,utm_content:fields.ad_id})
+})
+
+test('receipt dimensions use the committed order customer and expose neither mailbox nor contact details',async t=>{
+  const pg = await setup(t)
+  const db = {async query(sql:string,args?:unknown[]) {
+    if (sql.includes('AS sources')) return {rows:[{sources:true}]}
+    if (sql.includes('FROM public.d4u_order_source')) return {rows:[{customer_no:'CUS0001'}]}
+    if (sql.includes('AS ready')) return {rows:[{ready:true}]}
+    if (sql.includes('WITH RECURSIVE seed')) {
+      assert.equal(args?.[0],'CUS0001')
+      return {rows:[{root_customer_no:'CUS0002',active_emails:['buyer@example.test']}]}
+    }
+    if (sql.includes('SELECT crm_id FROM')) return {rows:[{crm_id:'crm_2'}]}
+    return pg.query(sql,args)
+  }} as TrackingDatabase
+  await projectNativeOrder(db,{id:'order_guest',currency_code:'usd',items:[],payment_collections:[{payments:[
+    {id:'pay_guest',currency_code:'usd',captures:[{amount:20}],captured_at:new Date().toISOString(),refunds:[]}]}]})
+  const [event] = await rows(pg)
+  assert.equal(event.payload_json.external_id,'CUS0002')
+  assert.equal(event.payload_json.crm_customer_id,'crm_2')
+  assert.doesNotMatch(JSON.stringify(event),/buyer@example|active_emails/)
+})
+
+test('an engine switch during partial retry cannot redeliver a successful channel',async t=>{
+  const pg = await setup(t)
+  const event = parseStoreTrackingEvent({event_id:'switch',event_name:'lead',source:'web'})
+  await enqueue(pg,{entity_type:'session',entity_id:'session'},event)
+  const common = {mode:'test' as const,enabled:true}
+  const sent = {status:'sent' as const,request:{}}
+  const worker = new TrackingDispatcher(pg,[
+    {...common,name:'zernio',async deliver(){return sent}},
+    {...common,name:'pinterest_capi',async deliver(){return {status:'failed',request:{},retry:true}}},
+  ])
+  await worker.dispatch()
+  const [partial] = await rows(pg)
+  assert.equal(partial.status,'partial_failed')
+  let duplicate = false
+  const retry = new TrackingDispatcher(pg,[
+    {...common,name:'meta_capi',async deliver(){duplicate=true;return sent}},
+    {...common,name:'pinterest_capi',async deliver(){return sent}},
+  ])
+  assert.deepEqual(await retry.replay(partial.id),{event_id:'switch',processed:1})
+  assert.equal(duplicate,false)
+  assert.equal((await rows(pg))[0].status,'sent')
 })

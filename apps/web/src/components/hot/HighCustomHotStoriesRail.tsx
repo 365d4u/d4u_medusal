@@ -7,21 +7,32 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent,
 } from 'react'
-import { HOT_STORY_VIDEOS } from '@/content/pages/hot'
+import { HOT_STORY_VIDEOS, type HotStoryVideoItem } from '@/content/pages/hot'
 import {
   HotChevronLeftIcon,
   HotChevronRightIcon,
   HotPlayIcon,
 } from './HotIcons'
 import { HotStoryPlayer } from './HotStoryPlayer'
+import './hot-stories.css'
 
 const EAGER_POSTER_COUNT = 8
 
 export interface HighCustomHotStoriesRailProps {
+  videos?: readonly HotStoryVideoItem[]
+  heading?: string
+  headingLevel?: 'h1' | 'h2'
+  ariaLabel?: string
+  sectionTestId?: string
   onStoryOpenChange?: (open: boolean) => void
 }
 
 export function HighCustomHotStoriesRail({
+  videos = HOT_STORY_VIDEOS,
+  heading = 'Hot',
+  headingLevel = 'h1',
+  ariaLabel = 'Hot custom jewelry videos',
+  sectionTestId = 'high-custom-hot-section',
   onStoryOpenChange,
 }: HighCustomHotStoriesRailProps = {}) {
   const [seenVideos, setSeenVideos] = useState<ReadonlySet<string>>(
@@ -29,12 +40,17 @@ export function HighCustomHotStoriesRail({
   )
   const [activeIndex, setActiveIndex] = useState<number | null>(null)
   const [canScrollBack, setCanScrollBack] = useState(false)
-  const [canScrollForward, setCanScrollForward] = useState(true)
+  const [canScrollForward, setCanScrollForward] = useState(videos.length > 1)
   const [isDraggingTrack, setIsDraggingTrack] = useState(false)
 
+  const resolvedActiveIndex =
+    activeIndex !== null && activeIndex >= 0 && activeIndex < videos.length
+      ? activeIndex
+      : null
+
   useEffect(() => {
-    onStoryOpenChange?.(activeIndex !== null)
-  }, [activeIndex, onStoryOpenChange])
+    onStoryOpenChange?.(resolvedActiveIndex !== null)
+  }, [resolvedActiveIndex, onStoryOpenChange])
 
   useEffect(() => {
     return () => onStoryOpenChange?.(false)
@@ -57,7 +73,7 @@ export function HighCustomHotStoriesRail({
     syncTrackArrows()
     window.addEventListener('resize', syncTrackArrows, { passive: true })
     return () => window.removeEventListener('resize', syncTrackArrows)
-  }, [syncTrackArrows])
+  }, [syncTrackArrows, videos.length])
 
   const finishTrackDrag = useCallback(() => {
     const track = trackRef.current
@@ -137,30 +153,42 @@ export function HighCustomHotStoriesRail({
     })
   }, [])
 
-  const openVideo = useCallback((index: number) => {
-    const target = HOT_STORY_VIDEOS[index]
-    if (!target) {
-      setActiveIndex(null)
-      return
-    }
-    setActiveIndex(index)
-    setSeenVideos((prev) => {
-      if (prev.has(target.id)) return prev
-      const next = new Set(prev)
-      next.add(target.id)
-      return next
-    })
-  }, [])
+  const openVideo = useCallback(
+    (index: number) => {
+      const target = videos[index]
+      if (!target) {
+        setActiveIndex(null)
+        return
+      }
+      setActiveIndex(index)
+      setSeenVideos((prev) => {
+        if (prev.has(target.id)) return prev
+        const next = new Set(prev)
+        next.add(target.id)
+        return next
+      })
+    },
+    [videos]
+  )
+
+  if (videos.length === 0) {
+    return null
+  }
+
+  const HeadingTag = headingLevel === 'h2' ? 'h2' : 'h1'
+  const headingId =
+    headingLevel === 'h2' ? `${sectionTestId}-title` : 'hc-hot-title'
 
   return (
     <section
-      aria-labelledby="hc-hot-title"
-      data-testid="high-custom-hot-section"
+      className="hc-stories-scope"
+      aria-labelledby={headingId}
+      data-testid={sectionTestId}
     >
       <div className="hc-section-line">
-        <h1 id="hc-hot-title" className="hc-heading">
-          Hot
-        </h1>
+        <HeadingTag id={headingId} className="hc-heading">
+          {heading}
+        </HeadingTag>
         <div className="hc-controls">
           <button
             type="button"
@@ -186,13 +214,13 @@ export function HighCustomHotStoriesRail({
       <div
         ref={trackRef}
         className={`hc-track${isDraggingTrack ? ' hc-drag' : ''}`}
-        aria-label="Hot custom jewelry videos"
+        aria-label={ariaLabel}
         data-testid="hot-stories-track"
         onScroll={syncTrackArrows}
         onPointerDown={handleTrackPointerDown}
         onPointerMove={handleTrackPointerMove}
       >
-        {HOT_STORY_VIDEOS.map((video, index) => {
+        {videos.map((video, index) => {
           const isSeen = seenVideos.has(video.id)
           return (
             <button
@@ -232,10 +260,10 @@ export function HighCustomHotStoriesRail({
         })}
       </div>
 
-      {activeIndex !== null ? (
+      {resolvedActiveIndex !== null ? (
         <HotStoryPlayer
-          videos={HOT_STORY_VIDEOS}
-          activeIndex={activeIndex}
+          videos={videos}
+          activeIndex={resolvedActiveIndex}
           onSelect={openVideo}
           onClose={() => setActiveIndex(null)}
         />

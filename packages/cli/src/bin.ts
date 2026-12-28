@@ -1,4 +1,8 @@
 #!/usr/bin/env node
+import { feedsCommand, feedFlags } from './commands/feeds'
+import { trackingCommand, trackingFlags } from './commands/tracking'
+import { pinsCommand, pinsFlags } from './commands/pins'
+import { storiesCommand, storiesFlags } from './commands/stories'
 import { categoryCommand, categoryFlags } from './commands/category'
 import { parseArgs } from 'node:util'
 import { ApiError, setCommand, asJson, configure, logout, output, showConfig } from './runtime'
@@ -7,12 +11,43 @@ import { readCommand, readFilters } from './commands/read'
 import { content } from './commands/content'
 import { compress } from './commands/compress'
 import { catalog } from './commands/catalog'
-import { skillSync } from './commands/skill'
+import { skillList, skillSync } from './commands/skill'
 import { enforceCachedMinimum, notifyUpdate, scheduleUpdateCheck, upgrade } from './commands/upgrade'
 import { UpgradeRequired, version } from './version'
 import { landingCommand, landingFlags, landingError } from './commands/landing'
+import { lpCommand, lpFlags, LpCommandError } from './commands/lp'
 
 const usage = [
+  'd4u feeds status',
+  'd4u feeds audit [--platform google|meta|pinterest] [--include-custom] [--limit 50]',
+  'd4u feeds sample <google|meta|pinterest> [--include-custom] [--limit 5]',
+  'd4u feeds refresh',
+  'd4u tracking channels list',
+  'd4u tracking channel set <channel> --public-json <file> [--mode disabled|dry_run|test|production] [--engine direct|zernio] [--test-code <code>] [--expected-version <n>] [--confirm-production]',
+  'd4u tracking secret set <channel> [--stdin]',
+  'd4u tracking verify-meta list | set <name> <content> | rm <name>',
+  'd4u tracking test-event <meta|pinterest|ga4> [--event purchase|lead]',
+  'd4u tracking events list [--channel <channel>] [--status <status>] [--limit 20]',
+  'd4u tracking replay <event_id>',
+  'd4u tracking attribution show <id>',
+  'd4u pins list',
+  'd4u pins get [--draft] [--category <scope>]',
+  'd4u pins validate <file.json> [--category <scope>]',
+  'd4u pins set <file.json> [--category <scope>] [--publish]',
+  'd4u pins prepend <file.json> [--category <scope>] [--publish] [--dry-run] [--idempotency-key <key>]',
+  'd4u pins remove --id <id> [--category <scope>] [--publish]',
+  'd4u pins clear [--category <scope>] [--publish]',
+  'd4u pins diff|publish|revoke|history [--category <scope>]',
+  'd4u pins rollback --version <n> [--category <scope>]',
+  'Pins writes support --expected-revision <n> --expected-live-version <n|none>.',
+  'd4u stories list',
+  'd4u stories get --placement high-custom|homepage [--draft]',
+  'd4u stories media upload --video <file> --poster <file> [--id <id>] [--no-compress] [--placement <p>]',
+  'd4u stories validate <items.json> [--placement <p>]',
+  'd4u stories prepend <items.json> --placement <p> [--dry-run] [--publish] [--idempotency-key <key>]',
+  'd4u stories draft <items.json> --placement <p>',
+  'd4u stories revoke|diff|publish|history --placement <p>',
+  'd4u stories rollback --placement <p> --version <n>',
   'd4u storefront config',
   'd4u catalog list [--ids <csv> | --handles <csv>] [--q <keyword>] [--category-id <id>] [--category-handle <handle>] [--tag-ids <csv>] [--collection-id <id>] [--new-arrivals] [--sort featured|date|price_asc|price_desc] [--limit <1..100>] [--offset <n>]',
   'd4u catalog get <handle>',
@@ -20,8 +55,15 @@ const usage = [
   'd4u landing validate <file>',
   'd4u landing preview <file> [--watch] [--draft-id <id>] [--revision <n>]',
   'd4u landing get|status|refresh|revoke <id>',
+  'd4u lp list',
+  'd4u lp scaffold <slug> [--template custom-jewelry|pinterest-lookbook]',
+  'd4u lp check [slug] [--static-only]',
+  'd4u lp preview <slug> [--dry-run] [--static-only]',
+  'd4u lp publish <slug> --confirm',
+  'd4u lp rollback --to <ref> --confirm',
   'd4u version | --version | -v',
   'd4u upgrade [--check] [--force] [--url <manifest_url>]',
+  'd4u skill list',
   'd4u skill sync [--target <dir>]',
   'd4u login [--url <api_url>] [--no-open]',
   'd4u logout',
@@ -78,11 +120,20 @@ let landingMode = ['landing','storefront'].includes(raw[0]) || Object.hasOwn(lan
 
 async function main() {
   if (process.argv.length === 3 && process.argv[2] === '--notify-update') return notifyUpdate().catch(() => {})
+  if (raw[0]==='tracking' && raw.some(arg=>/^--(?:token|secret)(?:=|$)/.test(arg)))
+    throw Error('Credentials must be entered privately or via --stdin')
   const { values, positionals: [command, ...args] } = parseArgs({
     allowPositionals: true,
-    args: raw.slice(0,3).join(' ') === 'category page rollback'
+    args: raw.slice(0,3).join(' ') === 'category page rollback' || ['stories rollback','pins rollback'].includes(raw.slice(0,2).join(' '))
       ? process.argv.slice(2).map(arg => arg.replace(/^--version(?==|$)/,'--release-version')) : process.argv.slice(2),
     options: {
+      'public-json':{type:'string'}, mode:{type:'string'}, engine:{type:'string'}, 'test-code':{type:'string'},
+      platform:{type:'string'}, 'include-custom':{type:'boolean'},
+      'expected-version':{type:'string'}, 'confirm-production':{type:'boolean'}, stdin:{type:'boolean'},
+      event:{type:'string'},channel:{type:'string'},
+      placement:{type:'string'}, draft:{type:'boolean'}, video:{type:'string'}, poster:{type:'string'},
+      id:{type:'string'}, 'no-compress':{type:'boolean'}, publish:{type:'boolean'}, 'idempotency-key':{type:'string'},
+      'expected-revision':{type:'string'},
       name: { type: 'string' }, 'seo-description': { type: 'string' }, active: { type: 'string' },
       'confirm-publish': { type: 'boolean' }, 'expected-live-version': { type: 'string' },
       'restore-entity': { type: 'boolean' }, 'release-version': { type: 'string' }, summary: { type: 'string' },
@@ -103,13 +154,14 @@ async function main() {
       'require-prebuilt': { type: 'boolean' }, 'force-compress': { type: 'boolean' },
       'source-platform': { type: 'string' },
       'dry-run': { type: 'boolean' }, concurrency: { type: 'string' }, from: { type: 'string' }, yes: { type: 'boolean' },
+      template: { type: 'string' }, confirm: { type: 'boolean' }, to: { type: 'string' }, 'static-only': { type: 'boolean' },
     },
   })
   if (values.version) return output({ version }, () => console.log(version))
   if (!command || values.help) return output({ usage }, () => console.log(usage.join('\n')))
   const pushFlags = ['dry-run','concurrency','force-compress','require-prebuilt']
   const allowed: Record<string, string[]> = {
-    ...categoryFlags, ...landingFlags, version: [], upgrade: ['url', 'check', 'force'], 'skill sync': ['target'],
+    ...feedFlags, ...trackingFlags, ...pinsFlags, ...storiesFlags, ...categoryFlags, ...landingFlags, ...lpFlags, version: [], upgrade: ['url', 'check', 'force'], 'skill list': [], 'skill sync': ['target'],
     'config set': ['url'], 'config show': [], whoami: [], login: ['url','no-open'], logout: [],
     'media compress': ['profile','slot','out','recursive','manifest','force','dry-run'],
     'reviews policy': ['from', 'yes'],
@@ -124,7 +176,7 @@ async function main() {
     for (const action of domain === 'reviews' ? ['approve','hide','trash'] : ['publish','unpublish'])
       allowed[domain + ' ' + action] = ['from','yes']
   }
-  const domains = ['storefront','landing',...Object.keys(readFilters)]
+  const domains = ['feeds','tracking','pins','stories','storefront','landing','lp',...Object.keys(readFilters)]
   // Explicit management filters and native product IDs keep the 0.5.1 aliases.
   // Unqualified catalog reads use public projections and never retry with a broader scope.
   const management = command === 'catalog' && (values.management ||
@@ -136,7 +188,9 @@ async function main() {
     allowed[domain + ' list'] = ['q', 'limit', 'offset', ...filters, ...extra]
     allowed[domain + ' get'] = extra
   }
-  const key = command === 'category' && ['page','media'].includes(args[0]) ? 'category '+args.slice(0,2).join(' ')
+  const key = command === 'tracking' ? 'tracking '+args.slice(0,['test-event','replay'].includes(args[0]) ? 1 : 2).join(' ')
+    : command === 'stories' && args[0] === 'media' ? 'stories '+args.slice(0,2).join(' ')
+    : command === 'category' && ['page','media'].includes(args[0]) ? 'category '+args.slice(0,2).join(' ')
     : ['config', ...domains, 'skill', 'media'].includes(command) ? command + ' ' + args[0] : command
   landingMode = !management && Object.hasOwn(landingFlags, key)
   if (!Object.hasOwn(allowed, key)) throw new Error('Unknown command. Run d4u --help')
@@ -151,13 +205,18 @@ async function main() {
     throw new Error('Unexpected arguments. Run d4u --help')
   if (command === 'version') return output({ version }, () => console.log(version))
   if (command === 'upgrade') return upgrade(values)
-  if ([...domains, 'whoami', 'login'].includes(command)) enforceCachedMinimum(values.url)
+  if ([...domains.filter(d => d !== 'lp'), 'whoami', 'login'].includes(command)) enforceCachedMinimum(values.url)
   if (!landingMode && Object.hasOwn(readFilters, command) && ['list', 'get'].includes(args[0]))
     return readCommand(command, args, values)
   if (!asJson && !values.offline && !values['dry-run'] && process.stderr.isTTY) scheduleUpdateCheck()
+  if (command === 'feeds') return feedsCommand(args[0],args.slice(1),values)
+  if (command === 'tracking') return trackingCommand(key,args.slice(key.split(' ').length-1),values)
+  if (command === 'pins') return pinsCommand(args[0],args.slice(1),values)
+  if (command === 'stories') return storiesCommand(key,args.slice(key.split(' ').length-1),values)
   if (command === 'category') return categoryCommand(key,args.slice(key.split(' ').length-1),values)
+  if (command === 'lp') return lpCommand(args[0], args.slice(1), values)
   if (landingMode) return landingCommand(key, args.slice(1), values)
-  if (command === 'skill') return skillSync(values.target)
+  if (command === 'skill') return args[0] === 'list' ? skillList() : skillSync(values.target)
   if (command === 'daily' || command === 'reviews') return content(command, args, values)
   if (command === 'catalog') return catalog(args, values)
   if (command === 'login') return login(values.url, values['no-open'])
@@ -181,8 +240,18 @@ main().catch(error => {
     else console.error(error.message)
     return
   }
+  if (error instanceof LpCommandError) {
+    process.exitCode = 1
+    if (asJson) console.log(JSON.stringify({ code: error.code, error: error.message, ...error.details }))
+    else {
+      console.error(`[${error.code}] ${error.message}`)
+      if (typeof error.details.preview_url === 'string') console.error(`Preview URL: ${error.details.preview_url}`)
+      if (typeof error.details.human_command === 'string') console.error(`Human command: ${error.details.human_command}`)
+    }
+    return
+  }
   process.exitCode = 1
-  if (asJson && raw[0] === 'category' && error instanceof ApiError)
+  if (asJson && ['category','stories','pins'].includes(raw[0]) && error instanceof ApiError)
     console.log(JSON.stringify({ ...error.details,status:error.status,error:error.message }))
   else if (asJson) console.log(JSON.stringify({ error: error.message }))
   else console.error(error.message)

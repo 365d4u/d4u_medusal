@@ -29,7 +29,63 @@ export const SERVER_TRACKING_EVENTS = [
 export const TRACKING_EVENTS = [...STORE_TRACKING_EVENTS, ...SERVER_TRACKING_EVENTS] as const
 export const TRACKING_ENTITIES = ['cart', 'order', 'custom_order', 'invoice', 'customer', 'session'] as const
 export const TRACKING_MODES = ['dry_run', 'test', 'production'] as const
-export const TRACKING_ADAPTERS = ['zernio', 'meta_capi', 'google_ads', 'ga4_mp'] as const
+import type {
+  AdminTrackingChannel,
+  AdminTrackingChannelsResponse,
+  TrackingChannelKey,
+  TrackingDeliveryEngine,
+  TrackingDeliveryMode,
+  TrackingPublicChannels,
+  TrackingChannelSecretStatus,
+  TrackingTestEventResponse,
+  TestEventChannelKey,
+} from './tracking-channels'
+
+import type {
+  CatalogFeedAuditItem,
+  CatalogFeedAuditReport,
+  CatalogFeedExclusionReason,
+  CatalogFeedPlatform,
+  CatalogFeedPlatformStatus,
+  CatalogFeedRefreshResponse,
+  CatalogFeedSampleItem,
+  CatalogFeedSampleResponse,
+  CatalogFeedStatusResponse,
+} from './catalog-feeds'
+import { normalizeCatalogFeedQuery } from './catalog-feeds'
+
+export type {
+  AdminTrackingChannel,
+  AdminTrackingChannelsResponse,
+  TrackingChannelKey,
+  TrackingDeliveryEngine,
+  TrackingDeliveryMode,
+  TrackingPublicChannels,
+  TrackingChannelSecretStatus,
+  TrackingTestEventResponse,
+  TestEventChannelKey,
+  CatalogFeedAuditItem,
+  CatalogFeedAuditReport,
+  CatalogFeedExclusionReason,
+  CatalogFeedPlatform,
+  CatalogFeedPlatformStatus,
+  CatalogFeedRefreshResponse,
+  CatalogFeedSampleItem,
+  CatalogFeedSampleResponse,
+  CatalogFeedStatusResponse,
+}
+
+export const TRACKING_ADAPTERS = [
+  'zernio',
+  'zernio_google_ads',
+  'zernio_ga4',
+  'zernio_pinterest',
+  'zernio_tiktok',
+  'meta_capi',
+  'pinterest_capi',
+  'google_ads',
+  'ga4_mp',
+] as const
 export const TRACKING_STATUSES = ['pending', 'sent', 'partial_failed', 'failed', 'skipped_dry_run'] as const
 export const TRACKING_DELIVERY_STATUSES = [
   'sent',
@@ -192,14 +248,25 @@ export type Ga4MpTrackingAdapterCard = {
   missing_env: string[]
 }
 
-export type MetaCapiTrackingAdapterCard = {
-  key: 'meta_capi'
-  status: 'delegated'
-  delegated_to: 'zernio'
-  implemented: false
-  enabled: false
+export type DirectCapiTrackingAdapterCard = {
+  key: 'meta_capi' | 'pinterest_capi'
+  status: 'active' | 'dry_run' | 'test' | 'disabled'
+  mode: TrackingMode
+  enabled: boolean
+  implemented: true
   note: string
 }
+
+export type MetaCapiTrackingAdapterCard =
+  | DirectCapiTrackingAdapterCard
+  | {
+      key: 'meta_capi'
+      status: 'delegated'
+      delegated_to: 'zernio'
+      implemented: false
+      enabled: false
+      note: string
+    }
 
 export type TrackingAdapterCard =
   | ZernioTrackingAdapterCard
@@ -272,6 +339,9 @@ export const STAFF_PAGE_IDS = [
   'category-preview',
   'category-edit',
   'category-publish',
+  'stories-read',
+  'stories-edit',
+  'stories-publish',
   'landing-edit',
   'landing-preview',
   'customers',
@@ -647,26 +717,52 @@ function parseTrackingAdapterCard(rawCard: unknown): TrackingAdapterCard | 'unkn
     }
   }
 
-  if (rawCard.key === 'meta_capi') {
+  if (rawCard.key === 'meta_capi' || rawCard.key === 'pinterest_capi') {
+    if (rawCard.key === 'meta_capi' && rawCard.status === 'delegated') {
+      if (
+        rawCard.delegated_to !== 'zernio' ||
+        rawCard.implemented !== false ||
+        rawCard.enabled !== false ||
+        typeof rawCard.note !== 'string'
+      ) {
+        throw new AdminApiError(
+          502,
+          'Tracking overview invalid meta_capi adapter card',
+          'INVALID_TRACKING_OVERVIEW'
+        )
+      }
+      return {
+        key: 'meta_capi',
+        status: 'delegated',
+        delegated_to: 'zernio',
+        implemented: false,
+        enabled: false,
+        note: rawCard.note,
+      }
+    }
+    const status = rawCard.status
+    const mode = rawCard.mode
     if (
-      rawCard.status !== 'delegated' ||
-      rawCard.delegated_to !== 'zernio' ||
-      rawCard.implemented !== false ||
-      rawCard.enabled !== false ||
+      typeof status !== 'string' ||
+      !(ZERNIO_CARD_STATUSES as readonly string[]).includes(status) ||
+      typeof mode !== 'string' ||
+      !(TRACKING_MODES as readonly string[]).includes(mode) ||
+      typeof rawCard.enabled !== 'boolean' ||
+      rawCard.implemented !== true ||
       typeof rawCard.note !== 'string'
     ) {
       throw new AdminApiError(
         502,
-        'Tracking overview invalid meta_capi adapter card',
+        `Tracking overview invalid ${rawCard.key} adapter card`,
         'INVALID_TRACKING_OVERVIEW'
       )
     }
     return {
-      key: 'meta_capi',
-      status: 'delegated',
-      delegated_to: 'zernio',
-      implemented: false,
-      enabled: false,
+      key: rawCard.key,
+      status: status as DirectCapiTrackingAdapterCard['status'],
+      mode: mode as TrackingMode,
+      enabled: rawCard.enabled,
+      implemented: true,
       note: rawCard.note,
     }
   }
@@ -926,9 +1022,32 @@ const PHASE3_ERROR_CODES: Record<string, { zh: string; en: string }> = {
   EVENT_NOT_FOUND: { zh: '未找到对应的追踪事件记录', en: 'Tracking event not found.' },
   EVENT_NOT_REPLAYABLE: { zh: '当前事件状态不允许补发（仅失败/部分失败/演练跳过可补发）', en: 'Event status is not replayable.' },
   INVALID_TRACKING_INPUT: { zh: '筛选参数格式无效，请检查后重试', en: 'Invalid tracking filter input.' },
+  INVALID_FEED_INPUT: { zh: '商品目录查询参数无效，请刷新页面后重试', en: 'Invalid catalog feed query parameters.' },
+  CATALOG_FEED_UNAVAILABLE: { zh: '商品目录服务暂不可用，请稍后重试', en: 'Catalog feed service is temporarily unavailable.' },
+  UNKNOWN_FEED: { zh: '未找到对应的平台商品目录', en: 'Unknown catalog feed platform.' },
   INVALID_TRACKING_OVERVIEW: {
     zh: '追踪概览响应不完整或缺少运行模式，已阻止写入操作以防误发。',
     en: 'Tracking overview response is incomplete or missing mode; write blocked fail-closed.',
+  },
+  TRACKING_VERSION_CONFLICT: {
+    zh: '渠道配置已被其他成员更新，请先加载最新版本后再保存。',
+    en: 'Channel configuration was updated by another team member. Reload the latest version before saving.',
+  },
+  HTTPS_REQUIRED: {
+    zh: '为保障密钥安全，保存或清空服务端密钥仅支持在 HTTPS 加密连接下执行。',
+    en: 'Saving or clearing server credentials requires an HTTPS connection.',
+  },
+  AI_SECRET_WRITE_FORBIDDEN: {
+    zh: '当前操作模式不允许写入或修改服务端密钥，请由管理员手动操作。',
+    en: 'Server credentials cannot be modified in assisted mode.',
+  },
+  AI_PRODUCTION_MODE_FORBIDDEN: {
+    zh: '当前操作模式不允许切换到正式回传模式，请由管理员手动确认。',
+    en: 'Switching to production delivery mode requires direct staff confirmation.',
+  },
+  STAFF_OPEN_ID_REQUIRED: {
+    zh: '当前账号缺少员工身份标识，请使用企业账号重新登录后再修改渠道配置。',
+    en: 'Staff identity is required. Please sign in again with your staff account.',
   },
   UPSTREAM_UNAVAILABLE: { zh: '后端服务暂不可达（503），请稍后重试', en: 'Backend service temporarily unavailable (503).' },
   CONTACT_CHANNELS_MOVED: {
@@ -1200,6 +1319,110 @@ export const phase3Api = {
       { method: 'POST', body: {} }
     )
   },
+  getTrackingChannels(signal?: AbortSignal): Promise<AdminTrackingChannelsResponse> {
+    return phase3Request<AdminTrackingChannelsResponse>('/api/admin/tracking/channels', { signal })
+  },
+  updateTrackingChannel<K extends TrackingChannelKey>(
+    channel: K,
+    body: {
+      public_config: TrackingPublicChannels[K]
+      mode?: TrackingDeliveryMode
+      delivery_engine?: TrackingDeliveryEngine
+      test_event_code?: string | null
+      expected_version?: number
+    }
+  ): Promise<{
+    channel: K
+    version: number
+    public_config: TrackingPublicChannels[K]
+    mode: TrackingDeliveryMode
+    delivery_engine: TrackingDeliveryEngine
+    test_event_code: string | null
+    production_gates: AdminTrackingChannel['production_gates']
+  }> {
+    return phase3Request(`/api/admin/tracking/channels/${encodeURIComponent(channel)}`, {
+      method: 'PUT',
+      body,
+    })
+  },
+  updateTrackingChannelSecret(
+    channel: TrackingChannelKey,
+    body: Record<string, string> | { clear: true }
+  ): Promise<TrackingChannelSecretStatus> {
+    return phase3Request<TrackingChannelSecretStatus>(
+      `/api/admin/tracking/channels/${encodeURIComponent(channel)}/secret`,
+      { method: 'PUT', body }
+    )
+  },
+  sendTrackingTestEvent(
+    channel: TestEventChannelKey,
+    event: 'purchase' | 'lead' = 'purchase'
+  ): Promise<TrackingTestEventResponse> {
+    return phase3Request<TrackingTestEventResponse>(
+      `/api/admin/tracking/channels/${encodeURIComponent(channel)}/test-event`,
+      { method: 'POST', body: { event } }
+    )
+  },
+  // ---- Catalog Feeds ----
+  getCatalogFeedStatus(signal?: AbortSignal): Promise<CatalogFeedStatusResponse> {
+    return phase3Request<CatalogFeedStatusResponse>('/api/admin/tracking/feeds/status', { signal })
+  },
+  getCatalogFeedAudit(
+    params: {
+      platform?: CatalogFeedPlatform
+      include_custom?: boolean
+      limit?: number
+    } = {},
+    signal?: AbortSignal
+  ): Promise<CatalogFeedAuditReport> {
+    const normalized = normalizeCatalogFeedQuery(
+      params.platform ?? 'google',
+      Boolean(params.include_custom)
+    )
+    const limit =
+      typeof params.limit === 'number' && Number.isFinite(params.limit)
+        ? Math.min(1000, Math.max(1, Math.trunc(params.limit)))
+        : 50
+    return phase3Request<CatalogFeedAuditReport>(
+      `/api/admin/tracking/feeds/audit${buildQuery({
+        platform: normalized.platform,
+        include_custom: normalized.includeCustom ? '1' : '0',
+        limit,
+      })}`,
+      { signal }
+    )
+  },
+  getCatalogFeedSample(
+    params: {
+      platform?: CatalogFeedPlatform
+      include_custom?: boolean
+      limit?: number
+    } = {},
+    signal?: AbortSignal
+  ): Promise<CatalogFeedSampleResponse> {
+    const normalized = normalizeCatalogFeedQuery(
+      params.platform ?? 'google',
+      Boolean(params.include_custom)
+    )
+    const limit =
+      typeof params.limit === 'number' && Number.isFinite(params.limit)
+        ? Math.min(100, Math.max(1, Math.trunc(params.limit)))
+        : 10
+    return phase3Request<CatalogFeedSampleResponse>(
+      `/api/admin/tracking/feeds/sample${buildQuery({
+        platform: normalized.platform,
+        include_custom: normalized.includeCustom ? '1' : '0',
+        limit,
+      })}`,
+      { signal }
+    )
+  },
+  refreshCatalogFeeds(): Promise<CatalogFeedRefreshResponse> {
+    return phase3Request<CatalogFeedRefreshResponse>('/api/admin/tracking/feeds/refresh', {
+      method: 'POST',
+      body: {},
+    })
+  },
 
   // ---- Staff & 365D IAM Access ----
   getStaffAccess(signal?: AbortSignal): Promise<StaffAccessListResponse> {
@@ -1365,7 +1588,12 @@ const TRACKING_ENTITY_LABELS: Record<TrackingEntityType, { zh: string; en: strin
 
 const TRACKING_ADAPTER_LABELS: Record<TrackingAdapterName, { zh: string; en: string }> = {
   zernio: { zh: 'Zernio 归因', en: 'Zernio' },
+  zernio_google_ads: { zh: 'Zernio (Google Ads)', en: 'Zernio (Google Ads)' },
+  zernio_ga4: { zh: 'Zernio (GA4)', en: 'Zernio (GA4)' },
+  zernio_pinterest: { zh: 'Zernio (Pinterest)', en: 'Zernio (Pinterest)' },
+  zernio_tiktok: { zh: 'Zernio (TikTok)', en: 'Zernio (TikTok)' },
   meta_capi: { zh: 'Meta CAPI', en: 'Meta CAPI' },
+  pinterest_capi: { zh: 'Pinterest CAPI', en: 'Pinterest CAPI' },
   google_ads: { zh: 'Google Ads', en: 'Google Ads' },
   ga4_mp: { zh: 'GA4 服务端', en: 'GA4 MP' },
 }
@@ -1746,6 +1974,9 @@ const STAFF_PAGE_LABELS: Record<string, { zh: string; en: string }> = {
   'category-preview': { zh: '分类页预览', en: 'Category Page Preview' },
   'category-edit': { zh: '分类页编辑', en: 'Category Page Edit' },
   'category-publish': { zh: '分类页发布', en: 'Category Page Publish' },
+  'stories-read': { zh: '故事短视频查看', en: 'View Story Videos' },
+  'stories-edit': { zh: '故事短视频编辑', en: 'Edit Story Videos' },
+  'stories-publish': { zh: '故事短视频发布', en: 'Publish Story Videos' },
   'landing-edit': { zh: '落地页草稿编辑', en: 'Landing Draft Edit' },
   'landing-preview': { zh: '落地页草稿预览', en: 'Landing Draft Preview' },
   customers: { zh: '客户档案管理', en: 'Customers' },

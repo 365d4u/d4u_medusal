@@ -42,7 +42,7 @@ const SIGNED_DECIMAL_RE = /^-?\d{1,19}$/
 const MAX_PG_BIGINT = 9223372036854775807n
 
 export const UNIFIED_STAGE_LABELS: Readonly<Record<StudioStage, string>> = {
-  sketch: '2D Design',
+  sketch: 'Sketch',
   cad: '3D Design',
   production: 'Production',
   ready: 'Ready to Ship',
@@ -51,7 +51,7 @@ export const UNIFIED_STAGE_LABELS: Readonly<Record<StudioStage, string>> = {
 }
 
 export const UNIFIED_MEDIA_STAGE_LABELS: Readonly<Record<StoreMediaStage, string>> = {
-  sketch: '2D Design',
+  sketch: 'Sketch',
   cad: '3D Design',
   production: 'Production',
   finished: 'Finished Piece',
@@ -60,7 +60,7 @@ export const UNIFIED_MEDIA_STAGE_LABELS: Readonly<Record<StoreMediaStage, string
 export const UNIFIED_STAGE_MEDIA_BUCKET_LABELS: Readonly<
   Record<OrderStageMediaBucket | StoreMediaStage, string>
 > = {
-  sketch: '2D Design',
+  sketch: 'Sketch',
   cad: '3D Design',
   wax: 'Wax Mold',
   casting: 'Silver Mold',
@@ -69,7 +69,7 @@ export const UNIFIED_STAGE_MEDIA_BUCKET_LABELS: Readonly<
 }
 
 export const UNIFIED_THRESHOLD_STAGE_LABELS: Readonly<Record<1 | 2 | 3 | 4, string>> = {
-  1: '2D Design',
+  1: 'Sketch',
   2: '3D Design',
   3: 'Production',
   4: 'Delivery',

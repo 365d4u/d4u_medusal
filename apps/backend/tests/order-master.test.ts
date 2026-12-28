@@ -230,7 +230,7 @@ if (process.env.ORDER_MASTER_TEST_PG_DIR) test('PG17 unified orders',async t=>{
     product_total_cents:10000,shipping_fee_cents:500}
   await pg.query(`INSERT INTO product(id,title,handle,status) VALUES ('prod_ring','Real ring','ring','published');
     INSERT INTO customer(id,email,has_account) VALUES ('native','buyer@example.test',true);
-    INSERT INTO d4u_customer_profile(customer_no) VALUES ('CUS1'),('CUS2'),('CUS3');
+    INSERT INTO d4u_customer_profile(customer_no,source) VALUES ('CUS1','legacy_flow_migration'),('CUS2','legacy_flow_migration'),('CUS3','legacy_flow_migration');
     INSERT INTO d4u_customer_identity(id,customer_no,email_normalized,medusa_customer_id)
       VALUES ('CID_'||repeat('C',32),'CUS1','buyer@example.test','native')`)
   // A late Flow snapshot raises an already initialized counter before CLI backfill.

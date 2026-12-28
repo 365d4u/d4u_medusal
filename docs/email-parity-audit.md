@@ -5,7 +5,7 @@
 | 功能 | 旧站实际规则 | 本次处理 / 当前差异 |
 |---|---|---|
 | 未付账单付款链接 | `CustomerInvoiceEmail.php` 给客户发 `Invoice #…` | 已迁移；按此前用户要求独立 Email 字段触发，Note 不控制收件人 |
-| 账单管理员副本 | `salted_fish@foxmail.com` | 保持一致，测试环境为 `zsc@365d4u.com` |
+| 账单管理员副本 | `salted_fish@foxmail.com` | 保持一致，测试环境为 `zsc@365d4u.top` |
 | 付款成功内部通知 | `sendEmail.php` 给 `salted_fish@qq.com` 发 `Order Pay Success#…` | 保持一致，邮件和 RabbitMQ 分通道处理 |
 | 客户付款确认 | WooCommerce `customer_processing_order`，发给订单 `billing_email`；未配置覆盖，默认开启 | 本次补齐，Medusa 对应付款时保存的 `order.email`，确认足额收款后排队 |
 | 付款确认 PDF 附件 | 启用的 PDF Invoices 插件将 invoice 附加到 `customer_processing_order` 和 `customer_completed_order` | 本次为客户付款确认补齐 PDF，复用新站现有账单 PDF 渲染；不附内部备注或后台元数据。版式不承诺与旧插件逐像素相同 |

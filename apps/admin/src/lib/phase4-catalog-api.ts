@@ -89,6 +89,7 @@ export interface AdminVariantInventoryLink {
 }
 
 export interface Phase4ProductVariant extends AdminProductVariant {
+  metadata?: Record<string, unknown> | null
   manage_inventory?: boolean
   allow_backorder?: boolean
   variant_rank?: number
@@ -130,7 +131,7 @@ export const PHASE4_PRODUCT_LIST_FIELDS =
 // variant fields (`id`, `title`, `sku`, `manage_inventory`, `allow_backorder`, `prices.price_rules.*`)
 // while adding inventory links and total quantity.
 export const PHASE4_VARIANT_INVENTORY_FIELDS =
-  '*options,*prices,*inventory_items,*inventory_items.inventory,*inventory_items.inventory.location_levels,+inventory_quantity,+manage_inventory,+allow_backorder'
+  '*options,*prices,*inventory_items,*inventory_items.inventory,*inventory_items.inventory.location_levels,+inventory_quantity,+manage_inventory,+allow_backorder,+metadata'
 
 export const MAX_INVENTORY_QUANTITY = 999_999_999
 export const DEFAULT_MAX_PAGINATION_PAGES = 200
@@ -1199,8 +1200,15 @@ export function buildNativeMediaPayload(
       const id = saved.get(img.url)?.id ?? img.id
       return id ? { id, url: img.url } : { url: img.url }
     }),
-    metadata: mergeProductMetadataSafely(product.metadata, { topLevel, legacy }),
+    metadata: editableProductMetadata(mergeProductMetadataSafely(product.metadata, { topLevel, legacy })),
   }
+}
+
+// The server restores live campaign fields under the same lock as payment settlement.
+function editableProductMetadata(metadata: Record<string, unknown>) {
+  if (!metadata.legacy || typeof metadata.legacy !== 'object') return metadata
+  const { seckill, sale_price_list_id, ...legacy } = metadata.legacy as Record<string, unknown>
+  return { ...metadata, legacy }
 }
 
 export interface OptionValuesBatchDiff {
@@ -1268,7 +1276,7 @@ export type LosslessVariantUpdateBuildResult =
   | { ok: false; reason: 'empty_title' | 'ambiguous_usd' | 'protected_non_usd_prices' }
 
 export function buildLosslessVariantUpdatePayload(
-  variant: Pick<Phase4ProductVariant, 'prices'>,
+  variant: Pick<Phase4ProductVariant, 'prices' | 'metadata' | 'manage_inventory' | 'inventory_quantity'>,
   patch: {
     title: string
     sku: string | null
@@ -1287,6 +1295,12 @@ export function buildLosslessVariantUpdatePayload(
     title: cleanTitle,
     sku: patch.sku && patch.sku.trim() ? patch.sku.trim() : null,
     allow_backorder: Boolean(patch.allow_backorder),
+  }
+
+  if (variant.metadata?.source_stock_status === 'outofstock' &&
+      (patch.allow_backorder || ((patch.manage_inventory ?? variant.manage_inventory) &&
+        (variant.inventory_quantity ?? 0) > 0))) {
+    payload.metadata = { source_stock_status: '' }
   }
 
   if (patch.manage_inventory !== undefined) {
@@ -1830,23 +1844,28 @@ export const phase4CatalogApi = {
   async saveInventoryLocationStock(
     inventoryItem: Pick<AdminInventoryItem, 'id' | 'location_levels'>,
     locationId: string,
-    stockedQuantity: number
-  ): Promise<{ inventory_item?: AdminInventoryItem; mode: 'create' | 'update' }> {
+    stockedQuantity: number,
+    linked?: { productId: string; variant: Phase4ProductVariant }
+  ): Promise<{ inventory_item?: AdminInventoryItem; mode: 'create' | 'update'; stockFlagPending?: boolean }> {
     return enqueueInventoryLevelWrite(inventoryItem.id, locationId, async () => {
       const latestItem = latestConfirmedInventoryItems.get(inventoryItem.id)
       const effectiveItem =
         latestItem && Array.isArray(latestItem.location_levels) ? latestItem : inventoryItem
       const mutation = resolveInventoryLevelMutation(effectiveItem, locationId, stockedQuantity)
-      if (mutation.mode === 'update') {
-        const res = await this.updateInventoryLocationLevel(
-          mutation.inventoryItemId,
-          mutation.locationId,
-          mutation.body
-        )
-        return { ...res, mode: 'update' as const }
+      const res = mutation.mode === 'update'
+        ? await this.updateInventoryLocationLevel(mutation.inventoryItemId, mutation.locationId, mutation.body)
+        : await this.createInventoryLocationLevel(mutation.inventoryItemId, mutation.body)
+      const level = res.inventory_item?.location_levels?.find(l => l.location_id === locationId)
+      if (stockedQuantity > 0 && (level?.available_quantity ?? stockedQuantity) > 0 &&
+          linked?.variant.manage_inventory && linked.variant.metadata?.source_stock_status === 'outofstock') {
+        try {
+          await this.updateProductVariant(linked.productId, linked.variant.id, { metadata: { source_stock_status: '' } })
+        } catch {
+          // The inventory write already succeeded. Keep the confirmed level in the queue cache.
+          return { ...res, mode: mutation.mode, stockFlagPending: true }
+        }
       }
-      const res = await this.createInventoryLocationLevel(mutation.inventoryItemId, mutation.body)
-      return { ...res, mode: 'create' as const }
+      return { ...res, mode: mutation.mode }
     })
   },
 

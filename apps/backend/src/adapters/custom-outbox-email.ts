@@ -1,3 +1,4 @@
+import {liveEmail,logMail} from '../lib/comms/email'
 import { formatCentsToMajorString, formatCentsUsd } from '../shared/contracts'
 import {
   amountCard, brandEmailLayout, brandFooterText, detailCard, emailButton, emailIntro,
@@ -121,13 +122,20 @@ export function customEmailSender(env: NodeJS.ProcessEnv = process.env, createTr
     if (!validInvoiceEmail(email.recipient)) throw new Error('SMTP_INVALID_RECIPIENT')
     const origin = email.self_serve_deposit ? depositOrigin : customOrigin ?? depositOrigin
     if (!origin) throw new Error('Invalid storefront address')
+    const template='custom_order_milestone',order=email.items[0]?.order_no
+    const original=receiptMail(email,origin)
+    const message=await liveEmail(template,email.recipient,original,{ORDER_ID:order,EMAIL:email.recipient,
+      AMOUNT:formatCentsToMajorString(email.items.reduce((n,item)=>n+item.amount_cents,0))},order)
+    if(!message)return 'SUPPRESS_TEMPLATE_DISABLED' as const
     const transport = createTransport(settings.options)
     try {
-      const result = await transport.sendMail({ ...receiptMail(email, origin), from: settings.from,replyTo:support,
+      const result = await transport.sendMail({ ...message, from: settings.from,replyTo:support,
         to: { address: email.recipient }, messageId: '<' + id + '@' + new URL(origin).hostname + '>' })
       if (!result.accepted?.some((value: string) => value.toLowerCase() === email.recipient.toLowerCase()))
         throw new Error('SMTP_RECIPIENT_REJECTED')
+      logMail(template,email.recipient,'sent',order)
     } catch (error:any) {
+      logMail(template,email.recipient,'failed',order)
       if (error.message==='SMTP_RECIPIENT_REJECTED' || (error.responseCode>=400 && error.responseCode<600) ||
           ['ECONNREFUSED','ENOTFOUND','EAI_AGAIN'].includes(error.code) || error.command==='CONN') throw error
       throw new SmtpUnknown('SMTP_UNCONFIRMED')

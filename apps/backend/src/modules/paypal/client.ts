@@ -1,7 +1,7 @@
+import { denyAutomaticRefund } from '../payment-shared/refund-guard'
+import { checkoutInitialization } from './initialization'
 type Credentials = { client_id: string; client_secret: string; environment: string; config_revision?: string }
 
-const refundDeclines = new Set(['REFUND_TIME_LIMIT_EXCEEDED', 'CAPTURE_FULLY_REFUNDED', 'TRANSACTION_REFUSED',
-  'REFUND_AMOUNT_EXCEEDED', 'REFUND_NOT_ALLOWED', 'REFUND_FAILED_INSUFFICIENT_FUNDS'])
 const captureDeclines = new Set(['INSTRUMENT_DECLINED', 'PAYER_CANNOT_PAY', 'TRANSACTION_REFUSED',
   'MAX_NUMBER_OF_PAYMENT_ATTEMPTS_EXCEEDED', 'REDIRECT_PAYER_FOR_ALTERNATE_FUNDING'])
 
@@ -31,10 +31,6 @@ async function orderErrorName(response: Response) {
     'INVALID_REQUEST', 'UNPROCESSABLE_ENTITY', 'RATE_LIMIT_REACHED'].includes(name) ? name : null
 }
 
-export class PayPalRefundDeclined extends Error {
-  constructor(readonly issue: string) { super(issue) }
-}
-
 export class PayPalCaptureDeclined extends PayPalRequestError {
   constructor() { super(422) }
 }
@@ -45,13 +41,24 @@ export class PayPalClient {
     private requestTimeoutMs = 30_000) {}
 
   async request(options: Credentials, route: string, method = 'GET', body?: unknown, requestId?: string, signal?: AbortSignal) {
+    // Fail closed before OAuth, including for encoded or noncanonical write paths.
+    // Read-only refund lookups remain available for reconciliation.
+    if (method.toUpperCase() !== 'GET' && !(method === 'POST' && (
+      route === '/v2/checkout/orders' || route === '/v1/notifications/verify-webhook-signature' ||
+      /^\/v2\/checkout\/orders\/[A-Za-z0-9_-]+\/capture$/.test(route)
+    ))) denyAutomaticRefund()
+    if (/\/refund(?:[/?#]|$)/i.test(route)) denyAutomaticRefund()
     const base = options.environment === 'production' ? 'https://api-m.paypal.com' : 'https://api-m.sandbox.paypal.com'
     const key = [base, options.client_id, options.config_revision ?? 'environment'].join(':')
+    const current=checkoutInitialization.getStore()
+    const trace=current && requestId && current.session===requestId && method==='POST' && route==='/v2/checkout/orders' ? current : undefined
     let token = this.tokens.get(key)
     if (!token || token.expires <= Date.now()) {
+      if (trace) trace.stage='oauth'
       const response = await this.transport(base + '/v1/oauth2/token', { method: 'POST', redirect: 'error',
         headers: { Authorization: 'Basic ' + Buffer.from(options.client_id + ':' + options.client_secret).toString('base64'),
           'Content-Type': 'application/x-www-form-urlencoded' }, body: 'grant_type=client_credentials', signal: signal ?? AbortSignal.timeout(this.oauthTimeoutMs) })
+      if (trace) trace.status=response.status
       if (!response.ok) throw new PayPalAuthenticationError(response.status)
       const result = await response.json()
       if (typeof result.access_token !== 'string' || !result.access_token) throw new PayPalAuthenticationError(response.status)
@@ -59,23 +66,21 @@ export class PayPalClient {
       for (const [id, saved] of this.tokens) if (saved.expires <= Date.now()) this.tokens.delete(id)
       this.tokens.set(key, token)
     }
+    if (trace) { trace.stage='create_order'; trace.status=undefined }
     const response = await this.transport(base + route, { method, redirect: 'error', headers: {
       Authorization: 'Bearer ' + token.value, 'Content-Type': 'application/json', Prefer: 'return=representation',
       ...(requestId ? { 'PayPal-Request-Id': requestId } : {}) },
       body: body === undefined ? undefined : JSON.stringify(body), signal: signal ?? AbortSignal.timeout(this.requestTimeoutMs) })
+    if (trace) trace.status=response.status
     if (!response.ok) {
+      if (trace && response.headers.get('content-type')?.split(';')[0].trim().toLowerCase()==='application/json')
+        trace.recordError(await response.json().catch(()=>null))
       if (method === 'GET' && /^\/v2\/checkout\/orders\/[A-Z0-9]{1,20}$/.test(route))
         throw new PayPalOrderRequestError(response.status, await orderErrorName(response))
       if (response.status === 422 && method === 'POST' && route.endsWith('/capture')) {
         const error = await response.json().catch(() => null)
         if (Array.isArray(error?.details) && error.details.some(detail => captureDeclines.has(detail?.issue)))
           throw new PayPalCaptureDeclined()
-      }
-      if (response.status >= 400 && response.status < 500 && method === 'POST' && route.endsWith('/refund')) {
-        const error = await response.json().catch(() => null)
-        const issues = Array.isArray(error?.details) ? error.details.map(d => d?.issue) : []
-        const decline = [error?.name, ...issues].find(issue => refundDeclines.has(issue))
-        if (decline) throw new PayPalRefundDeclined(decline)
       }
       throw new PayPalRequestError(response.status)
     }

@@ -1,3 +1,4 @@
+import { hasConsoleAccess } from '@/lib/permissions'
 import { NextResponse } from 'next/server'
 import {
   getMedusaBackendUrl,
@@ -138,7 +139,7 @@ export async function POST(request: Request) {
   }
 
   // Explicitly require an active enabled grant (fail-closed when grant is null or disabled)
-  if (!meJson.grant || meJson.grant.enabled !== true) {
+  if (!hasConsoleAccess(meJson.grant)) {
     return NextResponse.json(
       {
         code: 'ADMIN_ACCESS_PENDING',
