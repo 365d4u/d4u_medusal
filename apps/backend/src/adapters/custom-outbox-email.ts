@@ -113,8 +113,7 @@ export function receiptMail(receipt: ReceiptEmail, origin: string) {
 
 export function customEmailSender(env: NodeJS.ProcessEnv = process.env, createTransport = require('nodemailer').createTransport) {
   if (!['1', 'true'].includes(env.CUSTOM_ORDER_EMAIL_ENABLED ?? '')) return null
-  const support = 'support@365d4u.com'
-  const settings = paidSmtpSettings({...env,PAID_SMTP_FROM:support})
+  const settings = paidSmtpSettings(env)
   const depositOrigin = secureEmailUrl(env.STOREFRONT_ORIGIN?.trim() || 'https://www.365d4u.com')?.origin
   const customOrigin = resolveCustomStorefrontUrl(env.CUSTOM_STOREFRONT_URL?.trim() || env.STOREFRONT_URL)
   if (!settings) return null
@@ -129,7 +128,7 @@ export function customEmailSender(env: NodeJS.ProcessEnv = process.env, createTr
     if(!message)return 'SUPPRESS_TEMPLATE_DISABLED' as const
     const transport = createTransport(settings.options)
     try {
-      const result = await transport.sendMail({ ...message, from: settings.from,replyTo:support,
+      const result = await transport.sendMail({ ...message, from: settings.from, replyTo: settings.from.address,
         to: { address: email.recipient }, messageId: '<' + id + '@' + new URL(origin).hostname + '>' })
       if (!result.accepted?.some((value: string) => value.toLowerCase() === email.recipient.toLowerCase()))
         throw new Error('SMTP_RECIPIENT_REJECTED')

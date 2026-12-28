@@ -14,6 +14,7 @@ import {
   formatShippingFeeBillBadge,
   formatShippingMethodTransition,
   isFlowMilestoneItem,
+  isInternalPaymentRef,
   isSelfServeDepositReceipt,
   isShippingFeeBillItem,
   isShippingUpgrade,
@@ -42,7 +43,7 @@ export function CardPaidReceiptView({
   const paidCurrency = paidReceipt?.currency_code ?? card.currency_code
   const paidAt = paidReceipt?.paid_at ?? card.executed_at ?? null
   const paidSubtitle = [
-    /^(?:CC_)?[0-9a-f-]{32,}$/i.test(card.card_no) ? null : `Card ${card.card_no}`,
+    isInternalPaymentRef(card.card_no) ? null : `Card ${card.card_no}`,
     paidAt ? `Paid ${formatDateTime(paidAt)}` : null,
   ]
     .filter(Boolean)
@@ -111,12 +112,19 @@ export function CardPaidReceiptView({
             }
           }
           const matchedItem = itemById.get(item.custom_order_id)
+          const fallbackOrderNo = isInternalPaymentRef(item.custom_order_no)
+            ? ''
+            : item.custom_order_no
+          const matchedTitle = matchedItem
+            ? resolvePaymentCardItemTitle(matchedItem)
+            : ''
           return {
             item_type: 'custom_order' as const,
             order_no: item.custom_order_no,
-            title: matchedItem
-              ? resolvePaymentCardItemTitle(matchedItem)
-              : item.custom_order_no,
+            title:
+              matchedTitle && !isInternalPaymentRef(matchedTitle)
+                ? matchedTitle
+                : fallbackOrderNo || 'Custom Commission',
             amount_cents: item.allocated_amount_cents,
           }
         })
@@ -197,9 +205,21 @@ export function CardPaidReceiptView({
                       <p className="text-xs font-medium text-[#111111] break-words [overflow-wrap:anywhere]">
                         {formatShippingMethodTransition(item)}
                       </p>
-                      <p className="text-xs text-[#595959] tabular-nums break-words [overflow-wrap:anywhere]">
-                        Order #{item.source_order_no} · Bill {item.bill_no}
-                      </p>
+                      {(() => {
+                        const metaParts = [
+                          !isInternalPaymentRef(item.source_order_no)
+                            ? `Order #${item.source_order_no}`
+                            : null,
+                          !isInternalPaymentRef(item.bill_no)
+                            ? `Bill ${item.bill_no}`
+                            : null,
+                        ].filter(Boolean)
+                        return metaParts.length > 0 ? (
+                          <p className="text-xs text-[#595959] tabular-nums break-words [overflow-wrap:anywhere]">
+                            {metaParts.join(' · ')}
+                          </p>
+                        ) : null
+                      })()}
                     </div>
                     <p className="text-sm font-semibold text-[#15803D] shrink-0 tabular-nums">
                       <MoneyText cents={item.amount_cents} currencyCode={paidCurrency} />
@@ -257,22 +277,35 @@ export function CardPaidReceiptView({
                     )
                   })()
                 ) : (
-                  <div
-                    key={`${item.order_no}-${idx}`}
-                    className="p-4 flex items-center justify-between gap-4"
-                  >
-                    <div className="min-w-0 space-y-1">
-                      <p className="text-sm font-semibold text-[#0B0B0B]">
-                        {item.title || item.order_no}
-                      </p>
-                      <p className="text-xs text-[#595959] tabular-nums">
-                        Order {item.order_no} · Insured Physical Delivery
-                      </p>
-                    </div>
-                    <p className="text-sm font-semibold text-[#15803D] shrink-0 tabular-nums">
-                      <MoneyText cents={item.amount_cents} currencyCode={paidCurrency} />
-                    </p>
-                  </div>
+                  (() => {
+                    const visibleOrderNo = !isInternalPaymentRef(item.order_no)
+                      ? item.order_no
+                      : null
+                    const visibleTitle =
+                      item.title && !isInternalPaymentRef(item.title)
+                        ? item.title
+                        : visibleOrderNo || 'Custom Commission'
+                    return (
+                      <div
+                        key={`${item.order_no}-${idx}`}
+                        className="p-4 flex items-center justify-between gap-4"
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <p className="text-sm font-semibold text-[#0B0B0B]">
+                            {visibleTitle}
+                          </p>
+                          <p className="text-xs text-[#595959] tabular-nums">
+                            {visibleOrderNo
+                              ? `Order ${visibleOrderNo} · Insured Physical Delivery`
+                              : 'Insured Physical Delivery'}
+                          </p>
+                        </div>
+                        <p className="text-sm font-semibold text-[#15803D] shrink-0 tabular-nums">
+                          <MoneyText cents={item.amount_cents} currencyCode={paidCurrency} />
+                        </p>
+                      </div>
+                    )
+                  })()
                 )
               )}
             </div>
@@ -296,20 +329,42 @@ export function CardPaidReceiptView({
                 : 'Pieces Not Included in This Payment'}
             </p>
             <p className="text-xs text-[#595959] tabular-nums break-words [overflow-wrap:anywhere]">
-              {(card.deselected_order_ids ?? [])
-                .map((id) => {
-                  const matched = itemById.get(id)
-                  if (!matched) return id
-                  if (isShippingFeeBillItem(matched)) {
-                    return `${formatShippingFeeBillBadge(matched)} ${matched.bill_no} (Order #${matched.source_order_no})`
-                  }
-                  if (isFlowMilestoneItem(matched)) {
-                    return `Order ${matched.order_no}`
-                  }
-                  return `Order ${matched.custom_order_no}`
-                })
-                .join(', ')}{' '}
-              — these deselected items remain unpaid.
+              {(() => {
+                const labels = (card.deselected_order_ids ?? [])
+                  .map((id) => {
+                    const matched = itemById.get(id)
+                    if (!matched) return null
+                    if (isShippingFeeBillItem(matched)) {
+                      const billPart = !isInternalPaymentRef(matched.bill_no)
+                        ? ` ${matched.bill_no}`
+                        : ''
+                      const orderPart = !isInternalPaymentRef(matched.source_order_no)
+                        ? ` (Order #${matched.source_order_no})`
+                        : ''
+                      return `${formatShippingFeeBillBadge(matched)}${billPart}${orderPart}`
+                    }
+                    if (isFlowMilestoneItem(matched)) {
+                      if (!isInternalPaymentRef(matched.order_no)) {
+                        return `Order ${matched.order_no}`
+                      }
+                      const flowTitle = resolvePaymentCardItemTitle(matched)
+                      return !isInternalPaymentRef(flowTitle)
+                        ? flowTitle
+                        : 'Custom Commission'
+                    }
+                    if (!isInternalPaymentRef(matched.custom_order_no)) {
+                      return `Order ${matched.custom_order_no}`
+                    }
+                    const customTitle = resolvePaymentCardItemTitle(matched)
+                    return !isInternalPaymentRef(customTitle)
+                      ? customTitle
+                      : 'Custom Commission'
+                  })
+                  .filter((label): label is string => Boolean(label))
+                return labels.length > 0
+                  ? `${labels.join(', ')} — these deselected items remain unpaid.`
+                  : 'Deselected items on this payment card remain unpaid.'
+              })()}
             </p>
           </Card>
         ) : null}

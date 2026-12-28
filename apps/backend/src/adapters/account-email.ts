@@ -3,11 +3,11 @@ import { createHash } from 'node:crypto'
 import type { Readable } from 'node:stream'
 import nodemailer from 'nodemailer'
 import { renderAccountEmail } from '../lib/account-email-template'
-import { paidSmtpSettings } from '../lib/paid-smtp'
+import { accountSmtpSettings } from '../lib/paid-smtp'
 import { AccountError } from '../modules/customer-account/errors'
 import type { OtpSender } from '../modules/customer-account/otp'
 
-type Settings = NonNullable<ReturnType<typeof paidSmtpSettings>>
+type Settings = NonNullable<ReturnType<typeof accountSmtpSettings>>
 type Pool = { key: string; transport: ReturnType<typeof createPool>; active: number }
 let cached: Pool | undefined
 const streams = new WeakMap<AbortSignal, Readable>()
@@ -70,7 +70,7 @@ function classify(error: unknown, signal: AbortSignal, expired: boolean) {
 }
 
 export function accountMailer(): OtpSender {
-  const settings = paidSmtpSettings()
+  const settings = accountSmtpSettings()
   if (!settings) {
     retire()
     throw unavailable()

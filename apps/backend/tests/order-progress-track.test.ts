@@ -614,7 +614,7 @@ async function exercisePayments(t:TestContext,{db,rt,psp,id}:Awaited<ReturnType<
   assert.deepEqual(events.map(e=>e.delivery_channel).sort(),['amqp','customer_email','webhook'])
   const mail:string[]=[]
   await dispatchPendingCustomOutboxEvents(rt,{env:{CUSTOM_ORDER_EMAIL_ENABLED:'1',CUSTOM_STOREFRONT_URL:'https://store.example.test',
-    PAID_SMTP_HOST:'mail.example.test',PAID_SMTP_USER:'test',PAID_SMTP_PASSWORD:'test'},
+    PAID_SMTP_HOST:'mail.example.test',PAID_SMTP_USER:'test',PAID_SMTP_PASSWORD:'test',PAID_SMTP_FROM:'orders@example.test'},
     createTransport:()=>({async sendMail(msg){mail.push(msg.text);return {accepted:[email]}},close(){}})})
   assert.equal(mail.length,1)
   assert.match(mail[0],/600\.00/)

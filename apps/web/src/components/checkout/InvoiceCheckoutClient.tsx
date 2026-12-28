@@ -62,8 +62,10 @@ import {
 } from '@/lib/checkout-validation'
 import {
   isFlowMilestoneItem,
+  isInternalPaymentRef,
   isSelfServeDepositReceipt,
   isShippingFeeBillItem,
+  isShippingUpgrade,
   paymentTargetId,
   subscribePaymentSessionChanges,
   type PublicPaymentCard,
@@ -132,6 +134,96 @@ export function buildUnifiedResolveMarket(
   const bill = (sameAddress ? shippingCountry : billingCountry).trim()
   if (!COUNTRY_CODE_RE.test(ship) || !COUNTRY_CODE_RE.test(bill)) return undefined
   return { shipping_country: ship, billing_country: bill }
+}
+
+export function resolveUnifiedCheckoutHeading({
+  invoice,
+  card,
+  isSelfServeDepositTarget = false,
+}: {
+  invoice?: Pick<PublicInvoiceView, 'display_id'>
+  card?: Pick<PublicPaymentCard, 'items' | 'masked_customer_email'>
+  isSelfServeDepositTarget?: boolean
+}): { title: string; titleDetail?: string } {
+  if (invoice && !card) {
+    return {
+      title: 'Invoice payment',
+      titleDetail: `Order #${invoice.display_id}`,
+    }
+  }
+  if (!card) {
+    return {
+      title: isSelfServeDepositTarget ? 'Custom Design Deposit' : 'Invoice payment',
+    }
+  }
+  const hasShipping = card.items.some(isShippingFeeBillItem)
+  const isShippingOnly = hasShipping && card.items.every(isShippingFeeBillItem)
+  const isMixed = hasShipping && card.items.some((item) => !isShippingFeeBillItem(item))
+  const allShippingUpgrades =
+    isShippingOnly &&
+    card.items.every((item) => isShippingFeeBillItem(item) && isShippingUpgrade(item))
+  const hasFlowMilestone = card.items.some(isFlowMilestoneItem)
+  const isSingleCustomDeposit =
+    isSelfServeDepositTarget ||
+    (card.items.length === 1 &&
+      !hasShipping &&
+      !hasFlowMilestone &&
+      (card.items[0]?.item_kind === 'new_draft_deposit' ||
+        (card.items[0]?.item_kind as string | undefined) === 'draft_deposit'))
+
+  if (isSingleCustomDeposit) {
+    return { title: 'Custom Design Deposit' }
+  }
+
+  const title = isShippingOnly
+    ? allShippingUpgrades
+      ? 'Review Your Logistics Upgrade'
+      : 'Review Your Shipping Fee'
+    : isMixed
+      ? 'Review Your Order & Shipping'
+      : 'Secure Payment'
+
+  const formalOrderNos = Array.from(
+    new Set(
+      card.items
+        .map((item) => {
+          if (isFlowMilestoneItem(item)) return item.order_no
+          if (isShippingFeeBillItem(item)) return null
+          return item.custom_order_no
+        })
+        .map((value) => (typeof value === 'string' ? value.trim() : ''))
+        .filter((value) => Boolean(value) && !isInternalPaymentRef(value))
+    )
+  )
+
+  if (formalOrderNos.length === 1) {
+    return { title, titleDetail: `Order ${formalOrderNos[0]}` }
+  }
+  if (formalOrderNos.length === 2) {
+    return {
+      title,
+      titleDetail: `Order ${formalOrderNos[0]} · Order ${formalOrderNos[1]}`,
+    }
+  }
+  if (formalOrderNos.length > 2) {
+    return { title, titleDetail: `${formalOrderNos.length} Custom Orders` }
+  }
+
+  if (isShippingOnly && card.items.length === 1 && isShippingFeeBillItem(card.items[0])) {
+    const sourceOrderNo = card.items[0].source_order_no?.trim()
+    if (sourceOrderNo && !isInternalPaymentRef(sourceOrderNo)) {
+      return {
+        title,
+        titleDetail: `Order #${sourceOrderNo.replace(/^#/, '')}`,
+      }
+    }
+  }
+
+  const maskedEmail = card.masked_customer_email?.trim()
+  return {
+    title,
+    titleDetail: maskedEmail ? `Order for ${maskedEmail}` : undefined,
+  }
 }
 
 type CardTarget = Extract<UnifiedTargetLocator, {kind:'payment_card' | 'self_serve_deposit'}>
@@ -843,11 +935,17 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
     }
   })
 
+  const heading = resolveUnifiedCheckoutHeading({
+    invoice,
+    card,
+    isSelfServeDepositTarget: deposit,
+  })
+
   return (
     <UnifiedCheckoutLayout
       testId={card ? 'card-unpaid-checkout' : 'invoice-unpaid-checkout'}
-      title={deposit ? 'Custom Design Deposit' : card ? 'Secure Payment' : 'Invoice payment'}
-      titleDetail={invoice ? <>Order #{invoice.display_id}</> : card?.card_no || undefined}
+      title={heading.title}
+      titleDetail={heading.titleDetail}
       headSlot={
         availableMethods.some((method) => method.available && method.id === cardProvider) ? (
           <CardResources sandbox={cardSandbox} />

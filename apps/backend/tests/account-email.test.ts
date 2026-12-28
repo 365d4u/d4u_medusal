@@ -4,6 +4,9 @@ import { createServer } from 'node:net'
 import { once } from 'node:events'
 import nodemailer, { type SendMailOptions, type SMTPPoolOptions } from 'nodemailer'
 import { accountMailer, resetAccountEmailTransporterForTests } from '../src/adapters/account-email'
+import { customEmailSender } from '../src/adapters/custom-outbox-email'
+import { sendOutboxMail } from '../src/lib/mail-outbox'
+import { accountSmtpSettings, paidSmtpSettings } from '../src/lib/paid-smtp'
 import { loginOtpDeliveryTimeoutMs } from '../src/modules/customer-account/otp'
 import { renderAccountEmail } from '../src/lib/account-email-template'
 import { mailEscape } from '../src/lib/mail-escape'
@@ -135,6 +138,8 @@ function configureSmtp(t: TestContext) {
   for (const [key, value] of Object.entries(env)) setEnv(t, key, value)
   setEnv(t, 'PAID_SMTP_PORT', '465')
   setEnv(t, 'PAID_SMTP_SECURE', 'true')
+  for (const key of ['ACCOUNT_SMTP_HOST', 'ACCOUNT_SMTP_PORT', 'ACCOUNT_SMTP_SECURE',
+    'ACCOUNT_SMTP_USER', 'ACCOUNT_SMTP_PASSWORD', 'ACCOUNT_SMTP_FROM']) setEnv(t, key)
 }
 
 test('accountMailer composes UTF-8 multipart/alternative without attachments for all purposes', async t => {
@@ -402,4 +407,129 @@ test('real SMTP pool retries a stale connection before DATA but never replays a 
   assert.equal(connections, 2)
   assert.equal(envelopes, 4)
   assert.equal(bodies, 3)
+})
+
+test('accountSmtpSettings falls back to PAID_SMTP_* when unset and inherits unset host/port/secure when configured', () => {
+  const paidEnv: NodeJS.ProcessEnv = {
+    PAID_SMTP_HOST: 'smtp.paid.invalid', PAID_SMTP_PORT: '587', PAID_SMTP_SECURE: 'false',
+    PAID_SMTP_USER: 'orders@365d4u.com', PAID_SMTP_PASSWORD: 'paid-password', PAID_SMTP_FROM: 'orders@365d4u.com',
+  }
+  assert.deepEqual(accountSmtpSettings(paidEnv), paidSmtpSettings(paidEnv))
+  assert.deepEqual(accountSmtpSettings({
+    ...paidEnv, ACCOUNT_SMTP_HOST: '', ACCOUNT_SMTP_PORT: '   ', ACCOUNT_SMTP_SECURE: '',
+    ACCOUNT_SMTP_USER: '', ACCOUNT_SMTP_PASSWORD: '', ACCOUNT_SMTP_FROM: '',
+  }), paidSmtpSettings(paidEnv))
+
+  const sharedHost = accountSmtpSettings({
+    ...paidEnv, ACCOUNT_SMTP_USER: 'noreply@365d4u.com', ACCOUNT_SMTP_PASSWORD: 'otp-password',
+    ACCOUNT_SMTP_FROM: 'noreply@365d4u.com',
+  })
+  assert.deepEqual(sharedHost?.from, { name: '365D4U', address: 'noreply@365d4u.com' })
+  assert.equal(sharedHost?.options.host, 'smtp.paid.invalid')
+  assert.equal(sharedHost?.options.port, 587)
+  assert.equal(sharedHost?.options.secure, false)
+  assert.deepEqual(sharedHost?.options.auth, { user: 'noreply@365d4u.com', pass: 'otp-password' })
+  assert.equal(paidSmtpSettings(paidEnv)?.from.address, 'orders@365d4u.com')
+
+  const defaultPortAndSecure = accountSmtpSettings({
+    PAID_SMTP_HOST: 'smtp.paid.invalid',
+    ACCOUNT_SMTP_USER: 'noreply@365d4u.com', ACCOUNT_SMTP_PASSWORD: 'otp-password',
+    ACCOUNT_SMTP_FROM: 'noreply@365d4u.com',
+  })
+  assert.equal(defaultPortAndSecure?.options.host, 'smtp.paid.invalid')
+  assert.equal(defaultPortAndSecure?.options.port, 465)
+  assert.equal(defaultPortAndSecure?.options.secure, true)
+
+  const standalone = accountSmtpSettings({
+    ACCOUNT_SMTP_HOST: 'smtp.otp.invalid', ACCOUNT_SMTP_PORT: '2465', ACCOUNT_SMTP_SECURE: 'true',
+    ACCOUNT_SMTP_USER: 'noreply@365d4u.com', ACCOUNT_SMTP_PASSWORD: 'otp-password',
+    ACCOUNT_SMTP_FROM: 'noreply@365d4u.com',
+  })
+  assert.equal(standalone?.options.host, 'smtp.otp.invalid')
+  assert.equal(standalone?.options.port, 2465)
+  assert.equal(standalone?.options.secure, true)
+  assert.equal(paidSmtpSettings({ ACCOUNT_SMTP_HOST: 'smtp.otp.invalid', ACCOUNT_SMTP_USER: 'u', ACCOUNT_SMTP_PASSWORD: 'p', ACCOUNT_SMTP_FROM: 'a@b.test' }), null)
+
+  // Partial ACCOUNT_SMTP_* fails closed instead of mixing credentials with PAID_SMTP_*.
+  assert.equal(accountSmtpSettings({ ...paidEnv, ACCOUNT_SMTP_USER: 'noreply@365d4u.com', ACCOUNT_SMTP_FROM: 'noreply@365d4u.com' }), null)
+  assert.equal(accountSmtpSettings({ ACCOUNT_SMTP_USER: 'noreply@365d4u.com', ACCOUNT_SMTP_PASSWORD: 'otp-password', ACCOUNT_SMTP_FROM: 'noreply@365d4u.com' }), null)
+})
+
+test('accountMailer and order mailers use isolated credentials, senders and transports when ACCOUNT_SMTP_* is configured', async t => {
+  configureSmtp(t)
+  setEnv(t, 'PAID_SMTP_HOST', 'smtp.shared.invalid')
+  setEnv(t, 'PAID_SMTP_PORT', '465')
+  setEnv(t, 'PAID_SMTP_SECURE', 'true')
+  setEnv(t, 'PAID_SMTP_USER', 'orders@365d4u.com')
+  setEnv(t, 'PAID_SMTP_PASSWORD', 'orders-secret')
+  setEnv(t, 'PAID_SMTP_FROM', 'orders@365d4u.com')
+  setEnv(t, 'CUSTOM_ORDER_EMAIL_ENABLED', 'true')
+  setEnv(t, 'CUSTOM_STOREFRONT_URL', 'https://www.365d4u.com')
+
+  const transports: { options: SMTPPoolOptions; closed: number; messages: SendMailOptions[] }[] = []
+  t.mock.method(nodemailer, 'createTransport', (options: SMTPPoolOptions) => {
+    const entry = { options, closed: 0, messages: [] as SendMailOptions[] }
+    transports.push(entry)
+    return {
+      use() {},
+      close() { entry.closed++ },
+      async sendMail(message: SendMailOptions) {
+        entry.messages.push(message)
+        const address = typeof message.to === 'string'
+          ? message.to
+          : (message.to as { address?: string } | undefined)?.address ?? recipient
+        return { accepted: [address], messageId: message.messageId ?? '<ok>' }
+      },
+    }
+  })
+
+  const { signal } = new AbortController()
+  // 1) Without ACCOUNT_SMTP_*, OTP falls back to PAID_SMTP_*.
+  await accountMailer()(recipient, 'login', '008705', signal, Date.now() + 6000)
+  assert.equal(transports.length, 1)
+  assert.deepEqual(transports[0].options.auth, { user: 'orders@365d4u.com', pass: 'orders-secret' })
+  assert.deepEqual(transports[0].messages[0].from, { name: '365D4U', address: 'orders@365d4u.com' })
+
+  // 2) Configure independent ACCOUNT_SMTP_* credentials and sender (inheriting shared host/port/secure).
+  setEnv(t, 'ACCOUNT_SMTP_USER', 'noreply@365d4u.com')
+  setEnv(t, 'ACCOUNT_SMTP_PASSWORD', 'noreply-secret')
+  setEnv(t, 'ACCOUNT_SMTP_FROM', 'noreply@365d4u.com')
+
+  await accountMailer()(recipient, 'login', '008705', signal, Date.now() + 6000)
+  assert.equal(transports.length, 2)
+  assert.equal(transports[0].closed, 1)
+  assert.equal(transports[1].options.host, 'smtp.shared.invalid')
+  assert.equal(transports[1].options.port, 465)
+  assert.equal(transports[1].options.secure, true)
+  assert.equal(transports[1].options.pool, true)
+  assert.deepEqual(transports[1].options.auth, { user: 'noreply@365d4u.com', pass: 'noreply-secret' })
+  assert.deepEqual(transports[1].messages[0].from, { name: '365D4U', address: 'noreply@365d4u.com' })
+  assert.ok(String(transports[1].messages[0].html).includes('support@365d4u.com'))
+
+  // 3) Order / payment outbox mail still uses PAID_SMTP_* and creates its own non-pooled transport.
+  await sendOutboxMail({ subject: 'Order paid', html: '<p>Paid</p>', text: 'Paid', messageId: '<ord-1@365d4u.com>' }, recipient)
+  assert.equal(transports.length, 3)
+  assert.equal(transports[2].options.pool, undefined)
+  assert.deepEqual(transports[2].options.auth, { user: 'orders@365d4u.com', pass: 'orders-secret' })
+  assert.deepEqual(transports[2].messages[0].from, { name: '365D4U', address: 'orders@365d4u.com' })
+  assert.equal(transports[2].closed, 1)
+
+  // 4) Custom order mail also uses PAID_SMTP_* (from + replyTo) and never reuses the OTP pool.
+  const sendCustom = customEmailSender(process.env, nodemailer.createTransport)!
+  await sendCustom('custom-1', {
+    recipient, currency_code: 'usd',
+    items: [{ order_id: 'co_1', order_no: 'C1', label: 'Ring', amount_cents: 1000, total_paid_cents: 1000, grand_total_cents: 2000, stage: 1 }],
+  })
+  assert.equal(transports.length, 4)
+  assert.equal(transports[3].options.pool, undefined)
+  assert.deepEqual(transports[3].options.auth, { user: 'orders@365d4u.com', pass: 'orders-secret' })
+  assert.deepEqual(transports[3].messages[0].from, { name: '365D4U', address: 'orders@365d4u.com' })
+  assert.equal(transports[3].messages[0].replyTo, 'orders@365d4u.com')
+  assert.equal(transports[3].closed, 1)
+
+  // 5) Subsequent OTP send reuses ONLY the ACCOUNT_SMTP_* pool (transports[1]), never transports[2] or [3].
+  await accountMailer()(recipient, 'login', '008705', signal, Date.now() + 6000)
+  assert.equal(transports.length, 4)
+  assert.equal(transports[1].messages.length, 2)
+  assert.equal(transports[1].closed, 0)
 })

@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import { fetchPaymentRequests } from '@/lib/account-api'
-import { StoreApiError } from '@/lib/store-api'
+import { isInternalPaymentRef, StoreApiError } from '@/lib/store-api'
 import { formatDateTime } from '@/lib/format'
 import type { AccountShellContext } from './AccountShell'
 import { Alert } from '@/components/ui/Alert'
@@ -47,17 +47,24 @@ export function PaymentRequests({ ctx: { redirectToLogin } }: { ctx: AccountShel
       {error ? <Alert variant="warning">Couldn’t load payment requests. Try refreshing.</Alert> :
         !page ? <p role="status" className="text-sm">Loading requests…</p> :
         !page.requests.length ? <Card padding="md" className="text-center text-sm text-[#595959]">No payment requests yet.</Card> :
-        page.requests.map(request => (
+        page.requests.map(request => {
+          const heading = isInternalPaymentRef(request.card_no)
+            ? 'Payment Request'
+            : request.card_no
+          const visibleReferences = request.references.filter(
+            ref => !isInternalPaymentRef(ref)
+          )
+          return (
           <Card key={request.card_no} padding="md" className="flex flex-wrap items-center justify-between gap-4">
             <div className="min-w-0 space-y-2">
               <div className="flex flex-wrap items-center gap-2">
-                <strong className="text-sm break-all">{request.card_no}</strong>
+                <strong className="text-sm break-all">{heading}</strong>
                 <Badge variant={request.status === 'paid' ? 'success' : request.status === 'open' ? 'warning' : 'neutral'}>
                   {statuses[request.status]}
                 </Badge>
               </div>
-              {request.references.length > 0 && (
-                <p className="text-sm break-all">{request.references.join(' · ')}</p>
+              {visibleReferences.length > 0 && (
+                <p className="text-sm break-all">{visibleReferences.join(' · ')}</p>
               )}
               <p className="text-xs text-[#595959]">{formatDateTime(request.created_at)}</p>
             </div>
@@ -71,7 +78,8 @@ export function PaymentRequests({ ctx: { redirectToLogin } }: { ctx: AccountShel
               )}
             </div>
           </Card>
-        ))}
+          )
+        })}
       {page && (offset > 0 || offset + page.limit < page.count) && (
         <div className="flex justify-end gap-2">
           <Button size="sm" variant="secondary" disabled={offset === 0} onClick={() => load(Math.max(0,offset-page.limit))}>Previous</Button>

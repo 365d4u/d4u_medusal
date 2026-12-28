@@ -143,7 +143,8 @@ test('Committed payment snapshots send escaped customer mail once and isolate fa
     assert.ok(body.includes('Paid $123.45 / $1535.00'))
   }
   assert.deepEqual(mail.to, { address: order.customer_email })
-  assert.equal(mail.from.name, '365D4U')
+  assert.deepEqual(mail.from, { name: '365D4U', address: env.PAID_SMTP_FROM })
+  assert.equal(mail.replyTo, env.PAID_SMTP_FROM)
   for (const part of ['365D4U', order.order_no, '&lt;Ring &amp; &quot;gold&quot;&gt;', '$123.45 USD', '$1535.00',
     'Stage 1', env.CUSTOM_STOREFRONT_URL + '/account/custom-orders/' + order.id]) assert.ok(mail.html.includes(part), part)
   assert.doesNotMatch(mail.html, /<Ring/)

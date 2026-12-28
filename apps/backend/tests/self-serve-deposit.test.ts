@@ -199,7 +199,7 @@ const notify = {
   CUSTOM_ORDER_FEISHU_WEBHOOK_URL:'https://open.feishu.cn/open-apis/bot/v2/hook/private-key',
   CUSTOM_ORDER_FEISHU_WEBHOOK_SECRET:'private-secret', STAFF_CONSOLE_ORIGIN:'https://staff.example.test',
   CUSTOM_ORDER_EMAIL_ENABLED:'true', PAID_SMTP_HOST:'mail.example.test', PAID_SMTP_USER:'sender',
-  PAID_SMTP_PASSWORD:'password', PAID_SMTP_FROM:'unused@example.test', STOREFRONT_ORIGIN:'https://shop.example.test',
+  PAID_SMTP_PASSWORD:'password', PAID_SMTP_FROM:'orders@365d4u.com', STOREFRONT_ORIGIN:'https://shop.example.test',
 }
 
 async function paidFixture(t: TestContext, displayId = 200175) {
@@ -295,14 +295,14 @@ for (const failed of ['feishu','email'] as const) test('only the failed '+failed
   assert.equal(robot.card.elements[1].actions[0].url,
     notify.STAFF_CONSOLE_ORIGIN+'/app/payment-bills?source=self_serve_deposit&q=INV-200175')
   assert.ok(!body.includes(checkout.draft_number))
-  assert.equal(mail[0].from.address,'support@365d4u.com')
-  assert.equal(mail[0].replyTo,'support@365d4u.com')
+  assert.equal(mail[0].from.address,notify.PAID_SMTP_FROM)
+  assert.equal(mail[0].replyTo,notify.PAID_SMTP_FROM)
   assert.equal(mail[0].subject,'365D4U deposit received · Order #200175')
   for (const content of [mail[0].text,mail[0].html]) {
     for (const part of ['Order #200175','one','30.00 USD','designer will contact you','support@365d4u.com',
       'https://shop.example.test/account/custom-orders/'+checkout.draft_id]) assert.ok(content.includes(part),part)
     assert.ok(!content.includes(checkout.draft_number))
-    assert.doesNotMatch(content,/INV-|##|CUT-OFF-MARKER|tranche|Outbox|Medusa|private-secret|unused@example.test/)
+    assert.doesNotMatch(content,/INV-|##|CUT-OFF-MARKER|tranche|Outbox|Medusa|private-secret|orders@365d4u\.com/)
   }
 })
 

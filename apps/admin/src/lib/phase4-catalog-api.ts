@@ -1,6 +1,19 @@
 import { AdminApiError } from './api-client'
 import { withBasePath } from './base-path'
 import type {
+  ProductOptionGovernanceProductsResponse,
+  ProductOptionGovernanceResponse,
+  ProductOptionLibrarySaveRequest,
+  ProductOptionLibrarySaveResponse,
+  ProductOptionMergeApplyRequest,
+  ProductOptionMergeApplyResponse,
+  ProductOptionMergePreviewRequest,
+  ProductOptionMergePreviewResponse,
+  ProductOptionSuggestionsResponse,
+  ProductOptionSyncRequest,
+  ProductOptionSyncResponse,
+} from '../../../../packages/contracts/src/product-options.ts'
+import type {
   AdminProductSummary,
   AdminProductImage,
   AdminProductTag,
@@ -122,7 +135,7 @@ export interface RememberedVariantInventoryLink {
 // replaces the entire default scalar field set (`title`, `subtitle`, `handle`, `status`,
 // `description`, `thumbnail`).
 export const PHASE4_PRODUCT_DETAIL_FIELDS =
-  '*categories,*tags,*images,*options,*options.values,*variants,*variants.prices,*variants.prices.price_rules,*sales_channels,+metadata'
+  '*categories,*tags,*images,*options,*options.values,*variants,*variants.options,*variants.prices,*variants.prices.price_rules,*sales_channels,+metadata'
 
 export const PHASE4_PRODUCT_LIST_FIELDS =
   'id,title,subtitle,handle,status,thumbnail,*categories,*tags,*sales_channels,*variants,*variants.prices,+metadata,created_at,updated_at'
@@ -1469,7 +1482,7 @@ function qs(
 async function phase4Request<T>(
   url: string,
   options: {
-    method?: 'GET' | 'POST' | 'DELETE'
+    method?: 'GET' | 'POST' | 'PUT' | 'DELETE'
     body?: Record<string, unknown>
     signal?: AbortSignal
   } = {}
@@ -1777,6 +1790,76 @@ export const phase4CatalogApi = {
     return phase4Request(`/api/admin/product-options/${encodeURIComponent(optionId)}`, {
       method: 'POST',
       body: { title },
+    })
+  },
+
+  // Item 909: Store-wide option value suggestions & atomic option-variant sync
+  listProductOptionSuggestions(
+    title: string,
+    signal?: AbortSignal
+  ): Promise<ProductOptionSuggestionsResponse> {
+    return phase4Request(
+      `/api/admin/products/option-suggestions${qs({ title: title.trim() })}`,
+      { signal }
+    )
+  },
+
+  syncProductOption(
+    productId: string,
+    optionId: string,
+    body: ProductOptionSyncRequest
+  ): Promise<
+    Omit<ProductOptionSyncResponse, 'product'> & { product?: Phase4ProductDetail }
+  > {
+    return phase4Request(
+      `/api/admin/products/${encodeURIComponent(productId)}/options/${encodeURIComponent(optionId)}/sync`,
+      { method: 'POST', body: body as unknown as Record<string, unknown> }
+    )
+  },
+
+  // Item 927: Store-wide option governance & standard library
+  getOptionGovernance(signal?: AbortSignal): Promise<ProductOptionGovernanceResponse> {
+    return phase4Request('/api/admin/products/option-governance', { signal })
+  },
+
+  listOptionGovernanceProducts(
+    params: { title: string; value: string; limit?: number },
+    signal?: AbortSignal
+  ): Promise<ProductOptionGovernanceProductsResponse> {
+    return phase4Request(
+      `/api/admin/products/option-governance/products${qs({
+        title: params.title.trim(),
+        value: params.value.trim(),
+        ...(params.limit !== undefined ? { limit: params.limit } : {}),
+      })}`,
+      { signal }
+    )
+  },
+
+  saveOptionLibrary(
+    body: ProductOptionLibrarySaveRequest
+  ): Promise<ProductOptionLibrarySaveResponse> {
+    return phase4Request('/api/admin/products/option-governance/library', {
+      method: 'PUT',
+      body: body as unknown as Record<string, unknown>,
+    })
+  },
+
+  previewOptionMerge(
+    body: ProductOptionMergePreviewRequest
+  ): Promise<ProductOptionMergePreviewResponse> {
+    return phase4Request('/api/admin/products/option-governance/merge/preview', {
+      method: 'POST',
+      body: body as unknown as Record<string, unknown>,
+    })
+  },
+
+  applyOptionMerge(
+    body: ProductOptionMergeApplyRequest
+  ): Promise<ProductOptionMergeApplyResponse> {
+    return phase4Request('/api/admin/products/option-governance/merge/apply', {
+      method: 'POST',
+      body: body as unknown as Record<string, unknown>,
     })
   },
 

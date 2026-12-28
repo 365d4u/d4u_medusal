@@ -1,6 +1,7 @@
 'use client'
 
 import * as React from 'react'
+import { useRouter, useSearchParams } from 'next/navigation'
 import { toast } from 'sonner'
 import {
   AlertTriangle,
@@ -15,6 +16,7 @@ import {
   RefreshCw,
   Search,
   ShieldAlert,
+  SlidersHorizontal,
   Sparkles,
   Tag,
 } from 'lucide-react'
@@ -76,8 +78,10 @@ import {
   type AdminStoreRecord,
 } from '@/lib/phase4-catalog-api'
 import { CategoryEditorSheet } from '@/components/products/category-editor-sheet'
+import { OptionGovernanceTab } from '@/components/products/option-governance-tab'
 import { ProductEditorSheet } from '@/components/products/product-editor-sheet'
 import { TagManagerDialog } from '@/components/products/tag-manager-dialog'
+import { parseProductsPageTabParam } from '@/lib/option-governance'
 
 const PAGE_SIZE = 20
 const TAXONOMY_PAGE_SIZE = 200
@@ -99,13 +103,36 @@ function resolveDisplayVariantPrice(
   return null
 }
 
-export default function ProductsAndCategoriesPage() {
+function ProductsAndCategoriesPageInner() {
   const { locale, t } = useAdminI18n()
   const { permissions } = useStaffSession()
+  const router = useRouter()
+  const searchParams = useSearchParams()
 
   const canWriteNative = permissions.canWriteNativeProducts
   const canPublishProducts = permissions.canPublishProducts
-  const [mainTab, setMainTab] = React.useState<'products' | 'categories'>('products')
+  const tabFromUrl = parseProductsPageTabParam(searchParams.get('tab'))
+  const [mainTab, setMainTab] = React.useState<'products' | 'categories' | 'options'>(tabFromUrl)
+  const [optionGroupCount, setOptionGroupCount] = React.useState<number | null>(null)
+
+  React.useEffect(() => {
+    setMainTab(tabFromUrl)
+  }, [tabFromUrl])
+
+  const handleMainTabChange = React.useCallback(
+    (next: 'products' | 'categories' | 'options') => {
+      setMainTab(next)
+      const params = new URLSearchParams(searchParams.toString())
+      if (next === 'products') {
+        params.delete('tab')
+      } else {
+        params.set('tab', next)
+      }
+      const queryStr = params.toString()
+      router.replace(queryStr ? `/products?${queryStr}` : '/products', { scroll: false })
+    },
+    [router, searchParams]
+  )
 
   // Product list state
   const [searchInput, setSearchInput] = React.useState('')
@@ -591,22 +618,27 @@ export default function ProductsAndCategoriesPage() {
                 </Badge>
               )}
             </>
-          ) : canWriteNative ? (
-            <Button onClick={openCreateCategory} size="sm" data-testid="new-category-btn">
-              <Plus className="h-4 w-4" />
-              {t('新建分类', 'New Category')}
-            </Button>
-          ) : (
-            <Badge variant="muted" className="text-xs py-1 px-2.5" data-testid="categories-readonly-badge">
-              <Lock className="h-3 w-3" />
-              {t('需商品管理权限', 'Categories read-only')}
-            </Badge>
-          )}
+          ) : mainTab === 'categories' ? (
+            canWriteNative ? (
+              <Button onClick={openCreateCategory} size="sm" data-testid="new-category-btn">
+                <Plus className="h-4 w-4" />
+                {t('新建分类', 'New Category')}
+              </Button>
+            ) : (
+              <Badge variant="muted" className="text-xs py-1 px-2.5" data-testid="categories-readonly-badge">
+                <Lock className="h-3 w-3" />
+                {t('需商品管理权限', 'Categories read-only')}
+              </Badge>
+            )
+          ) : null}
         </div>
       </div>
 
       {/* Main Tabs */}
-      <Tabs value={mainTab} onValueChange={v => setMainTab(v as 'products' | 'categories')}>
+      <Tabs
+        value={mainTab}
+        onValueChange={v => handleMainTabChange(v as 'products' | 'categories' | 'options')}
+      >
         <TabsList>
           <TabsTrigger value="products" data-testid="tab-products">
             <Package className="mr-1.5 h-3.5 w-3.5" />
@@ -623,6 +655,15 @@ export default function ProductsAndCategoriesPage() {
             {categoriesStatus === 'loaded' && categoriesCount !== null && (
               <Badge variant="muted" className="ml-2 px-1.5 py-0 text-[10px] tabular-nums">
                 {categoriesCount}
+              </Badge>
+            )}
+          </TabsTrigger>
+          <TabsTrigger value="options" data-testid="tab-options">
+            <SlidersHorizontal className="mr-1.5 h-3.5 w-3.5" />
+            {t('规格管理', 'Options')}
+            {optionGroupCount !== null && (
+              <Badge variant="muted" className="ml-2 px-1.5 py-0 text-[10px] tabular-nums">
+                {optionGroupCount}
               </Badge>
             )}
           </TabsTrigger>
@@ -1204,6 +1245,14 @@ export default function ProductsAndCategoriesPage() {
             </Card>
           )}
         </TabsContent>
+
+        {/* TAB 3: OPTIONS GOVERNANCE */}
+        <TabsContent value="options" className="space-y-4">
+          <OptionGovernanceTab
+            onOpenProduct={openEditProduct}
+            onGroupCountChange={setOptionGroupCount}
+          />
+        </TabsContent>
       </Tabs>
 
       {/* Unified Product Editor Sheet (keyed by sheetInstanceId + activeProductId) */}
@@ -1307,5 +1356,21 @@ export default function ProductsAndCategoriesPage() {
         }}
       />
     </div>
+  )
+}
+
+export default function ProductsAndCategoriesPage() {
+  return (
+    <React.Suspense
+      fallback={
+        <div className="space-y-4">
+          <Skeleton className="h-8 w-48" />
+          <Skeleton className="h-10 w-80" />
+          <Skeleton className="h-64 w-full" />
+        </div>
+      }
+    >
+      <ProductsAndCategoriesPageInner />
+    </React.Suspense>
   )
 }
