@@ -184,6 +184,7 @@ export function InvoiceCheckoutClient({
   const [sessionCycle, setSessionCycle] = useState(0)
   const [shipping, setShipping] = useState<InvoiceAddressFormState>({ ...EMPTY_INVOICE_ADDRESS })
   const [sameAddress, setSameAddress] = useState(true)
+  const [orderNotificationConsent, setOrderNotificationConsent] = useState(true)
   const [billing, setBilling] = useState<InvoiceAddressFormState>({ ...EMPTY_INVOICE_ADDRESS })
   const [oceanSession, setActiveOceanSession] = useState<ActiveOceanSession | null>(null)
   const [inlineCard, setInlineCard] = useState<InlineCardControl | null>(null)
@@ -267,6 +268,9 @@ export function InvoiceCheckoutClient({
       }
       setShipping(mergeCheckoutAddressWithDraft(toInvoiceAddressForm(latestInvoice.shipping_address), restored.shipping))
       setSameAddress(restored.sameAddress)
+      if (typeof restored.orderNotificationConsent === 'boolean') {
+        setOrderNotificationConsent(restored.orderNotificationConsent)
+      }
       setBilling(
         restored.sameAddress
           ? { ...EMPTY_INVOICE_ADDRESS }
@@ -294,6 +298,7 @@ export function InvoiceCheckoutClient({
       const owner = activeRef.current
       if (owner?.kind === 'payment' || owner?.kind === 'method') owner.invalidated = true
       setSameAddress(true)
+      setOrderNotificationConsent(true)
       setDraftMethod(null)
       setEmail('')
       setShipping({ ...EMPTY_INVOICE_ADDRESS })
@@ -306,7 +311,7 @@ export function InvoiceCheckoutClient({
         void runQueryRef.current('verify')
       }
     },
-    draftWatchDeps: [receiptMode, invoice, token, email, shipping, sameAddress, billing, draftMethod],
+    draftWatchDeps: [receiptMode, invoice, token, email, shipping, sameAddress, billing, draftMethod, orderNotificationConsent],
     draftApi: {
       save: saveCheckoutDraft,
       saveKeepalive: saveCheckoutDraftKeepalive,
@@ -398,6 +403,7 @@ export function InvoiceCheckoutClient({
     email,
     shipping,
     sameAddress,
+    orderNotificationConsent,
     ...(!sameAddress ? { billing } : {}),
     ...(selectedProvider ? { provider: selectedProvider } : {}),
   }
@@ -556,6 +562,9 @@ export function InvoiceCheckoutClient({
         setEmail(resolvedEmail)
         setShipping(mergeCheckoutAddressWithDraft(serverShipping, draft.shipping))
         setSameAddress(resolvedSameAddress)
+        if (typeof draft.orderNotificationConsent === 'boolean') {
+          setOrderNotificationConsent(draft.orderNotificationConsent)
+        }
         setBilling(
           resolvedSameAddress
             ? { ...EMPTY_INVOICE_ADDRESS }
@@ -886,6 +895,7 @@ export function InvoiceCheckoutClient({
       email,
       shipping,
       sameAddress,
+      orderNotificationConsent,
       ...(!sameAddress ? { billing } : {}),
       provider: selectedProvider,
     }
@@ -946,6 +956,7 @@ export function InvoiceCheckoutClient({
         terms_accepted: true,
         shipping_address: shipping,
         same_address: sameAddress,
+        order_notification_consent: orderNotificationConsent,
         ...(sameAddress ? {} : { billing_address: billing }),
       })
       if (activeRef.current !== owner || owner.invalidated) return
@@ -1359,6 +1370,12 @@ export function InvoiceCheckoutClient({
             setActiveOceanSession(null)
           }}
           onEmailBlur={(value) => validation.markBlurred('invoice-email', value)}
+          orderNotificationConsent={orderNotificationConsent}
+          onOrderNotificationConsentChange={(checked) => {
+            userInteractedRef.current = true
+            flow.draft.markEdited()
+            setOrderNotificationConsent(checked)
+          }}
           shipping={shipping}
           shippingErrors={visibleShippingErrors}
           onShippingChange={(key, value) => editAddress('shipping', key, value)}

@@ -23,10 +23,14 @@ export function paymentCore(scope:MedusaContainer,req?:MedusaStoreRequest) {
     const error=await cartAccessError(req,id,pool)
     if (error) throw new PaymentError(error[1],error[0])
   }
+  const ip=req?paymentIp(req):undefined
+  const userAgent=typeof req?.headers['user-agent']==='string'?req.headers['user-agent']:undefined
   return new UnifiedPaymentCore({
     cartAccess,
     payerClient:req?trackingClient(req):undefined,
-    pool,secret:process.env.COOKIE_SECRET!,gateway:new UnifiedPspGateway(req?paymentIp(req):undefined),
+    clientIp:ip,
+    userAgent,
+    pool,secret:process.env.COOKIE_SECRET!,gateway:new UnifiedPspGateway(ip),
     adapter(type) {
       if (type==='cart') return new CartCheckoutAdapter(scope,pool,cartAccess)
       if (type==='invoice') return new InvoiceAdapter(scope,pool)

@@ -519,6 +519,11 @@ export async function proxyInvoicePayment(
     ? undefined
     : sanitizeIncomingAddress(parsed.body.billing_address)
 
+  const orderNotificationConsent =
+    typeof parsed.body.order_notification_consent === 'boolean'
+      ? parsed.body.order_notification_consent
+      : undefined
+
   // Strictly allowlist invoice payment fields; NEVER forward client ip_address, amount, or customer identity.
   const body: Record<string, unknown> = {
     provider_id:
@@ -534,6 +539,7 @@ export async function proxyInvoicePayment(
     shipping_address: shippingAddress ?? {},
     same_address: sameAddress,
     ...(sameAddress ? {} : { billing_address: billingAddress ?? {} }),
+    ...(orderNotificationConsent !== undefined ? { order_notification_consent: orderNotificationConsent } : {}),
     ...(ip && { ip_address: ip }),
   }
 

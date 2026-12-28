@@ -4,7 +4,7 @@ import { CheckoutError, withCartLock } from '../modules/storefront-checkout/data
 import { requirePaymentDetails } from '../modules/storefront-checkout/payment-details'
 import { database } from '../modules/payment-shared/security'
 import type { AuthenticatedMedusaRequest, MedusaStoreRequest, MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
-import { parseAttributionV1, StorefrontInputError, type AttributionV1 } from '../shared/contracts'
+import { buildOrderNotificationConsentRecord, parseAttributionV1, StorefrontInputError, type AttributionV1 } from '../shared/contracts'
 import { validateAccountAccess } from './account-http'
 import { hasActiveCategorySql, highCustomTree } from './storefront-categories'
 import { standardVariant } from './storefront-pricing'
@@ -29,6 +29,22 @@ export function protectCartMetadata(req: MedusaRequest, res: MedusaResponse, nex
       metadata.checkout_note.length>500 || /[<>\u0000]/.test(metadata.checkout_note))) {
     res.status(400).json({code:'INVALID_INPUT'})
     return
+  }
+  if (Object.hasOwn(metadata,'order_notification_consent')) {
+    const rawConsent = metadata.order_notification_consent
+    const granted = typeof rawConsent === 'boolean'
+      ? rawConsent
+      : (rawConsent && typeof rawConsent === 'object' && !Array.isArray(rawConsent) && typeof (rawConsent as Record<string,unknown>).granted === 'boolean')
+        ? (rawConsent as Record<string,unknown>).granted as boolean
+        : null
+    if (granted === null) {
+      res.status(400).json({code:'INVALID_INPUT'})
+      return
+    }
+    const normalizedConsent = buildOrderNotificationConsentRecord(granted, { sourcePath: '/checkout' })
+    metadata.order_notification_consent = normalizedConsent
+    const validated = (req.validatedBody as {metadata?: Record<string,unknown>} | undefined)?.metadata
+    if (validated) validated.order_notification_consent = normalizedConsent
   }
   if (Object.keys(metadata).some(k => /^(?:d4u_ledger_authority|order_kind|custom_order_id|source|legacy_id|is_invoice|no_ocean_limit|woo_compat|source_type|is_crm_order|is_respond_order|_wc_order_attribution_source_type|_crm|_respond|_payment_link_token|_cus365d_fee_id|_cus365d_fee_key|_?payment_stage|(?:pa_)?payment-type)$|^(?:d4u_custom_|d4u_cart_merge_|invoice_|woo_mobile_)/i.test(k))) {
     res.status(400).json({code:'INVALID_INPUT'})

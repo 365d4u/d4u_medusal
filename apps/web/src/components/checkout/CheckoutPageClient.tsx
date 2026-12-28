@@ -276,6 +276,7 @@ export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof us
   const [sameAsShipping, setSameAsShipping] = useState(true)
   const [note, setNote] = useState('')
   const [includeNote, setIncludeNote] = useState(false)
+  const [orderNotificationConsent, setOrderNotificationConsent] = useState(true)
   const [addressSaving, setAddressSaving] = useState(false)
   const submitInFlight = useRef(false)
   const [addressSavedMessage, setAddressSavedMessage] = useState<string | null>(null)
@@ -447,6 +448,7 @@ export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof us
     sameAddress: true,
     orderNote: '',
     includeNote: false,
+    orderNotificationConsent: true,
   })
   formDraftRef.current = {
     email,
@@ -456,6 +458,7 @@ export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof us
     ...(selectedProvider ? { provider: selectedProvider } : {}),
     orderNote: note,
     includeNote,
+    orderNotificationConsent,
   }
 
   const applyRestoredCartDraft = useCallback(
@@ -481,6 +484,9 @@ export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof us
           : Boolean(restoredNote.trim())
       )
       setNote(restoredNote)
+      if (typeof draft.orderNotificationConsent === 'boolean') {
+        setOrderNotificationConsent(draft.orderNotificationConsent)
+      }
       if (!providerManuallySelectedRef.current && isStorefrontProviderValue(draft.provider)) {
         restoredProviderRef.current = draft.provider
         setSelectedProvider(draft.provider)
@@ -555,6 +561,7 @@ export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof us
       sameAsShipping,
       note,
       includeNote,
+      orderNotificationConsent,
       selectedProvider,
       ownershipConflictError,
       sessionRevokedBanner,
@@ -624,6 +631,7 @@ export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof us
       setResettingBag(false)
       setEmail('')
       setIncludeNote(false)
+      setOrderNotificationConsent(true)
       setNote('')
       setShipping({ ...EMPTY_ADDRESS })
       setBilling({ ...EMPTY_ADDRESS })
@@ -931,6 +939,7 @@ export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof us
 
     setEmail(cart.email || sessionEmailRef.current || '')
     setIncludeNote(false)
+    setOrderNotificationConsent(true)
     setNote('')
     setShipping(toAddressForm(cart.shipping_address))
     if (cart.billing_address && addressesDiffer(cart.shipping_address, cart.billing_address)) {
@@ -1855,6 +1864,7 @@ export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof us
       const res = await saveCheckoutAddress({
         email: email.trim(),
         order_note: includeNote ? note : '',
+        order_notification_consent: orderNotificationConsent,
         shipping_address: shipping,
         same_as_shipping: sameAsShipping,
         ...(sameAsShipping ? {} : { billing_address: billing }),
@@ -2025,6 +2035,7 @@ export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof us
         await unified.submit({
           channel: channels[selectedProvider],
           cancel_path: '/checkout',
+          order_notification_consent: orderNotificationConsent,
           sandbox: Boolean(paymentPolicy?.ocean_sandbox),
         }, undefined, {
           id: confirmedCart.id, cart_revision: activeCartRevision, currency_code: confirmedCart.currency_code, refresh: async () => refreshCart(),
@@ -2469,6 +2480,12 @@ export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof us
               )
             }}
             onEmailBlur={(val) => validation.markBlurred('checkout-email', val)}
+            orderNotificationConsent={orderNotificationConsent}
+            onOrderNotificationConsentChange={(checked) => {
+              userInteractedRef.current = true
+              flow.draft.markEdited()
+              setOrderNotificationConsent(checked)
+            }}
             contactAccessory={
               !signedIn ? (
                 <Link

@@ -6,7 +6,7 @@ import type { Connection, Row } from '../customization/store'
 import { businessEnvironment } from './environment'
 import { decimal } from './money-amount'
 import { sha256 } from './security'
-import { assertStoredCardPaymentContact, formatCentsToMajorString, type CardOceanMode, type CardPaymentChannel, type CardPaymentContactV1 } from '../../shared/contracts'
+import { assertStoredCardPaymentContact, formatCentsToMajorString, type CardOceanMode, type CardPaymentChannel, type CardPaymentContactV1, type OrderNotificationConsentRecord } from '../../shared/contracts'
 
 const email = (value:unknown) => String(value ?? '').trim().toLowerCase()
 function address(input: Row) {
@@ -19,6 +19,7 @@ type Contact = {
   target_id:string; payment_version:string
   customer_id?:string|null; owner_email?:string|null; email:string; shipping_address:Row; billing_address:Row
   amount:unknown; currency_code:string
+  order_notification_consent?: OrderNotificationConsentRecord
 } & ({target_type:'invoice';payerClient?:TrackingClient} | {target_type:'cart'} | {target_type:'payment_card';same_address:boolean;ocean_mode?:CardOceanMode})
 
 // Scope the card request to its own async chain. No tracking fields on the
@@ -30,6 +31,7 @@ export async function freezePaymentContact(db: Connection, c: Contact) {
   const client = c.target_type==='payment_card' ? cardSubmissionClient.getStore()
     : c.target_type==='invoice' ? c.payerClient : undefined
   const data={...(client && Object.keys(client).length && {payer_client:client}),
+    ...(c.order_notification_consent && {order_notification_consent:c.order_notification_consent}),
     customer_id:c.customer_id??null,owner_email:email(c.owner_email),email:email(c.email),
     ...(c.target_type==='payment_card'
       ? {shipping_address:c.shipping_address,billing_address:c.billing_address,same_address:c.same_address,
@@ -41,8 +43,8 @@ export async function freezePaymentContact(db: Connection, c: Contact) {
     VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (business_env,session_id) DO UPDATE SET session_id=f.session_id
     -- First submission wins. A retry from a different device cannot replace
     -- hints, backfill a legacy row or bypass equality of any contact field.
-    WHERE (f.collection_id,f.target_type,f.target_id,f.provider_id,f.payment_version,f.contact_json-'payer_client')=
-      (excluded.collection_id,excluded.target_type,excluded.target_id,excluded.provider_id,excluded.payment_version,excluded.contact_json-'payer_client')
+    WHERE (f.collection_id,f.target_type,f.target_id,f.provider_id,f.payment_version,f.contact_json-'payer_client'-'order_notification_consent')=
+      (excluded.collection_id,excluded.target_type,excluded.target_id,excluded.provider_id,excluded.payment_version,excluded.contact_json-'payer_client'-'order_notification_consent')
     RETURNING session_id`,[businessEnvironment(),c.session_id,c.collection_id,c.target_type,c.target_id,
       c.provider_id,c.payment_version,JSON.stringify(data)])
   if (!rows.length) throw new Quarantine('SESSION_CONTACT_CONFLICT')
@@ -87,6 +89,7 @@ export async function freezeCartContact(db:Connection, sessionId:string) {
   const {rows}=await db.query(`SELECT s.id AS session_id,s.payment_collection_id AS collection_id,s.provider_id,
     'cart' AS target_type,c.id AS target_id,c.customer_id,c.email AS owner_email,c.email,
     coalesce(a.cart_revision,c.updated_at::text) AS payment_version,s.amount,s.currency_code,
+    c.metadata->'order_notification_consent' AS order_notification_consent,
     to_jsonb(sh) AS shipping_address,coalesce(to_jsonb(b),to_jsonb(sh)) AS billing_address
     FROM payment_session s JOIN cart_payment_collection l ON l.payment_collection_id=s.payment_collection_id AND l.deleted_at IS NULL
     JOIN cart c ON c.id=l.cart_id AND c.deleted_at IS NULL

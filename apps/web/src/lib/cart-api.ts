@@ -107,6 +107,7 @@ export function hasFreeDelivery(cart: StorefrontCartView, address: DeliveryDesti
 
 export interface CheckoutAddressPayload {
   order_note?: string
+  order_notification_consent?: boolean
   email: string
   shipping_address: {
     first_name: string
@@ -481,6 +482,9 @@ export async function saveCheckoutAddress(
   const body: Record<string, unknown> = {
     email: payload.email.trim(),
     ...(payload.order_note !== undefined && { order_note: payload.order_note }),
+    ...(payload.order_notification_consent !== undefined && {
+      order_notification_consent: payload.order_notification_consent,
+    }),
     shipping_address: payload.shipping_address,
     same_as_shipping: payload.same_as_shipping,
     ...(payload.same_as_shipping === false && payload.billing_address

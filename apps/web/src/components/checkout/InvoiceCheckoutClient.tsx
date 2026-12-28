@@ -109,6 +109,7 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
   const [shipping, setShipping] = useState({ ...EMPTY_INVOICE_ADDRESS })
   const [billing, setBilling] = useState({ ...EMPTY_INVOICE_ADDRESS })
   const [sameAddress, setSameAddress] = useState(true)
+  const [orderNotificationConsent, setOrderNotificationConsent] = useState(true)
   const [choice, setChoice] = useState<string>()
   const [processing, setProcessing] = useState(false)
   const [cardEpoch, setCardEpoch] = useState(0)
@@ -128,6 +129,7 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
   const payable = current?.safe_to_retry !== false && (cardTarget ? card?.effective_status === 'open'
     : invoice?.status === 'unpaid' || invoice?.status === 'failed')
   const draft = { email, shipping, sameAddress, ...(!sameAddress && { billing }), provider: choice,
+    orderNotificationConsent,
     ...(deposit && { depositBrief: brief }) }
   const activeRef = useRef(current)
   activeRef.current = current
@@ -155,12 +157,13 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
       setShipping({ ...EMPTY_INVOICE_ADDRESS })
       setBilling({ ...EMPTY_INVOICE_ADDRESS })
       setSameAddress(true)
+      setOrderNotificationConsent(true)
       setChoice(undefined)
       setBrief(EMPTY_SELF_SERVE_BRIEF)
       if (deposit) void payment.refresh()
       emailEditedRef.current = true
     },
-    draftWatchDeps: [email, shipping, billing, sameAddress, choice, hydrated, brief],
+    draftWatchDeps: [email, shipping, billing, sameAddress, orderNotificationConsent, choice, hydrated, brief],
   })
 
   useEffect(() => {
@@ -188,6 +191,9 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
       setShipping(draft ? mergeCheckoutAddressWithDraft(ship, draft.shipping) : ship)
       setBilling(draft ? mergeCheckoutAddressWithDraft(bill, draft.billing) : bill)
       setSameAddress(draft?.sameAddress ?? !invoiceAddressesDiffer(invoice?.shipping_address, invoice?.billing_address))
+      if (typeof draft?.orderNotificationConsent === 'boolean') {
+        setOrderNotificationConsent(draft.orderNotificationConsent)
+      }
       setChoice(draft?.provider ?? (current && options[current.channel][0]) ?? undefined)
       setHydrated(true)
     })
@@ -354,7 +360,9 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
     await payment.submit({
       ...(notes && { brief: notes.sanitized }),
       sandbox: cardSandbox,
-      channel: selected.channel, contact: { email: email.trim(), shipping_address: normalizeInvoiceAddressForSubmit(shipping),
+      channel: selected.channel,
+      order_notification_consent: orderNotificationConsent,
+      contact: { email: email.trim(), shipping_address: normalizeInvoiceAddressForSubmit(shipping),
         ...(!sameAddress && { billing_address: normalizeInvoiceAddressForSubmit(billing) }) },
     }, () => flow.draft.persistNow({ ...draft, provider: selected.id }))
   }
@@ -546,6 +554,11 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
             )
           }}
           onEmailBlur={(value) => validation.markBlurred('invoice-email', value)}
+          orderNotificationConsent={orderNotificationConsent}
+          onOrderNotificationConsentChange={(checked) => {
+            flow.draft.markEdited()
+            setOrderNotificationConsent(checked)
+          }}
           shipping={shipping}
           shippingErrors={visibleShippingErrors}
           onShippingChange={(key, value) => editAddress('shipping', key, value)}

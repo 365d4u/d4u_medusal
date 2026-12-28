@@ -3,6 +3,8 @@ import { paymentAlert } from './payment-alerts'
 import type { TrackingClient } from '../modules/tracking/service'
 import { blockedByUnified, hasUnifiedPayments, invoiceKey, lockTarget, withLegacyClaim } from '../modules/payment-shared/target'
 import { capturedSessions, freezePaymentContact, invoiceReceiptView } from '../modules/payment-shared/payment-contact'
+import { recordCheckoutSmsConsentAudit } from '../modules/payment-shared/order-notification-consent'
+import { buildOrderNotificationConsentRecord } from '../shared/contracts'
 import { accountDatabase } from '../modules/customer-account/database'
 import { installmentItems, installmentProvider, plans } from '../modules/oceanpayment/installments'
 import { cancelOceanCheckout, retiredOcean } from '../modules/oceanpayment/cancel-checkout'
@@ -505,10 +507,29 @@ export async function beginInvoicePayment(scope:any,record:any,input:any,ip:stri
     const shipping=cleanInvoiceAddress(input.shipping_address),billing=input.same_address!==false?shipping:cleanInvoiceAddress(input.billing_address)
     const email=typeof input.email==='string'?input.email.trim().toLowerCase():''
     if(!validInvoiceEmail(email))throw invalid("Enter a valid email address.")
+    if (input.order_notification_consent !== undefined && typeof input.order_notification_consent !== 'boolean') {
+      throw invalid("Invalid notification preference.")
+    }
+    const consentGranted = typeof input.order_notification_consent === 'boolean' ? input.order_notification_consent : undefined
+    const consentRecord = consentGranted !== undefined
+      ? buildOrderNotificationConsentRecord(consentGranted, { sourcePath: '/pay' })
+      : undefined
     const freeze=(sessionId:string,payerClient?:TrackingClient)=>freezePaymentContact(db(),{payerClient,session_id:sessionId,collection_id:record.payment_collection_id,
       provider_id:provider,target_type:'invoice',target_id:order.id,payment_version:String(record.payment_version||0),
       customer_id:order.customer_id,owner_email:order.email,email,shipping_address:shipping,billing_address:billing,
+      ...(consentRecord && { order_notification_consent: consentRecord }),
       amount:record.amount,currency_code:record.currency_code})
+    if (consentGranted === true) {
+      await recordCheckoutSmsConsentAudit(db(), {
+        first_name: shipping.first_name ?? billing.first_name,
+        last_name: shipping.last_name ?? billing.last_name,
+        email,
+        phone: shipping.phone ?? billing.phone,
+        source_url: '/pay',
+        ip_address: ip || client?.client_ip_address,
+        user_agent: client?.client_user_agent,
+      })
+    }
     const service=scope.resolve(Modules.PAYMENT),sessions=await service.listPaymentSessions({payment_collection_id:record.payment_collection_id})
     let needsVersionBump = provider !== choice.provider_id
     const active = sessions.filter((s:any)=>currentInvoiceSession(record,s))

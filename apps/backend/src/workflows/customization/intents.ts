@@ -4,8 +4,9 @@ import { isOceanAdjustment, isPayPalAdjustment, recordExternalNotice } from '../
 import { assertNoPending, canCancel, closed, logRecovery, paid, pendingIntent, probeId, recovery, recoveryView, type Observation, type Recovery } from '../../modules/customization/card-recovery'
 import { blockedByUnified, customKeys, lockTarget } from '../../modules/payment-shared/target'
 import { recordEvidence, updateCustomEvidence } from '../../modules/payment-shared/evidence'
-import { cardContactFingerprint, freezePaymentContact, readCardPaymentContact } from '../../modules/payment-shared/payment-contact'
-import { assertCardOceanMode, assertCardPaymentContact } from '../../shared/contracts'
+import { cardContactFingerprint, cardSubmissionClient, freezePaymentContact, readCardPaymentContact } from '../../modules/payment-shared/payment-contact'
+import { recordCheckoutSmsConsentAudit } from '../../modules/payment-shared/order-notification-consent'
+import { assertCardOceanMode, assertCardPaymentContact, buildOrderNotificationConsentRecord } from '../../shared/contracts'
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import type { CaptureOptions, GatewayNotification, GatewaySession, PaymentIntent, VerifiedCapture } from '../../adapters/custom-payment-gateway'
 import { customProviders, embeddedOcean } from '../../adapters/custom-payment-gateway'
@@ -282,14 +283,32 @@ export async function createPaymentIntent(rt: CustomizationRuntime, { actor, id,
         selected_order_ids_json: selected, amount_overrides_json: overrides, order_versions_json: versions, return_path: path,
         idempotency_key: key, request_fingerprint: fingerprint, payment_config_version: config.version, environment_config_json: config.environmentSnapshot ?? null,
         expires_at: new Date(Math.min(Date.now() + 30*60_000, card?.expires_at ? new Date(card.expires_at).getTime() : Infinity)) }))
+      const consentGranted = typeof body.order_notification_consent === 'boolean' ? body.order_notification_consent : undefined
+      const consentRecord = consentGranted !== undefined
+        ? buildOrderNotificationConsentRecord(consentGranted, { sourcePath: '/pay' })
+        : undefined
       if (card && contact) await freezePaymentContact(tx, {
         session_id: created.intent_no, collection_id: 'card/' + locked.id, target_type: 'payment_card', target_id: locked.id,
         provider_id: provider, payment_version: 'v1/' + created.id, customer_id: locked.customer_id, owner_email: locked.customer_email,
         email: contact.email, shipping_address: contact.shipping_address, billing_address: contact.billing_address,
-        same_address: contact.same_address, ocean_mode: oceanMode, amount: formatCentsToMajorString(total), currency_code: created.currency_code,
+        same_address: contact.same_address, ocean_mode: oceanMode,
+        ...(consentRecord && { order_notification_consent: consentRecord }),
+        amount: formatCentsToMajorString(total), currency_code: created.currency_code,
       })
       return created
     })
+    if (card && contact && body.order_notification_consent === true) {
+      const submissionClient = cardSubmissionClient.getStore()
+      await recordCheckoutSmsConsentAudit(rt.reader, {
+        first_name: contact.shipping_address.first_name,
+        last_name: contact.shipping_address.last_name,
+        email: contact.email,
+        phone: contact.shipping_address.phone,
+        source_url: '/pay',
+        ip_address: ip || submissionClient?.client_ip_address,
+        user_agent: submissionClient?.client_user_agent,
+      })
+    }
   }
   if (intent.failure_code==='SESSION_LOCAL_FAILED') {
     intent = await rt.transaction(async tx=>{
