@@ -37,7 +37,7 @@ test('Item 463 invoice PayPal retirement uses signed Orders v2 reads and live pa
     INSERT INTO payment_collection VALUES ('pc_463',0,0,0,NULL);
     CREATE TABLE payment_session(id text PRIMARY KEY, payment_collection_id text, provider_id text, status text,
       amount numeric, currency_code text, data jsonb, created_at timestamptz, authorized_at timestamptz, deleted_at timestamptz);
-    CREATE TABLE d4u_payment_gateway_evidence(session_id text,target_type text,target_ref text,allocation_status text);
+    CREATE TABLE d4u_payment_gateway_evidence(session_id text,target_type text,target_ref text,allocation_status text,business_env text DEFAULT 'test');
     CREATE TABLE payment(id text,payment_collection_id text,data jsonb,captured_at timestamptz,deleted_at timestamptz);
     CREATE TABLE capture(payment_id text,deleted_at timestamptz);
   `)

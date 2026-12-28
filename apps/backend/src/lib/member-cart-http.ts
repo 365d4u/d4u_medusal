@@ -1,5 +1,6 @@
 import type { AuthenticatedMedusaRequest, MedusaResponse, MedusaStoreRequest } from '@medusajs/framework/http'
 import { CheckoutError, withMemberCartLock } from '../modules/storefront-checkout/database'
+import { prepareCartEdit } from './storefront-cart-access'
 import { memberCarts } from '../modules/storefront-checkout/member-cart'
 import { parseActiveCartQuery, StorefrontInputError } from '../shared/contracts'
 
@@ -12,6 +13,7 @@ export function memberCartEndpoint(operation: 'active' | 'bind') {
       const channels = (req as MedusaStoreRequest).publishable_key_context?.sales_channel_ids ?? []
       const channel = operation==='active' ? parseActiveCartQuery(req.query).sales_channel_id : undefined
       if (channel && !channels.includes(channel)) throw new CheckoutError(403,'SALES_CHANNEL_REQUIRED')
+      if (operation==='bind' && process.env.UNIFIED_PAYMENT_CART_ENABLED==='true') await prepareCartEdit(req,req.params.id)
       const result = await withMemberCartLock(actor,async db=>{
         const carts = await memberCarts(db,req.scope,actor,channel ? [channel] : channels)
         if (operation==='active') return carts.active()

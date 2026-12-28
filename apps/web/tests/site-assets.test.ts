@@ -101,33 +101,35 @@ describe('Item 225 + Item 301: fixed storefront assets', () => {
     })
   })
 
-  it('maps each footer badge (13 active including Klarna) and Live images to their CDN files', () => {
+  it('maps all 14 unified vector footer badges (12 payment incl. Klarna + Afterpay + 2 security) and Live images', () => {
     const footer = read('components/layout/SiteFooter.tsx')
     assert.ok(footer.includes('getActiveFooterPaymentBadges()'))
+    assert.ok(footer.includes('<PaymentBrandBadge'))
     const expectedBadges = [
-      ['PayPal', 'paypal', 'paypal'],
-      ['Apple Pay', 'applePay', 'apple-pay'],
-      ['VISA', 'visa', 'visa'],
-      ['Mastercard', 'mastercard', 'mastercard'],
-      ['Maestro', 'maestro', 'maestro'],
-      ['JCB', 'jcb', 'jcb'],
-      ['American Express', 'amex', 'amex'],
-      ['Diners Club International', 'dinersClub', 'diners-club'],
-      ['Discover', 'discover', 'discover'],
-      ['Klarna', 'klarna', 'klarna'],
-      ['UnionPay Debit Card', 'debitCard', 'debit-card'],
-      ['SSL Secure', 'sslSecure', 'ssl-secure'],
-      ['Secure Checkout', 'secureCheckout', 'secure-checkout'],
+      ['paypal', 'PayPal'],
+      ['apple-pay', 'Apple Pay'],
+      ['visa', 'Visa'],
+      ['mastercard', 'Mastercard'],
+      ['maestro', 'Maestro'],
+      ['amex', 'American Express'],
+      ['jcb', 'JCB'],
+      ['diners', 'Diners Club International'],
+      ['discover', 'Discover'],
+      ['unionpay', 'UnionPay'],
+      ['klarna', 'Klarna'],
+      ['afterpay', 'Afterpay'],
+      ['ssl-secure', 'SSL Secure'],
+      ['secure-checkout', 'Secure Checkout'],
     ] as const
     assert.equal(FOOTER_PAYMENT_BADGES.length, expectedBadges.length)
-    expectedBadges.forEach(([label, key, file], index) => {
-      assert.equal(SITE_UI_ASSETS.paymentBadges[key], `${ui}/payment-badges/${file}.png`)
+    expectedBadges.forEach(([id, label], index) => {
+      assert.equal(FOOTER_PAYMENT_BADGES[index].id, id)
       assert.equal(FOOTER_PAYMENT_BADGES[index].alt, label)
-      assert.equal(FOOTER_PAYMENT_BADGES[index].src, `${ui}/payment-badges/${file}.png`)
     })
     const active = getActiveFooterPaymentBadges()
-    assert.equal(active.length, 13)
+    assert.equal(active.length, 14)
     assert.equal(active.some((badge) => badge.id === 'klarna'), true)
+    assert.equal(active.some((badge) => badge.id === 'afterpay'), true)
     assert.deepEqual(SITE_UI_ASSETS.live, {
       iconWhite: `${ui}/live/live-icon-white.png`,
       posterDesktop: `${ui}/live/live-poster-desktop.png`,

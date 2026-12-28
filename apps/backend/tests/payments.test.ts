@@ -65,13 +65,15 @@ test('PayPal invoice eCheck stays pending until verified settlement or denial', 
   const event = (event_type: string) => ({ headers: {}, rawData: '', data: { event_type, resource: {
     id: capture.id, amount, supplementary_data: { related_ids: { order_id: binding.order_id } },
   } } })
+  assert.equal((await provider.getWebhookActionAndData(event('PAYMENT.CAPTURE.PENDING'))).action,'not_supported')
+  assert.deepEqual(receipts.pop(),{status:'pending',reason:'ECHECK'})
   capture.status = 'DECLINED'
   validSignature = false
   await assert.rejects(provider.getWebhookActionAndData(event('PAYMENT.CAPTURE.DENIED')), /signature/)
   assert.deepEqual(receipts, [])
   validSignature = true
   assert.equal((await provider.getWebhookActionAndData(event('PAYMENT.CAPTURE.DENIED'))).action, 'not_supported')
-  assert.deepEqual(receipts.pop(), { status: 'failed' })
+  assert.deepEqual(receipts.pop(), { status: 'failed',safe_to_retry:true })
 
   capture.status = 'COMPLETED'
   assert.equal((await provider.getWebhookActionAndData(event('PAYMENT.CAPTURE.COMPLETED'))).action, 'captured')
@@ -96,7 +98,7 @@ test("Oceanpayment never authorizes browser-supplied success flags",async()=>{
 })
 test("Session creation signs the server amount and excludes the secure code",async()=>{
   const provider=new OceanPaymentProvider({}, {account:"123456",terminal:"12345601",secure_code:secret,environment:"sandbox",storefront_url:"https://store.example.invalid",backend_url:"https://api.example.invalid",database_url:"postgres://invalid",session_secret:secret})
-  const result=await provider.initiatePayment({amount:12.3,currency_code:"usd",data:{session_id:"payses_fixture",order_amount:"0.01",ip_address:"192.0.2.10",email:"ada@example.invalid",billing_address:{first_name:"Ada",last_name:"Test",address_1:"Example Street",phone:"0000000000",country_code:"us"}}})
+  const result=await provider.initiatePayment({amount:12.3,currency_code:"usd",data:{session_id:"payses_fixture",order_amount:"0.01",ip_address:"192.0.2.10",email:"ada@example.invalid",billing_address:{first_name:"Ada",last_name:"Test",address_1:"Example Street",city:"Seattle",province:"WA",postal_code:"98101",phone:"+12065552345",country_code:"us"}}})
   assert.equal((result.data!.fields as any).order_amount,"12.30")
   assert.equal((result.data!.fields as any).productPrice,"12.30")
   assert.equal((result.data!.fields as any).billing_ip,"192.0.2.10")
@@ -106,7 +108,7 @@ test("Session creation signs the server amount and excludes the secure code",asy
 
 test('Apple Pay uses its method and terminal, server amount and same-origin return path',async()=>{
  const provider=new OceanApplePayProvider({}, {account:'123456',terminal:'12345601',secure_code:secret,applepay_terminal:'12345602',applepay_secure_code:'apple-test-secret',public_key:'card-only-public-key',environment:'sandbox',storefront_url:'https://store.example.invalid',backend_url:'https://api.example.invalid',database_url:'postgres://invalid',session_secret:secret})
- const result=await provider.initiatePayment({amount:1,currency_code:'usd',data:{session_id:'payses_apple_fixture',back_path:'/payit/200000/mo_abcdefg',ip_address:'192.0.2.10',email:'test@example.invalid',billing_address:{first_name:'Apple',last_name:'Test',address_1:'Test Street',phone:'0000000000',country_code:'us'}}})
+ const result=await provider.initiatePayment({amount:1,currency_code:'usd',data:{session_id:'payses_apple_fixture',back_path:'/payit/200000/mo_abcdefg',ip_address:'192.0.2.10',email:'test@example.invalid',billing_address:{first_name:'Apple',last_name:'Test',address_1:'Test Street',city:'Seattle',province:'WA',postal_code:'98101',phone:'+12065552345',country_code:'us'}}})
  const fields=result.data!.fields as any
  assert.equal(fields.methods,'ApplePay');assert.equal(fields.terminal,'12345602');assert.equal(fields.order_amount,'1.00')
  assert.equal(fields.backUrl,'https://store.example.invalid/payit/200000/mo_abcdefg');assert.equal(fields.key,undefined)

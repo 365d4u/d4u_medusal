@@ -1,3 +1,5 @@
+import { protectedCardSQL } from '../payment-shared/custom-protection'
+import { customKeys, hasUnifiedPayments, lockTarget } from '../payment-shared/target'
 import { update, type CustomizationRuntime } from './store'
 
 // Only reclaim untouched guest drafts. Even a terminal intent may still carry
@@ -20,9 +22,17 @@ export function expireGuestDeposits(rt: CustomizationRuntime) {
   return rt.transaction(async tx => {
     // Lock in the same order as settlement. Recheck in a fresh statement
     // after locking so even an intent committed while scanning wins.
-    const { rows } = await tx.query(`SELECT c.id FROM d4u_custom_payment_card c
-      JOIN d4u_custom_order o ON o.spec_json->>'guest_card_id'=c.id WHERE ${untouched}
-      ORDER BY c.expires_at, c.id LIMIT 100 FOR UPDATE OF c, o SKIP LOCKED`)
+    const {sql,params}=await protectedCardSQL(tx)
+    const noAttempt=await hasUnifiedPayments(tx)
+      ?`AND NOT EXISTS (SELECT 1 FROM d4u_payment_intent u WHERE u.business_env=$1
+          AND u.resource_keys && ARRAY['card:'||c.id,'custom:'||o.id])`:''
+    const candidates=`SELECT c.id,o.id AS draft FROM d4u_custom_payment_card c
+      JOIN d4u_custom_order o ON o.spec_json->>'guest_card_id'=c.id WHERE ${untouched} AND NOT ${sql} ${noAttempt}`
+    const scan=await tx.query(candidates+' ORDER BY c.expires_at,c.id LIMIT 100',params)
+    if (!scan.rows.length) return 0
+    await lockTarget(tx,scan.rows.flatMap(r=>customKeys(r.id,[r.draft])))
+    const { rows }=await tx.query(candidates+` AND c.id=ANY($${params.length+1}::text[])
+      ORDER BY c.id FOR UPDATE OF c,o SKIP LOCKED`,[...params,scan.rows.map(r=>r.id)])
     if (!rows.length) return 0
     const drafts = await tx.query(`SELECT c.id AS card_id, o.id, o.spec_json FROM d4u_custom_payment_card c
       JOIN d4u_custom_order o ON o.spec_json->>'guest_card_id'=c.id

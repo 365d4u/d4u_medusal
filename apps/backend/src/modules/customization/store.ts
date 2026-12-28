@@ -1,3 +1,4 @@
+import { customPaymentBlocked } from '../payment-shared/custom-protection'
 import { customOrderCapabilities } from '../../shared/contracts/staff-access'
 import { randomUUID } from 'node:crypto'
 import type { CustomRefundAuthorization, CombinedCardConflictReason, CustomOrderLedgerStatus, PhysicalJewelryAnchor, FulfillmentStageNo, StageThresholdOverrides, ThresholdPolicyTemplate, StoredPaymentCardItem } from '../../shared/contracts'
@@ -160,8 +161,13 @@ export async function resolveCustomOrderId(db: Connection, idOrOrderNo: string):
   if (!rows.length) throw new CustomizationError(404, 'ORDER_NOT_FOUND', 'Custom order not found')
   return rows[0].id
 }
+export async function assertCustomWritable(db:Connection,card:string|null,ids:string[]) {
+  if (await customPaymentBlocked(db,card,ids)) throw new CustomizationError(409,'PAYMENT_PENDING','Payment in progress')
+}
 export async function orderForChange(db: Connection, idOrOrderNo: string, expectedVersion?: number) {
-  const order = await getOrder(db, await resolveCustomOrderId(db, idOrOrderNo), true)
+  const id=await resolveCustomOrderId(db,idOrOrderNo)
+  await assertCustomWritable(db,null,[id])
+  const order = await getOrder(db, id, true)
   assertOrderVersion(order, expectedVersion)
   return order
 }

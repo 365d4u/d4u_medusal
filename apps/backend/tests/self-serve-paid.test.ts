@@ -22,7 +22,7 @@ test('settled self-serve allocations notify once per payment, including a partia
   await pg.query("UPDATE d4u_custom_order SET source='storefront_self_serve' WHERE id=$1",[o.id])
   const actor={type:'card' as const,id:'token-holder'}
   const contact={contact_version:1,email:'payer@example.test',shipping_address:{
-    first_name:'Payer',last_name:'Test',address_1:'3 Test',phone:'5550100',
+    first_name:'Payer',last_name:'Test',address_1:'3 Test',phone:'+12065552345',
     country_code:'US',province:'WA',city:'Seattle',postal_code:'98101'}}
   for(const [key,amount] of [3000,3000,4000].entries()){
     const issued=await card([{custom_order_id:o.id,amount_cents:amount}])

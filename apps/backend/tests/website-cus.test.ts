@@ -186,7 +186,7 @@ if (process.env.WEBSITE_CUS_TEST_PG_DIR) test('PG17 Flow-only issuance, native o
       await assert.rejects(issue(...ids),{code:'CROSS_CUSTOMER_NOT_ALLOWED'})
     const pair=await issue(id,(await order(4)).id)
     assert.equal((await track(pair.track_url.split('/').pop()!)).items.length,2)
-    await revokeProgressLink(pg,pair.id)
+    await revokeProgressLink(runtime,pair.id)
     assert.equal((await track(pair.track_url.split('/').pop()!)).status,'expired')
     const link=await api('/order-progress-links',201,{items:[{order_id:id,amount_cents:0}],create_short_link:true})
     notice=link.id

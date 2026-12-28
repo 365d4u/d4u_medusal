@@ -4,7 +4,8 @@ import { Modules } from '@medusajs/framework/utils'
 import { defaultStoreCartFields } from '@medusajs/medusa/api/store/carts/query-config'
 import { refreshCartItemsWorkflowId, transferCartCustomerWorkflowId } from '@medusajs/medusa/core-flows'
 import type { ActiveCartResponse, AttributionV1, CartBindResponse } from '../../shared/contracts'
-import { mergeCartAttribution } from '../../lib/storefront-cart-access'
+import { hasActiveNativeSession, hasNativeSession, mergeCartAttribution } from '../../lib/storefront-cart-access'
+import { retireTerminalCartSessions } from '../unified-payment/cart-edit'
 import type { AccountWork } from '../customer-account/database'
 import type { Connection } from '../customization/store'
 import { CheckoutError, lockCart } from './database'
@@ -72,10 +73,26 @@ export async function memberCarts(db: AccountWork, scope: MedusaContainer, actor
   if (customer?.id !== actor || customer.has_account !== true) throw new CheckoutError(401,'AUTH_REQUIRED')
   if (!channels.length) throw new CheckoutError(403,'SALES_CHANNEL_REQUIRED')
 
+  // A legacy session may have appeared after the source preflight, or be
+  // attached to a different candidate. Never invoke its provider on refresh,
+  // but safely clear leftover terminal (canceled/error) sessions offline.
+  const ensureNoNativeSession = async (id:string) => {
+    if (process.env.UNIFIED_PAYMENT_CART_ENABLED!=='true') return true
+    if (await hasActiveNativeSession(db,id)) return false
+    if (!await hasNativeSession(db,id)) return true
+    try {
+      await retireTerminalCartSessions(db,scope,id)
+      return !await hasNativeSession(db,id)
+    } catch {
+      return false
+    }
+  }
+
   // The native force-refresh runs on independent connections. A durable marker
   // fences checkout until prices, tax, promotions, shipping and payment totals
   // are current. A crash or timeout retries only the refresh, never the union.
   async function refresh(id: string, codes: string[]) {
+    if (!await ensureNoNativeSession(id)) throw new CheckoutError(409,'LEGACY_PAYMENT_IN_PROGRESS')
     const {data} = codes.length ? await query.graph({entity:'promotion',fields:['code'],filters:{code:codes}}) : {data:[]}
     const promo_codes = codes.filter(code=>data.some(p=>p.code===code))
     await scope.resolve(Modules.WORKFLOW_ENGINE).run(refreshCartItemsWorkflowId,{
@@ -97,10 +114,13 @@ export async function memberCarts(db: AccountWork, scope: MedusaContainer, actor
 
   async function active(): Promise<ActiveCartResponse> {
     for (const {id} of await candidates(db,actor,channels)) {
-      await lockCart(db,id)
+      await lockCart(db,id,true)
       const cart = await cartHeader(db,id,channels)
       if (!cart || cart.deleted_at || cart.customer_id!==actor || cart.in_checkout) continue
-      if (cart.pending) await refresh(id,cart.pending)
+      if (cart.pending) {
+        await lockCart(db,id)
+        await refresh(id,cart.pending)
+      }
       const result = await project(id)
       if (result.cart.items?.length) return result
     }
@@ -110,7 +130,7 @@ export async function memberCarts(db: AccountWork, scope: MedusaContainer, actor
   async function merge(guest: CartHeader, id: string) {
     await lockCart(db,id)
     const member = await cartHeader(db,id,[guest.sales_channel_id])
-    if (!member || member.deleted_at || member.customer_id!==actor || member.in_checkout) return
+    if (!member || member.deleted_at || member.customer_id!==actor || member.in_checkout || !await ensureNoNativeSession(id)) return
     if (member.pending) await refresh(id,member.pending)
     return db.transaction(async tx=>{
       const source = await cartHeader(tx,guest.id,channels,true)
@@ -171,7 +191,7 @@ export async function memberCarts(db: AccountWork, scope: MedusaContainer, actor
       return {...await project(current.id,fields),merged:false}
     }
     if (cart.deleted_at) throw new CheckoutError(404,'CART_NOT_FOUND')
-    if (cart.in_checkout) throw new CheckoutError(409,'CHECKOUT_ALREADY_IN_PROGRESS')
+    if (cart.in_checkout || !await ensureNoNativeSession(id)) throw new CheckoutError(409,'CHECKOUT_ALREADY_IN_PROGRESS')
     for (const candidate of await candidates(db,actor,channels,cart)) {
       const result = await merge(cart,candidate.id)
       if (!result) continue

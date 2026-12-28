@@ -1,7 +1,11 @@
-import { isPayPalAdjustment } from '../modules/payment-shared/external-notices'
 import { hubPath, requireMarketingHubAuth } from '../lib/marketing-hub/auth'
 import { errorHandler } from '@medusajs/framework/http'
+import { withGatewayBudget } from '../modules/payment-shared/gateway-budget'
+import { paymentFailure } from '../lib/payment-alerts'
 import { staffAudit } from '../lib/staff-audit'
+import { paypalException, paypalEventCapture } from '../modules/paypal/events'
+import { database as paymentDatabase } from '../modules/payment-shared/security'
+import { paypalReference, unifiedWebhook } from '../modules/unified-payment/webhooks'
 import { approvedPayPalWebhook } from '../lib/paypal-approval'
 import { wooMobileMiddlewares } from '../compat/woo-mobile/middlewares'
 import { authorize } from '@medusajs/framework/http'
@@ -98,6 +102,14 @@ export default defineMiddlewares({
   { matcher: '/webhooks/comms/telnyx', method:'POST', bodyParser:{preserveRawBody:true,sizeLimit:'128kb'} },
   { matcher: hubPath, method:['POST','PUT','DELETE','GET'], bodyParser:{preserveRawBody:true,sizeLimit:'1mb'} },
   { matcher: hubPath, middlewares:[requireMarketingHubAuth] },
+  { matcher: /^\/(?:store\/(?:payment-cards|custom-orders|invoices|checkout|payment-collections)|hooks\/payment|webhooks)(?:\/|$)/i,
+    middlewares: [(req:MedusaRequest,res:MedusaResponse,next)=>{
+      if (/^\/(?:hooks\/payment|webhooks\/(?:oceanpayment|woo-legacy))/.test(req.originalUrl)) {
+        const channel=req.originalUrl.split('?')[0].includes('paypal')?'paypal':'ocean'
+        res.once('finish',()=>{ if (res.statusCode>=500) paymentFailure('webhook_5xx',channel) })
+      }
+      return withGatewayBudget(()=>next())
+    }] },
   { matcher: /^\/store\/internal\/landing-preview.*$/i, bodyParser: false, middlewares: [guardLanding] },
   { matcher: '/store/internal/landing-preview/exchange', method: 'POST',
     middlewares: [express.json({ limit: '2kb', inflate: false })] },
@@ -229,6 +241,11 @@ export default defineMiddlewares({
   { matcher: '/store/payment-collections/:id/payment-sessions/:session_id', method:'POST', middlewares:[validateCartBearer,requireCartAccess('collection')] },
   { matcher: '/store/payment-cards/:token/payment-intents/:intentId/status', method: 'POST', bodyParser: { sizeLimit: '2kb' }, middlewares: [privateStoreHeaders, limitPaymentReturns] },
   { matcher: '/store/payment-cards/:token/payment-intents/:intentId/dispatch', method: 'POST', bodyParser: { sizeLimit: '2kb' }, middlewares: [privateStoreHeaders, limitPaymentReturns] },
+  { matcher: /^\/store\/payments(?:\/.*)?$/i, bodyParser:{sizeLimit:'24kb'}, middlewares:[privateStoreHeaders,validateCartBearer] },
+  { matcher: '/store/payments/intents/:ref/verify', method:'POST', middlewares:[limitPaymentReturns] },
+  { matcher: '/store/payments/intents/:ref/cancel', method:'POST', middlewares:[limitPaymentReturns] },
+  { matcher: '/store/payments/returns/confirm', method:'POST', middlewares:[limitPaymentReturns] },
+  { matcher: '/store/payments/intents', method:'POST', middlewares:[limitPaymentReturns] },
   { matcher: '/store/payment-cards/returns/confirm', method: 'POST', bodyParser: { sizeLimit: '2kb' }, middlewares: [privateStoreHeaders, limitPaymentReturns] },
   { matcher: /^\/store\/account(?:\/.*)?$/i, bodyParser: { sizeLimit: '24kb' }, middlewares: [privateAccountHeaders] },
   { matcher: /^\/store\/guest-favorites(?:\/.*)?$/i, bodyParser: { sizeLimit: '2kb' }, middlewares: [privateAccountHeaders] },
@@ -260,21 +277,34 @@ export default defineMiddlewares({
   // The custom-orders matcher above authenticates the customer and checks session revocation first.
   { matcher: '/store/custom-orders/self-serve-deposit', method: 'POST', bodyParser: { sizeLimit: '8kb' },
     middlewares: [limitSelfServeDeposits] },
-  { matcher: '/hooks/payment/paypal_paypal', method: 'POST', middlewares: [async (req: MedusaRequest, res: MedusaResponse, next) => {
+  { matcher: '/hooks/payment/paypal_paypal', method: 'POST', bodyParser:{preserveRawBody:true,sizeLimit:'256kb'}, middlewares: [async (req: MedusaRequest, res: MedusaResponse, next) => {
     const event = req.body as any
+    try {
+      const unified=await paypalReference(event)
+      if (unified) {
+        await unifiedWebhook(req,res,'paypal',unified,event)
+        return
+      }
+    } catch { res.status(503).json({code:'CONFIRMATION_UNAVAILABLE'});return }
     if (event?.event_type === 'CHECKOUT.ORDER.APPROVED') {
       await approvedPayPalWebhook(req,res,event)
       return
     }
-    const no = event?.resource?.custom_id
-    const adjustment = isPayPalAdjustment(event)
-    if (!adjustment && event?.event_type !== 'PAYMENT.CAPTURE.COMPLETED') return next()
-    if (customIntentNumber(no)) {
-      await customPaymentWebhook(req, res, 'paypal', no, event)
-      return
-    }
-    if (!adjustment && (typeof no!=='string' || !no.startsWith('payses_'))) return next()
+    if (!paypalException(event?.event_type) && !/^PAYMENT\.CAPTURE\.(COMPLETED|PENDING|DENIED|DECLINED)$/.test(event?.event_type)) return next()
     try {
+      let no = event.resource?.custom_id
+      const related = event.resource?.supplementary_data?.related_ids
+      const capture = paypalEventCapture(event)
+      if (!no && (related?.order_id || capture)) {
+        const {rows} = await paymentDatabase(process.env.DATABASE_URL!).query(`SELECT intent_no FROM d4u_custom_payment_intent
+          WHERE (provider_session_id=$1 OR provider_payment_id=$2) AND payment_provider LIKE 'paypal_%'
+          AND deleted_at IS NULL LIMIT 2`,[related?.order_id ?? null,capture ?? null])
+        if (rows.length===1) no=rows[0].intent_no
+      }
+      if (customIntentNumber(no)) {
+        await customPaymentWebhook(req,res,'paypal',no,event)
+        return
+      }
       await consumeNativeNotice(req,'paypal_paypal',event,req.rawBody ?? '')
       res.type('text/plain').send('OK')
     } catch {

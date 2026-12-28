@@ -9,7 +9,7 @@ import { protocolFixture } from './custom-gateway-fixture'
 import { attachCardShipping } from '../src/adapters/medusa-customization-acl'
 import { admin, fixture } from './customization-fixture'
 
-const address = { first_name:'Recipient',last_name:'C',address_1:'3 Third Lane',phone:'5550100',
+const address = { first_name:'Recipient',last_name:'C',address_1:'3 Third Lane',phone:'+12065552345',
   country_code:'US',province:'WA',city:'Seattle',postal_code:'98101' }
 const contact = { contact_version:1,email:' PAYER@EXAMPLE.TEST ',shipping_address:address }
 const actor = {type:'card' as const,id:'token-holder'}
@@ -58,7 +58,7 @@ test('later allocations never overwrite shipped or conflicting addresses, and a 
   assert.equal((await getCard(pg,issued.id)).status,'paid')
   assert.equal(await current(),null)
   assert.match(JSON.stringify(warning.mock.calls.map(c=>c.arguments)),/address sync unavailable/)
-  assert.doesNotMatch(JSON.stringify(warning.mock.calls.map(c=>c.arguments)),/Fail save|payer@example|Recipient|5550100/)
+  assert.doesNotMatch(JSON.stringify(warning.mock.calls.map(c=>c.arguments)),/Fail save|payer@example|Recipient|2065552345/)
   const attach = ()=>rt.transaction(tx=>attachCardShipping(tx,active,nativeId,address))
   await rt.transaction(tx=>attachCardShipping(tx,{...active,status:'shipped',shipped_at:new Date()},nativeId,address))
   assert.equal(await current(),null)
@@ -92,8 +92,8 @@ test('PayPal rejects missing US/CA postal codes before v1 intent creation and ac
   const start=(fields:Row)=>createPaymentIntent(rt,{actor,id:issued.access_token,body:{
     payment_provider:'paypal_ppcp',idempotency_key:'postal-check',...fields}})
   for (const missing of [{...address,postal_code:''},{...address,country_code:'CA',province:'ON',postal_code:undefined}]) {
-    await assert.rejects(start({...contact,shipping_address:missing}),{httpStatus:400,message:'Invalid shipping_address.postal_code'})
-    await assert.rejects(start({...contact,same_address:false,billing_address:missing}),{httpStatus:400,message:'Invalid billing_address.postal_code'})
+    await assert.rejects(start({...contact,shipping_address:missing}),(err:any)=>err?.httpStatus===400 && err?.details?.field==='shipping_address.postal_code')
+    await assert.rejects(start({...contact,same_address:false,billing_address:missing}),(err:any)=>err?.httpStatus===400 && err?.details?.field==='billing_address.postal_code')
   }
   assert.equal(psp.orders.size,0)
   assert.equal((await pg.query('SELECT 1 FROM d4u_custom_payment_intent')).rows.length,0)
@@ -137,7 +137,7 @@ test('proxy card freezes before PSP, retries canonical payload, separates owners
   assert.equal((await staff()).email,'payer@example.test')
   const crm=await orderDetail(pg,order.id,{type:'staff',id:'crm',role:'staff',is_superadmin:false,crm:{}})
   const customer=await orderDetail(pg,order.id,{type:'customer',id:order.customer_id})
-  assert.doesNotMatch(JSON.stringify([publicCard(paid),paid.receipt_json,crm,customer]),/payer@example|Third Lane|5550100|submitted_contact/)
+  assert.doesNotMatch(JSON.stringify([publicCard(paid),paid.receipt_json,crm,customer]),/payer@example|Third Lane|2065552345|submitted_contact/)
   await pg.exec("UPDATE d4u_payment_contact SET contact_json=jsonb_set(contact_json,'{email}',to_jsonb('changed@example.test'::text))")
   assert.deepEqual(await staff(),{source:'conflict'})
   await pg.query('UPDATE d4u_payment_contact SET contact_json=$1',[JSON.stringify(row.contact_json)])

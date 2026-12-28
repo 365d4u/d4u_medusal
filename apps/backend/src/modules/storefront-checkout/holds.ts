@@ -12,13 +12,53 @@ export const lostSaleHold = 'SALE_HOLD_RECONCILIATION_REQUIRED'
 export async function lockHeldSaleProducts(db: Connection, ref: string) {
   await db.query(`SELECT p.id FROM product p WHERE p.id IN (
     SELECT h.product_id FROM d4u_catalog_sale_hold h JOIN d4u_storefront_checkout_attempt a ON a.id=h.attempt_id
-    WHERE a.attempt_ref=$1 AND h.status='held' AND h.deleted_at IS NULL
+    WHERE a.attempt_ref=$1 AND h.status IN ('held','expired','released') AND h.deleted_at IS NULL
   ) ORDER BY p.id FOR UPDATE`,[ref])
+}
+
+// A late debit can use an unsold unit, but cannot displace a newer reservation.
+// Callers take product locks in order before locking the attempt.
+async function reclaimExpired(db:Connection,attemptId:string) {
+  const stale=await db.query(`SELECT 1 FROM d4u_catalog_sale_hold WHERE attempt_id=$1 AND deleted_at IS NULL
+    AND (status IN ('expired','released') OR (status='held' AND expires_at<=statement_timestamp())) LIMIT 1`,[attemptId])
+  if (!stale.rows.length) return
+  const {rows}=await db.query(`SELECT h.*,p.metadata AS product_meta,v.metadata AS variant_meta
+    FROM d4u_catalog_sale_hold h JOIN product p ON p.id=h.product_id AND p.deleted_at IS NULL
+    JOIN product_variant v ON v.id=h.variant_id AND v.deleted_at IS NULL
+    WHERE h.attempt_id=$1 AND h.deleted_at IS NULL AND (h.status IN ('expired','released') OR
+      (h.status='held' AND h.expires_at<=statement_timestamp())) ORDER BY h.product_id,h.variant_id FOR UPDATE OF h,v`,[attemptId])
+  for (const h of rows) {
+    const v=h.variant_meta
+    const price=priceAmount(v?.catalog_pricing?.sale?.price ?? v?.sale?.price ?? h.product_meta?.legacy?.seckill?.price)
+    if (price===null || price===undefined) continue
+    const offer=catalogOffer({metadata:h.product_meta},{metadata:v},price,'usd')
+    if (!offer || offer.version!==h.sale_version) continue
+    const usage=(await saleHoldUsage(db,[h.product_id],attemptId,h.variant_id)).filter(r=>r.sale_version===h.sale_version)
+    const product=usage.reduce((n,r)=>n+Number(r.product_reserved),0)
+    const variant=usage.filter(r=>r.variant_id===h.variant_id).reduce((n,r)=>n+Number(r.variant_reserved),0)
+    if (product+Number(h.quantity)>(offer.productLimit ?? Infinity) || variant+Number(h.quantity)>(offer.variantLimit ?? Infinity)) continue
+    await db.query(`UPDATE d4u_catalog_sale_hold SET status='converted',expires_at=statement_timestamp(),
+      updated_at=statement_timestamp() WHERE id=$1`,[h.id])
+  }
+}
+
+export async function extendClearingWindow(db:Connection,ref:string,session:string) {
+  await lockHeldSaleProducts(db,ref)
+  await db.query(`WITH payment AS (
+    UPDATE d4u_storefront_checkout_attempt SET state='verifying',
+      expires_at=greatest(expires_at,now()+interval '6 hours'),updated_at=now(),
+      gateway_binding=coalesce(gateway_binding,'{}'::jsonb)||'{"clearing":true}'::jsonb
+    WHERE attempt_ref=$1 AND payment_session_id=$2 AND deleted_at IS NULL AND recovery_status='pending'
+      AND gateway_binding->>'clearing' IS DISTINCT FROM 'true'
+      AND state IN ('awaiting_provider','verifying','expired') RETURNING id,expires_at
+  ) UPDATE d4u_catalog_sale_hold h SET expires_at=greatest(h.expires_at,payment.expires_at),updated_at=now()
+    FROM payment WHERE h.attempt_id=payment.id AND h.status='held' AND h.expires_at>now() AND h.deleted_at IS NULL`,[ref,session])
 }
 
 // Called while the attempt is locked. A repeated receipt must preserve the
 // original conversion timestamp, including after the reservation has expired.
 export async function settleCapturedHolds(db: Connection, attemptId: string) {
+  await reclaimExpired(db,attemptId)
   await db.query(`UPDATE d4u_catalog_sale_hold
     SET status=CASE WHEN expires_at > statement_timestamp() THEN 'converted' ELSE 'expired' END,updated_at=statement_timestamp()
     WHERE attempt_id=$1 AND status='held' AND deleted_at IS NULL`,[attemptId])
@@ -27,17 +67,17 @@ export async function settleCapturedHolds(db: Connection, attemptId: string) {
   return rows.length === 0
 }
 
-export function checkStandardItem(item: any, currency: string) {
+export function checkStandardItem(item: any, currency: string, priceLocked=false) {
   const v = item.variant, p = item.product
   const price = priceAmount(item.unit_price)
   const current = priceAmount(v?.calculated_price?.calculated_amount)
   if (!p || p.status !== 'published' || !v || !standardVariant(v,p) || price == null || current == null ||
       !Number.isSafeInteger(Number(item.quantity)) || Number(item.quantity) < 1)
     throw new CheckoutError(409,'ITEM_NOT_ELIGIBLE_FOR_STANDARD_CHECKOUT')
-  if (current !== price) throw new CheckoutError(409,'CART_CHANGED')
+  if (!priceLocked && current !== price) throw new CheckoutError(409,'CART_CHANGED')
   const offer = catalogOffer(p,v,price,currency)
-  if (offer?.expired) throw new CheckoutError(409,'SALE_EXPIRED')
-  if (offer && !offer.active) throw new CheckoutError(409,'SALE_QUOTA_EXHAUSTED')
+  if (!priceLocked && offer?.expired) throw new CheckoutError(409,'SALE_EXPIRED')
+  if (!priceLocked && offer && !offer.active) throw new CheckoutError(409,'SALE_QUOTA_EXHAUSTED')
   if (!importedStockAvailable(v))
     throw new CheckoutError(409,'ITEM_NOT_ELIGIBLE_FOR_STANDARD_CHECKOUT')
   return offer
@@ -77,7 +117,7 @@ export async function reserveSales(db: Connection, cart: any, attemptId: string,
     if ((offer.productLimit != null && productUsed+item.quantity > offer.productLimit) ||
         (offer.variantLimit != null && variantUsed+item.quantity > offer.variantLimit)) throw new CheckoutError(409,'SALE_QUOTA_EXHAUSTED')
     // A receipt can outlive the price list that created this allocation.
-    const holdExpiry = standard ? new Date(Math.min(expires.getTime(),offer.end*1000)) : expires
+    const holdExpiry = standard && !attemptId.startsWith('upi_') ? new Date(Math.min(expires.getTime(),offer.end*1000)) : expires
     await db.query(`INSERT INTO d4u_catalog_sale_hold(id,product_id,variant_id,sale_version,cart_id,attempt_id,quantity,status,expires_at)
       VALUES($1,$2,$3,$4,$5,$6,$7,'held',$8) ON CONFLICT(attempt_id,variant_id)
         ${renew ? `DO UPDATE SET status='held',expires_at=EXCLUDED.expires_at,updated_at=now()

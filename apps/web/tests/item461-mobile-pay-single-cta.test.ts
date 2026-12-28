@@ -299,6 +299,7 @@ describe('Item 461: Mutual exclusion of inline & mobile sticky Pay CTA across /p
   })
 
   it('/pay/[token] payment card (Afterpay $100.00): strictly 1 visible Pay CTA across 390/768/1023 vs 1024/1280 and scroll positions, with zero backdrop-filter', async () => {
+    await page.addInitScript('window.ApplePaySession = { canMakePayments: () => true }')
     currentCard = {
       card_no: 'CC-461-AFTERPAY',
       status: 'open',
@@ -335,7 +336,7 @@ describe('Item 461: Mutual exclusion of inline & mobile sticky Pay CTA across /p
     await afterpayRadio.click()
 
     await page
-      .getByText('Continue with Afterpay to view your payment options.', { exact: true })
+      .getByText('Continue to Afterpay to view your payment options.', { exact: true })
       .waitFor()
     await page.getByText(/By proceeding with your purchase/).waitFor()
 
@@ -350,38 +351,44 @@ describe('Item 461: Mutual exclusion of inline & mobile sticky Pay CTA across /p
       await page.evaluate(() => window.scrollTo(0, 0))
       await assertSingleVisiblePayCta(page, {
         prefix: 'card',
-        expectedLabel: 'Pay $100.00 Securely',
+        expectedLabel: 'Continue to Afterpay',
         mobile,
       })
 
       await page.locator('#card-terms').scrollIntoViewIfNeeded()
       await assertSingleVisiblePayCta(page, {
         prefix: 'card',
-        expectedLabel: 'Pay $100.00 Securely',
+        expectedLabel: 'Continue to Afterpay',
         mobile,
       })
 
       await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight))
       await assertSingleVisiblePayCta(page, {
         prefix: 'card',
-        expectedLabel: 'Pay $100.00 Securely',
+        expectedLabel: 'Continue to Afterpay',
         mobile,
       })
     }
 
     // Verify every selectable channel maintains strict mutual exclusion at 390px and 1280px
-    for (const channel of ['paypal_ppcp', 'ocean_card', 'ocean_applepay', 'klarna', 'afterpay'] as const) {
+    for (const [channel, expectedLabel] of [
+      ['paypal_ppcp', 'Proceed to PayPal'],
+      ['ocean_card', 'Pay Securely'],
+      ['ocean_applepay', 'Continue with Apple Pay'],
+      ['klarna', 'Continue to Klarna'],
+      ['afterpay', 'Continue to Afterpay'],
+    ] as const) {
       await page.setViewportSize({ width: 390, height: 844 })
       await page.getByTestId(`card-payment-method-${channel}`).click()
       await assertSingleVisiblePayCta(page, {
         prefix: 'card',
-        expectedLabel: 'Pay $100.00 Securely',
+        expectedLabel,
         mobile: true,
       })
       await page.setViewportSize({ width: 1280, height: 900 })
       await assertSingleVisiblePayCta(page, {
         prefix: 'card',
-        expectedLabel: 'Pay $100.00 Securely',
+        expectedLabel,
         mobile: false,
       })
     }
@@ -429,7 +436,7 @@ describe('Item 461: Mutual exclusion of inline & mobile sticky Pay CTA across /p
     await page.fill('#card-shipping-city', 'New York')
     await page.selectOption('#card-shipping-province', 'NY')
     await page.fill('#card-shipping-postal-code', '10022')
-    await page.fill('#card-shipping-phone', '+12125550194')
+    await page.fill('#card-shipping-phone', '+12125552394')
     await page.getByTestId('card-pay-button').click()
     await page.waitForURL(approvalPage)
     await page.goBack()
@@ -459,7 +466,7 @@ describe('Item 461: Mutual exclusion of inline & mobile sticky Pay CTA across /p
         province: 'NY',
         postal_code: '10022',
         country_code: 'us',
-        phone: '+1 212 555 0194',
+        phone: '+1 212 555 2394',
       },
       billing_address: null,
       items: [{ title: 'Custom VVS Moissanite Cuban Ring', quantity: 1, unit_price: 650 }],
@@ -479,7 +486,7 @@ describe('Item 461: Mutual exclusion of inline & mobile sticky Pay CTA across /p
       await page.goto(path)
       await page.getByTestId('invoice-unpaid-checkout').waitFor()
       await page
-        .getByText('Continue with Klarna to view your payment options.', { exact: true })
+        .getByText('Continue to Klarna to view your payment options.', { exact: true })
         .waitFor()
       await page.getByText(/By proceeding with your purchase/).waitFor()
 
@@ -494,7 +501,7 @@ describe('Item 461: Mutual exclusion of inline & mobile sticky Pay CTA across /p
         await page.locator('#invoice-terms').scrollIntoViewIfNeeded()
         await assertSingleVisiblePayCta(page, {
           prefix: 'invoice',
-          expectedLabel: 'Pay for order',
+          expectedLabel: 'Continue to Klarna',
           mobile,
         })
       }
@@ -523,7 +530,7 @@ describe('Item 461: Mutual exclusion of inline & mobile sticky Pay CTA across /p
     assert.equal(await page.getByTestId('invoice-pay-button').isVisible(), true)
   })
 
-  it('/checkout: strictly 1 visible Pay CTA across 390/640/768/1023 vs 1024/1280, preserves Return to Cart & Express PayPal, and keeps 10rem bottom padding on 640-1023px', async () => {
+  it('/checkout: strictly 1 visible Pay CTA across 390/640/768/1023 vs 1024/1280, preserves Return to Cart without Express PayPal, and keeps 10rem bottom padding on 640-1023px', async () => {
     const cart = {
       id: 'cart_461',
       cart_revision: 'rev1',
@@ -538,7 +545,7 @@ describe('Item 461: Mutual exclusion of inline & mobile sticky Pay CTA across /p
         province: 'NY',
         postal_code: '10022',
         country_code: 'us',
-        phone: '+1 212 555 0194',
+        phone: '+1 212 555 2394',
       },
       billing_address: null,
       item_count: 1,
@@ -597,7 +604,7 @@ describe('Item 461: Mutual exclusion of inline & mobile sticky Pay CTA across /p
       const returnToCart = page.getByRole('link', { name: /Return to Cart/ })
       await returnToCart.scrollIntoViewIfNeeded()
       assert.equal(await returnToCart.isVisible(), true)
-      assert.equal(await page.locator('#express-paypal').count(), 1)
+      assert.equal(await page.locator('#express-paypal').count(), 0)
 
       await assertSingleVisiblePayCta(page, {
         prefix: 'checkout',
@@ -635,7 +642,7 @@ describe('Item 461: Mutual exclusion of inline & mobile sticky Pay CTA across /p
         province: 'NY',
         postal_code: '10022',
         country_code: 'us',
-        phone: '+1 212 555 0194',
+        phone: '+1 212 555 2394',
       },
       billing_address: null,
       item_count: 1,
@@ -681,6 +688,7 @@ describe('Item 461: Mutual exclusion of inline & mobile sticky Pay CTA across /p
       return route.fulfill({ json: { cart, shipping_options: [] } })
     })
 
+    await page.addInitScript('window.ApplePaySession = { canMakePayments: () => true }')
     await page.setViewportSize({ width: 1440, height: 900 })
     await page.goto('/checkout')
     await page.getByTestId('checkout-pay-button').waitFor()

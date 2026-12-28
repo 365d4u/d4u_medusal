@@ -1,9 +1,8 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { appendFile, open, readdir, stat, unlink } from 'node:fs/promises'
-import { createConnection } from 'node:net'
+import { Redis } from 'ioredis'
 import { tmpdir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
-import { connect as createTlsConnection } from 'node:tls'
 import { isUnifiedInvoiceToken } from '../../../../packages/contracts/src/invoice-token.ts'
 import {
   MAX_UPSTREAM_PROXY_RESPONSE_BYTES,
@@ -48,7 +47,6 @@ import {
   type CheckoutDraftMeta,
   type DepositBriefDraft,
 } from './checkout-draft.ts'
-import { matchesMaskedEmail } from './deposit-checkout-policy.ts'
 
 const TTL = DRAFT_TTL_SECONDS * 1000
 const BUCKET_MS = TTL
@@ -84,6 +82,7 @@ const ALLOWED_META_KEYS = new Set<string>([
   'provider',
   'orderNote',
   'includeNote',
+  'orderNotificationConsent',
   'depositBrief',
 ])
 const ALLOWED_SAVE_BODY_KEYS = new Set<string>([
@@ -135,6 +134,7 @@ function validGenTag(value: unknown): value is string {
 // + optional REDIS_URL sync. Contains ZERO PII: only keyed HMAC hashes, rev numbers,
 // and expiration timestamps.
 const grants = new Map<string, number>()
+const restoring = new Set<string>()
 const clearedCiphertexts = new Map<string, number>()
 const replacedCiphertexts = new Map<string, number>()
 const revokedNonces = new Map<string, number>()
@@ -432,150 +432,33 @@ async function appendJournalEntries(
   }
 }
 
-function encodeRespCommand(args: string[]): string {
-  let out = `*${args.length}\r\n`
-  for (const arg of args) {
-    out += `$${Buffer.byteLength(arg, 'utf8')}\r\n${arg}\r\n`
-  }
-  return out
-}
-
-function parseRespReply(buf: string): { done: boolean; error?: boolean; values?: Array<string | null> } {
-  if (!buf) return { done: false }
-  const first = buf[0]
-  if (first === '-') {
-    const end = buf.indexOf('\r\n')
-    return end >= 0 ? { done: true, error: true } : { done: false }
-  }
-  if (first === '+' || first === ':') {
-    const end = buf.indexOf('\r\n')
-    return end >= 0 ? { done: true } : { done: false }
-  }
-  if (first === '*') {
-    const headerEnd = buf.indexOf('\r\n')
-    if (headerEnd < 0) return { done: false }
-    const count = Number(buf.slice(1, headerEnd))
-    if (!Number.isInteger(count) || count < 0) return { done: true, values: [] }
-    let pos = headerEnd + 2
-    const values: Array<string | null> = []
-    for (let i = 0; i < count; i++) {
-      if (pos >= buf.length || buf[pos] !== '$') return { done: false }
-      const lenEnd = buf.indexOf('\r\n', pos)
-      if (lenEnd < 0) return { done: false }
-      const len = Number(buf.slice(pos + 1, lenEnd))
-      pos = lenEnd + 2
-      if (len === -1) {
-        values.push(null)
-        continue
-      }
-      if (pos + len + 2 > buf.length) return { done: false }
-      values.push(buf.slice(pos, pos + len))
-      pos += len + 2
-    }
-    return { done: true, values }
-  }
-  return { done: true }
-}
-
-async function runRedisCommand(
-  redisUrl: string,
-  commands: string[][]
-): Promise<Array<string | null> | null> {
-  let parsed: URL
-  let host: string
-  let port: number
-  let password: string
-  let username: string
-  let dbIndex: number
+// One multiplexed connection. Bound connection, queue and command lifetime
+// so a Redis outage cannot hold up draft reads or trigger background retries.
+let sharedRedis: {url:string;client:Redis} | undefined
+export async function runRedisCommand(redisUrl:string,commands:string[][]):Promise<Array<string|null>|null> {
   try {
-    parsed = new URL(redisUrl)
-    if (parsed.protocol !== 'redis:' && parsed.protocol !== 'rediss:') return null
-    host = parsed.hostname || '127.0.0.1'
-    port = parsed.port ? Number(parsed.port) : 6379
-    if (!Number.isInteger(port) || port <= 0 || port > 65535) return null
-    password = parsed.password ? decodeURIComponent(parsed.password) : ''
-    username = parsed.username ? decodeURIComponent(parsed.username) : ''
-    const dbMatch = parsed.pathname.match(/^\/(\d+)$/)
-    dbIndex = dbMatch ? Number(dbMatch[1]) : 0
+    if (sharedRedis?.url!==redisUrl || sharedRedis.client.status==='end') {
+      const parsed=new URL(redisUrl)
+      if (!['redis:','rediss:'].includes(parsed.protocol)) return null
+      const client=new Redis({
+        host:parsed.hostname.replace(/^\[|\]$/g,''),port:Number(parsed.port || 6379),
+        username:decodeURIComponent(parsed.username) || undefined,
+        password:decodeURIComponent(parsed.password) || undefined,db:Number(parsed.pathname.slice(1) || 0),
+        ...(parsed.protocol==='rediss:' && {tls:{servername:parsed.hostname}}),
+        retryStrategy:()=>null,maxRetriesPerRequest:0,connectTimeout:REDIS_SYNC_TIMEOUT_MS,
+        commandTimeout:REDIS_SYNC_TIMEOUT_MS,enableReadyCheck:false,
+      })
+      client.on('error',()=>warnRevocationDegraded('redis_unavailable'))
+      sharedRedis?.client.disconnect()
+      sharedRedis={url:redisUrl,client}
+    }
+    const client=sharedRedis.client
+    const reply=await Promise.all(commands.map(([name,...args])=>client.call(name,...args)))
+    return Array.isArray(reply[0]) ? reply[0] : null
   } catch {
-    warnRevocationDegraded('redis_url_invalid')
+    warnRevocationDegraded('redis_unavailable')
     return null
   }
-
-  const allCommands: string[][] = []
-  if (password) {
-    allCommands.push(username ? ['AUTH', username, password] : ['AUTH', password])
-  }
-  if (dbIndex > 0) {
-    allCommands.push(['SELECT', String(dbIndex)])
-  }
-  allCommands.push(...commands)
-
-  return new Promise((resolvePromise) => {
-    let settled = false
-    const finish = (val: Array<string | null> | null, degradedReason?: string) => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      if (degradedReason) warnRevocationDegraded(degradedReason)
-      try {
-        socket.destroy()
-      } catch {
-        // Ignore destroy errors.
-      }
-      resolvePromise(val)
-    }
-
-    const socket =
-      parsed.protocol === 'rediss:'
-        ? createTlsConnection({ host, port, servername: host })
-        : createConnection({ host, port })
-
-    const timer = setTimeout(() => finish(null, 'redis_timeout'), REDIS_SYNC_TIMEOUT_MS)
-    if (typeof timer.unref === 'function') timer.unref()
-
-    let received = ''
-    let expectedResponses = allCommands.length
-    let lastValues: Array<string | null> | null = null
-
-    socket.on('error', () => finish(null, 'redis_unavailable'))
-    socket.on('connect', () => {
-      try {
-        socket.write(allCommands.map(encodeRespCommand).join(''))
-      } catch {
-        finish(null, 'redis_write_failed')
-      }
-    })
-    socket.on('data', (chunk: Buffer) => {
-      received += chunk.toString('utf8')
-      while (expectedResponses > 0 && received.length > 0) {
-        const res = parseRespReply(received)
-        if (!res.done) break
-        if (res.error) {
-          finish(null, 'redis_error_reply')
-          return
-        }
-        if (res.values) lastValues = res.values
-        if (received[0] === '+' || received[0] === '-' || received[0] === ':') {
-          received = received.slice(received.indexOf('\r\n') + 2)
-        } else if (received[0] === '*') {
-          const headerEnd = received.indexOf('\r\n')
-          const count = Number(received.slice(1, headerEnd))
-          let pos = headerEnd + 2
-          for (let i = 0; i < count; i++) {
-            const lenEnd = received.indexOf('\r\n', pos)
-            const len = Number(received.slice(pos + 1, lenEnd))
-            pos = lenEnd + 2 + (len === -1 ? 0 : len + 2)
-          }
-          received = received.slice(pos)
-        } else {
-          received = ''
-        }
-        expectedResponses -= 1
-      }
-      if (expectedResponses === 0) finish(lastValues)
-    })
-  })
 }
 
 async function syncRedisRevocationState(
@@ -816,6 +699,9 @@ function validMeta(value: unknown): value is CheckoutDraftMeta {
   if ('includeNote' in value && typeof value.includeNote !== 'boolean') {
     return false
   }
+  if ('orderNotificationConsent' in value && typeof value.orderNotificationConsent !== 'boolean') {
+    return false
+  }
   if ('depositBrief' in value && !validDepositBrief(value.depositBrief)) {
     return false
   }
@@ -847,11 +733,11 @@ function validRev(rev: unknown): rev is number {
 
 // An anonymous status read only. Do not forward browser credentials, call
 // payment/complete, or allow a client-supplied status to unlock a draft.
+type DraftOptions = BffRuntimeOptions & { unifiedInvoiceEnabled?: () => Promise<boolean>; unifiedCardEnabled?: () => Promise<boolean> }
 async function checkPayable(
   kind: CheckoutDraftKind,
   target: string,
-  draftEmail: string,
-  options: BffRuntimeOptions,
+  options: DraftOptions,
   request: Request,
   secret: string,
   now: () => number
@@ -868,6 +754,10 @@ async function checkPayable(
   const upstream = resolveBffUpstreamConfig(options.env)
   if (!upstream.ok) return 'error'
   const { backendUrl, publishableKey } = upstream.config
+  const unified = kind === 'invoice' ? await options.unifiedInvoiceEnabled?.() : await options.unifiedCardEnabled?.()
+  const locator = kind === 'deposit' ? { kind: 'self_serve_deposit', handle: target.slice(37), deposit_ref: target.slice(0, 36) }
+    : { kind: kind === 'card' ? 'payment_card' : 'invoice', token: target }
+  if (unified && kind === 'deposit' && !/^[a-f0-9-]{36}_.+$/.test(target)) return 'terminal'
   const signal = AbortSignal.timeout(2500)
   const path =
     kind === 'invoice'
@@ -877,20 +767,30 @@ async function checkPayable(
         : '/store/payment-cards/'
   try {
     const response = await (options.fetchImpl ?? fetch)(
-      backendUrl + path + encodeURIComponent(target),
+      backendUrl + (unified ? '/store/payments/resolve' : path + encodeURIComponent(target)),
       {
-        method: 'GET',
+        method: unified ? 'POST' : 'GET',
+        ...(unified && { body: JSON.stringify({ version: 1, target: locator }) }),
         cache: 'no-store',
         credentials: 'omit',
         redirect: 'error',
         signal,
-        headers: { 'x-publishable-api-key': publishableKey, Accept: 'application/json' },
+        headers: { 'x-publishable-api-key': publishableKey, Accept: 'application/json',
+          ...(unified && { 'Content-Type': 'application/json' }) },
       }
     )
     if (response.status === 404) return 'terminal'
     if (!response.ok) return 'error'
     const data = await readBoundedJson(response, MAX_UPSTREAM_PROXY_RESPONSE_BYTES, { signal })
     if (!record(data)) return 'error'
+    if (unified && kind !== 'invoice') {
+      if (!record(data.card) || data.target_type !== 'payment_card') return 'error'
+      if (data.current !== null && (!record(data.current) || data.current.safe_to_retry !== true)) return 'terminal'
+      const card = data.card
+      return card.status === 'open' && card.effective_status === 'open' && !card.receipt &&
+        (card.expires_at === null || (typeof card.expires_at === 'string' && Date.parse(card.expires_at) > now()))
+        ? 'payable' : 'terminal'
+    }
     if (kind === 'deposit') {
       if (!record(data.product) || typeof data.product.id !== 'string' || !data.product.id.trim()) {
         return 'error'
@@ -905,6 +805,7 @@ async function checkPayable(
     }
     if (kind === 'invoice') {
       if (!record(data.invoice)) return 'error'
+      if (unified && data.current !== null && (!record(data.current) || data.current.safe_to_retry !== true)) return 'terminal'
       return (data.invoice.status === 'unpaid' || data.invoice.status === 'failed') &&
         !data.invoice.receipt_payment
         ? 'payable'
@@ -912,15 +813,6 @@ async function checkPayable(
     }
     if (typeof data.effective_status !== 'string' || typeof data.status !== 'string') {
       return 'error'
-    }
-    // P1-3: Enforce requires_matching_email at the network boundary so mismatched
-    // drafts return 204 + Max-Age=0 with zero fields crossing the wire.
-    if (data.requires_matching_email === true) {
-      const maskedEmail =
-        typeof data.masked_customer_email === 'string' ? data.masked_customer_email : null
-      if (!draftEmail.trim() || !matchesMaskedEmail(draftEmail, maskedEmail)) {
-        return 'terminal'
-      }
     }
     // Use live post-fetch clock so cards expiring mid-request are rejected immediately (P1-2).
     const checkedAt = now()
@@ -1039,7 +931,7 @@ function hasExactTrustedHost(
   return hostMatchesOrLoopback
 }
 
-export async function handleCheckoutDraft(request: Request, options: BffRuntimeOptions = {}) {
+export async function handleCheckoutDraft(request: Request, options: DraftOptions = {}) {
   const origin = request.headers.get('origin')
   const site = request.headers.get('sec-fetch-site')
   if (
@@ -1450,7 +1342,6 @@ export async function handleCheckoutDraft(request: Request, options: BffRuntimeO
     const payableState = await checkPayable(
       kind,
       target,
-      saved.contact.email,
       options,
       request,
       secret,
@@ -1476,10 +1367,12 @@ export async function handleCheckoutDraft(request: Request, options: BffRuntimeO
         : reply()
     }
 
-    // Fail-closed unified rejection & expiry on terminal states, requires_matching_email mismatch,
-    // upstream 500/timeout/malformed JSON, mid-flight expiration, or concurrent clear/revocation (P1-1, P1-2, P1-3).
+    // A transient lookup failure must not consume the cookie or its one-time grant.
+    if (payableState === 'error') {
+      return reply(null, { extraHeaders: { 'X-D4U-Draft-Preserved': '1' } })
+    }
     if (
-      payableState !== 'payable' ||
+      payableState === 'terminal' ||
       saved.exp <= afterNow ||
       isClearedCiphertext(previous, secret, afterNow) ||
       isRevokedNonce(saved.nonce, secret, afterNow)
@@ -1627,7 +1520,6 @@ export async function handleCheckoutDraft(request: Request, options: BffRuntimeO
   // A different tab must not be able to consume the latest tab's cookie.
   if (!equal(saved.nonce, nonce)) return reply()
   if (
-    !grants.delete(id) ||
     !validKind(kind) ||
     !validTarget(kind, target) ||
     !equal([kind, target, nonce, deadline], [saved.kind, saved.target, saved.nonce, saved.exp]) ||
@@ -1643,54 +1535,64 @@ export async function handleCheckoutDraft(request: Request, options: BffRuntimeO
     return reply(null, { cookies: [clearCookieHeader] })
   }
 
-  const payableState = await checkPayable(
-    kind,
-    target,
-    saved.contact.email,
-    options,
-    request,
-    secret,
-    now
-  )
-  const afterNow = now()
-  await syncJournalFromDisk(secret, afterNow, options.env)
-  await syncRedisRevocationState(
-    keyedHash(secret, 'ct:', previous),
-    keyedHash(secret, 'nc:', saved.nonce),
-    null,
-    afterNow,
-    options.env
-  )
+  // Reserve the single-use grant during verification. A transient failure releases it.
+  if (restoring.has(id)) return reply(null, { extraHeaders: { 'X-D4U-Draft-Preserved': '1' } })
+  restoring.add(id)
+  try {
+    const payableState = await checkPayable(
+      kind,
+      target,
+      options,
+      request,
+      secret,
+      now
+    )
+    const afterNow = now()
+    await syncJournalFromDisk(secret, afterNow, options.env)
+    await syncRedisRevocationState(
+      keyedHash(secret, 'ct:', previous),
+      keyedHash(secret, 'nc:', saved.nonce),
+      null,
+      afterNow,
+      options.env
+    )
 
-  if (isReplacedCiphertext(previous, secret, afterNow)) {
-    const sameNonceStillLive = !isRevokedNonce(saved.nonce, secret, afterNow)
-    return sameNonceStillLive
-      ? reply(null, { extraHeaders: { 'X-D4U-Draft-Preserved': '1' } })
-      : reply()
-  }
-  if (
-    payableState !== 'payable' ||
-    deadline <= afterNow ||
-    isClearedCiphertext(previous, secret, afterNow) ||
-    isRevokedNonce(saved.nonce, secret, afterNow)
-  ) {
+    if (isReplacedCiphertext(previous, secret, afterNow)) {
+      const sameNonceStillLive = !isRevokedNonce(saved.nonce, secret, afterNow)
+      return sameNonceStillLive
+        ? reply(null, { extraHeaders: { 'X-D4U-Draft-Preserved': '1' } })
+        : reply()
+    }
+    if (payableState === 'error') {
+      return reply(null, { extraHeaders: { 'X-D4U-Draft-Preserved': '1' } })
+    }
+    if (
+      !grants.delete(id) ||
+      payableState === 'terminal' ||
+      deadline <= afterNow ||
+      isClearedCiphertext(previous, secret, afterNow) ||
+      isRevokedNonce(saved.nonce, secret, afterNow)
+    ) {
+      const revEntries = [
+        markClearedCiphertext(previous, secret, deadline, afterNow),
+        markRevokedNonce(saved.nonce, secret, deadline, afterNow),
+      ]
+      await persistRevocations(secret, revEntries, afterNow, options.env)
+      return reply(null, { cookies: [clearCookieHeader] })
+    }
     const revEntries = [
       markClearedCiphertext(previous, secret, deadline, afterNow),
       markRevokedNonce(saved.nonce, secret, deadline, afterNow),
     ]
     await persistRevocations(secret, revEntries, afterNow, options.env)
-    return reply(null, { cookies: [clearCookieHeader] })
+    return reply(
+      saved.meta ? { ...saved.contact, meta: saved.meta } : saved.contact,
+      {
+        cookies: [clearCookieHeader],
+        extraHeaders: { 'X-D4U-Draft-Gen-Tag': currentGenTag },
+      }
+    )
+  } finally {
+    restoring.delete(id)
   }
-  const revEntries = [
-    markClearedCiphertext(previous, secret, deadline, afterNow),
-    markRevokedNonce(saved.nonce, secret, deadline, afterNow),
-  ]
-  await persistRevocations(secret, revEntries, afterNow, options.env)
-  return reply(
-    saved.meta ? { ...saved.contact, meta: saved.meta } : saved.contact,
-    {
-      cookies: [clearCookieHeader],
-      extraHeaders: { 'X-D4U-Draft-Gen-Tag': currentGenTag },
-    }
-  )
 }

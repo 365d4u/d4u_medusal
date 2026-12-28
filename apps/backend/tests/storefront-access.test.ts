@@ -8,7 +8,6 @@ import { fixture } from './customization-fixture'
 import { protectCartMetadata,protectSessionProjection,validateCartBearer } from '../src/lib/storefront-cart-access'
 import { POST as transfer } from '../src/api/store/carts/[id]/customer/route'
 import { shippingContext } from '../src/workflows/hooks/shipping'
-import { minimumShippingRule } from '../src/scripts/configure-store'
 import { database } from '../src/modules/payment-shared/security'
 import { crmIntegrationAccess } from '../src/lib/crm-integration-auth'
 import { POST as updateCart } from '../src/api/store/carts/[id]/route'
@@ -130,13 +129,10 @@ test('CRM credentials are rejected at every checkout route with private headers'
     assert.equal(res.code,403);assert.equal(res.headers['Cache-Control'],'no-store');assert.equal(res.headers['X-Content-Type-Options'],'nosniff')
   }
 })
-test('US and international free delivery use the pre-coupon $300.00 boundary',async()=>{
-  for(const [amount,expected] of [['299.99',false],['300.00',true],['300.01',true]] as const) {
-    const {output}=await shippingContext({cart:{items:[{unit_price:amount,quantity:1}],total:'250.00',discount_total:'50'}})
-    for(const zone of ['United States','International']){
-      const eligible=minimumShippingRule(zone).every(rule=>output[rule.attribute]===rule.value)
-      assert.equal(eligible,zone==='United States'||expected)
-    }
+test('existing international shipping rules qualify at any subtotal',async()=>{
+  for (const amount of ['0.01','299.99','300.00','300.01']) {
+    const {output}=await shippingContext({cart:{items:[{unit_price:amount,quantity:1}]}})
+    assert.equal(output.d4u_minimum_met,'true')
   }
 })
 

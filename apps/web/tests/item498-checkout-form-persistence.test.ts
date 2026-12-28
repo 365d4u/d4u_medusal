@@ -187,7 +187,7 @@ describe('Item 498 Unit: SHA-256 sync key isolation, P1/P2 BFF enforcement, and 
     province: 'NY',
     country_code: 'US',
     postal_code: '10022',
-    phone: '+12125550194',
+    phone: '+12125552394',
   }
   const billing = {
     first_name: 'Maya',
@@ -198,7 +198,7 @@ describe('Item 498 Unit: SHA-256 sync key isolation, P1/P2 BFF enforcement, and 
     province: 'NY',
     country_code: 'US',
     postal_code: '10017',
-    phone: '+12125550199',
+    phone: '+12125552399',
   }
   const contact = {
     email: '1boss@gmail.com',
@@ -257,7 +257,7 @@ describe('Item 498 Unit: SHA-256 sync key isolation, P1/P2 BFF enforcement, and 
     assert.equal(storage.length, 12)
   })
 
-  it('enforces nonce-bound multi-read, strict cart signed cookie, deposit product check, in-flight clear revocation, upstream 500/timeout expiry, and strict proxy host checks (P1-1, P1-2, P2-3, P2-4)', async () => {
+  it('enforces nonce-bound multi-read, strict cart signed cookie, deposit product check, in-flight clear revocation, transient upstream recovery, and strict proxy host checks (P1-1, P1-2, P2-3, P2-4)', async () => {
     const longNotes = 'B'.repeat(800)
     const meta = {
       provider: 'klarna',
@@ -428,7 +428,7 @@ describe('Item 498 Unit: SHA-256 sync key isolation, P1/P2 BFF enforcement, and 
     assert.equal(inFlightResult.status, 204)
     assert.match(inFlightResult.headers.get('set-cookie')!, /Max-Age=0/)
 
-    // P1-2: Upstream 500, malformed JSON, network error/timeout, and mid-request card expiry all return 204 + Max-Age=0
+    // Transient errors preserve both reads and one-time restores.
     for (const badUpstream of [
       async () => new Response('boom', { status: 500 }),
       async () => new Response('{malformed', { status: 200, headers: { 'Content-Type': 'application/json' } }),
@@ -445,7 +445,17 @@ describe('Item 498 Unit: SHA-256 sync key isolation, P1/P2 BFF enforcement, and 
         { env, fetchImpl: badUpstream }
       )
       assert.equal(res.status, 204)
-      assert.match(res.headers.get('set-cookie')!, /Max-Age=0/)
+      assert.equal(res.headers.get('set-cookie'), null)
+      assert.equal(res.headers.get('x-d4u-draft-preserved'), '1')
+      const restore = () => makeReq({ action:'restore',kind:'card',target:CARD_TOKEN_A,nonce:freshNonce },freshCookie)
+      const failed = await handleCheckoutDraft(restore(),{ env,fetchImpl:badUpstream })
+      assert.equal(failed.headers.get('set-cookie'),null)
+      assert.equal(failed.headers.get('x-d4u-draft-preserved'),'1')
+      const recovered = await handleCheckoutDraft(restore(),{ env,fetchImpl:async()=>Response.json({
+        status:'open',effective_status:'open',expires_at:null,receipt:null,
+      }) })
+      assert.equal(recovered.status,200)
+      assert.equal((await recovered.json()).email,contact.email)
     }
 
     // P1-2: Card expires WHILE waiting for upstream -> post-fetch now() detects expiry & expires cookie
@@ -499,7 +509,7 @@ describe('Item 498 Unit: SHA-256 sync key isolation, P1/P2 BFF enforcement, and 
     assert.equal(cartReadMissingSigned.status, 204)
     assert.match(cartReadMissingSigned.headers.get('set-cookie')!, /Max-Age=0/)
 
-    // P1-1: Deposit read rejects empty `{}` 200 response with 204 + Max-Age=0
+    // P1-1: Incomplete product responses preserve the draft until eligibility is known
     const depSave = await handleCheckoutDraft(
       makeReq({ action: 'save', kind: 'deposit', target: DEPOSIT_HANDLE, contact }),
       { env }
@@ -511,7 +521,13 @@ describe('Item 498 Unit: SHA-256 sync key isolation, P1/P2 BFF enforcement, and 
       { env, fetchImpl: async () => Response.json({}) }
     )
     assert.equal(depEmptyRes.status, 204)
-    assert.match(depEmptyRes.headers.get('set-cookie')!, /Max-Age=0/)
+    assert.equal(depEmptyRes.headers.get('set-cookie'),null)
+    assert.equal(depEmptyRes.headers.get('x-d4u-draft-preserved'),'1')
+    const closed = await handleCheckoutDraft(
+      makeReq({ action:'read',kind:'deposit',target:DEPOSIT_HANDLE,nonce:depNonce },depCookie),
+      { env,fetchImpl:async()=>new Response(null,{status:404}) }
+    )
+    assert.match(closed.headers.get('set-cookie')!,/Max-Age=0/)
 
     // P2-3: DELETE /account/api/cart uses dedicated CART_DRAFT_COOKIE (__Secure-d4u_cart_draft_v1)
     // and NEVER emits DRAFT_COOKIE (__Secure-d4u_checkout_draft_v1), physically isolating card/invoice drafts.
@@ -574,7 +590,7 @@ describe('Item 498 Unit: SHA-256 sync key isolation, P1/P2 BFF enforcement, and 
     )
   })
 
-  it('enforces R3 generation cookie binding, cross-process & same-nonce revocation, restore recheck, server-side requires_matching_email, zlib 1000-CJK/Emoji round-trip, TTL immutability, timer rescheduling, and d4u_auth_session_signal_v1 (P0-1, P1-1, P1-3, P2-1, P2-2)', async () => {
+  it('enforces R3 generation cookie binding, cross-process & same-nonce revocation, restore recheck, corrected email, zlib 1000-CJK/Emoji round-trip, TTL immutability, timer rescheduling, and d4u_auth_session_signal_v1 (P0-1, P1-1, P1-3, P2-1, P2-2)', async () => {
     const openFetch: typeof fetch = async () =>
       Response.json({ status: 'open', effective_status: 'open', expires_at: null, receipt: null })
 
@@ -848,7 +864,7 @@ describe('Item 498 Unit: SHA-256 sync key isolation, P1/P2 BFF enforcement, and 
       }
     }
 
-    // 5. P1-3: Server-side requires_matching_email enforcement directly on BFF read
+    // 5. P1-3: A valid draft may include a corrected email
     const matchSave = await handleCheckoutDraft(
       makeReq({ action: 'save', kind: 'card', target: CARD_TOKEN_MATCH, contact }),
       { env }
@@ -870,9 +886,9 @@ describe('Item 498 Unit: SHA-256 sync key isolation, P1/P2 BFF enforcement, and 
           }),
       }
     )
-    assert.equal(mismatchServerRes.status, 204)
-    assert.equal(await mismatchServerRes.text(), '')
-    assert.match(mismatchServerRes.headers.get('set-cookie')!, /Max-Age=0/)
+    assert.equal(mismatchServerRes.status, 200)
+    assert.equal((await mismatchServerRes.json()).email, contact.email)
+    assert.equal(mismatchServerRes.headers.get('set-cookie'),null)
 
     const matchingSave = await handleCheckoutDraft(
       makeReq({ action: 'save', kind: 'card', target: CARD_TOKEN_MATCH, contact: { ...contact, email: 'owner@owner.test' } }),
@@ -942,7 +958,7 @@ describe('Item 498 Unit: SHA-256 sync key isolation, P1/P2 BFF enforcement, and 
         depositBrief: {
           metal_preference: '18K Yellow Gold 黄金',
           size_note: '20 inches / 50cm',
-          preferred_contact: 'WhatsApp +12125550194',
+          preferred_contact: 'WhatsApp +12125552394',
           notes: notesText,
         },
       }
@@ -1627,6 +1643,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
             ocean: { enabled: true, threshold: 1000, currency: 'usd' },
             ocean_sandbox: false,
             applepay_enabled: true,
+            ocean_embedded: { enabled: true, applepay_enabled: true, sandbox: false },
             applepay_hosted: false,
           })
         )
@@ -2116,11 +2133,14 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
     await p.locator('#card-shipping-first-name').fill('Wilson')
     await p.locator('#card-shipping-last-name').fill('Chen')
     await p.locator('#card-shipping-address-1').fill('725 Fifth Avenue')
+    if ((await p.locator('#card-shipping-address-2').count()) === 0) {
+      await p.getByRole('button', { name: '+ Add apartment, suite, etc.' }).first().click()
+    }
     await p.locator('#card-shipping-address-2').fill('Apt 18A')
     await p.locator('#card-shipping-city').fill('New York')
     await p.locator('#card-shipping-province').selectOption('NY')
     await p.locator('#card-shipping-postal-code').fill('10022')
-    await p.locator('#card-shipping-phone').fill('+12125550194')
+    await p.locator('#card-shipping-phone').fill('+12125552394')
     await p.getByTestId('card-same-billing-address').uncheck()
     await p.locator('#card-billing-first-name').fill('Maya')
     await p.locator('#card-billing-last-name').fill('Lin')
@@ -2128,7 +2148,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
     await p.locator('#card-billing-city').fill('New York')
     await p.locator('#card-billing-province').selectOption('NY')
     await p.locator('#card-billing-postal-code').fill('10017')
-    await p.locator('#card-billing-phone').fill('+12125550199')
+    await p.locator('#card-billing-phone').fill('+12125552399')
 
     await p.locator('[data-testid="deposit-optional-brief"] summary').click()
     await p.locator('#deposit-brief-metal').fill('14K Yellow Gold')
@@ -2143,7 +2163,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
 
     await assertZeroPiiAndCardFieldsInStorage(
       p,
-      /1boss\.deposit|Wilson|Fifth Avenue|Madison Ave|2125550194|engraving detail/i
+      /1boss\.deposit|Wilson|Fifth Avenue|Madison Ave|2125552394|engraving detail/i
     )
 
     // Reload BEFORE clicking Pay: encrypted cookie + opaque nonce preserves all 798 chars of notes (P2-2)
@@ -2208,7 +2228,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
 
     await assertZeroPiiAndCardFieldsInStorage(
       p,
-      /1boss\.deposit|Wilson|Fifth Avenue|Madison Ave|2125550194|Maya/i,
+      /1boss\.deposit|Wilson|Fifth Avenue|Madison Ave|2125552394|Maya/i,
       [LAZY_DEPOSIT_CARD_TOKEN]
     )
 
@@ -2229,7 +2249,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
     assert.equal(await p.isChecked('[data-testid="card-same-billing-address"]'), true)
   })
 
-  it('Path 2 (/pay/[token]): preserves form on goBack/cancel/reload, isolates Card A/B without destroying Card A cookie (P1-5), enforces requires_matching_email whole-draft isolation (P1-3), and clears on natural expiry (P1-4)', async () => {
+  it('Path 2 (/pay/[token]): preserves form on goBack/cancel/reload, isolates Card A/B without destroying Card A cookie (P1-5), preserves corrected guest contact (P1-3), and clears on natural expiry (P1-4)', async () => {
     const p = page!
     await p.goto(`/pay/${CARD_TOKEN_A}`, { waitUntil: 'networkidle' })
     await p.getByTestId('card-open-checkout').waitFor({ state: 'visible' })
@@ -2241,7 +2261,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
     await p.locator('#card-shipping-city').fill('New York')
     await p.locator('#card-shipping-province').selectOption('NY')
     await p.locator('#card-shipping-postal-code').fill('10005')
-    await p.locator('#card-shipping-phone').fill('+12125550111')
+    await p.locator('#card-shipping-phone').fill('+12125552311')
     await p.getByTestId('card-same-billing-address').uncheck()
     await p.locator('#card-billing-first-name').fill('Sam')
     await p.locator('#card-billing-last-name').fill('River')
@@ -2249,13 +2269,13 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
     await p.locator('#card-billing-city').fill('New York')
     await p.locator('#card-billing-province').selectOption('NY')
     await p.locator('#card-billing-postal-code').fill('10166')
-    await p.locator('#card-billing-phone').fill('+12125550112')
+    await p.locator('#card-billing-phone').fill('+12125552312')
     await p.getByTestId('card-payment-method-paypal_ppcp').click()
 
     await p.getByTestId('card-pay-button').click()
     await p.waitForURL((u) => u.hostname === 'www.sandbox.paypal.com')
 
-    await inspectDraft(p, origin, /1direct@|Alex|Broadway|Park Ave|2125550111|4111111111111111|cvv/i)
+    await inspectDraft(p, origin, /1direct@|Alex|Broadway|Park Ave|2125552311|4111111111111111|cvv/i)
 
     // Hosted cancellation without a cancelled query flag restores the same card draft.
     await p.goto(`/pay/${CARD_TOKEN_A}`, { waitUntil: 'networkidle' })
@@ -2270,6 +2290,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
     await p.goto(`/pay/return?ref=${encodeURIComponent(returnRef)}`, { waitUntil: 'networkidle' })
     await p.waitForURL((u) => u.pathname === `/pay/${CARD_TOKEN_A}`)
     await p.getByTestId('card-open-checkout').waitFor({ state: 'visible' })
+    await p.getByText(/haven’t been charged.*safely try again/).waitFor()
     assert.equal(await p.inputValue('#card-email'), '1direct@gmail.com')
     assert.equal(await p.isChecked('[data-testid="card-payment-method-klarna"]'), true)
 
@@ -2322,7 +2343,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
     assert.equal(await p.inputValue('#card-shipping-first-name'), 'Jordan')
     assert.equal(await p.inputValue('#card-shipping-city'), 'Boston')
 
-    // 4. P1-3: Restricted card (requires_matching_email=true) rejects ENTIRE draft on email mask mismatch (including pageshow!)
+    // 4. Preserve edits for a valid open card even with an older mask.
     sessionCustomerEmail = null
     cardRequiresMatch[CARD_TOKEN_MATCH] = true
     cardMaskedEmail[CARD_TOKEN_MATCH] = 'o***@owner.test'
@@ -2338,17 +2359,17 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
     assert.equal((await mismatchSave).status(), 200)
     await p.reload({ waitUntil: 'networkidle' })
     await p.getByTestId('card-open-checkout').waitFor({ state: 'visible' })
-    assert.equal(await p.inputValue('#card-email'), '')
-    assert.equal(await p.inputValue('#card-shipping-address-1'), '')
-    assert.equal(await p.isChecked('[data-testid="card-same-billing-address"]'), true)
-    // Synthetic persisted=true pageshow must STILL refuse the mismatched draft
+    assert.equal(await p.inputValue('#card-email'), 'wrong@other.test')
+    assert.equal(await p.inputValue('#card-shipping-address-1'), '999 Mismatch St')
+    assert.equal(await p.isChecked('[data-testid="card-same-billing-address"]'), false)
+    // A persisted pageshow keeps the same draft
     await p.evaluate(() => {
       window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))
     })
     await p.waitForTimeout(250)
-    assert.equal(await p.inputValue('#card-email'), '')
-    assert.equal(await p.inputValue('#card-shipping-address-1'), '')
-    assert.equal(await p.isChecked('[data-testid="card-same-billing-address"]'), true)
+    assert.equal(await p.inputValue('#card-email'), 'wrong@other.test')
+    assert.equal(await p.inputValue('#card-shipping-address-1'), '999 Mismatch St')
+    assert.equal(await p.isChecked('[data-testid="card-same-billing-address"]'), false)
 
     // 5. P1-4: Card natural expiry via countdown triggers immediate cleanup of BOTH cookie & sessionStorage nonce
     await p.clock.install({ time: Date.now() })
@@ -2548,7 +2569,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
     await p.locator('#shipping-city').fill('New York')
     await p.locator('#shipping-province').selectOption('NY')
     await p.locator('#shipping-postal-code').fill('10174')
-    await p.locator('#shipping-phone').fill('+12125550144')
+    await p.locator('#shipping-phone').fill('+12125552344')
     await p.getByTestId('checkout-shipping-options').getByText('FREE', { exact: true }).waitFor({ state: 'visible' })
 
     await p.getByLabel(/Use same address for billing/i).uncheck()
@@ -2558,7 +2579,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
     await p.locator('#billing-city').fill('New York')
     await p.locator('#billing-province').selectOption('NY')
     await p.locator('#billing-postal-code').fill('10005')
-    await p.locator('#billing-phone').fill('+12125550155')
+    await p.locator('#billing-phone').fill('+12125552355')
 
     await p.getByLabel('Add a note to your order').check()
     await p.getByLabel('Order note').fill('Gift box with black ribbon please')
@@ -2677,7 +2698,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
       province: 'IL',
       postal_code: '60601',
       country_code: 'US',
-      phone: '+13125550100',
+      phone: '+13125552300',
     }
 
     await p.goto(`/payit/200498/${PAYIT_KEY_A}`, { waitUntil: 'networkidle' })
@@ -2691,7 +2712,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
     await p.locator('#invoice-shipping-city').fill('Miami')
     await p.locator('#invoice-shipping-province').selectOption('FL')
     await p.locator('#invoice-shipping-postal-code').fill('33131')
-    await p.locator('#invoice-shipping-phone').fill('+13055550188')
+    await p.locator('#invoice-shipping-phone').fill('+13055552388')
     await p.getByLabel(/Use same address for billing/i).uncheck()
     await p.locator('#invoice-billing-first-name').fill('David')
     await p.locator('#invoice-billing-last-name').fill('Stone')
@@ -2699,7 +2720,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
     await p.locator('#invoice-billing-city').fill('Boston')
     await p.locator('#invoice-billing-province').selectOption('MA')
     await p.locator('#invoice-billing-postal-code').fill('02116')
-    await p.locator('#invoice-billing-phone').fill('+16175550177')
+    await p.locator('#invoice-billing-phone').fill('+16175552377')
     await p.getByTestId('invoice-method-pp_oceanpayment-klarna_oceanpayment').click()
 
     await p.getByTestId('invoice-pay-button').click()
@@ -2713,7 +2734,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
     assert.equal(await p.isChecked('[data-testid="invoice-method-pp_oceanpayment-klarna_oceanpayment"]'), true)
     await assertZeroPiiAndCardFieldsInStorage(
       p,
-      /modified\.payer|Claire|Brickell|Boylston|3055550188/i,
+      /modified\.payer|Claire|Brickell|Boylston|3055552388/i,
       [INVOICE_TOKEN_A, INVOICE_TOKEN_B]
     )
 
@@ -2750,7 +2771,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
     const clear404 = p.waitForResponse(
       (r) => r.url().endsWith('/pay/api/checkout-draft') && r.request().postDataJSON()?.action === 'clear'
     )
-    await p.getByRole('button', { name: 'Refresh Status' }).click()
+    await p.evaluate(() => window.dispatchEvent(new Event('online')))
     await p.getByTestId('invoice-error-card').waitFor({ state: 'visible' })
     await clear404
     assert.equal((await context!.cookies()).some((c) => c.name.includes('checkout_draft')), false)
@@ -2792,7 +2813,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
     await p.locator('#card-shipping-city').fill('New York')
     await p.locator('#card-shipping-province').selectOption('NY')
     await p.locator('#card-shipping-postal-code').fill('10001')
-    await p.locator('#card-shipping-phone').fill('+12125550101')
+    await p.locator('#card-shipping-phone').fill('+12125552301')
     await p.getByTestId('card-same-billing-address').uncheck()
     await p.locator('#card-billing-first-name').fill('Bill')
     await p.locator('#card-billing-last-name').fill('Owner')
@@ -2800,7 +2821,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
     await p.locator('#card-billing-city').fill('New York')
     await p.locator('#card-billing-province').selectOption('NY')
     await p.locator('#card-billing-postal-code').fill('10002')
-    await p.locator('#card-billing-phone').fill('+12125550102')
+    await p.locator('#card-billing-phone').fill('+12125552302')
     await p.getByTestId('card-payment-method-paypal_ppcp').click()
     await p.getByTestId('card-pay-button').click()
     await p.waitForURL((u) => u.hostname === 'www.sandbox.paypal.com')
@@ -2954,7 +2975,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
     await p.locator('#shipping-city').fill('New York')
     await p.locator('#shipping-province').selectOption('NY')
     await p.locator('#shipping-postal-code').fill('10001')
-    await p.locator('#shipping-phone').fill('+12125550190')
+    await p.locator('#shipping-phone').fill('+12125552390')
     await p.getByTestId('checkout-shipping-options').getByText('FREE', { exact: true }).waitFor({ state: 'visible' })
     await p.getByTestId('payment-method-pp_oceanpayment-klarna_oceanpayment').click()
     await p.waitForTimeout(350) // let debounced save finish first
@@ -3008,7 +3029,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
             email: 'resume@example.test',
             shipping: {
               first_name: 'Res', last_name: 'Ume', address_1: '1 St', address_2: '',
-              city: 'NY', province: 'NY', country_code: 'US', postal_code: '10001', phone: '2125550100',
+              city: 'NY', province: 'NY', country_code: 'US', postal_code: '10001', phone: '2125552300',
             },
             sameAddress: true,
           },
@@ -3259,7 +3280,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
     await p.locator('#shipping-city').fill('New York')
     await p.locator('#shipping-province').selectOption('NY')
     await p.locator('#shipping-postal-code').fill('10001')
-    await p.locator('#shipping-phone').fill('+12125550191')
+    await p.locator('#shipping-phone').fill('+12125552391')
     await p.getByTestId('checkout-shipping-options').getByText('FREE', { exact: true }).waitFor({ state: 'visible' })
     await p.getByLabel('Add a note to your order').check()
     await p.getByLabel('Order note').fill('Retractable race note')
@@ -3418,7 +3439,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
     await p.locator('#card-shipping-city').fill('New York')
     await p.locator('#card-shipping-province').selectOption('NY')
     await p.locator('#card-shipping-postal-code').fill('10022')
-    await p.locator('#card-shipping-phone').fill('+12125550188')
+    await p.locator('#card-shipping-phone').fill('+12125552388')
     await p.getByTestId('card-same-billing-address').uncheck()
     await p.locator('#card-billing-first-name').fill('Lin')
     await p.locator('#card-billing-last-name').fill('Mei')
@@ -3426,7 +3447,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
     await p.locator('#card-billing-city').fill('New York')
     await p.locator('#card-billing-province').selectOption('NY')
     await p.locator('#card-billing-postal-code').fill('10017')
-    await p.locator('#card-billing-phone').fill('+12125550189')
+    await p.locator('#card-billing-phone').fill('+12125552389')
     await p.locator('[data-testid="deposit-optional-brief"] summary').click()
     for (const notesSample of [cjkNotes, emojiNotes]) {
       const saveUni = p.waitForResponse(
@@ -3457,7 +3478,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
     await p.locator('#card-shipping-city').fill('New York')
     await p.locator('#card-shipping-province').selectOption('NY')
     await p.locator('#card-shipping-postal-code').fill('10001')
-    await p.locator('#card-shipping-phone').fill('+12125550177')
+    await p.locator('#card-shipping-phone').fill('+12125552377')
     assert.equal((await saveCardForDel).status(), 200)
     await p.waitForTimeout(300) // settle final edit save
 
@@ -3536,7 +3557,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
             email: 'unpaid.new@example.test',
             shipping: {
               first_name: 'New', last_name: 'Bag', address_1: '10 New Bag Ave', address_2: '',
-              city: 'New York', province: 'NY', country_code: 'US', postal_code: '10001', phone: '+12125550133',
+              city: 'New York', province: 'NY', country_code: 'US', postal_code: '10001', phone: '+12125552333',
             },
             sameAddress: true,
           },
@@ -3739,6 +3760,9 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
         r.headers()['x-d4u-draft-gen-changed'] === '1'
     )
     // User edits just shipping address line 2 -> save MUST carry expected_gen_tag and be rejected!
+    if ((await p.locator('#card-shipping-address-2').count()) === 0) {
+      await p.getByRole('button', { name: '+ Add apartment, suite, etc.' }).first().click()
+    }
     await p.locator('#card-shipping-address-2').fill('Apt 9B')
     const rejectedResp = await saveRejectedGen
     assert.equal(rejectedResp.status(), 204)
@@ -3918,7 +3942,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
       await p.locator('#shipping-city').fill('New York')
       await p.locator('#shipping-province').selectOption('NY')
       await p.locator('#shipping-postal-code').fill('10001')
-      await p.locator('#shipping-phone').fill('+12125550144')
+      await p.locator('#shipping-phone').fill('+12125552344')
       await p.getByTestId('checkout-shipping-options').getByText('FREE', { exact: true }).waitFor({ state: 'visible' })
       await p.getByTestId('payment-method-pp_oceanpayment-klarna_oceanpayment').click()
       await p.waitForTimeout(300)
@@ -4014,7 +4038,7 @@ describe('Item 498 E2E: Encrypted HttpOnly Cookie + opaque nonce persistence acr
               email: 'taba.cart@example.test',
               shipping: {
                 first_name: 'Tab', last_name: 'A', address_1: '10 Cart St', address_2: '',
-                city: 'New York', province: 'NY', country_code: 'US', postal_code: '10001', phone: '+12125550111',
+                city: 'New York', province: 'NY', country_code: 'US', postal_code: '10001', phone: '+12125552311',
               },
               sameAddress: true,
             },

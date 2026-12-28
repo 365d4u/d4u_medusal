@@ -1,3 +1,4 @@
+import { paymentFetch } from './payment-fetch.ts'
 import type { SelfServeDepositResponse } from '../../../../packages/contracts/src/self-serve-deposit.ts'
 import { sanitizeAccountNextPath } from './account-api.ts'
 import { parseRetryAfterSeconds, StoreApiError } from './store-api.ts'
@@ -242,7 +243,7 @@ export async function createSelfServeDepositCheckout(
     ...briefResult.sanitized,
   }
 
-  const response = await fetchImpl(
+  const {response,rawText} = await paymentFetch(fetchImpl,
     params.guestEmail !== undefined
       ? '/pay/api/self-serve-deposit'
       : '/account/api/custom-orders/self-serve-deposit',
@@ -260,7 +261,6 @@ export async function createSelfServeDepositCheckout(
     }
   )
 
-  const rawText = await response.text()
   let parsed: Record<string, unknown> = {}
   if (rawText) {
     try {

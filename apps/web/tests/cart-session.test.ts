@@ -8,7 +8,7 @@ import * as installments from '../src/lib/installments.ts'
 import { projectStorefrontCart } from '../src/lib/cart-checkout-bff.ts'
 import type { CartContextValue } from '../src/components/cart/CartProvider'
 
-const address = { first_name: 'A', last_name: 'B', address_1: 'Road', city: 'Town', province: 'NY', postal_code: '10022', country_code: 'US', phone: '2125550194' }
+const address = { first_name: 'A', last_name: 'B', address_1: 'Road', city: 'Town', province: 'NY', postal_code: '10022', country_code: 'US', phone: '+12125552345' }
 const bag = (id: string, selected = false) => projectStorefrontCart({
   id, email: 'buyer@example.test', currency_code: 'usd', total: 10, shipping_address: address,
   items: [{ id: 'line', variant_id: 'variant', title: 'Ring', quantity: 1, unit_price: 10, total: 10 }],

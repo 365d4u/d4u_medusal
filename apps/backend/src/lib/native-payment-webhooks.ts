@@ -1,3 +1,4 @@
+import { paymentAlert } from './payment-alerts'
 import type { MedusaRequest } from '@medusajs/framework/http'
 import { Modules } from '@medusajs/framework/utils'
 import { processPaymentWorkflow } from '@medusajs/medusa/core-flows'
@@ -11,5 +12,11 @@ export async function consumeNativeNotice(req: MedusaRequest, provider: string, 
   if (action.action!=='captured' || !action.data?.session_id) return
   const invoice = await invoiceForSession(req.scope,action.data.session_id)
   if (invoice) await completeInvoicePayment(req.scope,invoice)
-  else await processPaymentWorkflow(req.scope).run({input:action})
+  else {
+    try { await processPaymentWorkflow(req.scope).run({input:action}) }
+    catch (error) {
+      paymentAlert('captured_order_pending',action.data.session_id,{session:action.data.session_id,channel:provider})
+      throw error
+    }
+  }
 }

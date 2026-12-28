@@ -1,21 +1,15 @@
+import { legacyPaymentStatus } from './woo-payment-status'
 import { MedusaError, Modules } from '@medusajs/framework/utils'
 import { database, equal, sha256 } from '../modules/payment-shared/security'
 import { parseUnifiedInvoiceDisplayId } from '../shared/contracts'
 import { checkoutPaymentSettings } from './store-management'
-import { createInvoice, invoicePayPath, invoiceUnifiedToken, invoiceView, validInvoiceKey } from './invoices'
+import { createInvoice, invoicePayPath, invoicePaymentLock, invoiceView, validInvoiceKey } from './invoices'
 
 const db=()=>database(process.env.DATABASE_URL!)
 const missing=()=>new MedusaError(MedusaError.Types.NOT_FOUND,'Invoice not found or payment link is invalid.')
 const blocked=()=>new MedusaError(MedusaError.Types.INVALID_DATA,'Invoice unavailable for payment.')
 
-export function legacyPaymentStatus(o:any) {
-  if(o.status==='wc-refunded')return 'refunded'
-  if(o.status==='wc-cancelled')return 'canceled'
-  if(['wc-processing','wc-completed','wc-paid'].includes(o.status)||o.payment_date||o.legacy_capture_id)return 'paid'
-  if(o.currency!=='USD'||!(Number(o.total_amount)>0)||Number(o.total_amount)>1000000||
-     (o.status==='wc-pending' && o.transaction_id)||o.legacy_payment_hold)return 'on_hold'
-  return o.status==='wc-pending'||o.status==='wc-failed'?'unpaid':'on_hold'
-}
+export { legacyPaymentStatus } from './woo-payment-status'
 
 export function legacyTitle(o:any) {
   const names=(o.items||[]).filter((i:any)=>['line_item','fee'].includes(i.type))
@@ -33,7 +27,7 @@ async function lookup(number:string, key:string, unified:boolean) {
   if(!row)throw missing()
   const link={display_id:Number(number),token:row.token}
   const digest=sha256(number+':'+key)
-  if(unified?!equal(invoiceUnifiedToken(link),key)
+  if(unified?!validInvoiceKey(link,key)
     :!equal(row.key_hash,digest)&&!(row.alias_hash&&equal(row.alias_hash,digest))&&
       !(row.invoice && validInvoiceKey(link,key)))throw missing()
   const bill=row.bill
@@ -43,9 +37,23 @@ async function lookup(number:string, key:string, unified:boolean) {
   return {link,bill,record:row.invoice}
 }
 
+// Read the existing Woo billing snapshot only after the exact link has been verified.
+function invoicePrefill(bill:any) {
+  const pick=(kind:'shipping'|'billing')=>{
+    const a=bill.woo_rest?.[kind]??bill.addresses?.find((row:any)=>row.address_type===kind)
+    if (!a) return null
+    return {first_name:a.first_name,last_name:a.last_name,address_1:a.address_1,address_2:a.address_2,
+      company:a.company,city:a.city,province:a.state??a.province,postal_code:a.postcode??a.postal_code,
+      country_code:a.country??a.country_code,phone:a.phone}
+  }
+  const billing=pick('billing')
+  return {email:String(bill.woo_rest?.billing?.email||bill.billing_email||''),
+    shipping_address:pick('shipping')??billing,billing_address:billing}
+}
+
 // A read only resolves an existing capability. Never allocate an order for a link preview.
 export async function resolveWooInvoice(scope:any,number:string|undefined,key:string,action:string) {
-  if(process.env.WOO_INVOICE_LINKS_ENABLED!=='true')return null
+  if(process.env.WOO_INVOICE_LINKS_ENABLED!=='true' && !key.startsWith('irt_'))return null
   const unified=number===undefined
   if(unified)number=String(parseUnifiedInvoiceDisplayId(key))
   else if(!/^wc_order_[a-zA-Z0-9]{12,13}$/.test(key))return null
@@ -54,19 +62,22 @@ export async function resolveWooInvoice(scope:any,number:string|undefined,key:st
   const existing=await lookup(id,key,unified)
   const {link,bill,record}=existing
   const status=legacyPaymentStatus(bill)
+  const preview=action==='unified-view'
+  if(preview && record)return {record,prefill:status==='unpaid'?invoicePrefill(bill):undefined}
   if(record && status==='unpaid')return {record}
-  if(action==='view'||action==='complete'){
+  if(preview||action==='view'||action==='complete'){
     const amount=Number(bill.total_amount)
     const order={status:'pending',payment_collections:[],metadata:{no_ocean_limit:bill.no_ocean_limit===true},
       payment_settings:await checkoutPaymentSettings(),items:[{title:legacyTitle(bill),quantity:1,unit_price:amount}]}
     const view=invoiceView({...link,order_id:'woo_'+id,amount,currency_code:'usd',created_by:'api:woo-bill',
       customer_note:bill.customer_note||'',created_at:String(bill.date_created_gmt).replace(' ','T')+'Z'},order)
+    if(preview && status==='unpaid')Object.assign(view,invoicePrefill(bill))
     view.status=status
     if(status!=='unpaid')view.payment_methods=[]
     return {view}
   }
   if(status!=='unpaid')throw blocked()
-  return scope.resolve(Modules.LOCKING).execute('woo-bill:'+id,async()=>{
+  return scope.resolve(Modules.LOCKING).execute(invoicePaymentLock({created_by:'api:woo-bill',display_id:id}),async()=>{
     const latest=await lookup(id,key,unified)
     if(legacyPaymentStatus(latest.bill)!=='unpaid')throw blocked()
     if(latest.record)return {record:latest.record}
@@ -85,5 +96,5 @@ export async function resolveWooInvoice(scope:any,number:string|undefined,key:st
     await db().query(`UPDATE d4u_content_record SET payload=payload||jsonb_build_object('medusa_invoice_id',$2::text),
       updated_at=now() WHERE key=$1 AND deleted_at IS NULL`,['order:'+id,saved.record.order_id])
     return {record:saved.record}
-  },{timeout:45})
+  },{timeout:8})
 }

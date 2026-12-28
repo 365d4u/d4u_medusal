@@ -143,7 +143,7 @@ function makeRawCart(overrides: Record<string, unknown> = {}): Record<string, un
       province: 'NY',
       postal_code: '10022',
       country_code: 'us',
-      phone: '+12125550194',
+      phone: '+12125552394',
     },
     billing_address: {
       first_name: 'Jordan',
@@ -155,7 +155,7 @@ function makeRawCart(overrides: Record<string, unknown> = {}): Record<string, un
       province: 'NY',
       postal_code: '10022',
       country_code: 'us',
-      phone: '+12125550194',
+      phone: '+12125552394',
     },
     region: {
       id: 'reg_usd_01',
@@ -293,7 +293,7 @@ describe('Step 2C storefrontCartRevisionPayload Byte-for-Byte Contract Parity', 
         province: 'MA',
         postal_code: '02108',
         country_code: 'us',
-        phone: '+16175550100',
+        phone: '+16175552300',
       },
       billing_address: null,
       items: [
@@ -427,7 +427,7 @@ describe('Step 2C Cart BFF Fast-Path, CSRF, Free Shipping & Redaction', () => {
     assert.equal(res.headers.get('cache-control'), 'no-store')
   })
 
-  it('redacts payment_sessions[].data and computes pre-discount $300 intl shipping threshold accurately', () => {
+  it('redacts payment_sessions[].data and keeps free delivery below and above $300', () => {
     const cart299 = projectStorefrontCart(
       makeRawCart({
         original_item_subtotal: 299.99,
@@ -436,7 +436,7 @@ describe('Step 2C Cart BFF Fast-Path, CSRF, Free Shipping & Redaction', () => {
       })
     )
     assert.equal(cart299.pre_discount_subtotal, '299.99')
-    assert.equal(cart299.free_intl_shipping_remaining, '0.01')
+    assert.equal(cart299.free_intl_shipping_remaining, '0.00')
     assert.equal(
       JSON.stringify(cart299).includes('MUST_NEVER_LEAK'),
       false
@@ -750,7 +750,7 @@ describe('Step 2C Cart BFF Fast-Path, CSRF, Free Shipping & Redaction', () => {
             address_1: '725 Fifth Ave',
             city: 'Pyongyang',
             country_code: 'KP',
-            phone: '+12125550194',
+            phone: '+12125552394',
           },
         }),
       }),

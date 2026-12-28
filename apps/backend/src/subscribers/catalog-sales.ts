@@ -107,6 +107,15 @@ async function recordPaidCatalogSales({ event, container }: SubscriberArgs<{ id:
         .filter(p=>p.captured_at && p.payment_session_id).map(p=>p.payment_session_id))
       const attemptIds = sessionIds.length ? (await client.query(
         'SELECT id FROM d4u_storefront_checkout_attempt WHERE payment_session_id=ANY($1::text[]) AND deleted_at IS NULL',[sessionIds])).rows.map(a=>a.id) : []
+      const postings=(order.payment_collections??[]).flatMap(c=>(c.payments??[])
+        .filter(p=>p.captured_at && p.data?.unified_posting).map(p=>p.payment_session_id))
+      if (postings.length) {
+        const verified=await client.query(`SELECT i.id FROM d4u_payment_intent i JOIN order_cart oc
+          ON oc.cart_id=i.target_id AND oc.order_id=$2 AND oc.deleted_at IS NULL
+          WHERE i.posting_session_id=ANY($1::text[]) AND i.target_type='cart'
+            AND i.status IN ('captured_pending_fulfillment','settled')`,[postings,id])
+        attemptIds.push(...verified.rows.map(r=>r.id))
+      }
       const holdOwners = [...attemptIds,...sessionIds.map(id=>'native:'+id)]
       const holds = holdOwners.length ? (await client.query(
         'SELECT * FROM d4u_catalog_sale_hold WHERE attempt_id=ANY($1::text[]) AND deleted_at IS NULL',[holdOwners])).rows : []
