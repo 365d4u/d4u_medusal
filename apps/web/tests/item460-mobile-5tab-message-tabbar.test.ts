@@ -42,6 +42,19 @@ const TINY_PNG = Buffer.from(
   'base64'
 )
 
+// Both storefront and preview now enter Chat History from unified Product Orders.
+function unifiedOrder(id: string, order_no: string, mode: 'bespoke' | 'standard', jpy = false) {
+  const amount = jpy ? '405' : '4050'
+  return {
+    id, order_no, fulfillment_mode: mode, title: 'Paid ring', status: 'active',
+    created_at: '2026-12-01T00:00:00Z', currency_code: jpy ? 'jpy' : 'usd',
+    minor_digits: jpy ? 0 : 2, payment_status: 'paid_in_full',
+    product_total_cents: amount, grand_total_cents: amount, total_paid_cents: amount,
+    balance_cents: '0', shipping_fee_cents: '0', adjustment_cents: '0',
+    milestones: {}, paid_ratio_bps: 10000,
+  }
+}
+
 function makePublicSettings(
   overrides: {
     crispEnabled?: boolean
@@ -544,7 +557,8 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
       passwordLogins: [] as Array<Record<string, unknown>>,
       trackingEvents: [] as Array<Record<string, unknown>>,
       orderCenterRequests: 0,
-      studioOrdersOverride: null as null | Array<Record<string, unknown>>,
+      unifiedOrdersRequests: 0,
+      unifiedOrders: [unifiedOrder('pendant', 'D4U-2026-0842', 'bespoke')],
       chatMessagesCountOverride: null as null | number,
       sessionDelayMs: 0,
       sessionFailNext: false,
@@ -796,25 +810,10 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
             },
           })
         }
-        if (u.pathname === '/account/api/studio-orders') {
-          return route.fulfill({
-            json: {
-              native_orders: !state.studioOrdersOverride?.length ? [] : [{
-                order_id: 'local-piece', order_no: 'CC-80', title: 'Paid pendant', order_kind: 'custom',
-                order_status: 'active', fulfillment_status: 'design', currency_code: 'usd', minor_digits: 2, net_minor: 4050,
-              }],
-              orders: state.studioOrdersOverride ?? [
-                {
-                  order_no: 'D4U-2026-0842',
-                  title: 'Custom 14K VVS Moissanite Pendant',
-                  status: 'In Production',
-                  preview_url: null,
-                  total_cents: 145000,
-                  paid_cents: 50000,
-                },
-              ],
-            },
-          })
+        if (u.pathname === '/account/api/unified-orders') {
+          state.unifiedOrdersRequests += 1
+          const orders = state.unifiedOrders
+          return route.fulfill({ json: { orders, count: orders.length, limit: 20, offset: 0 } })
         }
         if (u.pathname.startsWith('/account/api/')) {
           return route.fulfill({
@@ -889,7 +888,7 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
     )
     assert.equal(
       await page.getByTestId('mobile-tab-orders').getAttribute('href'),
-      '/account/products'
+      '/account/orders'
     )
     assert.equal(
       (await page.getByTestId('mobile-tab-orders').textContent())?.trim(),
@@ -1268,7 +1267,7 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
     assert.deepEqual(state.errors, [])
   })
 
-  it('Mobile 390x844 Logged-In Message -> Real /account/chat-history (including live session transition without reload), auto-hide routes, and Desktop 1440x900 100% unchanged (CartDrawer preserved)', async (t: TestContext) => {
+  it('Mobile 390x844 Logged-In Message -> Real /account/chat-history (including live session transition without reload), auto-hide routes, and Desktop 1440x900 Messages link (CartDrawer preserved)', async (t: TestContext) => {
     const { page, state } = await setupSessionPage(
       t,
       { width: 390, height: 844 },
@@ -1457,12 +1456,20 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
       'true'
     )
 
-    // 1c. Mobile Tab 4 (Products -> /account/products): standalone clean viewport without redundant member card/tabs
+    // The mobile Me page must not fetch desktop order summaries from either endpoint.
+    assert.equal(state.unifiedOrdersRequests, 0)
+    assert.equal(
+      state.orderCenterRequests,
+      0,
+      'Mobile /account Me must not fetch hidden desktop /account/api/order-center/orders'
+    )
+
+    // 1c. Mobile Tab 4 (Orders -> /account/orders): standalone clean viewport without redundant member card/tabs
     await Promise.all([
-      page.waitForURL('**/account/products'),
+      page.waitForURL('**/account/orders'),
       page.getByTestId('mobile-tab-orders').click(),
     ])
-    assert.equal(new URL(page.url()).pathname, '/account/products')
+    assert.equal(new URL(page.url()).pathname, '/account/orders')
     assert.equal(
       await page.getByTestId('mobile-tab-orders').getAttribute('data-active'),
       'true'
@@ -1474,44 +1481,36 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
     assert.equal(
       await page.getByTestId('account-mobile-chrome').isVisible(),
       false,
-      'Mobile /account/products must hide redundant Personal Center top chrome'
+      'Mobile /account/orders must hide redundant Personal Center top chrome'
     )
     await page.getByRole('heading', { name: 'Product Orders' }).waitFor({ state: 'visible' })
-    await page.getByTestId('mobile-products-subtitle').waitFor({ state: 'visible' })
-    await page.getByTestId('mobile-products-refresh-button').waitFor({ state: 'visible' })
-    await page.getByTestId('studio-order-card-D4U-2026-0842').waitFor({ state: 'visible' })
-    assert.equal(
-      await page.getByTestId('mobile-products-standard-orders-link').getAttribute('href'),
-      '/account/orders'
-    )
-    assert.equal(
-      await page.getByTestId('mobile-products-custom-orders-link').count(),
-      0
-    )
-
+    const ordersRoot = page.getByTestId('account-unified-orders-root')
+    const refresh = ordersRoot.getByRole('button', { name: 'Refresh', exact: true })
+    await ordersRoot.getByTestId('unified-order-card-D4U-2026-0842').waitFor({ state: 'visible' })
     const detailKeys = ['A', 'B'].map(letter => 'FS_' + letter.repeat(32))
-    state.studioOrdersOverride = detailKeys.map(detail_key => ({
-      order_no: 'CD1', detail_key, title: 'Studio ring', status: 'Completed', preview_url: null,
-      total_cents: null, paid_cents: null,
-    }))
-    await page.getByTestId('mobile-products-refresh-button').click()
+    const paidOrder = unifiedOrder('local-piece', 'CC-80', 'standard')
+    state.unifiedOrders = [...detailKeys.map(id => unifiedOrder(id, 'CD1', 'bespoke')), paidOrder]
+    await refresh.click()
     for (const key of detailKeys) {
-      const card = page.getByTestId('studio-order-card-' + key)
-      assert.equal(await card.getAttribute('href'), '/account/custom-orders/studio/' + key)
+      const card = ordersRoot.getByTestId('unified-order-card-CD1').filter({
+        has: page.getByTestId('toggle-unified-detail-' + key),
+      })
+      assert.equal(await card.getByRole('link').getAttribute('href'), '/account/orders/' + key)
       assert.match(await card.innerText(), /CD1/)
     }
-    const paidCard = page.getByTestId('paid-product-card')
-    await paidCard.locator('summary').click()
+    const paidCard = ordersRoot.getByTestId('unified-order-card-CC-80')
     assert.match(await paidCard.innerText(), /40\.50/)
-    assert.equal(await paidCard.locator('a').count(), 0)
-    assert.equal(new URL(page.url()).pathname, '/account/products')
+    assert.equal(await paidCard.getByRole('link').getAttribute('href'), '/account/orders/local-piece')
+    assert.equal(new URL(page.url()).pathname, '/account/orders')
 
-    // P1-4: Standard-orders-only customer (0 Studio orders) still has clear 1-tap access to /account/orders and /account/custom-orders
-    state.studioOrdersOverride = []
-    await page.getByTestId('mobile-products-refresh-button').click()
-    await page.getByTestId('products-empty-state').waitFor({ state: 'visible' })
-    await page.getByTestId('mobile-products-standard-orders-link').waitFor({ state: 'visible' })
-    state.studioOrdersOverride = null
+    // Standard orders remain accessible without bespoke orders, including the empty state.
+    state.unifiedOrders = [paidOrder]
+    await refresh.click()
+    await ordersRoot.getByTestId('unified-order-card-CD1').first().waitFor({ state: 'detached' })
+    await paidCard.waitFor({ state: 'visible' })
+    state.unifiedOrders = []
+    await refresh.click()
+    await ordersRoot.getByRole('heading', { name: 'No orders yet' }).waitFor({ state: 'visible' })
 
     await Promise.all([
       page.waitForURL('**/account/chat-history'),
@@ -1544,14 +1543,7 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
     await page.goto('/checkout', { waitUntil: 'networkidle' })
     assert.equal(await page.getByTestId('mobile-bottom-tabbar').count(), 0)
 
-    // P1-4: Mobile /account Me page must NOT perform wasted desktop /account/api/order-center/orders reads
-    assert.equal(
-      state.orderCenterRequests,
-      0,
-      'Mobile /account Me must not fetch hidden desktop /account/api/order-center/orders'
-    )
-
-    // 3. Desktop (768px & 1440px) remains 100% unchanged (TabBar hidden, 36px headings, baseline chat bubble colors, full 6-item sidebar & Overview KPI cards)
+    // 3. Desktop (768px & 1440px) preserves account layout (TabBar hidden, 36px headings, baseline chat bubble colors, full 6-item sidebar & Overview KPI cards)
     const { page: desktopPage, state: desktopState } = await setupSessionPage(
       t,
       { width: 1440, height: 900 },
@@ -1576,10 +1568,14 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
     const desktopSidebarLabels = await desktopSidebarNav
       .locator('a')
       .evaluateAll((els) => els.map((e) => (e as HTMLElement).innerText.trim()))
+    assert.equal(
+      await desktopSidebarNav.getByRole('link', { name: 'Messages' }).getAttribute('href'),
+      '/account/messages'
+    )
     assert.deepEqual(desktopSidebarLabels, [
       'Overview',
       'Product Orders',
-      'Chat History',
+      'Messages',
       'Saved Items',
       'Address Book',
       'Profile & Security',
@@ -1589,7 +1585,8 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
       false
     )
     await desktopPage.getByTestId('overview-total-orders').waitFor({ state: 'visible' })
-    assert.ok(desktopState.orderCenterRequests >= 1)
+    assert.ok(desktopState.unifiedOrdersRequests >= 1)
+    assert.equal(desktopState.orderCenterRequests, 0)
 
     // P1-5: Verify 768px & 1440px exact 36px headings and desktop baseline Chat History bubble colors
     for (const width of [768, 1440]) {
@@ -1909,7 +1906,7 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
       { mobile: true, authenticated: true }
     )
     await silentExpirePage.goto('/account/products', { waitUntil: 'networkidle' })
-    await silentExpirePage.getByTestId('studio-order-card-D4U-2026-0842').waitFor({ state: 'visible' })
+    await silentExpirePage.getByTestId('unified-order-card-D4U-2026-0842').waitFor({ state: 'visible' })
     await Promise.all([
       silentExpirePage.waitForURL((u) => u.pathname === '/'),
       silentExpirePage.getByTestId('mobile-tab-home').click(),
@@ -2075,7 +2072,7 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
     const mediaKey = 'M'.repeat(43)
     const previewState = {
       realAccountRequests: [] as string[],
-      previewStudioRequests: 0,
+      previewOrdersRequests: 0,
       previewChatRequests: 0,
       mediaProbes: 0,
       errors: [] as string[],
@@ -2128,27 +2125,13 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
             },
           })
         }
-        if (u.pathname === `/account/preview-orders/${previewViewId}/api/studio-orders`) {
-          previewState.previewStudioRequests += 1
-          return route.fulfill({
-            status: 200,
-            json: {
-              native_orders: [{
-                order_id: 'local-ring', order_no: '#88', title: 'Paid ring', order_kind: 'standard',
-                order_status: 'active', fulfillment_status: 'shipped', currency_code: 'jpy', minor_digits: 0, net_minor: 405,
-              }],
-              orders: [
-                {
-                  order_no: 'D4U-2026-0842',
-                  title: 'Preview 14K VVS Custom Pendant',
-                  status: 'CAD Preview Ready',
-                  preview_url: null,
-                  total_cents: 145000,
-                  paid_cents: 50000,
-                },
-              ],
-            },
-          })
+        if (u.pathname === `/account/preview-orders/${previewViewId}/api/unified-orders`) {
+          previewState.previewOrdersRequests += 1
+          const orders = [
+            unifiedOrder('pendant', 'D4U-2026-0842', 'bespoke'),
+            unifiedOrder('local-ring', '#88', 'standard', true),
+          ]
+          return route.fulfill({ json: { orders, count: orders.length, limit: 20, offset: 0 } })
         }
         if (u.pathname === previewChatPath) {
           previewState.previewChatRequests += 1
@@ -2203,7 +2186,7 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
 
     await hostPage.goto('https://madmin.365d4u.com/customers', { waitUntil: 'domcontentloaded' })
     const previewFrame = hostPage.frameLocator('#preview-frame')
-    await previewFrame.getByTestId('studio-order-card-D4U-2026-0842').waitFor({ state: 'visible', timeout: 10_000 })
+    await previewFrame.getByTestId('unified-order-card-D4U-2026-0842').waitFor({ state: 'visible', timeout: 10_000 })
     assert.equal(await previewFrame.getByTestId('mobile-bottom-tabbar').count(), 0)
     assert.equal(await previewFrame.getByTestId('mobile-products-orders-links').count(), 0)
     assert.equal(await previewFrame.getByTestId('account-mobile-chrome').isVisible(), true)
@@ -2222,12 +2205,14 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
       'Address Book',
       'Profile & Security',
     ])
-    const previewPaid = previewFrame.getByTestId('paid-product-card')
-    await previewPaid.locator('summary').click()
+    const previewPaid = previewFrame.getByTestId('unified-order-card-#88')
     assert.match(await previewPaid.innerText(), /405(?!\.00)/)
-    assert.equal(await previewPaid.locator('a').count(), 0)
+    assert.equal(
+      await previewPaid.getByRole('link').getAttribute('href'),
+      `/account/preview-orders/${previewViewId}/orders/local-ring`
+    )
     assert.deepEqual(previewState.realAccountRequests, [])
-    assert.equal(previewState.previewStudioRequests, 1)
+    assert.equal(previewState.previewOrdersRequests, 1)
     await previewFrame.getByTestId('account-mobile-chrome').getByRole('link', { name: 'Chat History' }).click()
     await previewFrame.getByTestId('chat-transcript').getByText('Preview only').waitFor({ state: 'visible' })
     assert.equal(await previewFrame.getByTestId('account-mobile-chrome').isVisible(), true)

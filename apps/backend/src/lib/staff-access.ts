@@ -196,6 +196,9 @@ export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:stri
   if (clean==='/admin/store-management/daily-sync') return (method==='GET' || method==='POST') && has('store-settings-edit')
   if (method==='POST' && clean==='/admin/store-management/website') return has('store-settings-edit')
   if (method==='GET' && financeGrant(grant) && /^\/admin\/store-management\/(?:payments|payment-connections)$/.test(clean)) return true
+  if (clean.startsWith('/admin/comms/'))
+    return method==='GET' ? has('email-log') || has('email-manage') :
+      ['POST','PUT','DELETE'].includes(method) && has('email-manage')
   if (method==='POST' && clean==='/admin/email-management') return has('email-manage')
   if (method==='PUT' && /^\/admin\/tracking\/channels\/[a-z0-9_]+(?:\/secret)?$/.test(clean)) return has('tracking-manage')
   if (method==='POST' && /^\/admin\/tracking\/(?:dispatch|feeds\/refresh|events\/[\w.:-]{1,200}\/replay|channels\/[a-z0-9_]+\/test-event)$/.test(clean)) return has('tracking-manage')

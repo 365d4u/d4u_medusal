@@ -1,0 +1,112 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { generateKeyPairSync, sign } from 'node:crypto'
+import { registry, defaultTemplate, renderTemplate, validateTemplate } from '../src/lib/comms/registry'
+import { preview } from '../src/lib/comms/preview'
+import {
+  DryRunSmsAdapter,
+  CrmGatewaySmsAdapter,
+  ZernioSmsAdapter,
+  TelnyxSmsAdapter,
+} from '../src/lib/comms/sms/adapters'
+import { SmsChannelConfig } from '../src/shared/contracts/comms'
+import { allowsStaffRequest } from '../src/lib/staff-access'
+
+test('all nine business previews render, SMS templates are disabled and compliant', () => {
+  assert.equal(registry.length, 13)
+  for (const t of registry) {
+    const result = preview(validateTemplate(t), {})
+    if ('analysis' in result) {
+      assert.equal(t.enabled, false)
+      assert.deepEqual(result.analysis.errors, [])
+      assert.deepEqual(result.analysis.warnings, [])
+    } else {
+      assert.ok(result.subject && result.html)
+      assert.doesNotMatch(result.html, /\{\{\w+\}\}/)
+    }
+  }
+})
+test('reject undeclared substitutions and unsafe markup, preserve trusted system content only', () => {
+  const base = defaultTemplate('email', 'invoice')
+  const t = validateTemplate({ ...base, body_html: '<p>{{PRODUCT}}</p>{{CONTENT}}', use_brand_layout: true })
+  const result = renderTemplate(t, { PRODUCT: '<script> & "' }, { subject: 'sample', html: '<b>trusted</b>' })
+  assert.match(result.html, /<!doctype html>/i)
+  assert.match(result.html, /&lt;script&gt; &amp; &quot;/)
+  assert.match(result.html, /<b>trusted<\/b>/)
+  for (const body_html of [
+    '{{BAD}}',
+    '{{bad}}',
+    '<img src=x onerror=alert(1)>',
+    '<a href="javascript:alert()">bad</a>',
+    '<script>alert(1)</script>',
+  ])
+    assert.throws(() => validateTemplate({ ...base, body_html }))
+  assert.throws(() => renderTemplate(t, { CONTENT: '<iframe>' }))
+  assert.throws(() => renderTemplate(base, { PAY_URL: 'javascript:alert(1)' }))
+  assert.throws(() => validateTemplate({ ...base, subject: '{{CONTENT}}' }))
+})
+test('email-log is read only, mutations including preview require management', () => {
+  const grant = {
+    enabled: true,
+    super_admin: false,
+    pages: ['email-log'],
+    create_invoices: false,
+    manage_payment_limit: false,
+  }
+  const path = '/admin/comms/templates/email/invoice'
+  assert.equal(allowsStaffRequest(grant, 'GET', path), true)
+  for (const verb of ['POST', 'DELETE', 'PUT']) {
+    assert.equal(allowsStaffRequest(grant, verb, path), false)
+    assert.equal(allowsStaffRequest({ ...grant, pages: ['email-manage'] }, verb, path), true)
+  }
+  assert.equal(allowsStaffRequest({ ...grant, pages: ['customers'] }, 'GET', path), false)
+})
+test('Telnyx authenticates exact bytes, detects stop variants and terminal delivery outcomes', async () => {
+  const { privateKey, publicKey } = generateKeyPairSync('ed25519')
+  const webhook_secret = Buffer.from(publicKey.export({ format: 'jwk' }).x!, 'base64url').toString('base64')
+  const config = { ...SmsChannelConfig.parse({}), webhook_secret, api_key: 'fixture', from_number: '+12125550199' }
+  const provider = new TelnyxSmsAdapter(config)
+  const raw = Buffer.from('{"data":1}'),
+    ts = String(Math.floor(Date.now() / 1000))
+  const sig = sign(null, Buffer.from(ts + '|' + raw), privateKey).toString('base64')
+  assert.equal(provider.verifyWebhook(raw, ts, sig), true)
+  assert.equal(provider.verifyWebhook(Buffer.from(raw + ' '), ts, sig), false)
+  assert.equal(provider.verifyWebhook(raw, '1000000000', sig), false)
+  const event = (event_type: string, text: string, status?: string) =>
+    provider.parseWebhook(
+      Buffer.from(
+        JSON.stringify({
+          data: {
+            event_type,
+            payload: { id: 'm', text, from: { phone_number: '+12125550123' }, to: [{ status }] },
+          },
+        }),
+      ),
+    )
+  for (const word of [' stop ', 'UNSUBSCRIBE', 'cancel', 'END', 'QUIT'])
+    assert.equal(event('message.received', word).kind, 'stop')
+  assert.equal(event('message.received', 'HELP').kind, 'help')
+  assert.equal(event('message.received', 'stop later').kind, 'ignored')
+  for (const [type, status] of [
+    ['message.sent', 'sent'],
+    ['message.finalized', 'delivered'],
+    ['message.finalized', 'delivery_failed'],
+  ])
+    assert.deepEqual(event(type, '', status), {
+      kind: 'delivery',
+      id: 'm',
+      status: status === 'delivery_failed' ? 'failed' : status,
+    })
+  const m = { to: '+12125550123', text: 'Example', id: 'one' }
+  for (const status of [400, 429, 503]) {
+    const sender = new TelnyxSmsAdapter(config, async () => new Response('{}', { status }))
+    assert.deepEqual(await sender.send(m), {
+      error: status === 503 ? 'provider_unavailable' : 'provider_http_' + status,
+      retryable: status === 503,
+    })
+  }
+  for (const adapter of [new ZernioSmsAdapter(), new CrmGatewaySmsAdapter()])
+    assert.deepEqual(await adapter.send(m), { error: 'provider_not_configured', retryable: false })
+  const dry = new DryRunSmsAdapter()
+  assert.deepEqual(await dry.send(m), await dry.send(m))
+})

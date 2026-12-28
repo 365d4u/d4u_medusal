@@ -30,7 +30,8 @@
     "test:payments": "node --require ts-node/register --test tests/*.test.ts",
     "worker:migrate": "node --env-file-if-exists=.env .medusa/server/src/worker/migrate.js",
     "start:worker": "node --env-file-if-exists=.env .medusa/server/src/worker/index.js",
-    "test:tracking-worker": "node --test tests/tracking-worker.pg.cjs"
+    "test:tracking-worker": "node --test tests/tracking-worker.pg.cjs",
+    "test:comms-pg": "node --require ts-node/register --test tests/comms.pg.cjs"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "3.1138.0",

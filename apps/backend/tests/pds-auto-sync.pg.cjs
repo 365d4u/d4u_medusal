@@ -38,7 +38,8 @@ test('isolated PG17 PDS Graphile pipeline',async t=>{
   assert.equal(parseCronItems(pdsCron())[0].options.priority,80)
   const digest = (s,alg='sha256')=>createHash(alg).update(s).digest('hex')
   const files = [], jobs = new Map(), dirs = new Map(), searches = new Set()
-  let polls=0,heads=0,throttle=false
+  let filterWindow=false
+  let polls=0,heads=0,submitError=0,requests=0
   const main = 'CD26DEC0983'
   const media = order=>sql('SELECT * FROM d4u_order_stage_media WHERE order_no=$1 ORDER BY id',[order])
   async function order(no,source,visible=true) {
@@ -59,13 +60,20 @@ test('isolated PG17 PDS Graphile pipeline',async t=>{
       ChecksumSHA256:Buffer.from(key.split('/').pop().split('.')[0],'hex').toString('base64')}
   }
   global.fetch = async (url,init)=>{
+    requests++
     const data = JSON.parse(init.body || '{}')
     if (url.hostname==='bj21063.api.aliyunfile.com') {
       assert.equal(init.headers.Authorization,'Bearer '+process.env.PDS_API_KEY)
       if (url.pathname.endsWith('/search')) {
-        assert.match(data.query,/(created_at|updated_at) >= "[0-9-]+T[0-9:]+"$/)
-        searches.add(data.query.split(' and ').pop().split(' ')[0])
-        return Response.json({items:files.filter(f=>f.drive_id===data.drive_id)})
+        assert.equal(data.order_by,'updated_at ASC')
+        const [,from] = data.query.match(/\(updated_at >= "([0-9-]+T[0-9:]+)" or created_at >= "\1"\)$/)
+        searches.add(data.drive_id)
+        const since = Date.parse(from+'Z')
+        const matches = files.filter(f=>f.drive_id===data.drive_id &&
+          (!filterWindow || Date.parse(f.updated_at)>=since || Date.parse(f.created_at)>=since))
+          .sort((a,b)=>Date.parse(a.updated_at)-Date.parse(b.updated_at))
+        const start=Number(data.marker), end=start+data.limit
+        return Response.json({items:matches.slice(start,end),next_marker:end<matches.length?String(end):''})
       }
       if (url.pathname.endsWith('/get')) return Response.json(dirs.get(data.file_id) || files.find(f=>f.file_id===data.file_id))
       assert.ok(url.pathname.endsWith('/get_download_url'))
@@ -77,8 +85,9 @@ test('isolated PG17 PDS Graphile pipeline',async t=>{
     const message = [init.headers['X-Timestamp'],init.method,url.pathname,init.body||''].join('\n')
     assert.equal(init.headers['X-Signature'],createHmac('sha256',process.env.MEDIA_PROCESSOR_HMAC_SECRET).update(message).digest('hex'))
     if (init.method==='POST') {
-      if (throttle) { throttle=false; return new Response(null,{status:429}) }
+      if (submitError) { const status=submitError; submitError=0; return new Response(null,{status}) }
       const file = files.find(f=>data.download_url.endsWith('/'+f.file_id))
+      if (file.file_id==='down') return new Response('private',{status:500})
       const job_id=randomUUID()
       const sha256=digest(file.content_hash)
       jobs.set(job_id,{invalid:file.file_id==='bad',slow:file.file_id==='slow',count:0,result:{sha256,r2_key:[data.key_prefix,data.stage,sha256.slice(0,2),sha256+'.webp'].join('/'),
@@ -113,11 +122,42 @@ test('isolated PG17 PDS Graphile pipeline',async t=>{
       ...['初稿','改稿','修改稿','改2','第三稿','终稿'].map(tag=>tag+'_04.jpg')])
       assert.deepEqual(local.classify(main,path),offline.classify(main,path))
   })
-  await t.test('real jobs retry 429, poll repeatedly, commit once and overwrite four IDs',async()=>{
+  const dispatch = ()=>runOnce({...options,preset:runnerPreset(),noHandleSignals:true,concurrency:1,
+    taskList:{'pds.process_file':tasks['pds.process_file']}})
+  const queued = ()=>sql("SELECT * FROM graphile_worker.jobs WHERE task_identifier='pds.process_file' ORDER BY id")
+  await t.test('real jobs defer 429 and full slots, poll repeatedly, commit once and overwrite four IDs',async()=>{
     await order(main)
     for (let i=0;i<4;i++) add(main,'file'+i)
-    throttle=true
+    await tasks['pds.scan_recent']({}, {job:{attempts:1,max_attempts:10}})
+    const original=await queued()
+    assert.equal(original.length,4)
+    submitError=429
+    const start=Date.now()
+    for (let i=0;i<original.length;i++) await dispatch()
+    const [deferred]=await queued()
+    assert.equal((await queued()).length,1)
+    assert.equal(jobs.size,3)
+    const checkDelay=(job,from)=>{
+      assert.equal(job.attempts,0)
+      assert.equal(job.max_attempts,10)
+      assert.equal(job.last_error,null)
+      assert.equal(job.locked_at,null)
+      assert.ok(+job.run_at>=from+15000 && +job.run_at<=Date.now()+45000)
+    }
+    checkDelay(deferred,start)
+    assert.ok(original.some(j=>j.key===deferred.key && j.id!==deferred.id))
+    const previous=requests
+    await sql('SELECT graphile_worker.reschedule_jobs($1,now())',[[deferred.id]])
+    const full=Date.now()
+    await dispatch()
+    const next=await queued()
+    assert.equal(requests,previous)
+    assert.equal(next.length,1)
+    assert.equal(next[0].key,deferred.key)
+    assert.notEqual(next[0].id,deferred.id)
+    checkDelay(next[0],full)
     await cycle()
+    assert.equal((await queued()).length,0)
     assert.equal(polls,12)
     assert.ok(heads>=4)
     assert.equal(searches.size,2)
@@ -222,5 +262,182 @@ test('isolated PG17 PDS Graphile pipeline',async t=>{
     assert.equal(jobs.size,count)
     await cycle()
     assert.equal((await media('TE10')).length,2)
+  })
+  await t.test('a busy requeue preserves prior real failures',async()=>{
+    await order('TE12')
+    add('TE12','mixed')
+    await tasks['pds.scan_recent']({}, {job:{attempts:1,max_attempts:10}})
+    const [first]=await queued()
+    submitError=500
+    await dispatch()
+    assert.equal((await queued())[0].attempts,1)
+    await sql('SELECT graphile_worker.reschedule_jobs($1,now())',[[first.id]])
+    submitError=429
+    await dispatch()
+    const [next]=await queued()
+    assert.equal(next.attempts,0)
+    assert.equal(next.max_attempts,9)
+    await cycle()
+    assert.equal((await media('TE12')).length,1)
+  })
+  const runTask=(name,payload={})=>tasks['pds.'+name](payload,{job:{attempts:1,max_attempts:10}})
+  const receipt=async id=>(await sql('SELECT * FROM d4u_pds_media_file WHERE pds_file_id=$1',[id]))[0]
+  const moveStart=files.length
+  const originalOrder='CD26SEP0388', correctedOrder='CD26MAR0283'
+  await t.test('unpublished moves invalidate old jobs, recover source_moved and release processed siblings',async t=>{
+    for (const no of [originalOrder,correctedOrder]) {
+      await order(no)
+      dirs.set(no,{name:no,parent_file_id:'daily'})
+    }
+    const ids=['ready','running','frozen','failed','pending1','pending2','pending3']
+    for (const id of ['sibling',...ids]) add(originalOrder,id,'出货',undefined,'1040')
+    await runTask('scan_recent')
+    const refs=new Map()
+    for (const id of ['sibling',...ids]) {
+      const ref={drive:'1040',id,generation:(await receipt(id)).generation}
+      refs.set(id,ref)
+      if (['sibling','ready','running'].includes(id)) await runTask('process_file',ref)
+      if (['sibling','ready'].includes(id)) for (let i=0;i<3;i++) await runTask('poll_file',ref)
+    }
+    await sql("UPDATE d4u_pds_media_file SET status='needs_review',last_error='source_moved' WHERE pds_file_id='frozen'")
+    await sql("UPDATE d4u_pds_media_file SET status='failed',last_error='remote_failed',retries=2 WHERE pds_file_id='failed'")
+    await runOnce({...options,preset:runnerPreset(),noHandleSignals:true,concurrency:1,
+      taskList:{'pds.commit_stage':tasks['pds.commit_stage']}})
+    const oldCommit=()=>sql("SELECT id FROM graphile_worker.jobs WHERE key=$1",['pds_commit:'+originalOrder+':finished'])
+    assert.equal((await oldCommit()).length,0)
+    assert.equal((await receipt('sibling')).status,'processed')
+    assert.equal((await receipt('ready')).status,'processed')
+    assert.equal((await receipt('running')).status,'processing')
+    for (const f of files.filter(f=>ids.includes(f.file_id))) f.parent_file_id=correctedOrder
+    const events=[]
+    const logger=t.mock.method(console,'log',line=>events.push(line))
+    await runTask('scan_recent')
+    logger.mock.restore()
+    assert.deepEqual(events,ids.map(()=>JSON.stringify({service:'d4u-medusa-worker',event:'pds_uncommitted_source_moved_rebind',level:'info'})))
+    assert.equal((await oldCommit()).length,1)
+    const generations=[]
+    for (const id of ids) {
+      const r=await receipt(id)
+      assert.equal(r.order_no,correctedOrder)
+      assert.equal(r.status,'pending')
+      assert.notEqual(r.generation,refs.get(id).generation)
+      generations.push(r.generation)
+      assert.equal(r.retries,0)
+      for (const field of ['stage_media_id','processor_slot','processor_job_id','last_error','r2_key','r2_sha256','bytes','width','height','duration_ms'])
+        assert.equal(r[field],null)
+    }
+    const before=requests
+    await runTask('process_file',refs.get('pending1'))
+    await runTask('poll_file',refs.get('running'))
+    assert.equal(requests,before)
+    await cycle()
+    assert.deepEqual((await media(originalOrder)).map(m=>m.id),[(await receipt('sibling')).stage_media_id])
+    const rebound=await Promise.all(ids.map(receipt))
+    assert.deepEqual(rebound.map(r=>r.generation),generations)
+    assert.ok(rebound.every(r=>r.status==='committed'))
+    assert.deepEqual((await media(correctedOrder)).map(m=>m.id),rebound.map(r=>r.stage_media_id).sort())
+  })
+  await t.test('a committed move stays frozen on repeated scans without changing either gallery',async()=>{
+    const before=await Promise.all([originalOrder,correctedOrder].map(media))
+    const original=await receipt('sibling')
+    files.find(f=>f.file_id==='sibling').parent_file_id=correctedOrder
+    await cycle()
+    await cycle()
+    const frozen=await receipt('sibling')
+    assert.equal(frozen.status,'needs_review')
+    assert.equal(frozen.last_error,'source_moved')
+    assert.equal(frozen.order_no,originalOrder)
+    assert.equal(frozen.stage_media_id,original.stage_media_id)
+    assert.equal(frozen.generation,original.generation)
+    assert.deepEqual(await Promise.all([originalOrder,correctedOrder].map(media)),before)
+  })
+  await t.test('protected destinations cannot receive unpublished moves',async()=>{
+    await order('TE14')
+    add('TE14','protected-move')
+    await runTask('scan_recent')
+    const before=await media('TE1')
+    files.find(f=>f.file_id==='protected-move').parent_file_id='TE1'
+    await cycle()
+    const r=await receipt('protected-move')
+    assert.equal(r.order_no,'TE14')
+    assert.equal(r.last_error,'source_moved')
+    assert.deepEqual(await media('TE1'),before)
+    assert.deepEqual(await media('TE14'),[])
+  })
+  await t.test('a shared committed receipt without a unique media link stays frozen',async()=>{
+    const before=await Promise.all([originalOrder,correctedOrder].map(media))
+    await sql("UPDATE d4u_pds_media_file SET stage_media_id=null WHERE pds_file_id='ready'")
+    files.find(f=>f.file_id==='ready').parent_file_id=originalOrder
+    await cycle()
+    await cycle()
+    const r=await receipt('ready')
+    assert.equal(r.order_no,correctedOrder)
+    assert.equal(r.last_error,'source_moved')
+    assert.deepEqual(await Promise.all([originalOrder,correctedOrder].map(media)),before)
+  })
+  await t.test('rebound files still obey the target version capacity',async()=>{
+    await order('TE15')
+    await order('TE16')
+    for (let i=0;i<10;i++) add('TE15','overflow'+i)
+    await runTask('scan_recent')
+    for (const f of files.filter(f=>f.parent_file_id==='TE15')) f.parent_file_id='TE16'
+    await cycle()
+    assert.deepEqual(await media('TE15'),[])
+    assert.deepEqual(await media('TE16'),[])
+    const rows=await sql("SELECT status,last_error FROM d4u_pds_media_file WHERE order_no='TE16'")
+    assert.equal(rows.length,10)
+    assert.ok(rows.every(r=>r.status==='needs_review' && r.last_error==='needs_review_capacity'))
+  })
+  files.splice(moveStart)
+  await t.test('500 consumes real attempts and fails the pending row on attempt ten',async()=>{
+    await order('TE11')
+    add('TE11','down')
+    await tasks['pds.scan_recent']({}, {job:{attempts:1,max_attempts:10}})
+    const [first]=await queued()
+    for (let attempt=1;attempt<=10;attempt++) {
+      await sql('SELECT graphile_worker.reschedule_jobs($1,now())',[[first.id]])
+      await dispatch()
+      const [job]=await queued()
+      assert.equal(job.id,first.id)
+      assert.equal(job.attempts,attempt)
+      assert.equal(job.last_error,'PDS task failed')
+      const [row]=await sql("SELECT status,last_error FROM d4u_pds_media_file WHERE pds_file_id='down'")
+      assert.deepEqual(row,attempt===10?{status:'failed',last_error:'remote_failed'}:{status:'pending',last_error:null})
+    }
+    assert.equal((await sql("SELECT * FROM graphile_worker.jobs WHERE task_identifier='pds.commit_stage'")).length,1)
+  })
+  await t.test('each drive catches up independently across old pages and identical timestamps',async()=>{
+    files.length=0
+    const existing=new Set((await queued()).map(j=>j.id))
+    filterWindow=true
+    process.env.PDS_AUTO_SYNC_MAX_FILES_PER_SCAN='100'
+    process.env.PDS_AUTO_SYNC_LOOKBACK_MINUTES='90'
+    const base=Date.now()-4*3600000
+    await sql('UPDATE d4u_pds_sync_state SET last_scanned_at=$1',[new Date(base-60000)])
+    await order('TE13')
+    await order('CD26MAR0282')
+    dirs.set('CD26MAR0282',{name:'CD26MAR0282',parent_file_id:'daily'})
+    for (let i=204;i>=0;i--) {
+      add('CD26MAR0282','ship'+i,'出货',new Date(base).toISOString(),'1040')
+      add('TE13','draft'+i,'初稿',new Date(base+i*1000).toISOString())
+    }
+    const scan=()=>tasks['pds.scan_recent']({}, {job:{attempts:1,max_attempts:10}})
+    const states=()=>sql('SELECT drive_id,status,last_scanned_at FROM d4u_pds_sync_state ORDER BY drive_id')
+    const counts=async()=> (await sql(`SELECT drive_id,count(*)::int AS n FROM d4u_pds_media_file
+      WHERE order_no IN ('TE13','CD26MAR0282') GROUP BY drive_id ORDER BY drive_id`)).map(r=>r.n)
+    for (const n of [100,200]) {
+      await scan()
+      assert.deepEqual(await counts(),[n,n])
+      assert.deepEqual(await states(),[
+        {drive_id:'1040',status:'capped',last_scanned_at:new Date(base)},
+        {drive_id:'1070',status:'capped',last_scanned_at:new Date(base+(n-1)*1000)}])
+    }
+    const start=Date.now()
+    await scan()
+    assert.deepEqual(await counts(),[205,205])
+    assert.ok((await states()).every(r=>r.status==='idle' && +r.last_scanned_at>=start))
+    const pending=(await queued()).filter(j=>!existing.has(j.id))
+    assert.equal(pending.length,410)
+    assert.deepEqual(new Set(pending.map(j=>j.key)),new Set(files.map(f=>'pds_process:'+f.drive_id+':'+f.file_id)))
   })
 })

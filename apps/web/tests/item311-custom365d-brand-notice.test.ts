@@ -43,6 +43,11 @@ function loadTsxModule<T>(relPath: string, mocks: Record<string, unknown> = {}):
         'lucide-react': lucideStub,
         '@/content/pages/contact-config': contactConfig,
         '@/lib/contact-channels': contactChannelsLib,
+        // QuickContacts only reuses the glyph and label. It must never start a chat session.
+        '@/components/live-chat/LiveChatProvider': {
+          useOptionalLiveChat: () => assert.fail('Unexpected chat hook in QuickContacts'),
+        },
+        '@/lib/live-chat': {},
         '@/lib/tracking': {},
       }
     )

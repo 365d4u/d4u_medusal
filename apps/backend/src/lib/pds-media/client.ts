@@ -14,21 +14,27 @@ const id = z.string().regex(/^[\w-]{1,128}$/)
 export const fileSchema = z.object({file_id:id, parent_file_id:id, name:z.string().min(1).max(512),
   content_hash:z.string().regex(/^[0-9a-f]{40}$/i).toLowerCase(), revision_id:id.nullish(),
   created_at:z.iso.datetime({offset:true}), updated_at:z.iso.datetime({offset:true})})
-async function json(base:string, path:string, headers:Record<string,string>, body?:string) {
+export class MediaHttpError extends Error {
+  constructor(readonly stage:'pds_get'|'pds_download'|'pds_api'|'cf_submit'|'cf_poll', readonly status:number) {
+    super('Remote failure')
+  }
+}
+async function json(stage:MediaHttpError['stage'], base:string, path:string, headers:Record<string,string>, body?:string) {
   const url = new URL(path,base)
   if (url.protocol!=='https:' || url.username || url.password) throw Error('Invalid endpoint')
   const res = await fetch(url,{method:body?'POST':'GET',body,redirect:'error',signal:AbortSignal.timeout(30000),
     headers:{...headers,'Content-Type':'application/json'}})
   if (!res.ok) {
-    await res.body?.cancel()
-    throw Object.assign(Error('Remote failure'), {status:res.status})
+    await res.body?.cancel().catch(()=>{})
+    throw new MediaHttpError(stage,res.status)
   }
   return res.json()
 }
 export function pds(drive_id:string, method:string, params:Record<string,unknown>) {
   const key = process.env.PDS_API_KEY
   if (!key) throw Error('PDS unavailable')
-  return json(process.env.PDS_BASE_URL || 'https://bj21063.api.aliyunfile.com','/v2/file/'+method,
+  const stage = method==='get'?'pds_get':method==='get_download_url'?'pds_download':'pds_api'
+  return json(stage,process.env.PDS_BASE_URL || 'https://bj21063.api.aliyunfile.com','/v2/file/'+method,
     {Authorization:'Bearer '+key},JSON.stringify({...params,drive_id}))
 }
 export async function processor(path:string, data?:object) {
@@ -37,53 +43,73 @@ export async function processor(path:string, data?:object) {
   const body = data ? JSON.stringify(data) : ''
   const ts = String(Math.floor(Date.now()/1000))
   const sig = createHmac('sha256',key).update([ts,data?'POST':'GET',path,body].join('\n')).digest('hex')
-  return json(process.env.MEDIA_PROCESSOR_URL!,path,{'X-Timestamp':ts,'X-Signature':sig},body || undefined)
+  return json(data && path==='/jobs'?'cf_submit':'cf_poll',process.env.MEDIA_PROCESSOR_URL!,path,{'X-Timestamp':ts,'X-Signature':sig},body || undefined)
 }
 
-export async function* recent(drive:string, since:Date) {
+type RecentFile = {
+  file:z.infer<typeof fileSchema>
+  kind:NonNullable<ReturnType<typeof mediaType>>
+  stage:OrderStageMediaBucket
+  order:string
+  review:boolean
+  hint:string|null
+}
+
+export async function recent(drive:string, since:Date, enqueue:(item:RecentFile)=>Promise<boolean>) {
+  const limit = setting('MAX_FILES_PER_SCAN',500,2500)
   const cache = new Map<string,{name:string;parent_file_id:string}>()
-  const files = new Set<string>()
-  for (const field of ['updated_at','created_at']) {
-    const query = 'type = "file" and (category = "image" or category = "video") and '+field+
-      ' >= "'+since.toISOString().slice(0,19)+'"'
-    const markers = new Set<string>()
-    let marker = ''
-    do {
-      if (markers.has(marker)) throw Error('Repeated marker')
-      markers.add(marker)
-      const page = await pds(drive,'search',{query,marker,limit:100,order_by:field+' DESC'})
-      for (const raw of page.items) {
-        const parsed = fileSchema.safeParse(raw)
-        if (!parsed.success || files.has(parsed.data.file_id) || (raw.drive_id && raw.drive_id!==drive)) continue
-        const file = parsed.data
-        files.add(file.file_id)
-        const kind = mediaType(file.name)
-        if (!kind || /[/\\]/.test(file.name)) continue
-        const dirs:string[] = []
-        let parent = file.parent_file_id
-        while (parent!=='root') {
-          if (dirs.length>=32) throw Error('Invalid path')
-          if (!cache.has(parent)) cache.set(parent,await pds(drive,'get',{file_id:parent}))
-          const dir = cache.get(parent)!
-          dirs.unshift(dir.name)
-          parent = id.parse(dir.parent_file_id)
-        }
-        const finished = drive==='1040'
-        if (finished && dirs[0]!=='B每日出货-Daily finished products') continue
-        const i = dirs.findIndex(name=>!!orderNumber(name))
-        if (i<0) continue
-        const order = orderNumber(dirs[i])!
-        if (finished && !/^CD\d{2,4}[A-Z]{3}\d{3,6}$/.test(order)) continue
-        const path = dirs.slice(i+1)
-        const result = classify(order,[...path,file.name].join('/'))
-        if (['blocked','archived_subdir'].includes(result.decision)) continue
-        if (finished && (!/\.(jpe?g|png|webp|heic|mp4|mov)$/i.test(file.name) || path.some(skipFinishedFolder))) continue
-        if (!finished && (result.decision!=='include' || result.stage==='finished')) continue
-        const stage = (finished?'finished':result.stage) as OrderStageMediaBucket
-        const review = finished && /返|重做|补发|rework/i.test(dirs.slice(i).join('/'))
-        yield {file,kind,stage,order,review,hint:finished?null:result.version_hint}
+  const seen = new Set<string>()
+  const files:RecentFile[] = []
+  // A single ordered stream keeps both timestamp predicates behind the same watermark.
+  const from = since.toISOString().slice(0,19)
+  const query = 'type = "file" and (category = "image" or category = "video") and '+
+    `(updated_at >= "${from}" or created_at >= "${from}")`
+  const markers = new Set<string>()
+  let marker = ''
+  let pages = 0
+  do {
+    if (markers.has(marker)) throw Error('Repeated marker')
+    markers.add(marker)
+    const page = await pds(drive,'search',{query,marker,limit:100,order_by:'updated_at ASC'})
+    for (const [index,raw] of page.items.entries()) {
+      const parsed = fileSchema.safeParse(raw)
+      if (!parsed.success || seen.has(parsed.data.file_id) || (raw.drive_id && raw.drive_id!==drive)) continue
+      const file = parsed.data
+      seen.add(file.file_id)
+      const kind = mediaType(file.name)
+      if (!kind || /[/\\]/.test(file.name)) continue
+      const dirs:string[] = []
+      let parent = file.parent_file_id
+      while (parent!=='root') {
+        if (dirs.length>=32) throw Error('Invalid path')
+        if (!cache.has(parent)) cache.set(parent,await pds(drive,'get',{file_id:parent}))
+        const dir = cache.get(parent)!
+        dirs.unshift(dir.name)
+        parent = id.parse(dir.parent_file_id)
       }
-      marker = page.next_marker
-    } while (marker)
-  }
+      const finished = drive==='1040'
+      if (finished && dirs[0]!=='B每日出货-Daily finished products') continue
+      const i = dirs.findIndex(name=>!!orderNumber(name))
+      if (i<0) continue
+      const order = orderNumber(dirs[i])!
+      if (finished && !/^CD\d{2,4}[A-Z]{3}\d{3,6}$/.test(order)) continue
+      const path = dirs.slice(i+1)
+      const result = classify(order,[...path,file.name].join('/'))
+      if (['blocked','archived_subdir'].includes(result.decision)) continue
+      if (finished && (!/\.(jpe?g|png|webp|heic|mp4|mov)$/i.test(file.name) || path.some(skipFinishedFolder))) continue
+      if (!finished && (result.decision!=='include' || result.stage==='finished')) continue
+      const stage = (finished?'finished':result.stage) as OrderStageMediaBucket
+      const review = finished && /返|重做|补发|rework/i.test(dirs.slice(i).join('/'))
+      const item:RecentFile = {file,kind,stage,order,review,hint:finished?null:result.version_hint}
+      if (!await enqueue(item)) continue
+      files.push(item)
+      if (files.length===limit) {
+        return {files,truncated:index+1<page.items.length || !!page.next_marker}
+      }
+    }
+    marker = page.next_marker
+    // Replayed pages must be free, even if an entire backlog shares one timestamp.
+    if (marker && files.length && ++pages>=100) return {files,truncated:true}
+  } while (marker)
+  return {files,truncated:false}
 }

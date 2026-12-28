@@ -414,7 +414,7 @@ test('Marketing Hub uses the real Medusa router, local IAM and PGlite',async t=>
     assert.deepEqual(logs.items.map(row=>row.id).sort(),['b-draft','c-release'])
   })
   const sid = randomToken()
-  await t.test('CLI 0.12.0 and Hub compete over HTTP with the same revision and share material logs',async()=>{
+  await t.test('CLI 0.13.0 and Hub compete over HTTP with the same revision and share material logs',async()=>{
     const config = iamConfig()
     await pg.query(`INSERT INTO d4u_staff_iam_session
       (id,session_token_hash,issuer,subject,iam_session_id,client_id,user_id,access_token_enc,scopes_json,expires_at)
@@ -424,7 +424,7 @@ test('Marketing Hub uses the real Medusa router, local IAM and PGlite',async t=>
     const hub = pins+'/chain/draft'
     const update = (path:string,id:string,revision:number)=>{
       const body = JSON.stringify({...locks(revision),items:[story(id)]})
-      const headers = path===cli ? {'x-d4u-cli-version':'0.12.0','x-d4u-cli-command':'pins set',
+      const headers = path===cli ? {'x-d4u-cli-version':'0.13.0','x-d4u-cli-command':'pins set',
         authorization:'Bearer '+cliBearer(config,sid)} : sign('PUT',path,body)
       return transport(base+path,{method:'PUT',body,headers:{'content-type':'application/json',...headers}})
     }
@@ -453,7 +453,7 @@ test('Marketing Hub uses the real Medusa router, local IAM and PGlite',async t=>
     await asNew(root+'/candidates/daily')
     await asNew(scope+'/draft','PUT',{...locks(),items:[story('new')]})
     const cli = await request('/admin/catalog-cli/high-custom-pins/pendant',200,'GET',undefined,
-      {'x-d4u-cli-version':'0.12.0',authorization:'Bearer '+cliBearer(iamConfig(),sid)})
+      {'x-d4u-cli-version':'0.13.0',authorization:'Bearer '+cliBearer(iamConfig(),sid)})
     for (const data of [cli,await asNew(scope),await asNew(scope+'/diff')]) {
       assert.doesNotMatch(JSON.stringify(data),/iam:|ou_new/)
       assert.equal(data.draft?.updated_by ?? data.draft_updated_by,'staff')

@@ -13,7 +13,7 @@ const { values } = parseArgs({ options: {
   'base-url': { type: 'string', default: 'https://madmin.365d4u.com/cli' },
   'out-dir': { type: 'string', default: join(root, '../../artifacts/cli-dist') },
   'min-version': { type: 'string', default: defaultMinimum },
-  'upgrade-message': { type: 'string', default: 'v0.12.0 支持广告追踪渠道管理（tracking）与独立营销落地页（lp）发布。' },
+  'upgrade-message': { type: 'string', default: 'v0.13.0 支持 Google / Meta / Pinterest 三平台商品目录 Feed 体检与刷新（feeds）。' },
 } })
 const url = new URL(values['base-url'])
 const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)

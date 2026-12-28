@@ -3,7 +3,8 @@ import { authoritativeOrder, internalAccess } from '../modules/customization/ord
 import { receiptContact } from '../modules/payment-shared/payment-contact'
 import type { OrderPaidQueueEventV10 } from '../shared/contracts/events'
 import { Quarantine, scanNotifications, reviewNotification } from './notification-scan'
-import { drainMailOutbox, sendOutboxMail } from './mail-outbox'
+import { deliverBusinessEmail } from './comms/email'
+import { drainMailOutbox } from './mail-outbox'
 import { enqueueInvoiceHolds, holdStillActive } from './invoice-hold-email'
 import { installmentMailStart, retryChannel } from './installment-customer-mail'
 import { enqueueInstallmentNotices, installmentApprovalSuppression, installmentNoticeCurrent, prepareCustomerRetry } from './klarna-notifications'
@@ -176,8 +177,8 @@ async function transmitNotification(envelope: any) {
     const recipient=['customer_email',retryChannel].includes(envelope.channel)?envelope.recipient:targets.email
     if(typeof recipient!=='string'||!validInvoiceEmail(recipient))throw new Error('Invalid payment email recipient')
     const {subject,html,text,attachments}=envelope.email_body
-    return sendOutboxMail({subject,html,text,attachments,
-      messageId:`<${envelope.message_id}@${new URL(process.env.STOREFRONT_URL!).hostname}>`},recipient)
+    return deliverBusinessEmail(envelope,recipient,{subject,html,text,attachments,
+      messageId:`<${envelope.message_id}@${new URL(process.env.STOREFRONT_URL!).hostname}>`})
   }
   if(envelope.channel!=='queue')throw new Error('Unknown notification channel')
   const endpoint=process.env.PAID_RABBIT_PUBLISH_URL
