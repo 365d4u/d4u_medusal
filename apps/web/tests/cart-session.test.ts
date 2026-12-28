@@ -202,7 +202,10 @@ async function checkout(t: TestContext, overrides: Record<string, unknown> = {},
   await tick()
   const pay = () => find(render(), n => n.props['data-testid'] === 'checkout-pay-button')
   const save = async (sync: boolean) => {
-    if (sync) find(render(), n => n.props.type === 'checkbox' && !n.props.checked).props.onChange({ target: { checked: true } })
+    const saveBox = find(render(), n => n.props['data-testid'] === 'save-address-to-account')
+    if (saveBox && saveBox.props.checked !== sync) {
+      saveBox.props.onChange({ target: { checked: sync } })
+    }
     const submitter = pay().props
     assert.equal(submitter.type, 'submit')
     assert.equal(submitter.form, 'checkout-form')
@@ -217,7 +220,7 @@ test('simultaneous checkout submit events cannot start duplicate address or paym
   const { render, calls } = await checkout(t, {})
   const submit = find(render(), n => n.props.id === 'checkout-form').props.onSubmit
   await Promise.all([submit({ preventDefault() {} }), submit({ preventDefault() {} })])
-  assert.deepEqual(calls, ['address', 'prepare-' + local.cart_revision, 'pay-' + local.cart_revision, '/checkout/success'])
+  assert.deepEqual(calls, ['address', 'sync', 'prepare-' + local.cart_revision, 'pay-' + local.cart_revision, '/checkout/success'])
 })
 
 test('checkout keeps all eligible payment methods selectable at and above the old card limit', async t => {

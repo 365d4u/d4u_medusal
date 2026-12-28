@@ -1,8 +1,27 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { fetchAccountSession } from '@/lib/account-api'
+import {
+  createAccountAddress,
+  fetchAccountAddresses,
+  fetchAccountSession,
+  type AccountAddress,
+} from '@/lib/account-api'
 import { restoreCheckoutDraft } from '@/lib/checkout-draft'
+import { matchesMaskedEmail } from '@/lib/deposit-checkout-policy'
+import {
+  accountAddressToFormShape,
+  canOfferSaveAddressToAccount,
+  isCheckoutAddressEmpty,
+  isThirdPartyPayment,
+  saveAddressToAccountQuietly,
+  shouldAutoPrefillSavedShipping,
+  upsertSavedAccountAddress,
+} from '@/lib/address-book-helpers'
+import {
+  SaveAddressToAccountCheckbox,
+  SavedAddressQuickPicker,
+} from './SavedAddressQuickPicker'
 import { UnifiedCardSummary } from './unified/UnifiedCardSummary'
 import { CardPaidReceiptView } from './unified/CardPaidReceiptView'
 import { DepositOptionalBrief } from './unified/DepositOptionalBrief'
@@ -130,12 +149,21 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
   const [billing, setBilling] = useState({ ...EMPTY_INVOICE_ADDRESS })
   const [sameAddress, setSameAddress] = useState(true)
   const [orderNotificationConsent, setOrderNotificationConsent] = useState(true)
+  const [saveAddressToAccount, setSaveAddressToAccount] = useState(true)
+  const [signedIn, setSignedIn] = useState(false)
+  const [sessionEmail, setSessionEmail] = useState<string | null>(null)
+  const [savedAddresses, setSavedAddresses] = useState<AccountAddress[]>([])
+  const [addressesLoaded, setAddressesLoaded] = useState(false)
+  const [sessionCycle, setSessionCycle] = useState(0)
   const [choice, setChoice] = useState<string>()
   const [processing, setProcessing] = useState(false)
   const [cardEpoch, setCardEpoch] = useState(0)
   const rotation = useRef(0)
   const [hydrated, setHydrated] = useState(false)
   const emailEditedRef = useRef(false)
+  const userInteractedRef = useRef(false)
+  const draftRestoredShippingRef = useRef(false)
+  const autoPrefilledRef = useRef(false)
   const trackedInvoiceIdRef = useRef('')
   const wasGatewayReturnRef = useRef(false)
   const analyticsMetaRef = useRef<{
@@ -226,7 +254,7 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
   const payable = current?.safe_to_retry !== false && (cardTarget ? card?.effective_status === 'open'
     : invoice?.status === 'unpaid' || invoice?.status === 'failed')
   const draft = { email, shipping, sameAddress, ...(!sameAddress && { billing }), provider: choice,
-    orderNotificationConsent,
+    orderNotificationConsent, saveAddressToAccount,
     ...(deposit && { depositBrief: brief }) }
   const activeRef = useRef(current)
   activeRef.current = current
@@ -270,12 +298,21 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
       setBilling({ ...EMPTY_INVOICE_ADDRESS })
       setSameAddress(true)
       setOrderNotificationConsent(true)
+      setSaveAddressToAccount(true)
+      setSignedIn(false)
+      setSessionEmail(null)
+      setSavedAddresses([])
+      setAddressesLoaded(false)
+      setSessionCycle(n => n + 1)
       setChoice(undefined)
       setBrief(EMPTY_SELF_SERVE_BRIEF)
       if (deposit) void payment.refresh()
       emailEditedRef.current = true
+      userInteractedRef.current = false
+      draftRestoredShippingRef.current = false
+      autoPrefilledRef.current = false
     },
-    draftWatchDeps: [email, shipping, billing, sameAddress, orderNotificationConsent, choice, hydrated, brief],
+    draftWatchDeps: [email, shipping, billing, sameAddress, orderNotificationConsent, saveAddressToAccount, choice, hydrated, brief],
   })
 
   useEffect(() => {
@@ -300,11 +337,17 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
       const bill = toInvoiceAddressForm(invoice?.billing_address)
       setEmail(draft?.email || invoice?.email || '')
       if (draft?.depositBrief) setBrief(draft.depositBrief)
+      if (draft && !isCheckoutAddressEmpty(draft.shipping)) {
+        draftRestoredShippingRef.current = true
+      }
       setShipping(draft ? mergeCheckoutAddressWithDraft(ship, draft.shipping) : ship)
       setBilling(draft ? mergeCheckoutAddressWithDraft(bill, draft.billing) : bill)
       setSameAddress(draft?.sameAddress ?? !invoiceAddressesDiffer(invoice?.shipping_address, invoice?.billing_address))
       if (typeof draft?.orderNotificationConsent === 'boolean') {
         setOrderNotificationConsent(draft.orderNotificationConsent)
+      }
+      if (typeof draft?.saveAddressToAccount === 'boolean') {
+        setSaveAddressToAccount(draft.saveAddressToAccount)
       }
       setChoice(draft?.provider ?? (current && options[current.channel][0]) ?? undefined)
       setHydrated(true)
@@ -313,10 +356,87 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
   }, [token, invoice, card, draftKind, current, hydrated, payable, receiptMode])
 
   useAccountEmailPrefill({
-    scope: hydrated ? token : null, fetchSession: fetchAccountSession,
+    scope: hydrated && payable && !receiptMode ? `${token}:${sessionCycle}` : null,
+    fetchSession: fetchAccountSession,
+    onResolvedEmail: (resolved) => {
+      setSessionEmail(resolved)
+      if (!resolved) {
+        setSignedIn(false)
+        setSavedAddresses([])
+        setAddressesLoaded(true)
+      }
+    },
     canApply: () => !emailEditedRef.current && !email.trim(),
+    acceptEmail: value => !card?.masked_customer_email || matchesMaskedEmail(value, card.masked_customer_email),
     onPrefill: value => setEmail(previous => previous || value),
   })
+
+  useEffect(() => {
+    if (!payable || receiptMode || !sessionEmail) return
+    let live = true
+    setSignedIn(true)
+    setAddressesLoaded(false)
+    void (async () => {
+      try {
+        if (typeof fetchAccountAddresses !== 'function') {
+          if (live) {
+            setSavedAddresses([])
+            setAddressesLoaded(true)
+          }
+          return
+        }
+        const addrRes = await fetchAccountAddresses()
+        if (!live) return
+        setSavedAddresses(Array.isArray(addrRes?.addresses) ? addrRes.addresses : [])
+      } catch {
+        if (!live) return
+        setSavedAddresses([])
+      } finally {
+        if (live) setAddressesLoaded(true)
+      }
+    })()
+    return () => { live = false }
+  }, [token, payable, receiptMode, sessionCycle, sessionEmail])
+
+  const isThirdParty = isThirdPartyPayment({
+    sessionEmail,
+    formEmail: email,
+    orderOwnerEmail: invoice?.email,
+    maskedOwnerEmail: card?.masked_customer_email,
+  })
+  const offerSaveAddress = canOfferSaveAddressToAccount({
+    signedIn,
+    sessionEmail,
+    formEmail: email,
+    orderOwnerEmail: invoice?.email,
+    maskedOwnerEmail: card?.masked_customer_email,
+  })
+
+  useEffect(() => {
+    if (!hydrated || !addressesLoaded || !payable || receiptMode || autoPrefilledRef.current) return
+    if (!signedIn || savedAddresses.length === 0) return
+    const defaultShipping = shouldAutoPrefillSavedShipping({
+      savedAddresses,
+      currentShipping: shipping,
+      hasServerPrefill: !isCheckoutAddressEmpty(toInvoiceAddressForm(invoice?.shipping_address)),
+      draftRestored: draftRestoredShippingRef.current,
+      userInteracted: userInteractedRef.current,
+      isThirdParty,
+    })
+    autoPrefilledRef.current = true
+    if (!defaultShipping) return
+    setShipping(accountAddressToFormShape(defaultShipping))
+  }, [
+    hydrated,
+    addressesLoaded,
+    payable,
+    receiptMode,
+    signedIn,
+    savedAddresses,
+    shipping,
+    invoice?.shipping_address,
+    isThirdParty,
+  ])
   useEffect(() => {
     const params = new URLSearchParams(window.location.search)
     if (params.get('payment_failed') !== '1') return
@@ -451,6 +571,7 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
     [sameAddress, validation.visibleErrors]
   )
   function editAddress(kind: 'shipping' | 'billing', key: keyof InvoiceAddressFormState, value: string) {
+    userInteractedRef.current = true
     flow.draft.markEdited()
     setError('')
     const update = kind === 'shipping' ? setShipping : setBilling
@@ -469,6 +590,14 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
     if (key === 'country_code') {
       validation.clearFields([addressFieldDomId('invoice', kind, 'province')])
     }
+  }
+
+  function applySavedAddress(addr: AccountAddress) {
+    userInteractedRef.current = true
+    flow.draft.markEdited()
+    setError('')
+    setShipping(accountAddressToFormShape(addr))
+    validation.clearFields(buildOrderedAddressIds('invoice', 'shipping'))
   }
 
   function handleSelectMethod(id: InvoiceProviderId) {
@@ -560,7 +689,17 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
       order_notification_consent: orderNotificationConsent,
       contact: { email: email.trim(), shipping_address: normalizeInvoiceAddressForSubmit(shipping),
         ...(!sameAddress && { billing_address: normalizeInvoiceAddressForSubmit(billing) }) },
-    }, () => flow.draft.persistNow({ ...draft, provider: selected.id }))
+    }, async () => {
+      await flow.draft.persistNow({ ...draft, provider: selected.id })
+      if (offerSaveAddress && saveAddressToAccount) {
+        const saved = await saveAddressToAccountQuietly(shipping, {
+          createAddress: createAccountAddress,
+        })
+        if (saved) {
+          setSavedAddresses((prev) => upsertSavedAccountAddress(prev, saved))
+        }
+      }
+    })
   }
 
   if ((cardTarget ? !card : !invoice) || (payable && !hydrated && !receiptMode)) {
@@ -741,6 +880,7 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
           emailError={visibleEmailError}
           onEmailChange={(value) => {
             emailEditedRef.current = true
+            userInteractedRef.current = true
             flow.draft.markEdited()
             setError('')
             setEmail(value)
@@ -752,9 +892,20 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
           onEmailBlur={(value) => validation.markBlurred('invoice-email', value)}
           orderNotificationConsent={orderNotificationConsent}
           onOrderNotificationConsentChange={(checked) => {
+            userInteractedRef.current = true
             flow.draft.markEdited()
             setOrderNotificationConsent(checked)
           }}
+          shippingTopSlot={
+            signedIn && savedAddresses.length > 0 ? (
+              <SavedAddressQuickPicker
+                addresses={savedAddresses}
+                currentAddress={shipping}
+                disabled={fieldsDisabled}
+                onSelect={applySavedAddress}
+              />
+            ) : null
+          }
           shipping={shipping}
           shippingErrors={visibleShippingErrors}
           onShippingChange={(key, value) => editAddress('shipping', key, value)}
@@ -763,6 +914,7 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
           }
           sameAddress={sameAddress}
           onSameAddressChange={(checked) => {
+            userInteractedRef.current = true
             flow.draft.markEdited()
             setError('')
             setSameAddress(checked)
@@ -770,6 +922,20 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
               validation.clearFields(buildOrderedAddressIds('invoice', 'billing'))
             }
           }}
+          afterShippingToggleSlot={
+            offerSaveAddress ? (
+              <SaveAddressToAccountCheckbox
+                id="invoice-save-address"
+                checked={saveAddressToAccount}
+                disabled={fieldsDisabled}
+                onChange={(checked) => {
+                  userInteractedRef.current = true
+                  flow.draft.markEdited()
+                  setSaveAddressToAccount(checked)
+                }}
+              />
+            ) : null
+          }
           billing={billing}
           billingErrors={visibleBillingErrors}
           onBillingChange={(key, value) => editAddress('billing', key, value)}

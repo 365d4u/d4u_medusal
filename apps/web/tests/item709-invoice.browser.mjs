@@ -12,7 +12,7 @@ const token = 'inv_4abp.dlltXvAz9fcGwy6rU7fxZTE-'
 const key = 'wc_order_1234567890123'
 const path = '/pay/' + token
 const address = { first_name: 'Test', last_name: 'Buyer', city: 'Seattle', address_1: '1 Main St',
-  country_code: 'us', province: 'WA', postal_code: '98101', phone: '2065550100' }
+  country_code: 'us', province: 'WA', postal_code: '98101', phone: '+12065552345' }
 const channels = ['paypal', 'ocean_card', 'applepay_hosted', 'klarna', 'afterpay']
 const amount = { amount_cents: 135000, currency_code: 'usd' }
 const listen = async server => {

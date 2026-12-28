@@ -1,7 +1,25 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { fetchAccountSession } from '@/lib/account-api'
+import {
+  createAccountAddress,
+  fetchAccountAddresses,
+  fetchAccountSession,
+  type AccountAddress,
+} from '@/lib/account-api'
+import {
+  accountAddressToFormShape,
+  canOfferSaveAddressToAccount,
+  isCheckoutAddressEmpty,
+  isThirdPartyPayment,
+  saveAddressToAccountQuietly,
+  shouldAutoPrefillSavedShipping,
+  upsertSavedAccountAddress,
+} from '@/lib/address-book-helpers'
+import {
+  SaveAddressToAccountCheckbox,
+  SavedAddressQuickPicker,
+} from '@/components/checkout/SavedAddressQuickPicker'
 import {
   clearCheckoutDraft,
   restoreCheckoutDraft,
@@ -199,6 +217,14 @@ export function InvoiceCheckoutClient({
   const [shipping, setShipping] = useState<InvoiceAddressFormState>({ ...EMPTY_INVOICE_ADDRESS })
   const [sameAddress, setSameAddress] = useState(true)
   const [orderNotificationConsent, setOrderNotificationConsent] = useState(true)
+  const [saveAddressToAccount, setSaveAddressToAccount] = useState(true)
+  const [signedIn, setSignedIn] = useState(false)
+  const [sessionEmail, setSessionEmail] = useState<string | null>(null)
+  const [savedAddresses, setSavedAddresses] = useState<AccountAddress[]>([])
+  const [addressesLoaded, setAddressesLoaded] = useState(false)
+  const [formHydrated, setFormHydrated] = useState(false)
+  const draftRestoredShippingRef = useRef(false)
+  const autoPrefilledKeyRef = useRef<string | null>(null)
   const [billing, setBilling] = useState<InvoiceAddressFormState>({ ...EMPTY_INVOICE_ADDRESS })
   const [oceanSession, setActiveOceanSession] = useState<ActiveOceanSession | null>(null)
   const [inlineCard, setInlineCard] = useState<InlineCardControl | null>(null)
@@ -280,10 +306,16 @@ export function InvoiceCheckoutClient({
         draftRestoredRef.current = true
         setEmail(restored.email)
       }
+      if (!isCheckoutAddressEmpty(restored.shipping)) {
+        draftRestoredShippingRef.current = true
+      }
       setShipping(mergeCheckoutAddressWithDraft(toInvoiceAddressForm(latestInvoice.shipping_address), restored.shipping))
       setSameAddress(restored.sameAddress)
       if (typeof restored.orderNotificationConsent === 'boolean') {
         setOrderNotificationConsent(restored.orderNotificationConsent)
+      }
+      if (typeof restored.saveAddressToAccount === 'boolean') {
+        setSaveAddressToAccount(restored.saveAddressToAccount)
       }
       setBilling(
         restored.sameAddress
@@ -306,6 +338,8 @@ export function InvoiceCheckoutClient({
       formHydratedRef.current = true
       emailEditedRef.current = false
       draftRestoredRef.current = false
+      draftRestoredShippingRef.current = false
+      autoPrefilledKeyRef.current = null
       userInteractedRef.current = false
       resetPrefillRef.current()
       setSessionCycle((n) => n + 1)
@@ -313,6 +347,11 @@ export function InvoiceCheckoutClient({
       if (owner?.kind === 'payment' || owner?.kind === 'method') owner.invalidated = true
       setSameAddress(true)
       setOrderNotificationConsent(true)
+      setSaveAddressToAccount(true)
+      setSignedIn(false)
+      setSessionEmail(null)
+      setSavedAddresses([])
+      setAddressesLoaded(false)
       setDraftMethod(null)
       setEmail('')
       setShipping({ ...EMPTY_INVOICE_ADDRESS })
@@ -325,7 +364,7 @@ export function InvoiceCheckoutClient({
         void runQueryRef.current('verify')
       }
     },
-    draftWatchDeps: [receiptMode, invoice, token, email, shipping, sameAddress, billing, draftMethod, orderNotificationConsent],
+    draftWatchDeps: [receiptMode, invoice, token, email, shipping, sameAddress, billing, draftMethod, orderNotificationConsent, saveAddressToAccount],
     draftApi: {
       save: saveCheckoutDraft,
       saveKeepalive: saveCheckoutDraftKeepalive,
@@ -419,6 +458,7 @@ export function InvoiceCheckoutClient({
     shipping,
     sameAddress,
     orderNotificationConsent,
+    saveAddressToAccount,
     ...(!sameAddress ? { billing } : {}),
     ...(selectedProvider ? { provider: selectedProvider } : {}),
   }
@@ -439,20 +479,24 @@ export function InvoiceCheckoutClient({
     }
   }, [])
 
-  const prefillScope =
-    !receiptMode &&
-    !loading &&
-    !loadError &&
-    Boolean(invoice) &&
-    canPayInvoice(invoice!.status) &&
-    !invoice!.email
-      ? `${token}:${sessionCycle}`
-      : null
+  const canUseAccountAddresses =
+    !receiptMode && !loading && !loadError && Boolean(invoice) && canPayInvoice(invoice!.status)
+
+  const prefillScope = canUseAccountAddresses ? `${token}:${sessionCycle}` : null
 
   const { resetScope: resetEmailPrefillScope } = useAccountEmailPrefill({
     scope: prefillScope,
     fetchSession: fetchAccountSession,
+    onResolvedEmail: (resolved) => {
+      setSessionEmail(resolved)
+      if (!resolved) {
+        setSignedIn(false)
+        setSavedAddresses([])
+        setAddressesLoaded(true)
+      }
+    },
     canApply: () =>
+      !invoiceRef.current?.email &&
       !emailEditedRef.current &&
       !draftRestoredRef.current &&
       !emailRef.current.trim(),
@@ -465,6 +509,76 @@ export function InvoiceCheckoutClient({
     },
   })
   resetPrefillRef.current = resetEmailPrefillScope
+
+  useEffect(() => {
+    if (!canUseAccountAddresses || !sessionEmail) return
+    let live = true
+    setSignedIn(true)
+    setAddressesLoaded(false)
+    void (async () => {
+      try {
+        if (typeof fetchAccountAddresses !== 'function') {
+          if (live) {
+            setSavedAddresses([])
+            setAddressesLoaded(true)
+          }
+          return
+        }
+        const addrRes = await fetchAccountAddresses()
+        if (!live) return
+        setSavedAddresses(Array.isArray(addrRes?.addresses) ? addrRes.addresses : [])
+      } catch {
+        if (!live) return
+        setSavedAddresses([])
+      } finally {
+        if (live) setAddressesLoaded(true)
+      }
+    })()
+    return () => {
+      live = false
+    }
+  }, [canUseAccountAddresses, token, sessionCycle, sessionEmail])
+
+  const isThirdParty = isThirdPartyPayment({
+    sessionEmail,
+    formEmail: email,
+    orderOwnerEmail: invoice?.email,
+  })
+  const offerSaveAddress = canOfferSaveAddressToAccount({
+    signedIn,
+    sessionEmail,
+    formEmail: email,
+    orderOwnerEmail: invoice?.email,
+  })
+
+  useEffect(() => {
+    if (!canUseAccountAddresses || !formHydrated || !addressesLoaded) return
+    if (!signedIn || savedAddresses.length === 0) return
+    const scopeKey = `${token}:${sessionCycle}`
+    if (autoPrefilledKeyRef.current === scopeKey) return
+    const defaultShipping = shouldAutoPrefillSavedShipping({
+      savedAddresses,
+      currentShipping: shipping,
+      hasServerPrefill: !isCheckoutAddressEmpty(toInvoiceAddressForm(invoice?.shipping_address)),
+      draftRestored: draftRestoredShippingRef.current,
+      userInteracted: userInteractedRef.current,
+      isThirdParty,
+    })
+    autoPrefilledKeyRef.current = scopeKey
+    if (!defaultShipping) return
+    setShipping(accountAddressToFormShape(defaultShipping))
+  }, [
+    canUseAccountAddresses,
+    formHydrated,
+    addressesLoaded,
+    signedIn,
+    savedAddresses,
+    token,
+    sessionCycle,
+    shipping,
+    invoice?.shipping_address,
+    isThirdParty,
+  ])
 
   useEffect(() => {
     if (activeOceanSession?.method === 'ApplePay') {
@@ -592,17 +706,24 @@ export function InvoiceCheckoutClient({
       setLoadError(null)
       if (formHydratedRef.current && (!resetForm || !hasSavedDetails(loaded))) return
       formHydratedRef.current = true
+      setFormHydrated(true)
       const serverShipping = toInvoiceAddressForm(loaded.shipping_address)
       const serverBilling = toInvoiceAddressForm(loaded.billing_address)
       if (draft && !resetForm) {
         const resolvedEmail = draft.email?.trim() || loaded.email?.trim() || ''
         if (draft.email?.trim()) draftRestoredRef.current = true
+        if (!isCheckoutAddressEmpty(draft.shipping)) {
+          draftRestoredShippingRef.current = true
+        }
         const resolvedSameAddress = draft.sameAddress
         setEmail(resolvedEmail)
         setShipping(mergeCheckoutAddressWithDraft(serverShipping, draft.shipping))
         setSameAddress(resolvedSameAddress)
         if (typeof draft.orderNotificationConsent === 'boolean') {
           setOrderNotificationConsent(draft.orderNotificationConsent)
+        }
+        if (typeof draft.saveAddressToAccount === 'boolean') {
+          setSaveAddressToAccount(draft.saveAddressToAccount)
         }
         setBilling(
           resolvedSameAddress
@@ -1001,6 +1122,7 @@ export function InvoiceCheckoutClient({
       shipping,
       sameAddress,
       orderNotificationConsent,
+      saveAddressToAccount,
       ...(!sameAddress ? { billing } : {}),
       provider: selectedProvider,
     }
@@ -1022,6 +1144,15 @@ export function InvoiceCheckoutClient({
       currency: invoice.currency_code,
       attemptScopeKey: `invoice:${invoice.id}`,
     })
+    if (offerSaveAddress && saveAddressToAccount) {
+      const saved = await saveAddressToAccountQuietly(shipping, {
+        createAddress: createAccountAddress,
+      })
+      if (saved && stillValidForSession()) {
+        setSavedAddresses((prev) => upsertSavedAccountAddress(prev, saved))
+      }
+      if (!stillValidForSession()) return
+    }
     if (activeOceanSession?.method === 'Credit Card') {
       await flow.draft.persistNow(submitDraft, stillValidForSession, undefined, {
         kind: 'invoice',
@@ -1207,6 +1338,15 @@ export function InvoiceCheckoutClient({
     if (key === 'country_code') {
       validation.clearFields([addressFieldDomId('invoice', kind, 'province')])
     }
+    setSubmitError(null)
+    setActiveOceanSession(null)
+  }
+
+  function applySavedAddress(addr: AccountAddress) {
+    userInteractedRef.current = true
+    flow.draft.markEdited()
+    setShipping(accountAddressToFormShape(addr))
+    validation.clearFields(buildOrderedAddressIds('invoice', 'shipping'))
     setSubmitError(null)
     setActiveOceanSession(null)
   }
@@ -1520,6 +1660,16 @@ export function InvoiceCheckoutClient({
             flow.draft.markEdited()
             setOrderNotificationConsent(checked)
           }}
+          shippingTopSlot={
+            signedIn && savedAddresses.length > 0 ? (
+              <SavedAddressQuickPicker
+                addresses={savedAddresses}
+                currentAddress={shipping}
+                disabled={fieldsDisabled}
+                onSelect={applySavedAddress}
+              />
+            ) : null
+          }
           shipping={shipping}
           shippingErrors={visibleShippingErrors}
           onShippingChange={(key, value) => editAddress('shipping', key, value)}
@@ -1537,6 +1687,20 @@ export function InvoiceCheckoutClient({
             setSubmitError(null)
             setActiveOceanSession(null)
           }}
+          afterShippingToggleSlot={
+            offerSaveAddress ? (
+              <SaveAddressToAccountCheckbox
+                id="invoice-save-address"
+                checked={saveAddressToAccount}
+                disabled={fieldsDisabled}
+                onChange={(checked) => {
+                  userInteractedRef.current = true
+                  flow.draft.markEdited()
+                  setSaveAddressToAccount(checked)
+                }}
+              />
+            ) : null
+          }
           billing={billing}
           billingErrors={visibleBillingErrors}
           onBillingChange={(key, value) => editAddress('billing', key, value)}
