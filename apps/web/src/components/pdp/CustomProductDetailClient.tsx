@@ -1421,6 +1421,8 @@ export function CustomProductDetailClient({
       // The unified checkout authenticates members on /account and only
       // issues their card when they submit the payment form.
       if (unifiedDeposit) {
+        const cachedSnapshot = readFeedbackSessionSnapshot()
+        emitDepositStart(cachedSnapshot.status === 'authenticated' ? 'member' : 'guest')
         openGuestDepositCheckout()
         return
       }

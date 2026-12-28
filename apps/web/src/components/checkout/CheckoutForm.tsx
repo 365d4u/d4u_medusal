@@ -1,5 +1,5 @@
 import { AlertCircle } from 'lucide-react'
-import { useState, type InputHTMLAttributes } from 'react'
+import { useState, type InputHTMLAttributes, type ReactNode } from 'react'
 import type { StorefrontCartAddress } from '@/lib/cart-api'
 import {
   CA_PROVINCES,
@@ -78,6 +78,7 @@ export function CheckoutAddress({
   saved,
   errors = {},
   invalidId,
+  topSlot,
 }: {
   kind: 'shipping' | 'billing'
   value: Address
@@ -87,6 +88,7 @@ export function CheckoutAddress({
   saved: boolean
   errors?: CheckoutAddressErrors
   invalidId?: string
+  topSlot?: ReactNode
 }) {
   const [editing, setEditing] = useState(false)
   const [apartment, setApartment] = useState(false)
@@ -160,6 +162,7 @@ export function CheckoutAddress({
   return (
     <section className="flex flex-col gap-3 lg:gap-4">
       <h2 className={checkoutUI.heading}>{kind === 'shipping' ? 'Delivery' : 'Billing address'}</h2>
+      {topSlot}
       {saved && !editing && !hasVisibleError ? (
         <div className="flex justify-between items-start border border-[#E5E2DC] rounded-[8px] bg-[#F7F6F3] p-4 text-sm">
           <div className="min-w-0 break-words">

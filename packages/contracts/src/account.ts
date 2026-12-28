@@ -1,5 +1,17 @@
 import { isSimpleEmail } from './custom-order'
 import { trackingId } from './tracking'
+import {
+  codePointLength,
+  hasDisallowedEmoji,
+  normalizePaymentPhoneToE164,
+  parseAndNormalizePaymentPhone,
+  validatePaymentAddressLine1,
+  validatePaymentAddressLine2,
+  validatePaymentCity,
+  validatePaymentName,
+  validatePaymentPostalCode,
+  validatePaymentProvince,
+} from './card-payment-contact'
 
 export type AccountProvider = 'google' | 'apple'
 export type AccountOtpPurpose = 'login' | 'password_reset' | 'set_password'
@@ -158,7 +170,6 @@ function anonymousId(value: unknown) {
   try { return trackingId(value) }
   catch { return undefined }
 }
-const nullable = <T>(parse: Parser<T>): Parser<T | null> => (value, field) => value === null ? null : parse(value,field)
 const countries = new Set(('AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW').split(' '))
 const country: Parser<string> = (v, f) => typeof v === 'string' && countries.has(v) ? v : invalid(f)
 const purpose: Parser<'login' | 'password_reset'> = (v, f) => v === 'login' || v === 'password_reset' ? v : invalid(f)
@@ -189,9 +200,273 @@ function object<R extends Schema, O extends Schema>(required: R, optional: O, no
 const identity = { email: accountEmail }
 const names = { first_name: name, last_name: name }
 const profile = { ...names, phone }
-const addressRequired = { address_1: string(200), city: string(100), country_code: country }
-const addressOptional = { ...profile, address_name: string(100), company: string(100), address_2: string(200), province: string(100),
-  postal_code: string(32), is_default_shipping: bool, is_default_billing: bool }
+
+const ADDRESS_ALLOWED_KEYS = new Set([
+  'first_name',
+  'last_name',
+  'address_1',
+  'address_2',
+  'city',
+  'province',
+  'postal_code',
+  'country_code',
+  'phone',
+  'company',
+  'address_name',
+  'is_default_shipping',
+  'is_default_billing',
+])
+
+const ADDRESS_CONTROL_OR_HTML_RE = /[\u0000-\u001f\u007f"<>]/
+
+export interface AccountAddressCreateInput {
+  first_name: string
+  last_name: string
+  address_1: string
+  city: string
+  country_code: string
+  phone: string
+  address_2?: string
+  province?: string
+  postal_code?: string
+  company?: string
+  address_name?: string
+  is_default_shipping?: boolean
+  is_default_billing?: boolean
+}
+
+export interface AccountAddressUpdateInput {
+  first_name?: string
+  last_name?: string
+  address_1?: string
+  city?: string
+  country_code?: string
+  phone?: string
+  address_2?: string | null
+  province?: string | null
+  postal_code?: string | null
+  company?: string | null
+  address_name?: string | null
+  is_default_shipping?: boolean
+  is_default_billing?: boolean
+}
+
+export function isSupportedAccountCountryCode(code: string): boolean {
+  return countries.has(code)
+}
+
+function parseAddressLabel(value: unknown, field: 'address_name' | 'company'): string {
+  if (typeof value !== 'string') invalid(field)
+  if (ADDRESS_CONTROL_OR_HTML_RE.test(value) || hasDisallowedEmoji(value)) invalid(field)
+  const clean = value.trim()
+  if (!clean || codePointLength(clean) > 100) invalid(field)
+  return clean
+}
+
+function parseAddressName(value: unknown, field: 'first_name' | 'last_name'): string {
+  const err = validatePaymentName(value, field)
+  if (err) throw new AccountInputError(err)
+  return (value as string).trim()
+}
+
+function parseAddressLine2NonEmpty(value: unknown): string {
+  if (typeof value !== 'string' || !value.trim()) invalid('address_2')
+  const err = validatePaymentAddressLine2(value)
+  if (err) throw new AccountInputError(err)
+  return value.trim()
+}
+
+function parseAddressLine1Value(value: unknown, address2?: string): string {
+  const err = validatePaymentAddressLine1(value, address2)
+  if (err) throw new AccountInputError(err)
+  return (value as string).trim()
+}
+
+function parseAddressCityValue(value: unknown): string {
+  const err = validatePaymentCity(value)
+  if (err) throw new AccountInputError(err)
+  return (value as string).trim()
+}
+
+function parseAddressProvinceValue(value: unknown, countryCode: string, required: boolean): string {
+  if (!required && (typeof value !== 'string' || !value.trim())) invalid('province')
+  const err = validatePaymentProvince(value, countryCode)
+  if (err) throw new AccountInputError(err)
+  return (value as string).trim()
+}
+
+function parseAddressPostalValue(value: unknown, countryCode: string, required: boolean): string {
+  if (!required && (typeof value !== 'string' || !value.trim())) invalid('postal_code')
+  const err = validatePaymentPostalCode(value, countryCode, { required })
+  if (err) throw new AccountInputError(err)
+  return (value as string).trim()
+}
+
+function parseAddressPhoneE164(value: unknown, countryCode?: string): string {
+  const parsed = parseAndNormalizePaymentPhone(value, countryCode)
+  if (!parsed.ok) throw new AccountInputError(parsed.error)
+  return parsed.value.e164
+}
+
+function assertAddressObject(value: unknown, nonempty = false): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) invalid('request')
+  const keys = Object.keys(value)
+  if (nonempty && !keys.length) invalid('request')
+  for (const key of keys) {
+    if (!ADDRESS_ALLOWED_KEYS.has(key)) invalid('field')
+  }
+  return value as Record<string, unknown>
+}
+
+function parseCreateAddress(value: unknown): AccountAddressCreateInput {
+  const input = assertAddressObject(value)
+  const country_code = country(input.country_code, 'country_code')
+  const usOrCa = country_code === 'US' || country_code === 'CA'
+  const first_name = parseAddressName(input.first_name, 'first_name')
+  const last_name = parseAddressName(input.last_name, 'last_name')
+  const address_2 =
+    input.address_2 !== undefined ? parseAddressLine2NonEmpty(input.address_2) : undefined
+  const address_1 = parseAddressLine1Value(input.address_1, address_2)
+  const city = parseAddressCityValue(input.city)
+  const province =
+    usOrCa || input.province !== undefined
+      ? parseAddressProvinceValue(input.province, country_code, usOrCa)
+      : undefined
+  const postal_code =
+    usOrCa || input.postal_code !== undefined
+      ? parseAddressPostalValue(input.postal_code, country_code, usOrCa)
+      : undefined
+  const phone = parseAddressPhoneE164(input.phone, country_code)
+
+  const output: AccountAddressCreateInput = {
+    first_name,
+    last_name,
+    address_1,
+    city,
+    country_code,
+    phone,
+  }
+  if (address_2 !== undefined) output.address_2 = address_2
+  if (province !== undefined) output.province = province
+  if (postal_code !== undefined) output.postal_code = postal_code
+  if (input.address_name !== undefined) {
+    output.address_name = parseAddressLabel(input.address_name, 'address_name')
+  }
+  if (input.company !== undefined) {
+    output.company = parseAddressLabel(input.company, 'company')
+  }
+  if (input.is_default_shipping !== undefined) {
+    output.is_default_shipping = bool(input.is_default_shipping, 'is_default_shipping')
+  }
+  if (input.is_default_billing !== undefined) {
+    output.is_default_billing = bool(input.is_default_billing, 'is_default_billing')
+  }
+  return output
+}
+
+function parseUpdateAddress(value: unknown): AccountAddressUpdateInput {
+  const input = assertAddressObject(value, true)
+  const output: AccountAddressUpdateInput = {}
+  const countryCode =
+    input.country_code !== undefined ? country(input.country_code, 'country_code') : undefined
+  const usOrCa = countryCode === 'US' || countryCode === 'CA'
+  if (countryCode !== undefined) output.country_code = countryCode
+
+  if (input.first_name !== undefined) {
+    output.first_name = parseAddressName(input.first_name, 'first_name')
+  }
+  if (input.last_name !== undefined) {
+    output.last_name = parseAddressName(input.last_name, 'last_name')
+  }
+  if (input.address_2 !== undefined) {
+    output.address_2 =
+      input.address_2 === null ? null : parseAddressLine2NonEmpty(input.address_2)
+  }
+  if (input.address_1 !== undefined) {
+    output.address_1 = parseAddressLine1Value(
+      input.address_1,
+      typeof output.address_2 === 'string' ? output.address_2 : undefined
+    )
+  }
+  if (input.city !== undefined) {
+    output.city = parseAddressCityValue(input.city)
+  }
+  if (input.province !== undefined) {
+    if (input.province === null) {
+      if (usOrCa) {
+        const err = validatePaymentProvince(null, countryCode!)
+        throw new AccountInputError(err ?? 'Invalid province')
+      }
+      output.province = null
+    } else {
+      output.province = parseAddressProvinceValue(input.province, countryCode ?? '', usOrCa)
+    }
+  }
+  if (input.postal_code !== undefined) {
+    if (input.postal_code === null) {
+      if (usOrCa) {
+        const err = validatePaymentPostalCode(null, countryCode!, { required: true })
+        throw new AccountInputError(err ?? 'Invalid postal_code')
+      }
+      output.postal_code = null
+    } else {
+      output.postal_code = parseAddressPostalValue(input.postal_code, countryCode ?? '', usOrCa)
+    }
+  }
+  if (input.phone !== undefined) {
+    output.phone = parseAddressPhoneE164(input.phone, countryCode)
+  }
+  if (input.address_name !== undefined) {
+    output.address_name =
+      input.address_name === null ? null : parseAddressLabel(input.address_name, 'address_name')
+  }
+  if (input.company !== undefined) {
+    output.company =
+      input.company === null ? null : parseAddressLabel(input.company, 'company')
+  }
+  if (input.is_default_shipping !== undefined) {
+    output.is_default_shipping = bool(input.is_default_shipping, 'is_default_shipping')
+  }
+  if (input.is_default_billing !== undefined) {
+    output.is_default_billing = bool(input.is_default_billing, 'is_default_billing')
+  }
+  return output
+}
+
+function normalizeDedupText(value: unknown, caseMode: 'lower' | 'upper' = 'lower'): string {
+  if (typeof value !== 'string') return ''
+  const collapsed = value.trim().replace(/\s+/g, ' ')
+  return caseMode === 'upper' ? collapsed.toUpperCase() : collapsed.toLowerCase()
+}
+
+export function accountAddressDedupKey(address: {
+  first_name?: string | null
+  last_name?: string | null
+  address_1?: string | null
+  address_2?: string | null
+  city?: string | null
+  province?: string | null
+  postal_code?: string | null
+  country_code?: string | null
+  phone?: string | null
+}): string {
+  const countryCode = normalizeDedupText(address.country_code, 'upper')
+  const rawPhone = typeof address.phone === 'string' ? address.phone.trim() : ''
+  const normalizedPhone = rawPhone
+    ? (normalizePaymentPhoneToE164(rawPhone, countryCode || undefined) ?? rawPhone)
+    : ''
+  return JSON.stringify([
+    normalizeDedupText(address.first_name),
+    normalizeDedupText(address.last_name),
+    normalizeDedupText(address.address_1),
+    normalizeDedupText(address.address_2),
+    normalizeDedupText(address.city),
+    normalizeDedupText(address.province),
+    normalizeDedupText(address.postal_code, 'upper'),
+    countryCode,
+    normalizedPhone,
+  ])
+}
 
 export const accountInput = {
   requestOtp: object(identity, { purpose }),
@@ -220,9 +495,7 @@ export const accountInput = {
   empty: object({}, {}),
   changePassword: object({ new_password: accountNewPassword }, { current_password: password, code, keep_current_device: bool, keep_refresh_token: token }),
   profile: object({}, profile, true),
-  createAddress: object(addressRequired, addressOptional),
-  updateAddress: object({}, { ...addressRequired, ...addressOptional, first_name: nullable(name), last_name: nullable(name),
-    phone: nullable(phone), address_name: nullable(addressOptional.address_name), company: nullable(addressOptional.company),
-    address_2: nullable(addressOptional.address_2), province: nullable(addressOptional.province), postal_code: nullable(addressOptional.postal_code) }, true),
+  createAddress: parseCreateAddress,
+  updateAddress: parseUpdateAddress,
   orders: object({}, { limit: int(1,50), offset: int(0,2147483647) }),
 }

@@ -34,6 +34,7 @@ interface BaseUnifiedContactProps {
   disabled?: boolean
   contactAccessory?: ReactNode
   contactNotice?: string | null
+  shippingTopSlot?: ReactNode
   afterShippingToggleSlot?: ReactNode
   footerError?: ReactNode
   afterBillingSlot?: ReactNode
@@ -93,6 +94,7 @@ export function UnifiedContactAddressForm(props: UnifiedContactAddressFormProps)
       onOrderNotificationConsentChange,
       contactAccessory,
       contactNotice,
+      shippingTopSlot,
       shipping,
       shippingErrors,
       onShippingChange,
@@ -145,6 +147,7 @@ export function UnifiedContactAddressForm(props: UnifiedContactAddressFormProps)
             onChange={onShippingChange}
             onFieldBlur={onShippingFieldBlur}
             saved={savedShipping}
+            topSlot={shippingTopSlot}
           />
           <div className="space-y-3">
             {onOrderNotificationConsentChange ? (
@@ -189,6 +192,7 @@ export function UnifiedContactAddressForm(props: UnifiedContactAddressFormProps)
     onEmailBlur,
     orderNotificationConsent = true,
     onOrderNotificationConsentChange,
+    shippingTopSlot,
     shipping,
     shippingErrors,
     onShippingChange,
@@ -196,6 +200,7 @@ export function UnifiedContactAddressForm(props: UnifiedContactAddressFormProps)
     sameAddress,
     onSameAddressChange,
     sameAddressId,
+    afterShippingToggleSlot,
     billing,
     billingErrors,
     onBillingChange,
@@ -222,15 +227,19 @@ export function UnifiedContactAddressForm(props: UnifiedContactAddressFormProps)
         onOrderNotificationConsentChange={onOrderNotificationConsentChange}
         onChange={onShippingChange}
         onBlur={onShippingBlur}
+        topSlot={shippingTopSlot}
         postalRequiredMode={postalRequiredMode}
         emailMaxLength={emailMaxLength}
         fieldMaxLengths={fieldMaxLengths}
       />
-      <SameBillingAddress
-        id={sameAddressId}
-        checked={sameAddress}
-        onChange={onSameAddressChange}
-      />
+      <div className="space-y-3">
+        <SameBillingAddress
+          id={sameAddressId}
+          checked={sameAddress}
+          onChange={onSameAddressChange}
+        />
+        {afterShippingToggleSlot}
+      </div>
       {!sameAddress && (
         <PaymentAddressFields
           idPrefix={idPrefix}

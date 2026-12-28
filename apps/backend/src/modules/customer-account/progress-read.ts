@@ -1,5 +1,5 @@
-import { protectedCardSQL } from '../payment-shared/custom-protection'
 import { nativePrefix, progressItems, progressLinks } from './native-progress'
+import { protectedCardSQL } from '../payment-shared/custom-protection'
 import { flowTransitionCapabilities } from '../../lib/flow-transition-guards'
 import { CustomizationError, type Connection } from '../customization/store'
 import { sha256 } from '../payment-shared/security'

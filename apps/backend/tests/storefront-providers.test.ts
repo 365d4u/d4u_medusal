@@ -27,7 +27,7 @@ test('the three native providers bind the new return profile to a saved session,
     await pg.query("INSERT INTO payment_session VALUES($1,'pc',$2,'pending','{}',null)",[id,provider_id])
     const binding={attempt_ref:ref,payment_collection_id:'pc',provider_id}
     const profile={...binding,return_profile:'next_storefront',profile_proof:seal(binding,secret)}
-    const input:any={amount:'10',currency_code:'usd',data:{session_id:id,billing_address:{first_name:'Test',last_name:'Buyer',phone:'123',address_1:'Street',country_code:'us'},ip_address:'127.0.0.1',email:'local@example.test'}}
+    const input:any={amount:'10',currency_code:'usd',data:{session_id:id,billing_address:{first_name:'Test',last_name:'Buyer',phone:'+12065552345',address_1:'Street',city:'Seattle',province:'WA',postal_code:'98101',country_code:'us'},ip_address:'127.0.0.1',email:'local@example.test'}}
     const rt=storefrontReturnToken(ref,secret)
     await pg.query('UPDATE d4u_storefront_checkout_attempt SET return_token_hash=$1 WHERE id=$2',[sha256(rt),id])
     const callback='http://localhost:3001/checkout/callback?target=storefront&ref='+ref+'&rt='+rt

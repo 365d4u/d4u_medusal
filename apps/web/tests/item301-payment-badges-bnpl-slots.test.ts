@@ -276,7 +276,7 @@ describe('Item 301 Playwright Chromium E2E: Footer 13 badges & /pay/[token] paym
       province: 'NY',
       postal_code: '10022',
       country_code: 'us',
-      phone: '+12125550194',
+      phone: '+12125552345',
     },
     payment_choice: {
       provider_id: 'pp_paypal_paypal',
@@ -691,7 +691,7 @@ describe('Item 301 Playwright Chromium E2E: Footer 13 badges & /pay/[token] paym
       await page.fill('#card-shipping-city', 'New York')
       await page.selectOption('#card-shipping-province', 'NY')
       await page.fill('#card-shipping-postal-code', '10022')
-      await page.fill('#card-shipping-phone', '+12125550194')
+      await page.fill('#card-shipping-phone', '+12125552345')
     }
 
     await page.goto(paymentPage)

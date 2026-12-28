@@ -273,7 +273,7 @@ const paypal = 'pp_paypal_paypal'
 const apple = 'pp_oceanpayment-applepay_oceanpayment'
 const address = {
   first_name: 'Jane', last_name: 'Buyer', address_1: '10 Main St', address_2: '',
-  city: 'Boston', province: 'MA', country_code: 'us', postal_code: '02108', phone: '5550100',
+  city: 'Boston', province: 'MA', country_code: 'us', postal_code: '02108', phone: '+16175552345',
 }
 const methods = [
   { id: card, enabled: true, label: 'Credit Card' },
@@ -1334,19 +1334,19 @@ describe('Production checkout in Chromium with local Medusa and Ocean stubs', ()
       const cookie = (await page.context().cookies()).find(c => c.name.includes('checkout_draft'))
       assert.ok(cookie?.secure && cookie.httpOnly && cookie.sameSite === 'Lax')
       assert.equal(cookie.path, '/pay/api/checkout-draft')
-      assert.doesNotMatch(cookie.value, /payer464|Boston|Jane|5550100/)
-      await inspectDraft(page, origin, /payer464@|Boston|Jane|5550100|10 Main St|4111111111111111|cvv/i)
+      assert.doesNotMatch(cookie.value, /payer464|Boston|Jane|6175552345/)
+      await inspectDraft(page, origin, /payer464@|Boston|Jane|6175552345|10 Main St|4111111111111111|cvv/i)
       await page.goto(original === link ? '/payit/200005/wc_order_F2ab7F2ab71Zz' : link)
       assert.equal(await email.inputValue(), 'payer464@example.test')
       assert.equal(await street.inputValue(), address.address_1)
-      assert.equal(await page.inputValue('#invoice-shipping-phone'), address.phone)
+      assert.equal(await page.inputValue('#invoice-shipping-phone'), '6175552345')
       assert.equal(await page.inputValue('#invoice-shipping-first-name'), address.first_name)
       // Item 498 non-destructive unpaid reload keeps restoring from encrypted HttpOnly cookie
       // with zero plaintext PII in Web Storage until terminal/logout.
       await page.reload()
       assert.equal(await page.getByTestId('invoice-email').inputValue(), 'payer464@example.test')
       assert.equal(await street.inputValue(), address.address_1)
-      await inspectDraft(page, origin, /payer464@|Boston|Jane|5550100|10 Main St|4111111111111111|cvv/i)
+      await inspectDraft(page, origin, /payer464@|Boston|Jane|6175552345|10 Main St|4111111111111111|cvv/i)
       replies.push(paid)
       const cleared = page.waitForResponse(r => r.url().endsWith('/pay/api/checkout-draft'))
       await page.goto(link)

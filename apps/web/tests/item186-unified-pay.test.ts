@@ -384,7 +384,7 @@ describe('Item 186 Wave 2: Anonymous Invoice BFF IP injection & cookie isolation
             province: 'NY',
             postal_code: '10022',
             country_code: 'US',
-            phone: '+12125550194',
+            phone: '+12125552345',
           },
           same_address: true,
           ip_address: '1.1.1.1',
@@ -453,7 +453,7 @@ describe('Item 186 Wave 2: Invoice major-unit formatting, address validation & m
       province: ' NY ',
       postal_code: ' 10022 ',
       country_code: ' US ',
-      phone: ' +12125550194 ',
+      phone: ' +12125552345 ',
     })
     assert.equal(normalized.country_code, 'us')
     assert.deepEqual(validateInvoiceAddressFields(normalized), {})
@@ -474,8 +474,8 @@ describe('Item 186 Wave 2: Invoice major-unit formatting, address validation & m
     assert.equal(validateInvoiceEmail('evelyn@example.com'), null)
     assert.ok(validateInvoiceEmail('invalid-email'))
     assert.ok(validateInvoiceEmail('a@b@c.test'))
-    assert.equal(validateInvoiceEmail('a'.repeat(247) + '@b.test'), null)
-    assert.ok(validateInvoiceEmail('a'.repeat(248) + '@b.test'))
+    assert.equal(validateInvoiceEmail('a'.repeat(93) + '@b.test'), null)
+    assert.ok(validateInvoiceEmail('a'.repeat(94) + '@b.test'))
 
     const sampleInvoice: PublicInvoiceView = {
       id: 'ord_1',

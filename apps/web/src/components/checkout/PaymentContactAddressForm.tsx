@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { OTHER_COUNTRIES, PRIMARY_COUNTRIES } from '@/lib/countries'
 import {
   CA_PROVINCES,
@@ -63,6 +63,7 @@ export interface PaymentAddressFieldsProps {
   contactDescription?: string
   shippingDescription?: string
   billingDescription?: string
+  topSlot?: ReactNode
   postalRequiredMode?: PostalRequiredMode
   emailMaxLength?: number
   fieldMaxLengths?: PaymentAddressFieldMaxLengths
@@ -84,6 +85,7 @@ export function PaymentAddressFields({
   contactDescription,
   shippingDescription,
   billingDescription,
+  topSlot,
   postalRequiredMode = 'us_ca',
   emailMaxLength = PAYMENT_CONTACT_LIMITS.email,
   fieldMaxLengths,
@@ -281,6 +283,7 @@ export function PaymentAddressFields({
         <h2 className={checkoutUI.heading}>
           {kind === 'shipping' ? 'Delivery' : 'Billing address'}
         </h2>
+        {topSlot}
         {(kind === 'shipping' ? shippingDescription : billingDescription) ? (
           <p className="text-[13px] lg:text-base text-[#595959]">
             {kind === 'shipping' ? shippingDescription : billingDescription}

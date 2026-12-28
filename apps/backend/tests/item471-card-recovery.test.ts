@@ -14,7 +14,7 @@ import { finance, fixture } from './customization-fixture'
 const actor = {type:'card' as const,id:'token-holder'}
 const contact = {contact_version:1,email:'payer@example.test',same_address:true,
   shipping_address:{first_name:'Casey',last_name:'Lee',address_1:'1 Main St',city:'Seattle',
-    province:'WA',country_code:'us',postal_code:'98101',phone:'2065550100'}}
+    province:'WA',country_code:'us',postal_code:'98101',phone:'+12065552345'}}
 async function setup(t:TestContext) {
   const {rt,pg,draft,card} = await fixture()
   t.after(()=>pg.close())

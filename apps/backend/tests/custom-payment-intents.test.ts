@@ -420,7 +420,7 @@ test('Ocean Apple Pay hosted forms use the WooCommerce redirect protocol for bot
 test('Embedded invoice form keeps its card key and signature across payit return URLs', () => {
   const credentials = { account: '100000', terminal: '10000001', code: 'embedded-fixture' }
   const input = { id: 'payses_fixture', method: 'Credit Card', currency_code: 'usd', amount: '12.30',
-    email: 'ada@example.test', ip: '192.0.2.1', address: { ...billing, province: '' },
+    email: 'ada@example.test', ip: '192.0.2.1', address: { ...billing, country_code: 'gb', province: '' },
     storefront: 'https://store.example.test', noticeUrl: 'https://api.example.test/webhooks/oceanpayment', publicKey: 'embedded-card-key' }
   const expected = createHash('sha256').update('10000010000001payses_fixtureUSD12.30AdaTestada@example.testembedded-fixture').digest('hex')
   for (const path of ['/payit/200000/mo_abcdefg', '/payit/200000/mo_abcdefg?payment_return=1']) {
@@ -774,8 +774,8 @@ test('Ocean creation validates billing before reserving a key; lookup checks eve
   const longEmail = await draft({ customer_email: 'a'.repeat(88) + '@example.test' })
   await assert.rejects(session(longEmail.id,key,{...body,billing_address:billing}),{code:'INVALID_INTENT',httpStatus:400})
   assert.equal((await pg.query('SELECT id FROM d4u_custom_payment_intent')).rows.length,0)
-  const address = { ...withoutState, country_code: 'gb', first_name: 'A'.repeat(50), city: 'x'.repeat(500),
-    address_1: 'x'.repeat(300), address_2: 'y'.repeat(199), postal_code: 'Z'.repeat(50) }
+  const address = { ...withoutState, country_code: 'gb', first_name: 'A'.repeat(50), city: 'x'.repeat(50),
+    address_1: 'x'.repeat(100), address_2: 'y'.repeat(100), postal_code: 'Z'.repeat(20) }
   const i = await session(order.id,key,{...body,billing_address:address})
   assert.equal(i.session!.fields.billing_country, 'GB')
   assert.equal(i.session!.fields.billing_state, '')

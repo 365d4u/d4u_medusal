@@ -457,7 +457,7 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
           province: 'NY',
           country_code: 'us',
           postal_code: '10011',
-          phone: '5550199',
+          phone: '+12125552345',
         },
         billing_address: {
           first_name: 'Clara',
@@ -468,7 +468,7 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
           province: 'NY',
           country_code: 'us',
           postal_code: '10011',
-          phone: '5550199',
+          phone: '+12125552345',
         },
         items: [
           { title: 'Custom Engraving Adjustment', quantity: 1, unit_price: 120.5 },
@@ -720,7 +720,7 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
       city: 'New York',
       province: 'NY',
       postalCode: '10022',
-      phone: '+12125550194',
+      phone: '+12125552345',
       ...overrides,
     }
     await targetPage.fill('#card-email', opts.email)
@@ -1825,9 +1825,7 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
     await page.goto(`/pay/${token}`)
     await page.getByRole('heading', { name: 'Custom Deposit', level: 1 }).waitFor()
 
-    assert.equal(await page.getByTestId('card-payment-method-ocean_applepay').count(),0)
-    await page.addInitScript('window.ApplePaySession = { canMakePayments: () => true }')
-    await page.reload()
+    assert.equal(await page.getByTestId('card-payment-method-ocean_applepay').count(), 1)
     await page.getByTestId('card-payment-method-ocean_applepay').waitFor()
     // All five channels render in canonical order on a capable device.
     const methodIds = await page

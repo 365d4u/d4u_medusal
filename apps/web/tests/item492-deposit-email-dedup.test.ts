@@ -764,7 +764,7 @@ describe('Item 492 Wave A E2E: Guest 5-channel zero-dedup direct deposit & /pay/
     await p.locator('#card-shipping-city').fill('New York')
     await p.locator('#card-shipping-province').selectOption('NY')
     await p.locator('#card-shipping-postal-code').fill('10022')
-    await p.locator('#card-shipping-phone').fill('+12125550194')
+    await p.locator('#card-shipping-phone').fill('+12125552345')
   }
 
   beforeEach(async () => {

@@ -62,7 +62,7 @@ test('only the unpaid guest card token can correct its isolated draft and frozen
   const actor = { type:'card' as const, id:'token-holder' }
   const pay = (id:string,email:string,key:string) => createPaymentIntent(rt,{ actor,id,body:{
     payment_provider:'paypal_ppcp',idempotency_key:key,contact_version:1,email,
-    shipping_address:{first_name:'Ada',last_name:"O'Neil",address_1:'Street',city:'Dubai',country_code:'AE',phone:'12345678'},
+    shipping_address:{first_name:'Ada',last_name:"O'Neil",address_1:'Street',city:'Dubai',country_code:'AE',phone:'+971501234567'},
   }})
   await assert.rejects(pay(first.card_id,'b@example.test','wrong-token'))
   const i = await pay(first.card_token,'b@example.test','correct')

@@ -6,7 +6,7 @@ import { UnifiedPspGateway } from '../src/modules/unified-payment/gateway'
 import type { Intent, Quote } from '../src/modules/unified-payment/types'
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import { availablePlans, closePendingInstallment, installmentItems, installmentRequest, plans, sendTrade, verifyRedirect, verifyPlanIdentity } from '../src/modules/oceanpayment/installments'
+import { availablePlans, closePendingInstallment, installmentItems, installmentRequest, planCredentials, plans, sendTrade, verifyRedirect, verifyPlanIdentity } from '../src/modules/oceanpayment/installments'
 import { cancelOceanCheckout } from '../src/modules/oceanpayment/cancel-checkout'
 import { database, seal, sha256 } from '../src/modules/payment-shared/security'
 import { OceanAfterpayProvider, OceanKlarnaProvider } from '../src/modules/oceanpayment/service'
@@ -143,6 +143,135 @@ test('live terminals require opt-in, complete credentials and production mode',(
   env.OCEAN_KLARNA_TERMINAL='fixture'
   assert.deepEqual(availablePlans({...ocean,environment:'sandbox'},env),[])
   assert.deepEqual(availablePlans({...ocean,enabled:false},env),[])
+})
+
+test('production unified Klarna and Afterpay fall back to WOO_* credentials when OCEAN_* credentials are omitted, while sandbox forbids WOO_* fallback',async t=>{
+  const old=process.env
+  t.after(()=>{process.env=old})
+  const baseEnv:Record<string,string>={
+    COOKIE_SECRET:'fixture',
+    DATABASE_URL:'postgres://example.invalid/prod-woo-fallback',
+    BUSINESS_ENVIRONMENT:'production',
+    UNIFIED_PAYMENT_CART_ENABLED:'true',
+    OCEAN_ENABLED:'true',
+    OCEAN_ENVIRONMENT:'production',
+    OCEAN_ACCOUNT:'card-acct',
+    OCEAN_TERMINAL:'card-term',
+    OCEAN_SECURE_CODE:'card-secret',
+    OCEAN_PUBLIC_KEY:'card-pubkey',
+    APPLEPAY_ENABLED:'true',
+    OCEAN_APPLEPAY_MODE:'hosted',
+    OCEAN_APPLEPAY_TERMINAL:'apple-term',
+    OCEAN_APPLEPAY_SECURE_CODE:'apple-secret',
+    PAYPAL_ENABLED:'true',
+    PAYPAL_ENVIRONMENT:'production',
+    PAYPAL_CLIENT_ID:'pp-client',
+    PAYPAL_CLIENT_SECRET:'pp-secret',
+    PAYPAL_WEBHOOK_ID:'pp-webhook',
+    OCEAN_KLARNA_ENABLED:'true',
+    OCEAN_AFTERPAY_ENABLED:'true',
+    WOO_KLARNA_ACCOUNT:'woo-klarna-acct',
+    WOO_KLARNA_TERMINAL:'woo-klarna-term',
+    WOO_KLARNA_SECURE_CODE:'woo-klarna-secret',
+    WOO_AFTERPAY_ACCOUNT:'woo-afterpay-acct',
+    WOO_AFTERPAY_TERMINAL:'woo-afterpay-term',
+    WOO_AFTERPAY_SECURE_CODE:'woo-afterpay-secret',
+  }
+  // Explicitly omit OCEAN_KLARNA_{ACCOUNT,TERMINAL,SECURE_CODE} and OCEAN_AFTERPAY_{ACCOUNT,TERMINAL,SECURE_CODE}.
+  const cleanEnv:Record<string,string|undefined>={...old,...baseEnv}
+  for (const plan of plans) {
+    for (const suffix of ['ACCOUNT','TERMINAL','SECURE_CODE']) {
+      delete cleanEnv['OCEAN_'+plan.method.toUpperCase()+'_'+suffix]
+    }
+  }
+  process.env=cleanEnv
+
+  // 1. Direct planCredentials & availablePlans assertions
+  assert.deepEqual(planCredentials(plans[0],process.env,'production'),{
+    account:'woo-klarna-acct',terminal:'woo-klarna-term',code:'woo-klarna-secret',
+  })
+  assert.deepEqual(planCredentials(plans[1],process.env,'production'),{
+    account:'woo-afterpay-acct',terminal:'woo-afterpay-term',code:'woo-afterpay-secret',
+  })
+  assert.deepEqual(availablePlans({enabled:true,environment:'production'},process.env).map(p=>p.id),plans.map(p=>p.id))
+
+  // Sandbox MUST strictly reject WOO_* fallback
+  assert.throws(()=>planCredentials(plans[0],process.env,'sandbox'),/Missing installment terminal/)
+  assert.throws(()=>planCredentials(plans[1],process.env,'sandbox'),/Missing installment terminal/)
+  assert.deepEqual(availablePlans({enabled:true,environment:'sandbox'},process.env),[])
+
+  // 2. Full UnifiedPaymentCore.resolve + UnifiedPspGateway.start in production with WOO_* only
+  const db=database(process.env.DATABASE_URL!)
+  t.mock.method(db,'query',async()=>({rows:[]}))
+  const calls:Array<{url:string;account:string|null;terminal:string|null;method:string|null;backUrl:string|null;sign:string|null}>=[]
+  const gateway=new UnifiedPspGateway(input.ip,createCustomPaymentGateway({
+    storefront:input.storefront,
+    backend:input.storefront,
+    assertEnabled:async()=>{},
+    connections:async()=>environmentConnections(),
+    transport:async(url,init)=>{
+      const fields=init?.body as URLSearchParams
+      const method=fields.get('methods')
+      const secret=method==='Klarna'?'woo-klarna-secret':'woo-afterpay-secret'
+      const acct=fields.get('account')!
+      const term=fields.get('terminal')!
+      calls.push({url:String(url),account:acct,terminal:term,method,backUrl:fields.get('backUrl'),sign:fields.get('signValue')})
+      const replyFields={
+        account:acct,terminal:term,order_number:fields.get('order_number')!,order_currency:'USD',
+        order_amount:fields.get('order_amount')!,order_notes:'',payment_id:'prod_trade_'+method?.toLowerCase(),
+        pay_url:'https://secure.oceanpayment.com/go?m='+method,pay_results:'1',pay_details:'0000:Success',
+      }
+      return new Response('<?xml version="1.0"?><response>'+
+        Object.entries(replyFields).map(([k,v])=>'<'+k+'><![CDATA['+v+']]></'+k+'>').join('')+
+        '<signValue>'+sha256(Object.values(replyFields).join('')+secret)+'</signValue></response>')
+    },
+  }))
+  const q:Quote={
+    type:'cart',id:'cart_prod_woo',display:'ProdWoo',revision:'rev_1',resources:[],plan:{},
+    cents:2101,currency:'usd',market:{shipping_country:'US',billing_country:'US'},
+    contact:{email:input.email,billing_address:address,shipping_address:address,same_address:true},
+    items:invoice,
+  }
+  const core=new UnifiedPaymentCore({
+    pool:db,secret:'fixture',gateway,
+    adapter:()=>({resolve:async()=>q} as any),publish:async()=>{},
+  })
+  const resolvedProd=await core.resolve({version:1,target:{kind:'cart',cart_id:q.id}})
+  assert.deepEqual(resolvedProd.channels,['paypal','ocean_card','applepay_hosted','klarna','afterpay'])
+
+  for (const [channel,expectedAccount,expectedTerminal,expectedSecret,expectedMethod] of [
+    ['klarna','woo-klarna-acct','woo-klarna-term','woo-klarna-secret','Klarna'],
+    ['afterpay','woo-afterpay-acct','woo-afterpay-term','woo-afterpay-secret','Afterpay'],
+  ] as const) {
+    const pinned=await gateway.config(channel)
+    const intent={
+      channel,id:'upi_prod_'+channel,target_type:'cart',target_id:q.id,platform:'web',
+      intent_no:input.id+'_'+channel,amount_cents:'2101',currency_code:'usd',plan_json:{},
+      payment_config_version:pinned.version,environment_config_json:pinned.environmentSnapshot??null,
+    } as unknown as Intent
+    const {action}=await gateway.start(intent,q,'return_tok')
+    assert.deepEqual(action,{
+      type:'redirect_url',
+      url:'https://secure.oceanpayment.com/go?m='+expectedMethod,
+      provider_order_id:'prod_trade_'+channel,
+    })
+    const call=calls[calls.length-1]
+    assert.equal(call.url,'https://secure.oceanpayment.com/gateway/service/sendTrade')
+    assert.equal(call.account,expectedAccount)
+    assert.equal(call.terminal,expectedTerminal)
+    assert.equal(call.method,expectedMethod)
+    assert.equal(call.backUrl,input.storefront+'/pay/callback?target=unified&ref='+intent.id+'&rt=return_tok&platform=web')
+    assert.ok(call.sign && call.sign.length===64)
+    assert.equal(
+      call.sign,
+      sha256(expectedAccount+expectedTerminal+call.backUrl+intent.intent_no+'USD21.01TestBuyertest@example.invalid'+expectedSecret)
+    )
+  }
+
+  // 3. Switching OCEAN_ENVIRONMENT=sandbox with only WOO_* credentials MUST disable unified Klarna & Afterpay
+  process.env={...cleanEnv,OCEAN_ENVIRONMENT:'sandbox'}
+  const resolvedSandbox=await core.resolve({version:1,target:{kind:'cart',cart_id:q.id}})
+  assert.deepEqual(resolvedSandbox.channels,['paypal','ocean_card','applepay_hosted'])
 })
 for (const plan of plans) {
   const {method}=plan

@@ -1841,7 +1841,7 @@ describe('Item 297 Wave 2 Lane A: Playwright Chromium E2E (eligible/disabled PDP
     await p.locator('#card-shipping-city').fill(overrides.city ?? 'New York')
     await p.locator('#card-shipping-province').selectOption(overrides.province ?? 'NY')
     await p.locator('#card-shipping-postal-code').fill(overrides.postalCode ?? '10022')
-    await p.locator('#card-shipping-phone').fill(overrides.phone ?? '+12125550194')
+    await p.locator('#card-shipping-phone').fill(overrides.phone ?? '+12125552345')
   }
 
   it('lets guests go straight from custom PDP to /pay/deposit/[handle] with zero PDP email modal and pay after entering email once', async () => {

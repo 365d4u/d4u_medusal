@@ -1,7 +1,7 @@
-import { withGatewayBudget } from '../modules/payment-shared/gateway-budget'
-import { paymentFailure } from '../lib/payment-alerts'
 import { hubPath, requireMarketingHubAuth } from '../lib/marketing-hub/auth'
 import { errorHandler } from '@medusajs/framework/http'
+import { withGatewayBudget } from '../modules/payment-shared/gateway-budget'
+import { paymentFailure } from '../lib/payment-alerts'
 import { staffAudit } from '../lib/staff-audit'
 import { paypalException, paypalEventCapture } from '../modules/paypal/events'
 import { database as paymentDatabase } from '../modules/payment-shared/security'
@@ -99,6 +99,9 @@ export default defineMiddlewares({
     res.status(status).json({code:status===500 ? 'MARKETING_HUB_ERROR' : 'INVALID_BODY'})
   },
   routes: [
+  { matcher: '/webhooks/comms/telnyx', method:'POST', bodyParser:{preserveRawBody:true,sizeLimit:'128kb'} },
+  { matcher: hubPath, method:['POST','PUT','DELETE','GET'], bodyParser:{preserveRawBody:true,sizeLimit:'1mb'} },
+  { matcher: hubPath, middlewares:[requireMarketingHubAuth] },
   { matcher: /^\/(?:store\/(?:payment-cards|custom-orders|invoices|checkout|payment-collections)|hooks\/payment|webhooks)(?:\/|$)/i,
     middlewares: [(req:MedusaRequest,res:MedusaResponse,next)=>{
       if (/^\/(?:hooks\/payment|webhooks\/(?:oceanpayment|woo-legacy))/.test(req.originalUrl)) {
@@ -107,9 +110,6 @@ export default defineMiddlewares({
       }
       return withGatewayBudget(()=>next())
     }] },
-  { matcher: '/webhooks/comms/telnyx', method:'POST', bodyParser:{preserveRawBody:true,sizeLimit:'128kb'} },
-  { matcher: hubPath, method:['POST','PUT','DELETE','GET'], bodyParser:{preserveRawBody:true,sizeLimit:'1mb'} },
-  { matcher: hubPath, middlewares:[requireMarketingHubAuth] },
   { matcher: /^\/store\/internal\/landing-preview.*$/i, bodyParser: false, middlewares: [guardLanding] },
   { matcher: '/store/internal/landing-preview/exchange', method: 'POST',
     middlewares: [express.json({ limit: '2kb', inflate: false })] },

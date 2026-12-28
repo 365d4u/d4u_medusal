@@ -2,7 +2,25 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { UnifiedCheckout } from './checkout/InvoiceCheckoutClient'
-import { fetchAccountSession } from '@/lib/account-api'
+import {
+  createAccountAddress,
+  fetchAccountAddresses,
+  fetchAccountSession,
+  type AccountAddress,
+} from '@/lib/account-api'
+import {
+  accountAddressToFormShape,
+  canOfferSaveAddressToAccount,
+  isCheckoutAddressEmpty,
+  isThirdPartyPayment,
+  saveAddressToAccountQuietly,
+  shouldAutoPrefillSavedShipping,
+  upsertSavedAccountAddress,
+} from '@/lib/address-book-helpers'
+import {
+  SaveAddressToAccountCheckbox,
+  SavedAddressQuickPicker,
+} from './checkout/SavedAddressQuickPicker'
 import {
   clearCheckoutDraft,
   restoreCheckoutDraft,
@@ -278,6 +296,14 @@ function LegacyCardCheckoutClient({
   })
   const [sameAddress, setSameAddress] = useState(true)
   const [orderNotificationConsent, setOrderNotificationConsent] = useState(true)
+  const [saveAddressToAccount, setSaveAddressToAccount] = useState(true)
+  const [signedIn, setSignedIn] = useState(false)
+  const [sessionEmail, setSessionEmail] = useState<string | null>(null)
+  const [savedAddresses, setSavedAddresses] = useState<AccountAddress[]>([])
+  const [addressesLoaded, setAddressesLoaded] = useState(false)
+  const [depositDraftSettledCycle, setDepositDraftSettledCycle] = useState<number | null>(null)
+  const draftRestoredShippingRef = useRef(false)
+  const autoPrefilledScopeRef = useRef<string | null>(null)
   const [billing, setBilling] = useState<CardPaymentAddressFormState>({
     ...EMPTY_CARD_PAYMENT_ADDRESS,
   })
@@ -286,12 +312,14 @@ function LegacyCardCheckoutClient({
     shipping: { ...EMPTY_CARD_PAYMENT_ADDRESS },
     sameAddress: true,
     provider: 'paypal_ppcp',
+    saveAddressToAccount: true,
   })
   formDraftRef.current = {
     email,
     shipping,
     sameAddress,
     orderNotificationConsent,
+    saveAddressToAccount,
     ...(!sameAddress ? { billing } : {}),
     provider,
     ...(depositProduct ? { depositBrief } : {}),
@@ -375,6 +403,9 @@ function LegacyCardCheckoutClient({
         setEmail(draft.email)
       }
       const restoredShipping = normalizeCheckoutAddressDraft(draft.shipping)
+      if (!isCheckoutAddressEmpty(restoredShipping)) {
+        draftRestoredShippingRef.current = true
+      }
       const restoredBilling =
         !draft.sameAddress && draft.billing
           ? normalizeCheckoutAddressDraft(draft.billing)
@@ -383,6 +414,9 @@ function LegacyCardCheckoutClient({
       setSameAddress(draft.sameAddress)
       if (typeof draft.orderNotificationConsent === 'boolean') {
         setOrderNotificationConsent(draft.orderNotificationConsent)
+      }
+      if (typeof draft.saveAddressToAccount === 'boolean') {
+        setSaveAddressToAccount(draft.saveAddressToAccount)
       }
       setBilling(restoredBilling)
       effectiveBillingCountryRef.current =
@@ -499,12 +533,20 @@ function LegacyCardCheckoutClient({
       if (!verifyingEmbeddedRef.current) inFlightRef.current = false
       emailEditedRef.current = false
       draftRestoredRef.current = false
+      draftRestoredShippingRef.current = false
+      autoPrefilledScopeRef.current = null
       userInteractedRef.current = false
       formDraftHydratedRef.current = false
       restoredProviderRef.current = null
       signedInEmailRef.current = null
       resetEmailPrefillRef.current()
       setSessionCycle((n) => n + 1)
+      setSignedIn(false)
+      setSessionEmail(null)
+      setSavedAddresses([])
+      setAddressesLoaded(false)
+      setDepositDraftSettledCycle(null)
+      setSaveAddressToAccount(true)
       setDepositBrief(EMPTY_SELF_SERVE_BRIEF)
       setDepositBriefOpen(false)
       setEmail('')
@@ -525,6 +567,7 @@ function LegacyCardCheckoutClient({
       provider,
       depositBrief,
       orderNotificationConsent,
+      saveAddressToAccount,
     ],
     draftApi: {
       save: saveCheckoutDraft,
@@ -745,9 +788,6 @@ function LegacyCardCheckoutClient({
           }
         }
         setCard(data)
-        if (confirmedUnpaid && !existingLock) {
-          setMethodFallbackNotice('You haven’t been charged. You can safely try again or choose another card or payment method.')
-        }
         if (handoff && confirmedUnpaid) {
           const loadedOrderSource =
             resolveCardOrderSource?.({
@@ -792,6 +832,9 @@ function LegacyCardCheckoutClient({
               ? { authState: data.requires_matching_email ? 'guest' : 'member' }
               : {}),
           })
+        }
+        if (confirmedUnpaid && !existingLock) {
+          setMethodFallbackNotice('You haven’t been charged. You can safely try again or choose another card or payment method.')
         }
         if (handoff && (confirmedUnpaid || returnOutcome?.status === 'settled')) {
           clearPaymentContext({ intent_id: handoff.intentId, ref: handoff.ref })
@@ -997,23 +1040,35 @@ function LegacyCardCheckoutClient({
     let cancelled = false
     const startSessionCycle = sessionCycleRef.current
     if (!formDraftHydratedRef.current) {
-      void restoreCheckoutDraft?.('deposit', depositHandle)
-        .then((cookieDraft) => {
-          if (
-            cancelled ||
-            !mountedRef.current ||
-            activeTokenRef.current ||
-            userInteractedRef.current ||
-            formDraftHydratedRef.current ||
-            sessionCycleRef.current !== startSessionCycle ||
-            cardDraftBlockedRef.current
-          ) {
-            return
-          }
-          formDraftHydratedRef.current = true
-          if (cookieDraft) applyRestoredCardDraft(cookieDraft)
-        })
-        .catch(() => {})
+      const restorePromise = restoreCheckoutDraft?.('deposit', depositHandle)
+      if (!restorePromise) {
+        setDepositDraftSettledCycle(startSessionCycle)
+      } else {
+        void restorePromise
+          .then((cookieDraft) => {
+            if (
+              cancelled ||
+              !mountedRef.current ||
+              activeTokenRef.current ||
+              userInteractedRef.current ||
+              formDraftHydratedRef.current ||
+              sessionCycleRef.current !== startSessionCycle ||
+              cardDraftBlockedRef.current
+            ) {
+              return
+            }
+            formDraftHydratedRef.current = true
+            if (cookieDraft) applyRestoredCardDraft(cookieDraft)
+          })
+          .catch(() => {})
+          .finally(() => {
+            if (!cancelled && mountedRef.current && sessionCycleRef.current === startSessionCycle) {
+              setDepositDraftSettledCycle(startSessionCycle)
+            }
+          })
+      }
+    } else {
+      setDepositDraftSettledCycle(startSessionCycle)
     }
     if (!hasInitialDepositPolicy) {
       void fetchStorePaymentPolicy()
@@ -1069,6 +1124,12 @@ function LegacyCardCheckoutClient({
     fetchSession: fetchAccountSession,
     onResolvedEmail: (resolved) => {
       signedInEmailRef.current = resolved
+      setSessionEmail(resolved)
+      if (!resolved) {
+        setSignedIn(false)
+        setSavedAddresses([])
+        setAddressesLoaded(true)
+      }
     },
     canApply: () =>
       !emailEditedRef.current &&
@@ -1084,6 +1145,79 @@ function LegacyCardCheckoutClient({
     },
   })
   resetEmailPrefillRef.current = resetEmailPrefill
+
+  useEffect(() => {
+    if (!prefillScope || !sessionEmail) return
+    let live = true
+    setSignedIn(true)
+    setAddressesLoaded(false)
+    void (async () => {
+      try {
+        if (typeof fetchAccountAddresses !== 'function') {
+          if (live) {
+            setSavedAddresses([])
+            setAddressesLoaded(true)
+          }
+          return
+        }
+        const addrRes = await fetchAccountAddresses()
+        if (!live) return
+        setSavedAddresses(Array.isArray(addrRes?.addresses) ? addrRes.addresses : [])
+      } catch {
+        if (!live) return
+        setSavedAddresses([])
+      } finally {
+        if (live) setAddressesLoaded(true)
+      }
+    })()
+    return () => {
+      live = false
+    }
+  }, [prefillScope, sessionEmail])
+
+  const isThirdParty = isThirdPartyPayment({
+    sessionEmail,
+    formEmail: email,
+    maskedOwnerEmail: card?.masked_customer_email,
+  })
+  const offerSaveAddress = canOfferSaveAddressToAccount({
+    signedIn,
+    sessionEmail,
+    formEmail: email,
+    maskedOwnerEmail: card?.masked_customer_email,
+  })
+
+  const depositDraftReady = !isPendingDeposit || depositDraftSettledCycle === sessionCycle
+
+  useEffect(() => {
+    if (!prefillScope || !addressesLoaded || !depositDraftReady) return
+    if (!signedIn || savedAddresses.length === 0) return
+    if (autoPrefilledScopeRef.current === prefillScope) return
+    const defaultShipping = shouldAutoPrefillSavedShipping({
+      savedAddresses,
+      currentShipping: shipping,
+      hasServerPrefill: false,
+      draftRestored: draftRestoredShippingRef.current,
+      userInteracted: userInteractedRef.current,
+      isThirdParty,
+    })
+    autoPrefilledScopeRef.current = prefillScope
+    if (!defaultShipping) return
+    const nextShipping = accountAddressToFormShape(defaultShipping)
+    setShipping(nextShipping)
+    if (sameAddress) {
+      effectiveBillingCountryRef.current = nextShipping.country_code.trim() || 'US'
+    }
+  }, [
+    prefillScope,
+    addressesLoaded,
+    depositDraftReady,
+    signedIn,
+    savedAddresses,
+    shipping,
+    sameAddress,
+    isThirdParty,
+  ])
 
   const countdown = useMemo(
     () => (card?.expires_at ? formatCountdown(card.expires_at, nowMs) : null),
@@ -1892,6 +2026,22 @@ function LegacyCardCheckoutClient({
     setSubmitError(null)
   }
 
+  const applySavedAddress = (addr: AccountAddress) => {
+    userInteractedRef.current = true
+    flow.draft.markEdited()
+    const nextShipping = accountAddressToFormShape(addr)
+    setShipping(nextShipping)
+    validation.clearFields(buildOrderedAddressIds('card', 'shipping'))
+    if (sameAddress) {
+      effectiveBillingCountryRef.current = nextShipping.country_code.trim() || 'US'
+      if (nextShipping.country_code.trim().toUpperCase() === 'US') {
+        setMethodFallbackNotice(null)
+      }
+    }
+    discardUnsubmittedEmbeddedIntent()
+    setSubmitError(null)
+  }
+
   const itemById = useMemo(() => {
     const map = new Map<string, PublicPaymentCardItem>()
     for (const item of card?.items ?? []) map.set(paymentTargetId(item), item)
@@ -2080,6 +2230,7 @@ function LegacyCardCheckoutClient({
       shipping,
       sameAddress,
       orderNotificationConsent,
+      saveAddressToAccount,
       ...(!sameAddress ? { billing } : {}),
       provider: currentProvider,
       ...(depositProduct ? { depositBrief } : {}),
@@ -2104,6 +2255,22 @@ function LegacyCardCheckoutClient({
     let returnRef = ''
 
     try {
+      if (offerSaveAddress && saveAddressToAccount) {
+        const saved = await saveAddressToAccountQuietly(shippingAddressPayload, {
+          createAddress: createAccountAddress,
+        })
+        if (
+          !mountedRef.current ||
+          submitSeqRef.current !== seq ||
+          sessionCycleRef.current !== submitSessionCycle
+        ) {
+          return
+        }
+        if (saved) {
+          setSavedAddresses((prev) => upsertSavedAccountAddress(prev, saved))
+        }
+      }
+
       if (!currentToken && depositProduct) {
         const sanitizedBrief = briefValidation?.sanitized ?? {}
         const signedInEmail = signedInEmailRef.current
@@ -3023,6 +3190,16 @@ function LegacyCardCheckoutClient({
             flow.draft.markEdited()
             setOrderNotificationConsent(checked)
           }}
+          shippingTopSlot={
+            signedIn && savedAddresses.length > 0 ? (
+              <SavedAddressQuickPicker
+                addresses={savedAddresses}
+                currentAddress={shipping}
+                disabled={formBusy}
+                onSelect={applySavedAddress}
+              />
+            ) : null
+          }
           shipping={shipping}
           shippingErrors={visibleShippingErrors}
           onShippingChange={(key, value) => editAddress('shipping', key, value)}
@@ -3044,6 +3221,20 @@ function LegacyCardCheckoutClient({
               .toUpperCase()
             if (nextBillingCountry === 'US') setMethodFallbackNotice(null)
           }}
+          afterShippingToggleSlot={
+            offerSaveAddress ? (
+              <SaveAddressToAccountCheckbox
+                id="card-save-address"
+                checked={saveAddressToAccount}
+                disabled={formBusy}
+                onChange={(checked) => {
+                  userInteractedRef.current = true
+                  flow.draft.markEdited()
+                  setSaveAddressToAccount(checked)
+                }}
+              />
+            ) : null
+          }
           billing={billing}
           billingErrors={visibleBillingErrors}
           onBillingChange={(key, value) => editAddress('billing', key, value)}

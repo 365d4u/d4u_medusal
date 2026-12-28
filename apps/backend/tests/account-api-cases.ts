@@ -374,17 +374,25 @@ export async function accountRoutes(t: TestContext, pg: PGlite, services: Row, b
     await api('/addresses/addr_other',404,{city:'new'},second.access_token,'PATCH')
     await api('/addresses/addr_other',404,undefined,second.access_token,'DELETE')
     await api('/addresses',400,{country_code:'us',city:'X',address_1:'A'},second.access_token)
-    const create = (country_code: string) => api('/addresses',200,{country_code,province:'BC',city:'City',
-      address_1:'Street',is_default_shipping:true,is_default_billing:true},second.access_token)
+    const create = (country_code: string, extra: Row = {}) => api('/addresses',200,{
+      first_name:'Elena',last_name:'Rossi',country_code,city:'City',address_1:'100 Street',
+      phone:country_code==='GB'?'+44 7911 123456':'+1 416-555-2345',
+      ...(country_code==='CA' ? {province:'BC',postal_code:'V6B 1A1'} : {}),
+      is_default_shipping:true,is_default_billing:true,...extra,
+    },second.access_token)
     const first = (await create('CA')).address
     const last = (await create('GB')).address
     assert.equal(first.country_code,'CA')
+    assert.equal(first.phone,'+14165552345')
+    assert.equal(last.phone,'+447911123456')
     const list = (await api('/addresses',200,undefined,second.access_token)).addresses
     assert.deepEqual(list.filter(a=>a.is_default_shipping || a.is_default_billing).map(a=>a.id),[last.id])
-    const changed = (await api('/addresses/'+first.id,200,{is_default_shipping:true,country_code:'US',province:null},second.access_token,'PATCH')).address
+    const changed = (await api('/addresses/'+first.id,200,{is_default_shipping:true,country_code:'US',province:'NY',postal_code:'10022',address_2:null},second.access_token,'PATCH')).address
     assert.equal(changed.country_code,'US')
-    assert.equal(changed.province,null)
-    assert.equal((await api('/addresses',200,undefined,second.access_token)).addresses.find(a=>a.id===first.id).province,null)
+    assert.equal(changed.province,'NY')
+    assert.equal(changed.postal_code,'10022')
+    assert.equal(changed.address_2,null)
+    assert.equal((await api('/addresses',200,undefined,second.access_token)).addresses.find(a=>a.id===first.id).province,'NY')
     assert.equal(changed.is_default_shipping,true)
     assert.equal(changed.customer_id,undefined)
     await api('/addresses/'+last.id,200,undefined,second.access_token,'DELETE')

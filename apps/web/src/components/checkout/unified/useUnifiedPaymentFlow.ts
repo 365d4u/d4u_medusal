@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { UnifiedCreate, UnifiedResolve, UnifiedResolveResponse } from '@d4u/contracts/unified-payment'
+import type { UnifiedCreate, UnifiedPaymentChannel, UnifiedResolve, UnifiedResolveResponse } from '@d4u/contracts/unified-payment'
 import {
   confirmPayment, dispatchPayment, failedPayment, paymentMessage, paymentRequest, PaymentRequestError, sanitizeCardFrameMessage, takeDeparture, unavailable, type PaymentView,
 } from '@/lib/unified-payment'
@@ -11,12 +11,22 @@ type Submission = Pick<UnifiedCreate, 'channel' | 'contact' | 'cancel_path' | 'o
   brief?: Extract<UnifiedCreate['target'], {kind:'self_serve_deposit'}>['brief']
   sandbox?: boolean
 }
+type SubmitErrorInfo = {
+  channel: UnifiedPaymentChannel
+  error?: unknown
+  view?: PaymentView
+}
+type FlowOptions = {
+  onSubmitError?: (info: SubmitErrorInfo) => void
+}
 type CartSnapshot = { id: string; cart_revision: string; currency_code: string; amount_cents: number; valid: () => boolean; refresh: () => Promise<unknown> }
 const message = (error: unknown) => error instanceof PaymentRequestError ? error.message : unavailable
 
 // One authoritative view per target. A poll that began before a submit, switch or
 // return can never overwrite that operation. Errors survive refreshes and edits.
-export function useUnifiedPaymentFlow(input: UnifiedResolve) {
+export function useUnifiedPaymentFlow(input: UnifiedResolve, options?: FlowOptions) {
+  const onSubmitErrorRef = useRef(options?.onSubmitError)
+  onSubmitErrorRef.current = options?.onSubmitError
   const lookup = JSON.stringify(input)
   const cart = input.target.kind === 'cart'
   const cartId = input.target.kind === 'cart' ? input.target.cart_id : null
@@ -234,6 +244,9 @@ export function useUnifiedPaymentFlow(input: UnifiedResolve) {
       }
       retry.current = null
       apply(next, { fromSubmit: true })
+      if (next.status === 'failed' || (next.error && next.status !== 'settled' && next.status !== 'awaiting_clearing')) {
+        try { onSubmitErrorRef.current?.({ channel: submission.channel, view: next }) } catch {}
+      }
       if (next.status === 'created') setError('We’re preparing your payment. Please try again in a moment.')
       if ((next.status === 'expired' || next.status === 'cancelled') && next.next_action.type === 'none' && !next.error) {
         setError('Your previous payment attempt expired. Please try again.')
@@ -246,6 +259,7 @@ export function useUnifiedPaymentFlow(input: UnifiedResolve) {
       }
     } catch (e) {
       if (started === generation.current) {
+        try { onSubmitErrorRef.current?.({ channel: submission.channel, error: e }) } catch {}
         const msg = message(e)
         setError(msg)
         const amountChanged =

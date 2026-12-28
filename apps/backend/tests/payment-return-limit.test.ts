@@ -29,7 +29,7 @@ test('payment IP ignores spoofed hops and accepts a trusted proxy chain or overw
 })
 
 test('hosted checkout preserves apostrophes and 100-character emails without passing a loopback IP', () => {
-  const address = { first_name: "D'Arcy", last_name: "O'Neil", address_1: 'Central', country_code: 'HK', phone: '12345678' }
+  const address = { first_name: "D'Arcy", last_name: "O'Neil", address_1: 'Central', city: 'Hong Kong', country_code: 'HK', phone: '+85291234567' }
   const email = "o'neil@" + 'a'.repeat(50) + '.' + 'b'.repeat(37) + '.test'
   assert.equal(email.length,100)
   const billing = oceanHostedBillingFields(address,email,'127.0.0.1')!

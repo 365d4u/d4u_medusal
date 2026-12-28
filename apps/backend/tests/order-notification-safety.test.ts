@@ -764,7 +764,7 @@ test('old capture after a method and invitation change uses only the winning rec
     if (name==='logger') return logger
     throw new Error('Unexpected native write '+name)
   }}
-  const address={first_name:'First',last_name:'Buyer',address_1:'Old shipping',city:'Boston',country_code:'us',province:'MA',postal_code:'02108',phone:'555'}
+  const address={first_name:'First',last_name:'Buyer',address_1:'Old shipping',city:'Boston',country_code:'us',province:'MA',postal_code:'02108',phone:'+16175552345'}
   const old={email:'first@example.test',shipping_address:address,same_address:false,
     billing_address:{...address,address_1:'Old billing'},payment_version:0,provider_id:paypal}
   const next={...old,email:'later@example.test',shipping_address:{...address,address_1:'New shipping'},
@@ -833,7 +833,7 @@ test('cart contact is immutable and requires the matching cart, collection, sess
   const {pg}=await setup(t)
   await pg.exec(`CREATE TEMP TABLE customer(id text,email text,has_account boolean,deleted_at timestamptz);
     INSERT INTO customer VALUES ('cus_a','a@example.test',true);
-    CREATE TEMP TABLE cart(id text,customer_id text,email text,shipping_address_id text,billing_address_id text,updated_at timestamptz,deleted_at timestamptz);
+    CREATE TEMP TABLE cart(id text,customer_id text,email text,shipping_address_id text,billing_address_id text,updated_at timestamptz,deleted_at timestamptz,metadata jsonb DEFAULT '{}'::jsonb);
     CREATE TEMP TABLE cart_address(id text,address_1 text,city text,country_code text,deleted_at timestamptz);
     INSERT INTO cart VALUES ('cart','cus_a','a@example.test','sh','b',now());
     INSERT INTO cart_address VALUES ('sh','First','Seattle','us'),('b','Billing','Seattle','us');

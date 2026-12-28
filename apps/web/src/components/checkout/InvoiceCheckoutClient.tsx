@@ -1,8 +1,27 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { fetchAccountSession } from '@/lib/account-api'
+import {
+  createAccountAddress,
+  fetchAccountAddresses,
+  fetchAccountSession,
+  type AccountAddress,
+} from '@/lib/account-api'
 import { restoreCheckoutDraft } from '@/lib/checkout-draft'
+import { matchesMaskedEmail } from '@/lib/deposit-checkout-policy'
+import {
+  accountAddressToFormShape,
+  canOfferSaveAddressToAccount,
+  isCheckoutAddressEmpty,
+  isThirdPartyPayment,
+  saveAddressToAccountQuietly,
+  shouldAutoPrefillSavedShipping,
+  upsertSavedAccountAddress,
+} from '@/lib/address-book-helpers'
+import {
+  SaveAddressToAccountCheckbox,
+  SavedAddressQuickPicker,
+} from './SavedAddressQuickPicker'
 import { UnifiedCardSummary } from './unified/UnifiedCardSummary'
 import { CardPaidReceiptView } from './unified/CardPaidReceiptView'
 import { DepositOptionalBrief } from './unified/DepositOptionalBrief'
@@ -41,7 +60,14 @@ import {
   buildOrderedAddressIds,
   pickAddressVisibleErrors,
 } from '@/lib/checkout-validation'
-import { isShippingFeeBillItem, paymentTargetId, subscribePaymentSessionChanges, type PublicPaymentCard } from '@/lib/store-api'
+import {
+  isFlowMilestoneItem,
+  isSelfServeDepositReceipt,
+  isShippingFeeBillItem,
+  paymentTargetId,
+  subscribePaymentSessionChanges,
+  type PublicPaymentCard,
+} from '@/lib/store-api'
 import { installmentMethod } from '@/lib/installments'
 import { PageContainer } from '@/components/layout/PageContainer'
 import { Alert } from '@/components/ui/Alert'
@@ -51,7 +77,20 @@ import {
   toInvoiceAddressForm, validateInvoiceAddressFields, validateInvoiceEmail,
   type InvoiceAddressFormState, type InvoiceProviderId, type PublicInvoiceView,
 } from '@/lib/invoice-api'
-import { trackAddPaymentInfo, trackConfirmedPurchases, trackPaymentCardViewed } from '@/lib/tracking'
+import {
+  classifyCardFrameFailure,
+  classifySessionInitFailureCode,
+  mapValidationFieldToFailureCode,
+  resolveCardOrderSource,
+  resolveCardViewState,
+  safeTrackPaymentAttemptFailed,
+  safeTrackPaymentCardViewed,
+  safeTrackPaymentMethodSelected,
+  safeTrackPaymentSubmit,
+  trackConfirmedPurchases,
+  type PaymentAuthState,
+  type PaymentOrderSource,
+} from '@/lib/tracking'
 import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
 
 const cardProvider = 'pp_oceanpayment_oceanpayment'
@@ -110,26 +149,112 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
   const [billing, setBilling] = useState({ ...EMPTY_INVOICE_ADDRESS })
   const [sameAddress, setSameAddress] = useState(true)
   const [orderNotificationConsent, setOrderNotificationConsent] = useState(true)
+  const [saveAddressToAccount, setSaveAddressToAccount] = useState(true)
+  const [signedIn, setSignedIn] = useState(false)
+  const [sessionEmail, setSessionEmail] = useState<string | null>(null)
+  const [savedAddresses, setSavedAddresses] = useState<AccountAddress[]>([])
+  const [addressesLoaded, setAddressesLoaded] = useState(false)
+  const [sessionCycle, setSessionCycle] = useState(0)
   const [choice, setChoice] = useState<string>()
   const [processing, setProcessing] = useState(false)
   const [cardEpoch, setCardEpoch] = useState(0)
   const rotation = useRef(0)
   const [hydrated, setHydrated] = useState(false)
   const emailEditedRef = useRef(false)
+  const userInteractedRef = useRef(false)
+  const draftRestoredShippingRef = useRef(false)
+  const autoPrefilledRef = useRef(false)
   const trackedInvoiceIdRef = useRef('')
+  const wasGatewayReturnRef = useRef(false)
+  const analyticsMetaRef = useRef<{
+    orderSource: PaymentOrderSource
+    authState?: PaymentAuthState
+    amountCents?: number
+    currency?: string
+    attemptScopeKey?: string
+  }>({ orderSource: deposit ? 'custom_deposit' : cardTarget ? 'custom_card' : 'invoice' })
   const resolveMarket = buildUnifiedResolveMarket(hydrated, shipping.country_code, billing.country_code, sameAddress)
   const payment = useUnifiedPaymentFlow({
     version: 1, target: cardTarget?.kind === 'payment_card' && selectedIds?.length
       ? { ...cardTarget, selected_order_ids: selectedIds } : cardTarget ?? { kind: 'invoice', token },
     ...(resolveMarket && { market: resolveMarket }),
+  }, {
+    onSubmitError: ({ channel, error, view }) => {
+      const meta = analyticsMetaRef.current
+      safeTrackPaymentAttemptFailed?.({
+        orderSource: meta.orderSource,
+        provider: channel,
+        failureStage: view?.status === 'failed' && view.error?.code === 'PAYMENT_FAILED'
+          ? 'gateway_declined'
+          : 'session_init',
+        failureCode: view?.status === 'failed' && view.error?.code === 'PAYMENT_FAILED'
+          ? 'declined'
+          : classifySessionInitFailureCode?.(error) ?? 'session_error',
+        amountCents: meta.amountCents,
+        currency: meta.currency,
+        attemptScopeKey: meta.attemptScopeKey,
+        ...(meta.authState ? { authState: meta.authState } : {}),
+      })
+    },
   })
   const { current, quote, refresh, setError } = payment
   const invoice = useMemo(() => invoiceView(quote, token), [quote, token])
   const card: PublicPaymentCard | undefined = quote?.card
+  const orderSource: PaymentOrderSource = useMemo(() => {
+    if (!cardTarget) return 'invoice'
+    if (deposit) return 'custom_deposit'
+    if (!card) return 'custom_card'
+    const hasShipping = card.items.some(isShippingFeeBillItem)
+    const isShippingOnly = hasShipping && card.items.every(isShippingFeeBillItem)
+    const isMixed = hasShipping && card.items.some((item) => !isShippingFeeBillItem(item))
+    const hasFlowMilestone = card.items.some(isFlowMilestoneItem)
+    const isSingleCustomDeposit =
+      card.items.length === 1 &&
+      !hasShipping &&
+      !hasFlowMilestone &&
+      (card.items[0]?.item_kind === 'new_draft_deposit' ||
+        (card.items[0]?.item_kind as string | undefined) === 'draft_deposit')
+    return (
+      resolveCardOrderSource?.({
+        isPendingDeposit: Boolean(quote?.card?.unissued),
+        isSingleCustomDeposit,
+        isSelfServeDepositReceipt: isSelfServeDepositReceipt(
+          card.receipt,
+          (card.deselected_order_ids ?? []).length
+        ),
+        cardId: (card as PublicPaymentCard & { id?: string }).id,
+        isShippingOnly,
+        isMixed,
+        hasFlowMilestone,
+      }) ?? 'custom_card'
+    )
+  }, [card, cardTarget, deposit, quote?.card?.unissued])
+  const authState: PaymentAuthState | undefined =
+    orderSource === 'custom_deposit'
+      ? quote?.card?.unissued || card?.requires_matching_email
+        ? 'guest'
+        : 'member'
+      : undefined
+  const attemptScopeKey = !cardTarget
+    ? invoice?.id
+      ? `invoice:${invoice.id}`
+      : undefined
+    : card?.card_no
+      ? `card:${card.card_no}`
+      : deposit
+        ? `deposit:${cardTarget.handle}`
+        : undefined
+  analyticsMetaRef.current = {
+    orderSource,
+    authState,
+    amountCents: quote?.amount_cents,
+    currency: quote?.currency_code,
+    attemptScopeKey,
+  }
   const payable = current?.safe_to_retry !== false && (cardTarget ? card?.effective_status === 'open'
     : invoice?.status === 'unpaid' || invoice?.status === 'failed')
   const draft = { email, shipping, sameAddress, ...(!sameAddress && { billing }), provider: choice,
-    orderNotificationConsent,
+    orderNotificationConsent, saveAddressToAccount,
     ...(deposit && { depositBrief: brief }) }
   const activeRef = useRef(current)
   activeRef.current = current
@@ -137,6 +262,21 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
     if (activeRef.current) rememberDeparture(activeRef.current.ref)
   }, [])
   const handleCardDecline = useCallback((msg?: string) => {
+    const meta = analyticsMetaRef.current
+    const classified = classifyCardFrameFailure?.(msg) ?? {
+      failureStage: 'gateway_declined' as const,
+      failureCode: 'declined' as const,
+    }
+    safeTrackPaymentAttemptFailed?.({
+      orderSource: meta.orderSource,
+      provider: 'ocean_card',
+      failureStage: classified.failureStage,
+      failureCode: classified.failureCode,
+      amountCents: meta.amountCents,
+      currency: meta.currency,
+      attemptScopeKey: meta.attemptScopeKey,
+      ...(meta.authState ? { authState: meta.authState } : {}),
+    })
     payment.decline(msg)
     revealCheckoutControl(document.getElementById('invoice-ocean-panel'))
   }, [payment.decline])
@@ -158,12 +298,21 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
       setBilling({ ...EMPTY_INVOICE_ADDRESS })
       setSameAddress(true)
       setOrderNotificationConsent(true)
+      setSaveAddressToAccount(true)
+      setSignedIn(false)
+      setSessionEmail(null)
+      setSavedAddresses([])
+      setAddressesLoaded(false)
+      setSessionCycle(n => n + 1)
       setChoice(undefined)
       setBrief(EMPTY_SELF_SERVE_BRIEF)
       if (deposit) void payment.refresh()
       emailEditedRef.current = true
+      userInteractedRef.current = false
+      draftRestoredShippingRef.current = false
+      autoPrefilledRef.current = false
     },
-    draftWatchDeps: [email, shipping, billing, sameAddress, orderNotificationConsent, choice, hydrated, brief],
+    draftWatchDeps: [email, shipping, billing, sameAddress, orderNotificationConsent, saveAddressToAccount, choice, hydrated, brief],
   })
 
   useEffect(() => {
@@ -188,11 +337,17 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
       const bill = toInvoiceAddressForm(invoice?.billing_address)
       setEmail(draft?.email || invoice?.email || '')
       if (draft?.depositBrief) setBrief(draft.depositBrief)
+      if (draft && !isCheckoutAddressEmpty(draft.shipping)) {
+        draftRestoredShippingRef.current = true
+      }
       setShipping(draft ? mergeCheckoutAddressWithDraft(ship, draft.shipping) : ship)
       setBilling(draft ? mergeCheckoutAddressWithDraft(bill, draft.billing) : bill)
       setSameAddress(draft?.sameAddress ?? !invoiceAddressesDiffer(invoice?.shipping_address, invoice?.billing_address))
       if (typeof draft?.orderNotificationConsent === 'boolean') {
         setOrderNotificationConsent(draft.orderNotificationConsent)
+      }
+      if (typeof draft?.saveAddressToAccount === 'boolean') {
+        setSaveAddressToAccount(draft.saveAddressToAccount)
       }
       setChoice(draft?.provider ?? (current && options[current.channel][0]) ?? undefined)
       setHydrated(true)
@@ -201,13 +356,91 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
   }, [token, invoice, card, draftKind, current, hydrated, payable, receiptMode])
 
   useAccountEmailPrefill({
-    scope: hydrated ? token : null, fetchSession: fetchAccountSession,
+    scope: hydrated && payable && !receiptMode ? `${token}:${sessionCycle}` : null,
+    fetchSession: fetchAccountSession,
+    onResolvedEmail: (resolved) => {
+      setSessionEmail(resolved)
+      if (!resolved) {
+        setSignedIn(false)
+        setSavedAddresses([])
+        setAddressesLoaded(true)
+      }
+    },
     canApply: () => !emailEditedRef.current && !email.trim(),
+    acceptEmail: value => !card?.masked_customer_email || matchesMaskedEmail(value, card.masked_customer_email),
     onPrefill: value => setEmail(previous => previous || value),
   })
+
+  useEffect(() => {
+    if (!payable || receiptMode || !sessionEmail) return
+    let live = true
+    setSignedIn(true)
+    setAddressesLoaded(false)
+    void (async () => {
+      try {
+        if (typeof fetchAccountAddresses !== 'function') {
+          if (live) {
+            setSavedAddresses([])
+            setAddressesLoaded(true)
+          }
+          return
+        }
+        const addrRes = await fetchAccountAddresses()
+        if (!live) return
+        setSavedAddresses(Array.isArray(addrRes?.addresses) ? addrRes.addresses : [])
+      } catch {
+        if (!live) return
+        setSavedAddresses([])
+      } finally {
+        if (live) setAddressesLoaded(true)
+      }
+    })()
+    return () => { live = false }
+  }, [token, payable, receiptMode, sessionCycle, sessionEmail])
+
+  const isThirdParty = isThirdPartyPayment({
+    sessionEmail,
+    formEmail: email,
+    orderOwnerEmail: invoice?.email,
+    maskedOwnerEmail: card?.masked_customer_email,
+  })
+  const offerSaveAddress = canOfferSaveAddressToAccount({
+    signedIn,
+    sessionEmail,
+    formEmail: email,
+    orderOwnerEmail: invoice?.email,
+    maskedOwnerEmail: card?.masked_customer_email,
+  })
+
+  useEffect(() => {
+    if (!hydrated || !addressesLoaded || !payable || receiptMode || autoPrefilledRef.current) return
+    if (!signedIn || savedAddresses.length === 0) return
+    const defaultShipping = shouldAutoPrefillSavedShipping({
+      savedAddresses,
+      currentShipping: shipping,
+      hasServerPrefill: !isCheckoutAddressEmpty(toInvoiceAddressForm(invoice?.shipping_address)),
+      draftRestored: draftRestoredShippingRef.current,
+      userInteracted: userInteractedRef.current,
+      isThirdParty,
+    })
+    autoPrefilledRef.current = true
+    if (!defaultShipping) return
+    setShipping(accountAddressToFormShape(defaultShipping))
+  }, [
+    hydrated,
+    addressesLoaded,
+    payable,
+    receiptMode,
+    signedIn,
+    savedAddresses,
+    shipping,
+    invoice?.shipping_address,
+    isThirdParty,
+  ])
   useEffect(() => {
     const params = new URLSearchParams(window.location.search)
     if (params.get('payment_failed') !== '1') return
+    wasGatewayReturnRef.current = true
     setError(failedPayment)
     params.delete('payment_failed')
     const query = params.toString()
@@ -219,12 +452,39 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
     if (card.status === 'paid') {
       flow.draft.clear({ kind: draftKind, target: token })
       if (card.receipt?.tracking_purchases?.length) trackConfirmedPurchases(card.receipt.tracking_purchases)
-    } else if (card.card_no && trackedInvoiceIdRef.current !== card.card_no) {
-      trackedInvoiceIdRef.current = card.card_no
-      trackPaymentCardViewed({ kind: 'custom', cardRef: card.card_no, cardNo: card.card_no,
-        amountCents: card.total_amount_cents, currency: card.currency_code })
     }
-  }, [card, draftKind, token])
+    const depositViewKey = deposit ? `deposit:${cardTarget.handle}` : null
+    if (depositViewKey && trackedInvoiceIdRef.current === depositViewKey) return
+    const viewKey = card.card_no || depositViewKey
+    if (!viewKey || trackedInvoiceIdRef.current === viewKey) return
+    trackedInvoiceIdRef.current = viewKey
+    const stableCardRef =
+      typeof (card as PublicPaymentCard & { id?: unknown }).id === 'string' &&
+      (card as PublicPaymentCard & { id?: string }).id?.trim()
+        ? (card as PublicPaymentCard & { id?: string }).id!.trim()
+        : viewKey
+    safeTrackPaymentCardViewed?.({
+      kind: 'custom',
+      cardRef: stableCardRef,
+      cardNo: card.card_no || undefined,
+      amountCents: card.total_amount_cents,
+      currency: card.currency_code,
+      orderSource,
+      cardViewState:
+        resolveCardViewState?.({
+          kind: 'custom',
+          status: card.effective_status,
+          hasReceipt: Boolean(card.receipt),
+          isGatewayReturn: wasGatewayReturnRef.current,
+        }) ?? 'first_open',
+      ...(authState ? { authState } : {}),
+      items: card.items.map((item) => ({
+        item_id: paymentTargetId(item),
+        quantity: 1,
+        price_cents: item.amount_cents,
+      })),
+    })
+  }, [authState, card, cardTarget, deposit, draftKind, orderSource, token])
 
   const receiptPath = '/pay/' + token + '/thank-you'
   useEffect(() => {
@@ -239,11 +499,19 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
     if (trackedInvoiceIdRef.current === invoice.id) return
     trackedInvoiceIdRef.current = invoice.id
 
-    trackPaymentCardViewed?.({
+    safeTrackPaymentCardViewed?.({
       kind: 'invoice',
       cardRef: invoice.id,
       amountCents: Math.max(0, Math.round(invoice.amount * 100)),
       currency: invoice.currency_code,
+      orderSource: 'invoice',
+      cardViewState:
+        resolveCardViewState?.({
+          kind: 'invoice',
+          status: invoice.status,
+          hasReceipt: Boolean(invoice.receipt_payment),
+          isGatewayReturn: wasGatewayReturnRef.current,
+        }) ?? 'first_open',
       items: invoice.items.map((item, idx) => ({
         item_id: `${invoice.id}_item_${idx + 1}`,
         quantity: Math.max(1, Math.floor(item.quantity || 1)),
@@ -303,6 +571,7 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
     [sameAddress, validation.visibleErrors]
   )
   function editAddress(kind: 'shipping' | 'billing', key: keyof InvoiceAddressFormState, value: string) {
+    userInteractedRef.current = true
     flow.draft.markEdited()
     setError('')
     const update = kind === 'shipping' ? setShipping : setBilling
@@ -323,9 +592,24 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
     }
   }
 
+  function applySavedAddress(addr: AccountAddress) {
+    userInteractedRef.current = true
+    flow.draft.markEdited()
+    setError('')
+    setShipping(accountAddressToFormShape(addr))
+    validation.clearFields(buildOrderedAddressIds('invoice', 'shipping'))
+  }
+
   function handleSelectMethod(id: InvoiceProviderId) {
     setError('')
     if (selectedProvider === id) return
+    if (selectedProvider) {
+      safeTrackPaymentMethodSelected?.({
+        orderSource,
+        nextProvider: id,
+        previousProvider: selectedProvider,
+      })
+    }
     flow.draft.markEdited()
     setChoice(id)
     payment.switchMethod()
@@ -337,14 +621,47 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
       await payment.refresh()
       return
     }
-    if (!validation.validateOnSubmit().ok) return
+    const check = validation.validateOnSubmit()
+    if (!check.ok) {
+      safeTrackPaymentAttemptFailed?.({
+        orderSource,
+        provider: selected.channel,
+        failureStage: 'client_validation',
+        failureCode: mapValidationFieldToFailureCode?.(check.issues[0]?.id ?? null) ?? 'invalid_form',
+        amountCents: quote?.amount_cents,
+        currency: quote?.currency_code,
+        attemptScopeKey,
+        ...(authState ? { authState } : {}),
+      })
+      return
+    }
     const notes = deposit && quote?.card?.unissued ? validateSelfServeDepositBrief(brief) : undefined
     if (notes && !notes.valid) {
+      safeTrackPaymentAttemptFailed?.({
+        orderSource: 'custom_deposit',
+        provider: selected.channel,
+        failureStage: 'client_validation',
+        failureCode: 'invalid_deposit_brief',
+        amountCents: quote?.amount_cents,
+        currency: quote?.currency_code,
+        attemptScopeKey,
+        ...(authState ? { authState } : {}),
+      })
       setBriefErrors(notes.errors)
       setBriefOpen(true)
       return
     }
     if (selected.channel === 'ocean_card' && !payment.inlineCard) {
+      safeTrackPaymentAttemptFailed?.({
+        orderSource,
+        provider: selected.channel,
+        failureStage: 'session_init',
+        failureCode: 'session_error',
+        amountCents: quote?.amount_cents,
+        currency: quote?.currency_code,
+        attemptScopeKey,
+        ...(authState ? { authState } : {}),
+      })
       const panel = document.getElementById('invoice-ocean-panel')
       const reloadBtn = panel?.querySelector<HTMLButtonElement>('[data-ocean-reload="true"]')
       reloadBtn?.click()
@@ -356,7 +673,15 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
       revealCheckoutControl(panel)
       return
     }
-    trackAddPaymentInfo({ kind: cardTarget ? 'custom' : 'invoice', amountCents: quote!.amount_cents, currency: quote!.currency_code })
+    safeTrackPaymentSubmit?.({
+      kind: cardTarget ? 'custom' : 'invoice',
+      orderSource,
+      provider: selected.channel,
+      amountCents: quote!.amount_cents,
+      currency: quote!.currency_code,
+      attemptScopeKey,
+      ...(authState ? { authState } : {}),
+    })
     await payment.submit({
       ...(notes && { brief: notes.sanitized }),
       sandbox: cardSandbox,
@@ -364,7 +689,17 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
       order_notification_consent: orderNotificationConsent,
       contact: { email: email.trim(), shipping_address: normalizeInvoiceAddressForSubmit(shipping),
         ...(!sameAddress && { billing_address: normalizeInvoiceAddressForSubmit(billing) }) },
-    }, () => flow.draft.persistNow({ ...draft, provider: selected.id }))
+    }, async () => {
+      await flow.draft.persistNow({ ...draft, provider: selected.id })
+      if (offerSaveAddress && saveAddressToAccount) {
+        const saved = await saveAddressToAccountQuietly(shipping, {
+          createAddress: createAccountAddress,
+        })
+        if (saved) {
+          setSavedAddresses((prev) => upsertSavedAccountAddress(prev, saved))
+        }
+      }
+    })
   }
 
   if ((cardTarget ? !card : !invoice) || (payable && !hydrated && !receiptMode)) {
@@ -545,6 +880,7 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
           emailError={visibleEmailError}
           onEmailChange={(value) => {
             emailEditedRef.current = true
+            userInteractedRef.current = true
             flow.draft.markEdited()
             setError('')
             setEmail(value)
@@ -556,9 +892,20 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
           onEmailBlur={(value) => validation.markBlurred('invoice-email', value)}
           orderNotificationConsent={orderNotificationConsent}
           onOrderNotificationConsentChange={(checked) => {
+            userInteractedRef.current = true
             flow.draft.markEdited()
             setOrderNotificationConsent(checked)
           }}
+          shippingTopSlot={
+            signedIn && savedAddresses.length > 0 ? (
+              <SavedAddressQuickPicker
+                addresses={savedAddresses}
+                currentAddress={shipping}
+                disabled={fieldsDisabled}
+                onSelect={applySavedAddress}
+              />
+            ) : null
+          }
           shipping={shipping}
           shippingErrors={visibleShippingErrors}
           onShippingChange={(key, value) => editAddress('shipping', key, value)}
@@ -567,6 +914,7 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
           }
           sameAddress={sameAddress}
           onSameAddressChange={(checked) => {
+            userInteractedRef.current = true
             flow.draft.markEdited()
             setError('')
             setSameAddress(checked)
@@ -574,6 +922,20 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
               validation.clearFields(buildOrderedAddressIds('invoice', 'billing'))
             }
           }}
+          afterShippingToggleSlot={
+            offerSaveAddress ? (
+              <SaveAddressToAccountCheckbox
+                id="invoice-save-address"
+                checked={saveAddressToAccount}
+                disabled={fieldsDisabled}
+                onChange={(checked) => {
+                  userInteractedRef.current = true
+                  flow.draft.markEdited()
+                  setSaveAddressToAccount(checked)
+                }}
+              />
+            ) : null
+          }
           billing={billing}
           billingErrors={visibleBillingErrors}
           onBillingChange={(key, value) => editAddress('billing', key, value)}
