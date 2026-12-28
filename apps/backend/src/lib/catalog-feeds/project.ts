@@ -38,12 +38,11 @@ function taxonomy(p:FeedProduct, title:string) {
   }
 }
 
-// US Standard Courier in apps/web/src/content/pages/shipping.ts. Use the
-// effective single-unit price before coupons, including active discounts.
+// Use the effective single-unit price before coupons (including active discounts)
+// to assign price bands; item-level shipping is intentionally omitted from XML.
 function offer(amount:number, price:string, sale_price?:string) {
   return {
     price,...(sale_price && {sale_price}),
-    shipping:{country:'US' as const,price:amount>=300 ? '0.00 USD' : '35.00 USD'},
     custom_label_2:amount<300 ? 'under_300' : amount<=1000 ? '300_to_1000' : 'over_1000',
     custom_label_3:sale_price ? 'on_sale' : 'regular',
   } as const

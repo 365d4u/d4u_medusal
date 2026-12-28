@@ -44,7 +44,6 @@ export interface CatalogFeedAuditReport extends CatalogFeedPlatformStatus {
 export interface CatalogFeedSampleItem extends Omit<CatalogFeedItem,'availability'|'sku'> {
   availability: 'in_stock' | 'out_of_stock'
   identifier_exists: 'no'
-  shipping: { country:'US'; price:string }
   custom_label_0: 'ready_to_ship' | 'custom_jewelry'
   custom_label_1: string
   custom_label_2: 'under_300' | '300_to_1000' | 'over_1000'

@@ -26,4 +26,4 @@ audit 和 sample 支持 `?platform=meta&include_custom=1&limit=5`。默认 googl
 - 标品单变体和多变体均为每个有效变体一行，`g:id = variant.id`，`g:item_group_id = product.id`。定制详情页不选变体，每件一行，两个 ID 均用 `product.id`。Meta Pixel、Pinterest Tag、直连 CAPI 和 Zernio 目录事件优先走 `metaProductContentId(item_id, sku)`。SKU 仅为追踪缺失或无效 ID 的回退，Feed 不生成 SKU 或 handle 别名。没有选中变体的商品事件可回退到商品 ID。
 - GA4 Web 取事件 item_id，标准购买的 GA4 MP 保留安全的 variant ID。定制付款、发票和非商品事件可能使用脱敏 ID 或订单引用，不能据此匹配目录。核对入口为 Web tracking/events、meta-pixel、pinterest、ga4 和后端 tracking/native、capi、zernio、ga4-mp。
 - 标品使用 Medusa 区域 USD 计价、活动和配额校验，按有效售价划分价格带。缺货保留 out_of_stock。定制为按需制作，按 in_stock 展示，仅使用正数 USD estimated_total_min_cents，查询不取定金。图片沿用官网公开 CDN 白名单。
-- US 标准运费按官网 `apps/web/src/content/pages/shipping.ts`，低于 300 USD 收 35 USD，达到 300 USD 免费。仓库 `scripts/configure-store.ts` 初始化美国区默认免费，仅国际区有 300 门槛。上线前请核对实际结账配置与公开政策。
+- 三平台（Google / Meta / Pinterest）商品 XML 均**不输出 `<g:shipping>` 邮费节点**；Google Merchant Center 统一在账户级 Shipping & returns 中配置，避免商品 Feed 与结账页运费口径冲突。
