@@ -917,6 +917,28 @@ function createPhase4MockMedusa() {
       return sendJson(200, { product: created })
     }
 
+    // Item 909: Store-wide option value suggestions (MUST precede /admin/products/:id!)
+    if (pathname === '/admin/products/option-suggestions' && method === 'GET') {
+      const titleParam = (url.searchParams.get('title') || '').trim()
+      const lower = titleParam.toLowerCase()
+      const counts = new Map<string, number>()
+      for (const p of products) {
+        for (const opt of (p.options as Array<{ title: string; values: Array<{ value: string }> }>) || []) {
+          if (opt.title.trim().toLowerCase() !== lower) continue
+          for (const v of opt.values || []) {
+            counts.set(v.value, (counts.get(v.value) || 0) + 1)
+          }
+        }
+      }
+      const suggestions = Array.from(counts.entries()).map(([canonical, count]) => ({
+        canonical,
+        count,
+        normalizedKey: canonical.toLowerCase().replace(/[^a-z0-9]+/g, ''),
+        variants: [canonical],
+      }))
+      return sendJson(200, { title: titleParam, suggestions })
+    }
+
     // Product detail & update (WITH REAL MEDUSA FIELDPARSER SIMULATION!)
     const prodMatch = /^\/admin\/products\/([^/]+)$/.exec(pathname)
     if (prodMatch && method === 'GET') {
@@ -1022,6 +1044,65 @@ function createPhase4MockMedusa() {
 
       products[idx] = { ...prod, options: opts }
       return sendJson(200, { product: strippedProductResponse(products[idx]) })
+    }
+
+    // Item 909: Atomic option + variant sync
+    const optSyncMatch = /^\/admin\/products\/([^/]+)\/options\/([^/]+)\/sync$/.exec(pathname)
+    if (optSyncMatch && method === 'POST') {
+      if (!isSuper) {
+        state.forbiddenHits.push({ method, path: pathname })
+        return sendJson(403, { code: 'FORBIDDEN' })
+      }
+      const [, prodId, optId] = optSyncMatch
+      const body = await readJsonBody(req)
+      const idx = products.findIndex(p => p.id === prodId)
+      if (idx < 0) return sendJson(404, { message: 'Product not found' })
+      const prod = products[idx]
+      const nextTitle = String(body.title || '').trim()
+      const nextValues = Array.isArray(body.values) ? (body.values as string[]) : []
+      const renames = Array.isArray(body.renames)
+        ? (body.renames as Array<{ from: string; to: string }>)
+        : []
+      const renameMap = new Map(renames.map(r => [r.from, r.to]))
+
+      const opts = ((prod.options as Array<{
+        id: string
+        title: string
+        is_exclusive?: boolean
+        values: Array<{ id: string; value: string }>
+      }>) || []).map(o => {
+        if (o.id !== optId) return o
+        const existingByVal = new Map((o.values || []).map(v => [v.value, v]))
+        return {
+          ...o,
+          title: o.is_exclusive === false ? o.title : nextTitle || o.title,
+          values: nextValues.map(v => existingByVal.get(v) || { id: `optval_${seq++}`, value: v }),
+        }
+      })
+
+      let updatedVariantsCount = 0
+      const updatedVariants = ((prod.variants as Array<Record<string, unknown>>) || []).map(v => {
+        const vOpts = (v.options as Array<{ id: string; value: string; option_id?: string; option?: { id?: string; title?: string } }>) || []
+        let changed = false
+        const nextVOpts = vOpts.map(ov => {
+          if (ov.option_id !== optId && ov.option?.id !== optId) return ov
+          const renamedTo = renameMap.get(ov.value)
+          if (renamedTo && renamedTo !== ov.value) {
+            changed = true
+            return { ...ov, value: renamedTo }
+          }
+          return ov
+        })
+        if (changed) updatedVariantsCount += 1
+        return { ...v, options: nextVOpts }
+      })
+
+      products[idx] = { ...prod, options: opts, variants: updatedVariants }
+      return sendJson(200, {
+        product: strippedProductResponse(products[idx]),
+        updated_variant_count: updatedVariantsCount,
+        applied_renames: renames,
+      })
     }
 
     // Rename product option (Medusa 2.23.2 /admin/product-options/:id)
@@ -1742,7 +1823,8 @@ test('Admin Console Phase 4B E2E: Strict FieldParser, Cross-Instance Stock Queue
         true,
         'Shared option title input MUST be disabled'
       )
-      await page.fill('[data-testid="option-form-values-input"]', 'Gold, Silver')
+      await page.fill('[data-testid="option-combobox-input"]', 'Silver')
+      await page.keyboard.press('Enter')
       await page.click('[data-testid="option-form-submit-btn"]')
       await page.waitForTimeout(300)
       assert.equal(
@@ -1754,7 +1836,10 @@ test('Admin Console Phase 4B E2E: Strict FieldParser, Cross-Instance Stock Queue
       // P1-2: Newly added option MUST send `is_exclusive: true`!
       await page.click('[data-testid="add-option-btn"]')
       await page.fill('[data-testid="option-form-title-input"]', 'Clasp')
-      await page.fill('[data-testid="option-form-values-input"]', 'Box, Lobster')
+      await page.fill('[data-testid="option-combobox-input"]', 'Box')
+      await page.keyboard.press('Enter')
+      await page.fill('[data-testid="option-combobox-input"]', 'Lobster')
+      await page.keyboard.press('Enter')
       await page.click('[data-testid="option-form-submit-btn"]')
       await page.waitForTimeout(250)
       const addBatch = state.capturedOptionBatches.find(b => Array.isArray(b.body.add))
