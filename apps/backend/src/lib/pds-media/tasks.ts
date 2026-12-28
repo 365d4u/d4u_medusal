@@ -3,7 +3,8 @@ import type { TaskList, CronItem } from 'graphile-worker' with { 'resolution-mod
 import { z } from 'zod'
 import { enqueueWebsiteJob, websiteTransaction } from '../../worker/enqueue'
 import { PRIORITY_LOW } from '../../worker/priorities'
-import { enabled, pds, prefix, processor, recent, setting } from './client'
+import { log } from '../../worker/runtime'
+import { MediaHttpError, enabled, pds, prefix, processor, recent, setting } from './client'
 import { commitStage, guard } from './commit'
 import { loadStages } from '../../modules/customer-account/pds-order-media-plan'
 
@@ -14,15 +15,15 @@ export function pdsCron():CronItem[] {
     options:{priority:PRIORITY_LOW,queueName:'pds_scan',jobKey:'pds_scan',jobKeyMode:'preserve_run_at'}}]
 }
 const low = {priority:PRIORITY_LOW,jobKeyMode:'preserve_run_at' as const,maxAttempts:10}
-const ref = z.object({drive:z.enum(['1070','1040']),id:z.string(),generation:z.uuid(),count:z.int().nonnegative().default(0)})
+const ref = z.object({drive:z.enum(['1070','1040']),id:z.string(),generation:z.uuid(),busyCount:z.int().nonnegative().default(0),count:z.int().nonnegative().default(0)})
 type Ref = z.infer<typeof ref>
 const params = (f:Ref)=>[f.drive,f.id,f.generation]
 const identity = 'drive_id=$1 AND pds_file_id=$2 AND generation=$3'
-async function queueFile(tx:PoolClient, file:Ref, poll=false) {
+async function queueFile(tx:PoolClient, file:Ref, poll=false, delay?:{runAt:Date,maxAttempts:number}) {
   const key = file.drive+':'+file.id
   await enqueueWebsiteJob(tx,poll?'pds.poll_file':'pds.process_file',file,poll ?
     {...low,jobKey:'pds_poll:'+key,runAt:new Date(Date.now()+(file.count?8000:5000))} :
-    {...low,jobKey:'pds_process:'+key,queueName:'pds_media_dispatch'})
+    {...low,...delay,jobKey:'pds_process:'+key,queueName:'pds_media_dispatch'})
 }
 async function queueCommit(tx:PoolClient,row:Record<string,any>) {
   const {order_no,stage_bucket} = row
@@ -73,7 +74,7 @@ async function scan(db:Pool) {
             if (prev && ['pending','processing'].includes(prev.status)) await queueCommit(tx,prev)
             return false
           }
-          await queueFile(tx,{drive:drive as Ref['drive'],id:file.file_id,generation:row.generation,count:0})
+          await queueFile(tx,{drive:drive as Ref['drive'],id:file.file_id,generation:row.generation,count:0,busyCount:0})
           return true
         })
         if (queued && --remaining===0) break
@@ -92,23 +93,69 @@ async function scan(db:Pool) {
 const job = z.object({job_id:z.uuid(),slot:z.int().min(0).max(2),status:z.literal('running'),ok:z.literal(true)})
 const artifact = z.object({sha256:z.string().regex(/^[0-9a-f]{64}$/),r2_key:z.string(),
   bytes:z.int().positive(),width:z.int().positive(),height:z.int().positive(),duration_ms:z.int().nonnegative()})
-async function advance(db:Pool, f:Ref, poll:boolean) {
+class MediaValidationError extends Error {
+  constructor(readonly event:'pds_sha1_mismatch'|'pds_name_mismatch'|'pds_revision_mismatch'|'pds_download_invalid'|'pds_cf_ack_invalid') {
+    super(event)
+  }
+}
+
+function failureEvent(error:unknown) {
+  if (error instanceof MediaValidationError) return error.event
+  if (error instanceof MediaHttpError) {
+    const code = [400,401,403,404,413,429,500,502,503,504].includes(error.status) ? error.status : 'other'
+    return (error.stage==='cf_submit'?'pds_cf':error.stage==='cf_poll'?'pds_cf_poll':error.stage)+'_http_'+code
+  }
+  return 'pds_unknown_error'
+}
+
+async function deferBusy(db:Pool,f:Ref,maxAttempts:number,event:'pds_live_pool_busy_requeue'|'pds_cf_http_429_requeue') {
+  // Graphile 0.18 detaches the locked job's key and inserts a fresh job.
+  // Lock the generation first so we cannot replace a newer scan's job.
+  const outcome = await websiteTransaction(db,async tx=>{
+    const {rows:[row]} = await tx.query("SELECT order_no,stage_bucket FROM d4u_pds_media_file WHERE "+identity+" AND status='pending' FOR UPDATE",params(f))
+    if (!row) return
+    if (f.busyCount>=60) {
+      await tx.query("UPDATE d4u_pds_media_file SET status='failed',last_error='busy_exhausted',updated_at=now() WHERE "+identity,params(f))
+      await queueCommit(tx,row)
+      return 'pds_busy_exhausted'
+    }
+    const runAt = new Date(Date.now()+15000+Math.floor(Math.random()*30001))
+    await queueFile(tx,{...f,busyCount:f.busyCount+1},false,{runAt,maxAttempts})
+    return event
+  })
+  if (outcome) log(outcome,outcome==='pds_busy_exhausted'?'error':'warning')
+}
+
+async function advance(db:Pool, f:Ref, poll:boolean, remaining:number) {
   const expected = poll?'processing':'pending'
   const args = params(f)
   const {rows:[row]} = await db.query('SELECT * FROM d4u_pds_media_file WHERE '+identity+' AND status=$4',[...args,expected])
   if (!row) return
   const source = async ()=>{
     const info = await pds(f.drive,'get',{file_id:f.id})
-    if (info.content_hash?.toLowerCase()!==row.pds_sha1 || info.name!==row.original_name ||
-      (row.pds_revision_id && info.revision_id!==row.pds_revision_id)) throw Error()
+    if (info.content_hash?.toLowerCase()!==row.pds_sha1) throw new MediaValidationError('pds_sha1_mismatch')
+    if (info.name!==row.original_name) throw new MediaValidationError('pds_name_mismatch')
+    if (row.pds_revision_id && info.revision_id!==row.pds_revision_id) throw new MediaValidationError('pds_revision_mismatch')
   }
   let reply
   if (!poll) {
+    // The named dispatch queue serializes submissions. Stop counting at the third live job.
+    const live = await db.query(`SELECT 1 FROM d4u_pds_media_file WHERE status='processing'
+      AND (processor_slot IS NULL OR processor_slot BETWEEN 0 AND 2) LIMIT 3`)
+    if (live.rows.length===3) return deferBusy(db,f,remaining,'pds_live_pool_busy_requeue')
     await source()
     const {url} = await pds(f.drive,'get_download_url',{file_id:f.id,expire_sec:900})
-    if (typeof url!=='string' || new URL(url).protocol!=='https:') throw Error()
-    reply = job.parse(await processor('/jobs',{download_url:url,stage:row.stage_bucket,media_kind:row.media_kind,
-      filename:'source.'+row.original_name.split('.').pop(),key_prefix:prefix()}))
+    if (typeof url!=='string' || !URL.canParse(url) || new URL(url).protocol!=='https:') throw new MediaValidationError('pds_download_invalid')
+    try {
+      const ack = job.safeParse(await processor('/jobs',{download_url:url,stage:row.stage_bucket,media_kind:row.media_kind,
+        filename:'source.'+row.original_name.split('.').pop(),key_prefix:prefix()}))
+      if (!ack.success) throw new MediaValidationError('pds_cf_ack_invalid')
+      reply = ack.data
+    } catch (error) {
+      if (error instanceof MediaHttpError && error.stage==='cf_submit' && error.status===429)
+        return deferBusy(db,f,remaining,'pds_cf_http_429_requeue')
+      throw error
+    }
   } else {
     reply = await processor('/jobs/'+row.processor_slot+'/'+row.processor_job_id)
     if (!reply.ok || reply.job_id!==row.processor_job_id || reply.slot!==row.processor_slot) throw Error()
@@ -152,8 +199,10 @@ export function pdsTasks(db:Pool):TaskList {
         if (name==='scan_recent') return await scan(db)
         if (name==='commit_stage') return await commitStage(db,payload)
         f = ref.parse(payload)
-        await advance(db,f,name==='poll_file')
-      } catch {
+        // A new Graphile job starts at zero. Carry forward prior failures, excluding this busy attempt.
+        await advance(db,f,name==='poll_file',job.max_attempts-job.attempts+1)
+      } catch (error) {
+        log(!f && (name==='process_file' || name==='poll_file')?'pds_payload_invalid':failureEvent(error),'error')
         if (f && job.attempts>=job.max_attempts) {
           const args = params(f)
           await websiteTransaction(db,async tx=>{
@@ -161,7 +210,7 @@ export function pdsTasks(db:Pool):TaskList {
               last_error='remote_failed',updated_at=now() WHERE `+identity+' AND status=$4 RETURNING order_no,stage_bucket',
               [...args,name==='poll_file'?'processing':'pending'])
             if (row) await queueCommit(tx,row)
-          }).catch(()=>{})
+          }).catch(()=>log('pds_terminal_write_failed','error'))
         }
         throw Error('PDS task failed')
       }

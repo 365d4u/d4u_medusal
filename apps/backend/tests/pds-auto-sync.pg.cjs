@@ -38,7 +38,7 @@ test('isolated PG17 PDS Graphile pipeline',async t=>{
   assert.equal(parseCronItems(pdsCron())[0].options.priority,80)
   const digest = (s,alg='sha256')=>createHash(alg).update(s).digest('hex')
   const files = [], jobs = new Map(), dirs = new Map(), searches = new Set()
-  let polls=0,heads=0,throttle=false
+  let polls=0,heads=0,submitError=0,requests=0
   const main = 'CD26DEC0983'
   const media = order=>sql('SELECT * FROM d4u_order_stage_media WHERE order_no=$1 ORDER BY id',[order])
   async function order(no,source,visible=true) {
@@ -59,6 +59,7 @@ test('isolated PG17 PDS Graphile pipeline',async t=>{
       ChecksumSHA256:Buffer.from(key.split('/').pop().split('.')[0],'hex').toString('base64')}
   }
   global.fetch = async (url,init)=>{
+    requests++
     const data = JSON.parse(init.body || '{}')
     if (url.hostname==='bj21063.api.aliyunfile.com') {
       assert.equal(init.headers.Authorization,'Bearer '+process.env.PDS_API_KEY)
@@ -77,8 +78,9 @@ test('isolated PG17 PDS Graphile pipeline',async t=>{
     const message = [init.headers['X-Timestamp'],init.method,url.pathname,init.body||''].join('\n')
     assert.equal(init.headers['X-Signature'],createHmac('sha256',process.env.MEDIA_PROCESSOR_HMAC_SECRET).update(message).digest('hex'))
     if (init.method==='POST') {
-      if (throttle) { throttle=false; return new Response(null,{status:429}) }
+      if (submitError) { const status=submitError; submitError=0; return new Response(null,{status}) }
       const file = files.find(f=>data.download_url.endsWith('/'+f.file_id))
+      if (file.file_id==='down') return new Response('private',{status:500})
       const job_id=randomUUID()
       const sha256=digest(file.content_hash)
       jobs.set(job_id,{invalid:file.file_id==='bad',slow:file.file_id==='slow',count:0,result:{sha256,r2_key:[data.key_prefix,data.stage,sha256.slice(0,2),sha256+'.webp'].join('/'),
@@ -113,11 +115,42 @@ test('isolated PG17 PDS Graphile pipeline',async t=>{
       ...['初稿','改稿','修改稿','改2','第三稿','终稿'].map(tag=>tag+'_04.jpg')])
       assert.deepEqual(local.classify(main,path),offline.classify(main,path))
   })
-  await t.test('real jobs retry 429, poll repeatedly, commit once and overwrite four IDs',async()=>{
+  const dispatch = ()=>runOnce({...options,preset:runnerPreset(),noHandleSignals:true,concurrency:1,
+    taskList:{'pds.process_file':tasks['pds.process_file']}})
+  const queued = ()=>sql("SELECT * FROM graphile_worker.jobs WHERE task_identifier='pds.process_file' ORDER BY id")
+  await t.test('real jobs defer 429 and full slots, poll repeatedly, commit once and overwrite four IDs',async()=>{
     await order(main)
     for (let i=0;i<4;i++) add(main,'file'+i)
-    throttle=true
+    await tasks['pds.scan_recent']({}, {job:{attempts:1,max_attempts:10}})
+    const original=await queued()
+    assert.equal(original.length,4)
+    submitError=429
+    const start=Date.now()
+    for (let i=0;i<original.length;i++) await dispatch()
+    const [deferred]=await queued()
+    assert.equal((await queued()).length,1)
+    assert.equal(jobs.size,3)
+    const checkDelay=(job,from)=>{
+      assert.equal(job.attempts,0)
+      assert.equal(job.max_attempts,10)
+      assert.equal(job.last_error,null)
+      assert.equal(job.locked_at,null)
+      assert.ok(+job.run_at>=from+15000 && +job.run_at<=Date.now()+45000)
+    }
+    checkDelay(deferred,start)
+    assert.ok(original.some(j=>j.key===deferred.key && j.id!==deferred.id))
+    const previous=requests
+    await sql('SELECT graphile_worker.reschedule_jobs($1,now())',[[deferred.id]])
+    const full=Date.now()
+    await dispatch()
+    const next=await queued()
+    assert.equal(requests,previous)
+    assert.equal(next.length,1)
+    assert.equal(next[0].key,deferred.key)
+    assert.notEqual(next[0].id,deferred.id)
+    checkDelay(next[0],full)
     await cycle()
+    assert.equal((await queued()).length,0)
     assert.equal(polls,12)
     assert.ok(heads>=4)
     assert.equal(searches.size,2)
@@ -222,5 +255,39 @@ test('isolated PG17 PDS Graphile pipeline',async t=>{
     assert.equal(jobs.size,count)
     await cycle()
     assert.equal((await media('TE10')).length,2)
+  })
+  await t.test('a busy requeue preserves prior real failures',async()=>{
+    await order('TE12')
+    add('TE12','mixed')
+    await tasks['pds.scan_recent']({}, {job:{attempts:1,max_attempts:10}})
+    const [first]=await queued()
+    submitError=500
+    await dispatch()
+    assert.equal((await queued())[0].attempts,1)
+    await sql('SELECT graphile_worker.reschedule_jobs($1,now())',[[first.id]])
+    submitError=429
+    await dispatch()
+    const [next]=await queued()
+    assert.equal(next.attempts,0)
+    assert.equal(next.max_attempts,9)
+    await cycle()
+    assert.equal((await media('TE12')).length,1)
+  })
+  await t.test('500 consumes real attempts and fails the pending row on attempt ten',async()=>{
+    await order('TE11')
+    add('TE11','down')
+    await tasks['pds.scan_recent']({}, {job:{attempts:1,max_attempts:10}})
+    const [first]=await queued()
+    for (let attempt=1;attempt<=10;attempt++) {
+      await sql('SELECT graphile_worker.reschedule_jobs($1,now())',[[first.id]])
+      await dispatch()
+      const [job]=await queued()
+      assert.equal(job.id,first.id)
+      assert.equal(job.attempts,attempt)
+      assert.equal(job.last_error,'PDS task failed')
+      const [row]=await sql("SELECT status,last_error FROM d4u_pds_media_file WHERE pds_file_id='down'")
+      assert.deepEqual(row,attempt===10?{status:'failed',last_error:'remote_failed'}:{status:'pending',last_error:null})
+    }
+    assert.equal((await sql("SELECT * FROM graphile_worker.jobs WHERE task_identifier='pds.commit_stage'")).length,1)
   })
 })
