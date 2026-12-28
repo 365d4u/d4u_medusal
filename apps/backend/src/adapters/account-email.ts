@@ -1,3 +1,4 @@
+import {liveEmail,logMail} from '../lib/comms/email'
 import { createHash } from 'node:crypto'
 import type { Readable } from 'node:stream'
 import nodemailer from 'nodemailer'
@@ -76,6 +77,7 @@ export function accountMailer(): OtpSender {
   }
   const key = createHash('sha256').update(JSON.stringify(settings)).digest('hex')
   return async (email, purpose, code, parent, deadline) => {
+    const template='account_auth_code'
     const start = Date.now()
     const budget = Math.max(0, deadline - start)
     for (let attempt = 1; attempt <= 2; attempt++) {
@@ -87,7 +89,9 @@ export function accountMailer(): OtpSender {
       let reused = false
       try {
         if (remaining <= 0 || signal.aborted) throw unavailable()
-        const message = renderAccountEmail(purpose, code)
+        const original=renderAccountEmail(purpose,code)
+        const message=await liveEmail(template,email,original,{CODE:code,PURPOSE:purpose})
+        if(!message)return Promise.reject(unavailable())
         if (cached?.key !== key) retire()
         reused = !!cached
         cached ??= { key, transport: createPool(settings), active: 0 }
@@ -100,8 +104,10 @@ export function accountMailer(): OtpSender {
         ])
         if (!result.accepted?.length) throw Object.assign(new Error(), { code: 'EENVELOPE' })
         if (signal.aborted || Date.now() >= deadline) throw unavailable()
+        logMail(template,email,'sent')
         return
       } catch (error) {
+        logMail(template,email,'failed')
         const { retry, ...failure } = classify(error, signal, signal.aborted || Date.now() >= deadline)
         console.warn({
           kind: purpose === 'login' ? 'login_otp' : purpose === 'password_reset' ? 'password_reset' : 'set_password',

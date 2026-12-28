@@ -339,8 +339,7 @@ function channelSenders(rt:DeliveryRuntime,options:DispatchOptions,env:NodeJS.Pr
       return send && (async event => {
         const reason=await verifyReceipt(rt,event)
         if (reason) return reason
-        await send(event.id, JSON.parse(outboundBody(await receiptForDelivery(rt.reader, event))))
-        return null
+        return await send(event.id, JSON.parse(outboundBody(await receiptForDelivery(rt.reader, event)))) ?? null
       })
     },
   }

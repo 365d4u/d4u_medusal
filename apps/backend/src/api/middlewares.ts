@@ -99,6 +99,7 @@ export default defineMiddlewares({
     res.status(status).json({code:status===500 ? 'MARKETING_HUB_ERROR' : 'INVALID_BODY'})
   },
   routes: [
+  { matcher: '/webhooks/comms/telnyx', method:'POST', bodyParser:{preserveRawBody:true,sizeLimit:'128kb'} },
   { matcher: hubPath, method:['POST','PUT','DELETE','GET'], bodyParser:{preserveRawBody:true,sizeLimit:'1mb'} },
   { matcher: hubPath, middlewares:[requireMarketingHubAuth] },
   { matcher: /^\/(?:store\/(?:payment-cards|custom-orders|invoices|checkout|payment-collections)|hooks\/payment|webhooks)(?:\/|$)/i,

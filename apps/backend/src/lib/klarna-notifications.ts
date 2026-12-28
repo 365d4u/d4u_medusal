@@ -90,7 +90,7 @@ function approvalEmail(row: Row) {
   return paymentSuccessEmail(details,row.currency,plan.method==='Klarna'?'klarna_approved':'afterpay_approved')
 }
 
-function failureEmail(row: Row) {
+export function failureEmail(row: Row) {
   const method=installmentProvider(row.provider_id)!.method
   const label=row.target_type==='cart'?'Checkout':'Order'
   return {
