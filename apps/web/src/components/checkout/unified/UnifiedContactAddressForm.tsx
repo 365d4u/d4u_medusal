@@ -132,14 +132,6 @@ export function UnifiedContactAddressForm(props: UnifiedContactAddressFormProps)
             onChange={(e) => onEmailChange(e.target.value)}
             onBlur={(e) => onEmailBlur?.(e.target.value)}
           />
-          {onOrderNotificationConsentChange ? (
-            <OrderNotificationConsentField
-              id="checkout-order-notification-consent"
-              checked={orderNotificationConsent}
-              onChange={onOrderNotificationConsentChange}
-              disabled={disabled}
-            />
-          ) : null}
           {contactNotice ? <Alert variant="success">{contactNotice}</Alert> : null}
         </section>
 
@@ -154,11 +146,21 @@ export function UnifiedContactAddressForm(props: UnifiedContactAddressFormProps)
             onFieldBlur={onShippingFieldBlur}
             saved={savedShipping}
           />
-          <SameBillingAddress
-            checked={sameAddress}
-            onChange={onSameAddressChange}
-          />
-          {afterShippingToggleSlot}
+          <div className="space-y-3">
+            {onOrderNotificationConsentChange ? (
+              <OrderNotificationConsentField
+                id="checkout-order-notification-consent"
+                checked={orderNotificationConsent}
+                onChange={onOrderNotificationConsentChange}
+                disabled={disabled}
+              />
+            ) : null}
+            <SameBillingAddress
+              checked={sameAddress}
+              onChange={onSameAddressChange}
+            />
+            {afterShippingToggleSlot}
+          </div>
         </div>
 
         {!sameAddress && (

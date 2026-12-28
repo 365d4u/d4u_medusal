@@ -275,13 +275,6 @@ export function PaymentAddressFields({
               }}
             />
           </div>
-          {onOrderNotificationConsentChange ? (
-            <OrderNotificationConsentField
-              id={`${idPrefix}-order-notification-consent`}
-              checked={orderNotificationConsent}
-              onChange={onOrderNotificationConsentChange}
-            />
-          ) : null}
         </section>
       )}
       <section className="space-y-3 lg:space-y-4">
@@ -328,6 +321,15 @@ export function PaymentAddressFields({
           {field('postal_code', postalLabel, 'postal-code', postalRequired)}
           {field('phone', 'Phone', 'tel')}
         </div>
+        {kind === 'shipping' && onOrderNotificationConsentChange ? (
+          <div className="pt-1">
+            <OrderNotificationConsentField
+              id={`${idPrefix}-order-notification-consent`}
+              checked={orderNotificationConsent}
+              onChange={onOrderNotificationConsentChange}
+            />
+          </div>
+        ) : null}
       </section>
     </div>
   )
