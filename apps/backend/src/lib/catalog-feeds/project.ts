@@ -76,9 +76,12 @@ export function project(p:FeedProduct, variants:FeedVariant[], now:number, stock
 
   if (p.product_spec && !['standard','custom_quote'].includes(p.product_spec.pricing_mode))
     return reject('custom_quote_excluded','Unrecognized pricing mode')
-  const legacyQuote = handles.some(h=>/^(?:full-custom|.+-personalized)$/i.test(h)) ||
-    flags.some(f=>enabled(f?.requires_quote) || f?.pricing_mode==='custom_quote' ||
-      f?.product_classification==='physical_custom_jewelry')
+  const isReadyToShip =
+    flags.some(f=>enabled(f?.is_ready_to_ship)) || handles.includes('ready-to-ship')
+  const legacyQuote = !isReadyToShip && (
+    handles.some(h=>/^(?:full-custom|.+-personalized)$/i.test(h)) ||
+    flags.some(f=>enabled(f?.requires_quote) || f?.pricing_mode==='custom_quote')
+  )
   const custom = quoteOnlyProduct(p) || (!p.product_spec && legacyQuote)
   const quoteExclusion = custom ? issue('custom_quote_excluded','Standard-only catalog') : undefined
   const estimate = p.product_spec?.estimated_total_min_cents
@@ -86,11 +89,12 @@ export function project(p:FeedProduct, variants:FeedVariant[], now:number, stock
     return {custom,quoteExclusion,items:[],exclusion:issue('custom_missing_estimate','Missing positive USD minimum estimate')}
   const [image_link,...additional_image_links] = feedImages(p)
   if (!image_link) return {custom,quoteExclusion,items:[],exclusion:issue('missing_valid_image','No public HTTPS static image')}
+  const isFeatured = pinned || flags.some(f=>enabled(f?.featured) || enabled(f?.is_featured))
   const base = {
     item_group_id:p.id,title,description:plain(p.description,5000) || title,
     link:feedOrigin()+'/product/'+encodeURIComponent(p.handle),image_link,additional_image_links,
     brand:'365D4U',condition:'new',identifier_exists:'no',...taxonomy(p,title),
-    custom_label_4:pinned || flags.some(f=>enabled(f?.featured) || enabled(f?.is_featured)) ? 'featured' : 'standard',
+    custom_label_4:isFeatured ? 'featured' : custom ? 'custom' : 'standard',
   } as const
   // Quote PDPs have no retail variants and accept made-to-order requests.
   if (custom) {

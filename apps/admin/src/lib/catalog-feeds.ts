@@ -217,9 +217,13 @@ export function formatCatalogFeedCustomLabels(
       ? isEn
         ? 'Featured'
         : '精选主推'
-      : isEn
-        ? 'Standard'
-        : '常规款'
+      : item.custom_label_4 === 'custom'
+        ? isEn
+          ? 'Custom'
+          : '定制款'
+        : isEn
+          ? 'Standard'
+          : '常规款'
 
   return [
     { slot: 'custom_label_0', label: label0, raw: item.custom_label_0 },

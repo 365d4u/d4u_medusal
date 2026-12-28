@@ -156,13 +156,13 @@ test('Bilingual exclusion reasons, custom labels, availability, health formattin
       custom_label_1: 'uncategorized',
       custom_label_2: 'over_1000',
       custom_label_3: 'regular',
-      custom_label_4: 'standard',
+      custom_label_4: 'custom',
     },
     'en'
   )
   assert.deepEqual(
     sampleLabelsEn.map(l => l.label),
-    ['Custom Jewelry', 'Uncategorized', '> $1,000', 'Regular Price', 'Standard']
+    ['Custom Jewelry', 'Uncategorized', '> $1,000', 'Regular Price', 'Custom']
   )
 
   assert.equal(translateCatalogFeedAvailability('in_stock', 'zh-CN'), '现货可售')
