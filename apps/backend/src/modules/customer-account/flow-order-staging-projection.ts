@@ -1,9 +1,11 @@
+import { flowProductType } from '../../shared/contracts/flow-product-type'
 import { orderKey } from '../../adapters/flow-studio-orders'
 import { studioOrderNumber, studioStages, type StudioMedia, type StudioStage, type StudioOrderDetail } from '../../shared/contracts/studio-order'
 
 // Only the exporter's explicit storefront projection is accepted. Never spread a source row into JSONB.
 export type FlowProduct = {
   is_website_order_raw?: string|null
+  product_type?: string|null
   custom_type?: string|null
   compat?: {custom_type?:string|null}
   product_no: string
@@ -210,7 +212,9 @@ export function flowClassification(row:FlowProduct) {
   const site=row.is_website_order_raw?.trim()
   const selected=mode(custom_type||compat)
   const conflict=!!(custom_type && compat && mode(custom_type)!==mode(compat))
-  return {custom_type,compat:{custom_type:compat},is_website_order_raw:row.is_website_order_raw??null,
+  const type=flowProductType(row.product_type)
+  const fulfillment_mode=type==='unknown'?null:type?.fulfillment_mode??(conflict?null:selected)
+  return {product_type:type==='unknown'?'unknown':type?.product_type??null,custom_type,compat:{custom_type:compat},is_website_order_raw:row.is_website_order_raw??null,
     channel:site==='是'?'website':site==='否'?'non_website':'unknown',
-    fulfillment_mode:conflict?null:selected,pending:conflict||!selected}
+    fulfillment_mode,pending:!fulfillment_mode}
 }

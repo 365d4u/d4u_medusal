@@ -150,3 +150,28 @@ node scripts/pds-cloud-backfill.mjs --months 2026-12 --kinds stages --recover-st
 - 回滚任一模块时，将该开关在两端改回 `legacy`，优雅重启 Worker 和后端，保留其他开关、业务记录与队列。进程重新加载配置后恢复原投递方式，旧任务再次运行时跳过终态。监测到期积压、任务锁龄、死信和待人工核查数量，勿打印载荷或凭据。
 
 构建后在后端目录执行 `node --test tests/outbox-worker.pg.cjs`。测试使用自动清理的 PG17 私有套接字和模拟传输。可将 `OUTBOX_WORKER_ROOT` 指向含独立 `npm ci --omit=dev` 依赖及同版 `.medusa/server/src` 的目录，用该目录的生产入口消费终态任务并验证 SIGTERM。
+
+## Flow 产品订单分类校正（Item 987）
+
+这条命令在独立的 `apps/flow-sync-worker` 发布目录运行。先发布 165 的 backend，再在 69 暂停 `prod-flow@sync.service` 并更新 Worker。后端兼容旧载荷，反向顺序会使旧后端拒绝新字段。无数据库迁移。沿用同步服务账号、只读 Flow 连接和内网 API 机器令牌，确认通用定制草稿 SKU `CUSTOM-JEWELRY-GENERIC` 已存在。避免与增量、历史导入或回扫并行。
+
+1. 在同一受控窗口执行预检。省略参数也是只读预检。
+
+   ```sh
+   node dist/index.js repair-fulfillment-mode --dry-run
+   ```
+
+2. 核对 `counts`。盘点基线为 `bespoke_to_standard=1808`、`standard_to_bespoke=16`，合计 1,824 笔模式变化。另计 `metadata_only`（只补或更新类型证据）、`lines_only`（模式相同但需修正占位行，可能同时补证据）和 `same`。实际写入量为两个方向加上后两类待修项。数量与基线不同或出现异常跳过时，先核实同期增量、来源或关联情况。不要强制覆盖隔离单。
+
+3. 确认预检后执行，再复核。禁止用 `sync --since` 替代，它会刷新整单。
+
+   ```sh
+   node dist/index.js repair-fulfillment-mode --apply
+   node dist/index.js repair-fulfillment-mode --dry-run
+   ```
+
+4. 在源数据未变时，复检的两个方向、`metadata_only`、`lines_only` 均应为 0，已修订单应计入 `same`。对照跳过分布、进度队列与前后台抽样展示。恢复新版同步服务，观察水位和失败计数。异常中断时仅当前批回滚，已提交批次保留；排除原因后重新预检再执行。若暂不继续，恢复同步服务。常规 reconcile 仅核对单号摘要，无法验证分类。
+
+命令仅从 Flow 读取非测试产品的单号和类型，空类型不参加，未知非空码在提交首批前报错。按 `BATCH_SIZE`（默认 100、上限 250）通过既有 `apply-batch` 的独立 action 处理，校验原水位，不推进游标。写入时使用同步事务锁及订单行锁，仅更新唯一匹配的有效 `legacy_flow` 订单的模式、`detail_json.flow_product_type`、版本、更新时间和必要的占位商品行。定制缺商品行时补通用行，标品只移除通用 SKU 与占位标记同时匹配的行，保留真实 SKU。金额、实付、状态、阶段、归属、支付关联、通知和队列均不变。
+
+`skipped_*` 按原因隔离源单号异常、两侧重号、未匹配或已删除、非 Flow、测试、原生关联模式冲突、历史待核和异常快照。每类最多输出三条 `samples`，仅含原因及按源库非测试产品 `product_no COLLATE "C"` 排序（含空类型）从 1 开始的位置。位置只对本次快照有效，不含单号、客户或令牌。

@@ -39,6 +39,15 @@ export async function readOnly<T>(url:string,read:(client:Client)=>Promise<T>) {
   } finally { await client.end() }
 }
 
+export async function repairProducts(db:Client) {
+  // Include blank types in the uniqueness check, even though only typed
+  // products can be repaired. Do not select prices or customer fields.
+  const {rows}=await db.query<{product_no:string,product_type:string|null}>(`
+    SELECT p.product_no,p.product_type FROM public.new_products p
+    WHERE ${validProduct} ORDER BY p.product_no COLLATE "C"`)
+  return rows
+}
+
 export async function replayOrders(db:Client,since:Date) {
   const end:Date=(await db.query('SELECT transaction_timestamp() cutoff')).rows[0].cutoff
   if (!Number.isFinite(since.getTime()) || since>end) throw new Error('Invalid replay window')
@@ -48,7 +57,7 @@ export async function replayOrders(db:Client,since:Date) {
 async function productOrders(db:Client,bounds:(string|Date)[],invalidated:string[]) {
   // Detail changes invalidate a whole product. Only the Flow work-fields view
   // knows the authoritative net amount, including non-allocation receipts.
-  const {rows:products}=await db.query<ProductRow>(`SELECT p.product_no,p.customer_no,p.custom_type,c.custom_type compat_type,
+  const {rows:products}=await db.query<ProductRow>(`SELECT p.product_no,p.customer_no,p.product_type,p.custom_type,c.custom_type compat_type,
       p.product_name title,${statusFields},
       round(p.total_price_amount*100) product,round(p.shipping_fee*100) shipping,
       round(p.total_received_amount*100) paid

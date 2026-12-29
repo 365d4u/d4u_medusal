@@ -1,15 +1,21 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import { apiClient,integer,required,type State } from './api'
-import { readOnly,replayOrders,snapshot,streams,summary,type Watermarks } from './source'
+import { readOnly,repairProducts,replayOrders,snapshot,streams,summary,type Watermarks } from './source'
+import { repairFulfillment } from './repair-fulfillment'
 import { mediaOnce } from './media'
 
-export async function syncOnce(dry=false,reconcile=false,since?:Date) {
+async function syncContext(options:string) {
   const api=apiClient()
-  const state=await api<State>('state?media_limit=0'+(reconcile?'&reconcile=1':since?'':'&conflicts=1'))
+  const state=await api<State>('state?media_limit=0'+options)
   const marks:Watermarks=Object.fromEntries(state.streams.map(s=>[s.stream_key,s.cursor_ts]))
   const times=streams.map(s=>marks[s]).filter((t):t is string=>!!t).map(Date.parse)
   const expected_watermark=times.length?new Date(Math.max(...times)).toISOString():null
   const url=required('FLOW_DATABASE_URL')
+  return {api,state,marks,times,expected_watermark,url}
+}
+
+export async function syncOnce(dry=false,reconcile=false,since?:Date) {
+  const {api,state,marks,times,expected_watermark,url}=await syncContext(reconcile?'&reconcile=1':since?'':'&conflicts=1')
   if (since) {
     // Only replay the selected products. Never move any incremental checkpoint.
     const {orders,skipped}=await readOnly(url,db=>replayOrders(db,since))
@@ -50,6 +56,14 @@ export async function syncOnce(dry=false,reconcile=false,since?:Date) {
 
 async function main(args:string[]) {
   const command=args[0]?.startsWith('-')?'sync':args.shift()??'sync'
+  if (command==='repair-fulfillment-mode') {
+    if (args.length>1 || (args.length && !['--dry-run','--apply'].includes(args[0]))) throw new Error('Invalid repair')
+    const {api,url,expected_watermark}=await syncContext('')
+    const products=await readOnly(url,repairProducts)
+    const result=await repairFulfillment(products,expected_watermark,args[0]==='--apply',api)
+    console.log(JSON.stringify({command,...result}))
+    return
+  }
   const start=args.indexOf('--since')
   let since:Date|undefined
   if (start!==-1) {

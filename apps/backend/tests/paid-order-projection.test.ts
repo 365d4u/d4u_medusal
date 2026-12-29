@@ -493,7 +493,7 @@ if (process.env.PAID_ORDER_TEST_PG_DIR) test('PG17 payment projection',async t=>
     await pg.query("UPDATE d4u_flow_order_staging SET link_source='admin_manual' WHERE flow_product_no='CD26JUL0005'")
     const db=await pg.connect()
     try {
-      await importFlowStaging(db,[{product_no:'CD26JUL0005',customer_no:'CUS2',custom_type:'库存品',
+      await importFlowStaging(db,[{product_no:'CD26JUL0005',customer_no:'CUS2',custom_type:'定制品',product_type:' g1 ',
         total_price_amount:'9.99',source_updated_at:'2026-12-24T00:00:00Z'}],true)
     } finally { db.release() }
     const opts=['--apply','--repair-classification']
@@ -501,7 +501,15 @@ if (process.env.PAID_ORDER_TEST_PG_DIR) test('PG17 payment projection',async t=>
     assert.deepEqual(await one(`SELECT fulfillment_mode,customer_no,grand_total_cents,total_paid_cents
       FROM d4u_order WHERE order_no='CD26JUL0005'`),
       {fulfillment_mode:'standard',customer_no:'CUS1',grand_total_cents:'10000',total_paid_cents:'10000'})
+    assert.equal((await one(`SELECT detail_json#>>'{classification,product_type}' code
+      FROM d4u_order WHERE order_no='CD26JUL0005'`)).code,'G1')
+    // A newer incremental classification takes precedence over stale staging.
+    await pg.query(`UPDATE d4u_order SET detail_json=detail_json||'{"flow_product_type":"G3"}',
+      fulfillment_mode='bespoke' WHERE order_no='CD26JUL0005'`)
+    await pg.query(`UPDATE d4u_flow_order_staging SET detail_json=jsonb_set(detail_json,
+      '{stage_updates,classification,product_type}','"G0"') WHERE flow_product_no='CD26JUL0005'`)
     assert.equal((await backfillOrderMaster(opts)).flow.updated,0)
+    assert.equal((await one("SELECT fulfillment_mode FROM d4u_order WHERE order_no='CD26JUL0005'")).fulfillment_mode,'bespoke')
   })
   await t.test('phase 5 product repair is repeatable and down preserves evidence',async()=>{
     await pg.query("UPDATE d4u_order SET line_items=NULL WHERE medusa_order_id IN ('o1','anchor5')")
