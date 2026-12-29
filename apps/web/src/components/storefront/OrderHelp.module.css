@@ -106,21 +106,19 @@
 }
 .trigger:focus-visible, .panel :focus-visible { outline: 2px solid #333; outline-offset: 3px; }
 
-/* Desktop (>= 768px): stack above DailyShipmentsToast without shifting links when shipments load. */
-@media (min-width: 768px) and (min-height: 600px) {
+/* Desktop (>= 768px): DailyShipmentsToast is anchored bottom-left, so expanded OrderHelp
+   sits directly above Message Us via --order-offset without extra legacy right-stack spacing. */
+@media (min-width: 768px) {
   .expanded {
-    bottom: calc(var(--order-offset) + 84px);
+    bottom: var(--order-offset);
   }
   .panel {
     max-height: calc(100dvh - 180px - env(safe-area-inset-bottom, 0px));
   }
 }
-@media (min-width: 768px) and (max-height: 599px) {
-  .expanded {
-    bottom: var(--order-offset);
-  }
-  .dock:has(> .expanded) > [data-footer-hidden] {
-    visibility: hidden;
+@media (min-width: 1024px) {
+  .panel {
+    max-height: calc(100dvh - 240px - env(safe-area-inset-bottom, 0px));
   }
 }
 /* Narrow / mobile (< 768px): Daily toast is hidden; keep expanded card cleanly above bottom bar

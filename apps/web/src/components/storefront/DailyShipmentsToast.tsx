@@ -290,7 +290,8 @@ export function DailyShipmentsToast() {
       data-testid="daily-shipments-toast-root"
       data-footer-hidden={isFooterVisible ? 'true' : 'false'}
       data-listing-mode={isListingPath ? 'true' : 'false'}
-      className={`hidden md:block ml-auto mb-[var(--order-offset)] transition-[opacity,transform] duration-200 ${
+      data-position-anchor="bottom-left"
+      className={`hidden md:block absolute left-[var(--official-video-offset,0px)] bottom-[var(--official-video-bottom-offset,0px)] transition-[left,bottom,opacity,transform] duration-200 ease-out motion-reduce:transition-none ${
         isFooterVisible
           ? 'pointer-events-none opacity-0 translate-y-2'
           : 'pointer-events-auto opacity-100 translate-y-0'
@@ -332,7 +333,7 @@ export function DailyShipmentsToast() {
               setIsFocused(false)
             }
           }}
-          className="flex w-[264px] max-w-[calc(100vw-138px)] items-start gap-2 rounded-[12px] border border-[#E5E2DC] bg-white p-2 shadow-[0_6px_20px_rgba(17,17,17,0.08)] transition-[transform,border-color] duration-150 hover:-translate-y-0.5 hover:border-[#111111]"
+          className="flex w-[228px] lg:w-[264px] max-w-[calc(100vw-48px)] items-start gap-2 rounded-[12px] border border-[#E5E2DC] bg-white p-2 shadow-[0_6px_20px_rgba(17,17,17,0.08)] transition-[transform,border-color] duration-150 hover:-translate-y-0.5 hover:border-[#111111]"
         >
           <Link
             href={targetHref}

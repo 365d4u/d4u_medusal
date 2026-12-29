@@ -9,6 +9,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type ReactNode,
   type MouseEvent as ReactMouseEvent,
 } from 'react'
@@ -48,8 +49,20 @@ import {
 
 export { openFloatingContactWidget }
 
-const StorefrontDockContext = createContext<{ orderHelpExpanded: boolean }>({
+export interface OfficialVideoDockLayout {
+  state: 'hidden' | 'expanded' | 'minimized'
+  width: number
+  height: number
+}
+
+const OFFICIAL_VIDEO_TOAST_GAP_PX = 12
+
+const StorefrontDockContext = createContext<{
+  orderHelpExpanded: boolean
+  reportOfficialVideoLayout: (layout: OfficialVideoDockLayout) => void
+}>({
   orderHelpExpanded: false,
+  reportOfficialVideoLayout: () => {},
 })
 
 export function useStorefrontDockState() {
@@ -217,6 +230,12 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
   const [open, setOpen] = useState(false)
   const [referenceOrderNo, setReferenceOrderNo] = useState<string | null>(null)
   const [orderHelpExpanded, setOrderHelpExpanded] = useState(false)
+  const [officialVideoLayout, setOfficialVideoLayout] =
+    useState<OfficialVideoDockLayout>({
+      state: 'hidden',
+      width: 0,
+      height: 0,
+    })
   const [focusSeq, setFocusSeq] = useState(0)
   const [pdpBottomOffsetPx, setPdpBottomOffsetPx] = useState<number | null>(null)
   const [pdpMobileZoneHidden, setPdpMobileZoneHidden] = useState(false)
@@ -665,13 +684,34 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
     }
   }, [dockMode, hideTriggerForMobileTabBar, pathname])
 
+  const reportOfficialVideoLayout = useCallback(
+    (next: OfficialVideoDockLayout) => {
+      const normalized: OfficialVideoDockLayout = {
+        state: next.state,
+        width: Number.isFinite(next.width) ? Math.max(0, Math.ceil(next.width)) : 0,
+        height: Number.isFinite(next.height) ? Math.max(0, Math.ceil(next.height)) : 0,
+      }
+      setOfficialVideoLayout((prev) =>
+        prev.state === normalized.state &&
+        prev.width === normalized.width &&
+        prev.height === normalized.height
+          ? prev
+          : normalized
+      )
+    },
+    []
+  )
+
   const showContact = layoutMode !== 'hidden' || showDesktopAccountLiveChat
   const showOrderHelp =
     dockMode !== 'hidden' &&
     !hideOrderHelpForMobileTabBar
   const dockContextValue = useMemo(
-    () => ({ orderHelpExpanded: showOrderHelp && orderHelpExpanded }),
-    [showOrderHelp, orderHelpExpanded]
+    () => ({
+      orderHelpExpanded: showOrderHelp && orderHelpExpanded,
+      reportOfficialVideoLayout,
+    }),
+    [showOrderHelp, orderHelpExpanded, reportOfficialVideoLayout]
   )
 
   useEffect(() => {
@@ -713,6 +753,20 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
           maxHeight: `calc(100dvh - env(safe-area-inset-bottom, 0px) - ${pdpBottomOffsetPx + 72}px)`,
         }
       : undefined
+
+  const officialVideoOffsetPx =
+    officialVideoLayout.state === 'expanded' && officialVideoLayout.width > 0
+      ? officialVideoLayout.width + OFFICIAL_VIDEO_TOAST_GAP_PX
+      : 0
+  const officialVideoBottomOffsetPx =
+    officialVideoLayout.state === 'minimized' && officialVideoLayout.height > 0
+      ? officialVideoLayout.height + OFFICIAL_VIDEO_TOAST_GAP_PX
+      : 0
+  const dockStyle = {
+    ...dynamicBottomStyle,
+    '--official-video-offset': `${officialVideoOffsetPx}px`,
+    '--official-video-bottom-offset': `${officialVideoBottomOffsetPx}px`,
+  } as CSSProperties
 
   const liveChatUnread =
     liveChat?.enabled && liveChat.isAuthenticated ? liveChat.unreadCount : 0
@@ -856,7 +910,8 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
       {!isHardIsolatedPath ? (
         <div
           ref={updatesRef}
-          style={dynamicBottomStyle}
+          data-official-video-state={officialVideoLayout.state}
+          style={dockStyle}
           className={`${orderHelpStyles.dock} pointer-events-none fixed left-3 md:left-6 z-[35] flex h-0 items-end ${dockPositionClasses} ${
             showContact || showOrderHelp
               ? dockMode === 'pdp'

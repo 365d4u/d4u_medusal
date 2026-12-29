@@ -1244,12 +1244,18 @@ describe('Item 188: production Next and Chromium with local synthetic shipments'
         const video = await watch.boundingBox()
         const order = await card.boundingBox()
         const width = page.viewportSize()!.width
-        assert.ok(order && video && video.x <= 24 && video.x + video.width < order.x, route)
-        assert.ok(width - order.x - order.width <= 24 && order.x + order.width <= width, route)
+        assert.ok(
+          order && video && video.x <= 24 && order.x >= video.x + video.width + 10 && order.x + order.width <= width,
+          route
+        )
+        assert.ok(
+          Math.abs((order.y + order.height) - (video.y + video.height)) <= 2,
+          route
+        )
         const contact = page.getByTestId('floating-contact-trigger')
         if (await contact.count()) {
           const circle = await contact.boundingBox()
-          assert.ok(circle && order.y + order.height < circle.y, route)
+          assert.ok(circle && order.x + order.width < circle.x, route)
         }
         const month = formatShipmentMonth(base65NowMs - 3_600_000, await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone))
         assert.ok((await page.getByTestId('daily-shipments-toast-meta').innerText()).endsWith(`${month} →`))
@@ -1266,7 +1272,17 @@ describe('Item 188: production Next and Chromium with local synthetic shipments'
           await modal.waitFor({ state: 'hidden' })
           await card.waitFor()
           await page.getByLabel('Minimize official update').click()
-          await page.getByLabel('Restore official update').click()
+          const restoreBtn = page.getByLabel('Restore official update')
+          await restoreBtn.waitFor()
+          await page.waitForFunction(() => {
+            const cardEl = document.querySelector('[data-testid="daily-shipments-toast-card"]')
+            const pillEl = document.querySelector('[aria-label="Restore official update"]')
+            if (!cardEl || !pillEl) return false
+            const c = cardEl.getBoundingClientRect()
+            const p = pillEl.getBoundingClientRect()
+            return Math.abs(c.left - p.left) <= 2 && c.bottom <= p.top - 10
+          })
+          await restoreBtn.click()
           await watch.waitFor()
         }
       }

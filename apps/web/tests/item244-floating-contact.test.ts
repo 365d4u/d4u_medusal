@@ -1368,12 +1368,13 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     assert.equal(boxesIntersect(reminder, toastBox), false)
     assert.equal(boxesIntersect(reminder, collapsedTriggerBox), false)
     assert.ok(
-      reminder.y + reminder.height <= toastBox.y,
-      'Expanded desktop OrderHelp must sit cleanly above DailyShipmentsToast'
+      reminder.y + reminder.height <= collapsedTriggerBox.y,
+      'Expanded desktop OrderHelp must sit cleanly above Message Us pill'
     )
     assert.ok(
-      toastBox.y + toastBox.height <= collapsedTriggerBox.y,
-      'DailyShipmentsToast must sit cleanly above Contact us pill'
+      toastBox.x + toastBox.width < collapsedTriggerBox.x &&
+        toastBox.x + toastBox.width < reminder.x,
+      'DailyShipmentsToast must sit on the bottom-left completely separated from Message Us and OrderHelp'
     )
     assert.equal(
       boxesIntersect(toastBox, collapsedTriggerBox),

@@ -2,13 +2,16 @@
 
 import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
 import { recordContactLinkBehavior } from '@/lib/tracking'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { usePathname } from 'next/navigation'
 import { Play, VolumeX, X } from 'lucide-react'
 import { useStorefrontDockState } from '@/components/storefront/FloatingContactWidget'
 import { isContactChannelsExcludedRoute } from '@/lib/contact-channels-routes'
 import { shouldHideStatementVideoOnMobile } from '@/lib/mobile-tabbar'
 import type { LivestreamLink } from '@/lib/storefront-api'
+
+const useIsomorphicLayoutEffect =
+  typeof window !== 'undefined' ? useLayoutEffect : useEffect
 
 const baseUrl = 'https://img.3654u.top/c365/r2/15372874-a0d6-4826-bc2d-ff39c01660d6/2026/12/official-account-update'
 const previewUrl = baseUrl + '-mini.mp4'
@@ -59,6 +62,7 @@ function useLivestreamLink(disabled: boolean) {
 
 export function StatementVideo() {
   const pathname = usePathname()
+  const { reportOfficialVideoLayout } = useStorefrontDockState()
   const [isMobileViewport, setIsMobileViewport] = useState<boolean | null>(null)
   const [browserPath, setBrowserPath] = useState<string | null>(null)
 
@@ -92,6 +96,13 @@ export function StatementVideo() {
     isContactChannelsExcludedRoute(pathname) ||
     isContactChannelsExcludedRoute(effectiveBrowserPath)
   const link = useLivestreamLink(excluded)
+
+  useEffect(() => {
+    if (excluded || link === undefined) {
+      reportOfficialVideoLayout({ state: 'hidden', width: 0, height: 0 })
+    }
+  }, [excluded, link, reportOfficialVideoLayout])
+
   // Wait for the initial setting so live visitors never see the recorded-video action first.
   if (excluded || link === undefined) return null
   return <FloatingVideo link={link} />
@@ -101,13 +112,14 @@ function FloatingVideo({ link }: { link: LivestreamLink | null }) {
   const pathname = usePathname()
   const brandNotice = pathname === '/custom365d'
   const studioDetail = pathname.startsWith('/account/custom-orders/studio/')
+  const asideRef = useRef<HTMLElement>(null)
   const watchButton = useRef<HTMLButtonElement>(null)
   const liveLink = useRef<HTMLAnchorElement>(null)
   const restoreButton = useRef<HTMLButtonElement>(null)
   const preview = useRef<HTMLVideoElement>(null)
   const player = useRef<HTMLVideoElement>(null)
   const dialog = useRef<HTMLDialogElement>(null)
-  const { orderHelpExpanded } = useStorefrontDockState()
+  const { orderHelpExpanded, reportOfficialVideoLayout } = useStorefrontDockState()
   const [narrowViewport, setNarrowViewport] = useState(false)
   const [minimized, setMinimized] = useState<boolean | null>(null)
   const [previewPaused, setPreviewPaused] = useState(false)
@@ -211,11 +223,73 @@ function FloatingVideo({ link }: { link: LivestreamLink | null }) {
     video.load()
   }
 
+  useIsomorphicLayoutEffect(() => {
+    if (effectiveMinimized === null) {
+      reportOfficialVideoLayout({ state: 'hidden', width: 0, height: 0 })
+      return
+    }
+    const el = asideRef.current
+    if (!el) {
+      reportOfficialVideoLayout({
+        state: effectiveMinimized ? 'minimized' : 'expanded',
+        width: effectiveMinimized ? 136 : narrowViewport ? 90 : 124,
+        height: effectiveMinimized ? 44 : narrowViewport ? 160 : 220,
+      })
+      return
+    }
+
+    const syncMetrics = () => {
+      const rect = el.getBoundingClientRect()
+      const measuredWidth = Math.ceil(rect.width)
+      const measuredHeight = Math.ceil(rect.height)
+      reportOfficialVideoLayout({
+        state: effectiveMinimized ? 'minimized' : 'expanded',
+        width:
+          measuredWidth > 0
+            ? measuredWidth
+            : effectiveMinimized
+              ? 136
+              : narrowViewport
+                ? 90
+                : 124,
+        height:
+          measuredHeight > 0
+            ? measuredHeight
+            : effectiveMinimized
+              ? 44
+              : narrowViewport
+                ? 160
+                : 220,
+      })
+    }
+
+    syncMetrics()
+    const observer =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(syncMetrics)
+        : null
+    observer?.observe(el)
+    window.addEventListener('resize', syncMetrics, { passive: true })
+
+    return () => {
+      observer?.disconnect()
+      window.removeEventListener('resize', syncMetrics)
+    }
+  }, [effectiveMinimized, link?.label, link?.url, narrowViewport, reportOfficialVideoLayout])
+
+  useEffect(() => {
+    return () => {
+      reportOfficialVideoLayout({ state: 'hidden', width: 0, height: 0 })
+    }
+  }, [reportOfficialVideoLayout])
+
   if (effectiveMinimized === null) return null
 
   return (
     <aside
+      ref={asideRef}
       data-statement-video="true"
+      data-statement-video-state={effectiveMinimized ? 'minimized' : 'expanded'}
       aria-label={link?.label ?? 'Official update'}
       className="pointer-events-auto flex shrink-0 flex-col items-center text-[11px] md:text-[13px] font-semibold text-white"
     >
