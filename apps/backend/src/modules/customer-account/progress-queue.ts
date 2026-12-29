@@ -30,7 +30,6 @@ export async function enqueueProgressMedia(db:Connection,id:string,bucket:OrderP
   versionId:string|null,version:number,preserveNotice=false) {
   await db.query(`WITH RECURSIVE candidates AS (
       SELECT o.customer_no,native.owner_key native_key FROM public.d4u_order o ${nativeProgressJoin} WHERE o.id=$1 AND ${inProgress}
-        AND (o.fulfillment_mode='bespoke' OR $2='finished')
     ), ${queueRoots}
     INSERT INTO public.d4u_order_progress_queue
       (order_id,customer_no,notify_bucket,stage_version_id,version_no,trigger_source,latest_media_at)

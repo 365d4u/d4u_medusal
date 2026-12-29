@@ -2,6 +2,7 @@
 import type { ExecArgs } from '@medusajs/framework/types'
 import { Modules } from '@medusajs/framework/utils'
 import { ensureGenericCustomProduct } from '../lib/generic-custom-product'
+import { withoutGenericLines } from '../modules/customer-account/flow-fulfillment-repair'
 import { backfillProducts } from '../modules/customer-account/order-products'
 import { parseArgs } from 'node:util'
 import { Client } from 'pg'
@@ -127,9 +128,11 @@ async function migrate(db:Connection,kind:keyof typeof sources,apply:boolean,rep
           FROM d4u_flow_order_staging f JOIN d4u_order_source s ON s.source_system='flow_staging' AND s.source_key=f.id
           JOIN d4u_order o ON o.id=s.order_id WHERE f.id=ANY($1) AND o.origin='legacy_flow' AND o.deleted_at IS NULL)
           UPDATE d4u_order o SET detail_json=coalesce(o.detail_json,'{}')||jsonb_build_object('classification',a.c),
-            line_items=CASE WHEN a.c->>'fulfillment_mode' IS DISTINCT FROM o.fulfillment_mode THEN NULL ELSE o.line_items END,
+            line_items=CASE WHEN a.c->>'fulfillment_mode'='standard' THEN ${withoutGenericLines} ELSE o.line_items END,
             fulfillment_mode=coalesce(a.c->>'fulfillment_mode',o.fulfillment_mode),version=o.version+1,updated_at=now()
           FROM candidates a WHERE o.id=a.id AND o.version=a.version AND a.c IS NOT NULL
+            -- A staging snapshot must never undo a live classification or its explicit fallback.
+            AND NOT coalesce(o.detail_json ? 'flow_product_type',false)
             AND o.detail_json->'classification' IS DISTINCT FROM a.c RETURNING o.id`,[batch.map(b=>b.id)])
         stats.updated+=fixed.rows.length
       }

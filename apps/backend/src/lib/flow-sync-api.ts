@@ -1,6 +1,6 @@
 import { createHash,timingSafeEqual } from 'node:crypto'
 import type { MedusaRequest,MedusaResponse } from '@medusajs/framework/http'
-import { flowBatch,flowStateQuery,flowTransfer } from '../shared/contracts'
+import { flowApplyRequest,flowStateQuery,flowTransfer } from '../shared/contracts'
 import { accountDatabase } from '../modules/customer-account/database'
 import { AccountError } from '../modules/customer-account/errors'
 import { applyFlowBatch,syncState } from '../modules/customer-account/flow-sync'
@@ -17,7 +17,7 @@ export function flowSyncApi(action:'state'|'apply-batch'|'media-transferred') {
       return res.status(401).json({code:'FLOW_SYNC_UNAUTHORIZED'})
     try {
       const input=action==='state'?flowStateQuery.safeParse(req.query):
-        action==='apply-batch'?flowBatch.safeParse(req.body):flowTransfer.safeParse(req.body)
+        action==='apply-batch'?flowApplyRequest.safeParse(req.body):flowTransfer.safeParse(req.body)
       if (!input.success) return res.status(400).json({code:'FLOW_SYNC_INVALID'})
       const data=input.data
       const result=await accountDatabase(pool()).run(work=>work.transaction<unknown>(async db=>{

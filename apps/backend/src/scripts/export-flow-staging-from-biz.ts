@@ -54,6 +54,7 @@ export function flowPageSql(offset: number) {
   return `SELECT k.total,k.watermark,
     jsonb_build_object(
       'is_website_order_raw',coalesce(to_jsonb(p)->>'is_website_order_raw',k.website),
+      'product_type',p.product_type,
       'custom_type',coalesce(to_jsonb(p)->>'custom_type',k.custom_type),
       'compat',jsonb_build_object('custom_type',coalesce(to_jsonb(p)#>>'{compat,custom_type}',k.compat_type)),
       'product_no',p.product_no,'product_name',p.product_name,'customer_no',p.customer_no,

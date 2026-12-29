@@ -82,3 +82,18 @@ test('all product types project, with the current type taking precedence over co
   assert.equal(order({product_no:'O',custom_type:'库存品',compat_type:'定制品'}).fulfillment_mode,'standard')
   for (const product_no of [null,'','  ']) assert.equal(order({product_no}),null)
 })
+
+test('G codes take precedence, blank uses legacy fallback, unknown rejects the snapshot',()=>{
+  for (const code of ['G0','G1','G2','G3','GX']) {
+    const standard=['G0','G1'].includes(code)
+    const result=order({product_no:'O',custom_type:standard?'定制品':'库存品',product_type:' '+code.toLowerCase()+' '})
+    assert.equal(result.product_type,code)
+    assert.equal(result.fulfillment_mode,standard?'standard':'bespoke')
+  }
+  for (const product_type of [null,'',' ']) {
+    const result=order({product_no:'O',product_type,compat_type:'定制品'})
+    assert.equal(result.product_type,null)
+    assert.equal(result.fulfillment_mode,'bespoke')
+  }
+  assert.throws(()=>order({product_no:'O',product_type:'G30',custom_type:'高定品'}),/Unknown Flow/)
+})

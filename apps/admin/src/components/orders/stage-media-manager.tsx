@@ -50,7 +50,6 @@ type StageMediaItem = OrderStageMediaResponse['media']
 
 export interface StageMediaManagerProps {
   orderId: string
-  finishedOnly: boolean
   groups: OrderStageMediaGroup[]
   onRefreshOrder: () => Promise<void>
   onOpenLightbox: (media: UnifiedOrderStageMedia) => void
@@ -66,7 +65,6 @@ const MAX_REVISION_NOTE_LENGTH = 2000
 
 export function StageMediaManager({
   orderId,
-  finishedOnly,
   groups,
   onRefreshOrder,
   onOpenLightbox,
@@ -340,7 +338,7 @@ export function StageMediaManager({
       >
         <div className="flex items-center justify-between gap-2">
           <h3 className="text-sm font-semibold text-foreground">
-            {finishedOnly ? t('成品素材', 'Finished Piece Media') : t('阶段素材', 'Stage Media')}
+            {t('阶段素材', 'Stage Media')}
           </h3>
           <Badge variant="muted" className="tabular-nums" data-testid="stage-media-total-count">
             {totalVisibleCount}
@@ -349,7 +347,7 @@ export function StageMediaManager({
 
         <div className="space-y-3">
           {groups.map((group, idx) => {
-            const unlocked = !finishedOnly || group.unlocked
+            const unlocked = group.unlocked
             const stageLabel = translateStageMediaBucket(group.bucket, locale)
             const activeVersion = resolveActiveVersion(group)
             const capacity = computeStageVersionCapacity(
@@ -376,7 +374,7 @@ export function StageMediaManager({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2 min-w-0">
                     <span className="text-xs font-semibold text-foreground">
-                      {finishedOnly ? stageLabel : `${idx + 1}. ${stageLabel}`}
+                      {`${idx + 1}. ${stageLabel}`}
                     </span>
                     <Badge variant="muted" className="px-1.5 py-0 text-[10px] tabular-nums">
                       {t(`可见 ${group.media_count}`, `${group.media_count} visible`)}

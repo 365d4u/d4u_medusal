@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto'
-import type { FlowBatch,FlowSyncState } from '../../shared/contracts'
+import { repairFulfillment, withoutGenericLines } from './flow-fulfillment-repair'
+import { flowProductType, type FlowBatch, type FlowRepairBatch, type FlowSyncState } from '../../shared/contracts'
 import type { Connection } from '../customization/store'
 import { AccountError } from './errors'
 import { genericLine } from './order-products'
@@ -43,6 +44,9 @@ async function syncOrders(db:Connection,batch:FlowBatch) {
   const owners=await flowOrderOwners(db,numbers)
   let line:string|undefined
   for (const order of batch.orders) {
+    const type=flowProductType(order.product_type)
+    if (type==='unknown' || (type && type.fulfillment_mode!==order.fulfillment_mode))
+      throw new AccountError(400,'FLOW_SYNC_INVALID')
     const existing=await findOrder(db,order.order_no)
     if (existing && existing.origin!=='legacy_flow') continue
     // Preserve an existing Flow assignment during review, but never grant a
@@ -58,23 +62,28 @@ async function syncOrders(db:Connection,batch:FlowBatch) {
         (id,order_no,origin,fulfillment_mode,customer_no,title,current_stage,status,
           product_total_cents,shipping_fee_cents,grand_total_cents,total_paid_cents,line_items,detail_json)
       VALUES ($1,$2,'legacy_flow',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,
-        CASE WHEN $4::text IS NULL THEN jsonb_build_object('flow_customer_no',$13::text) END)
+        CASE WHEN $4::text IS NULL OR $14 THEN
+          (CASE WHEN $4 IS NULL THEN jsonb_build_object('flow_customer_no',$13::text) ELSE '{}'::jsonb END)
+          || (CASE WHEN $14 THEN jsonb_build_object('flow_product_type',$15::text) ELSE '{}'::jsonb END)
+        END)
       ON CONFLICT(id) DO UPDATE SET fulfillment_mode=excluded.fulfillment_mode,
         customer_no=excluded.customer_no,title=excluded.title,current_stage=excluded.current_stage,status=excluded.status,
         product_total_cents=excluded.product_total_cents,shipping_fee_cents=excluded.shipping_fee_cents,
         grand_total_cents=excluded.grand_total_cents,total_paid_cents=excluded.total_paid_cents,
-        line_items=CASE WHEN o.fulfillment_mode<>excluded.fulfillment_mode THEN excluded.line_items
-          ELSE coalesce(o.line_items,excluded.line_items) END,
-        detail_json=CASE WHEN excluded.customer_no IS NULL THEN coalesce(o.detail_json,'{}')||excluded.detail_json
-          ELSE o.detail_json-'flow_customer_no' END,
+        line_items=CASE WHEN o.fulfillment_mode<>excluded.fulfillment_mode AND excluded.fulfillment_mode='standard'
+          THEN ${withoutGenericLines} ELSE coalesce(nullif(o.line_items,'[]'::jsonb),excluded.line_items) END,
+        detail_json=CASE WHEN excluded.detail_json IS NULL THEN o.detail_json-'flow_customer_no'
+          ELSE (coalesce(o.detail_json,'{}')-'flow_customer_no')||excluded.detail_json END,
         version=o.version+1,updated_at=now()
       WHERE o.origin='legacy_flow' AND o.deleted_at IS NULL AND (
-        (o.line_items IS NULL AND excluded.line_items IS NOT NULL) OR
+        (nullif(o.line_items,'[]'::jsonb) IS NULL AND excluded.line_items IS NOT NULL) OR
+        ($14 AND o.detail_json->'flow_product_type' IS DISTINCT FROM excluded.detail_json->'flow_product_type') OR
         (o.detail_json->'flow_customer_no' IS DISTINCT FROM excluded.detail_json->'flow_customer_no') OR
         (o.fulfillment_mode,o.customer_no,o.title,o.current_stage,o.status,o.product_total_cents,o.shipping_fee_cents,
           o.grand_total_cents,o.total_paid_cents) IS DISTINCT FROM ($3,$4,$5,$6,$7,$8,$9,$10,$11))`,
       [id,order.order_no,order.fulfillment_mode,owner,order.title,stage,cancelled?'cancelled':order.status,
-        order.product_total_cents,order.shipping_total_cents,order.grand_total_cents,order.total_paid_cents,bespoke?line:null,no])
+        order.product_total_cents,order.shipping_total_cents,order.grand_total_cents,order.total_paid_cents,bespoke?line:null,no,
+        order.product_type!==undefined,type?.product_type??null])
     if (terminal.has(order.status) || terminal.has(stage??'')) await closePendingProgress(db,id,cancelled)
   }
   for (const no of batch.deleted_order_nos) {
@@ -91,10 +100,11 @@ async function syncOrders(db:Connection,batch:FlowBatch) {
   }
 }
 
-export async function applyFlowBatch(db:Connection,batch:FlowBatch) {
+export async function applyFlowBatch(db:Connection,batch:FlowBatch|FlowRepairBatch) {
   // Legacy numbers have no unique index. Serialize batches and reject stale snapshots
   // from another daemon even when a page carries no final checkpoint.
-  await db.query("SELECT pg_advisory_xact_lock(hashtextextended('d4u:flow-sync',0))")
+  if ('action' in batch && !batch.apply) await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+  else await db.query("SELECT pg_advisory_xact_lock(hashtextextended('d4u:flow-sync',0))")
   if (batch.expected_watermark!==undefined) {
     // The state endpoint serializes PostgreSQL timestamps through millisecond JS Dates.
     const {rows:[current]}=await db.query(`SELECT date_trunc('milliseconds',max(cursor_ts))
@@ -102,6 +112,7 @@ export async function applyFlowBatch(db:Connection,batch:FlowBatch) {
       FROM public.d4u_flow_sync_state WHERE stream_key<>'reconcile'`,[batch.expected_watermark])
     if (!current.ok) throw new AccountError(409,'FLOW_SNAPSHOT_STALE')
   }
+  if ('action' in batch) return repairFulfillment(db,batch)
   await syncFlowCustomers(db,batch.customers,batch.conflict_snapshot)
   await syncOrders(db,batch)
   if (batch.reconcile_summary) {

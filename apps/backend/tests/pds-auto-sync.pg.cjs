@@ -178,6 +178,7 @@ test('isolated PG17 PDS Graphile pipeline',async t=>{
   await t.test('protected, hidden, legacy, croper and manual edits',async()=>{
     for (const [n,source,v] of [['TE1','website_admin',true],['TE2','croper',false],['TE3','legacy_shipping_media',true],['TE4','croper',true]]) {
       await order(n,source,v)
+      await sql("UPDATE d4u_order SET fulfillment_mode='standard' WHERE id=$1",[n])
       add(n,'file-'+n)
     }
     const [old]=(await media(main))
@@ -187,6 +188,8 @@ test('isolated PG17 PDS Graphile pipeline',async t=>{
     assert.equal((await media(main))[0].media_url,'https://img.3654u.top/manual.jpg')
     assert.deepEqual((await sql("SELECT status FROM d4u_pds_media_file WHERE order_no LIKE 'TE%' ORDER BY order_no")).map(r=>r.status),
       ['skipped_protected','needs_review','skipped_protected','committed'])
+    assert.deepEqual((await media('TE1')).map(r=>r.source_system),['website_admin'])
+    assert.deepEqual((await media('TE2')).map(r=>r.is_visible),[false])
     assert.equal((await media('TE3'))[0].source_system,'legacy_shipping_media')
     assert.equal((await media('TE4'))[0].source_system,'pds_order_media')
   })
@@ -207,6 +210,24 @@ test('isolated PG17 PDS Graphile pipeline',async t=>{
     assert.equal((await media('CD26DEC1002')).length,0)
     assert.equal((await sql("SELECT * FROM d4u_pds_media_file WHERE pds_file_id IN ('early','file-CD26DEC1002') AND status='needs_review'")).length,2)
     assert.equal((await sql('SELECT * FROM d4u_order_progress_queue')).length,0)
+  })
+  await t.test('unchanged skipped standard receipts are reconsidered once when seen again',async()=>{
+    const no='CD26DEC1667'
+    await order(no)
+    await sql("UPDATE d4u_order SET fulfillment_mode='standard',is_test=true WHERE id=$1",[no])
+    add(no,'flat1')
+    add(no,'flat2')
+    const receipts=()=>sql("SELECT status,last_error FROM d4u_pds_media_file WHERE order_no=$1",[no])
+    await cycle()
+    assert.deepEqual(await receipts(),Array(2).fill({status:'skipped_ineligible',last_error:'stage_guard'}))
+    await sql("UPDATE d4u_order SET is_test=false WHERE id=$1",[no])
+    await cycle()
+    const published=await media(no)
+    assert.deepEqual(published.map(m=>[m.gallery_kind,m.source_system]),Array(2).fill(['sketch','pds_order_media']))
+    assert.deepEqual(await receipts(),Array(2).fill({status:'committed',last_error:null}))
+    await cycle()
+    assert.deepEqual(await media(no),published)
+    assert.deepEqual(await sql('SELECT * FROM d4u_order_progress_queue'),[])
   })
   await t.test('terminal failure cannot strand siblings or cause partial croper replacement',async()=>{
     await order('TE5','croper')

@@ -688,12 +688,13 @@ describe('Item 514 Upgrade Stage 2: Multi-order track, confirm proxy & flow_orde
     }
   })
 
-  it('keeps standard shipping details and only the finished gallery on a mixed notice', () => {
+  it('keeps standard shipping details and all public galleries on a mixed notice', () => {
     const items = [STANDARD_ITEM, MULTI_ITEMS[0]!]
     const view = sanitizeTrackResponse({ ...MULTI_ACTIVE_PAYLOAD, items, summary: computeTrackSummary(items) })
     assert.ok(view?.status === 'active')
     const [standard, bespoke] = view.items
-    assert.deepEqual(standard.media_groups.map(group => group.kind), ['finished'])
+    assert.deepEqual(standard.media_groups.map(group => group.kind), [...ORDER_TRACK_GALLERY_KINDS])
+    assert.equal(standard.focus_stage, 'sketch')
     assert.deepEqual(standard.timeline, [])
     assert.equal(standard.milestone_label, null)
     assert.equal(standard.current_stage, null)
@@ -1180,14 +1181,16 @@ describe('Item 514 Upgrade Stage 2: /track/[token], /api/track/confirm & /pay/[t
     page = null
   })
 
-  it('shows standard finished photos, video, shipping and contact without studio milestones', async () => {
+  it('shows standard stage photos, video, shipping and contact without studio milestones', async () => {
     await page!.goto(`/track/${STANDARD_TOKEN}`, { waitUntil: 'networkidle' })
     const text = await page!.locator('body').innerText()
-    for (const label of ['Gold Band', '#687', 'Shipped', 'SF Express', 'SF687', 'Finished Piece', 'Contact Us']) {
+    for (const label of ['Gold Band', '#687', 'Shipped', 'SF Express', 'SF687', 'Sketch', '3D Design', 'Wax Mold', 'Finished Piece', 'Contact Us']) {
       assert.ok(text.includes(label), label)
     }
-    assert.doesNotMatch(text, /Sketch|2D Design|3D Design|Wax Mold|Casting|Deposit|Crafting Milestones/)
+    assert.doesNotMatch(text, /Deposit|Crafting Milestones/)
     assert.equal(await page!.getByTestId('track-progress-stepper').count(), 0)
+    assert.equal(await page!.getByTestId('track-gallery-focus').getAttribute('data-gallery-kind'), 'sketch')
+    await page!.getByTestId('track-gallery-toggle-finished').click()
     const gallery = page!.getByTestId('track-gallery-body-finished')
     const heroImg = gallery.getByTestId('studio-stage-hero-image')
     assert.equal(await heroImg.evaluate(img => getComputedStyle(img).objectFit), 'contain')

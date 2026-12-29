@@ -72,7 +72,7 @@ export async function loadStages(db:Connection,numbers:string[]) {
       SELECT order_no,NULL::text legacy_staging_id FROM unnest($1::text[]) AS n(order_no)
     ), ${stageMediaOwners}
     SELECT o.id,r.order_no,o.fulfillment_mode FROM resolved r JOIN public.d4u_order o ON o.id=r.owner_id
-    WHERE o.deleted_at IS NULL AND lower(btrim(o.status)) NOT IN ('cancelled','canceled')`,[numbers])
+    WHERE o.deleted_at IS NULL AND NOT o.is_test AND lower(btrim(o.status)) NOT IN ('cancelled','canceled')`,[numbers])
   const ids = orders.map(o=>o.id)
   const {rows:files} = await db.query<Media>(`SELECT id,order_id,upper(btrim(order_no)) order_no,source_system,
     source_report_id,media_url,media_type,version_no,stage_version_id,is_visible,sort_order,
@@ -83,7 +83,7 @@ export async function loadStages(db:Connection,numbers:string[]) {
     WHERE order_id=ANY($1::text[]) ORDER BY version_no,id`,[ids])
   return (number:string,stage:Stage):StageState|undefined=>{
     const order = orders.find(o=>o.order_no===number)
-    if (!order || (order.fulfillment_mode==='standard' && stage!=='finished')) return
+    if (!order) return
     return {order,stage,media:files.filter(m=>m.gallery_kind===stage && (m.order_id===order.id || m.order_no===number)),
       versions:versions.filter(v=>v.order_id===order.id && v.stage_bucket===stage)}
   }

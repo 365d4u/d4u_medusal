@@ -512,9 +512,7 @@ export function sanitizeUnifiedOrderForPreview(
       product_public_url: productPublicUrl,
       line_items: lineItems,
       pending_payments: [],
-      stage_media_groups: stageMediaGroups?.filter(
-        (group): group is StoreStageMediaGroup & { bucket: 'finished' } => group.bucket === 'finished'
-      ),
+      stage_media_groups: stageMediaGroups?.filter(group => group.versions.length > 0),
     }
   }
   const stageMedia = {} as Record<StoreMediaStage, StudioMedia[]>

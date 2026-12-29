@@ -109,8 +109,8 @@ export interface UnifiedOrder extends UnifiedOrderSummary, Milestones, Tracking 
   spec_json: unknown
 }
 export const ORDER_STAGE_MEDIA_BUCKETS = ['sketch','cad','wax','casting','finished'] as const
-export function orderMediaBuckets(mode:UnifiedFulfillmentMode):readonly OrderStageMediaBucket[] {
-  return mode === 'standard' ? ['finished'] : ORDER_STAGE_MEDIA_BUCKETS
+export function orderMediaBuckets(_mode:UnifiedFulfillmentMode):readonly OrderStageMediaBucket[] {
+  return ORDER_STAGE_MEDIA_BUCKETS
 }
 export const MAX_STAGE_MEDIA_PER_VERSION = 9
 export function stageMediaLimit(bucket:OrderStageMediaBucket) {

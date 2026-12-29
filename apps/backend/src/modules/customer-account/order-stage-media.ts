@@ -51,9 +51,8 @@ export const ownedMediaCtes = `batch AS (
 
 async function ownedOrderMediaBatch(db:Connection,ids:string[],includeHidden:boolean) {
   const {rows} = await db.query<OwnedMedia & {order_id:string}>(`WITH files AS (
-      SELECT m.* FROM public.d4u_order_stage_media m JOIN public.d4u_order o ON o.id=m.order_id
+      SELECT m.* FROM public.d4u_order_stage_media m
       WHERE m.order_id=ANY($1::text[]) AND (m.is_visible OR $2)
-        AND (o.fulfillment_mode='bespoke' OR m.gallery_kind='finished')
     ), ${ownedMediaCtes}
     SELECT * FROM owned ORDER BY order_id,gallery_kind,captured_at NULLS FIRST,sort_order,id`,[ids,includeHidden])
   return rows
@@ -102,9 +101,7 @@ export async function mirrorOrderMedia(db:Connection,ids:string[]) {
     INSERT INTO public.d4u_order_stage_media AS m
       (id,source_system,source_report_id,${fields.join(',')})
     SELECT id,source_system,source_report_id,
-      CASE WHEN gallery_kind='finished' OR EXISTS (
-        SELECT 1 FROM public.d4u_order o WHERE o.id=resolved.owner_id AND o.fulfillment_mode='bespoke'
-      ) THEN owner_id END,legacy_staging_id,coalesce(legacy_order_no,order_no),
+      owner_id,legacy_staging_id,coalesce(legacy_order_no,order_no),
       gallery_kind,media_type,
       media_role,media_url,crop_index,sort_order,is_visible,captured_at,snapshot_at FROM resolved
     WHERE source_system<>$2 OR NOT EXISTS (

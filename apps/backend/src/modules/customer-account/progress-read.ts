@@ -179,7 +179,7 @@ export async function resolveProgressLink(db:Connection,token:string):Promise<Or
       return {...item,...(standard && {fulfillment_mode:order.fulfillment_mode,order_status:standardStatus(order),
           shipping_carrier:order.shipping_carrier,tracking_number:order.tracking_number,milestone_label:null,
           current_stage:order.current_stage==='shipping' || order.current_stage==='delivered'?order.current_stage:null}),
-        focus_stage:standard?'finished':item.focus_stage??latest.get(row.order_id)?.kind??null,
+        focus_stage:item.focus_stage??latest.get(row.order_id)?.kind??null,
         timeline:standard?[]:studioStages.map(stage=>({stage,updated_at:order[`${stage}_at`]?.toISOString()??null})),
         media_groups:groups.get(row.order_id)!.map(g=>({...g,media:g.media.slice(-24)})),
         payment_url:payments && item.status==='confirmed_unpaid' && row.payable ? '/pay/'+row.payment_card_token : null}
@@ -210,7 +210,7 @@ export async function listProgressLinks(db:Connection,limit:number,offset:number
   const all = await readItems(db,rows.map(l=>l.id))
   const {rows:orders} = await db.query<ProgressOrder>(`SELECT id AS order_id,order_no,title,current_stage,fulfillment_mode,
       line_items->0->>'product_title' product_title,CASE WHEN NOT EXISTS (
-      SELECT 1 FROM d4u_order_stage_media m WHERE m.order_id=o.id AND m.media_url=o.preview_url AND (NOT m.is_visible OR (o.fulfillment_mode='standard' AND m.gallery_kind<>'finished'))
+      SELECT 1 FROM d4u_order_stage_media m WHERE m.order_id=o.id AND m.media_url=o.preview_url AND NOT m.is_visible
     ) THEN o.preview_url END preview_url FROM d4u_order o WHERE id=ANY($1::text[])`,[all.map(i=>i.order_id)])
   const byId = new Map(orders.map(o=>[o.order_id,o]))
   return {count,limit,offset,links:rows.map(l=>{

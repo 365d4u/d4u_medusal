@@ -23,7 +23,7 @@ const orderProjection = `SELECT o.id order_id,coalesce(o.customer_no,native.owne
   o.grand_total_cents::text,o.total_paid_cents::text,o.paid_ratio_bps,
   CASE WHEN NOT EXISTS (SELECT 1 FROM public.d4u_order_stage_media m
     WHERE m.order_id=o.id AND m.media_url=o.preview_url AND
-      (NOT m.is_visible OR (o.fulfillment_mode='standard' AND m.gallery_kind<>'finished'))) THEN o.preview_url END preview_url,
+      NOT m.is_visible) THEN o.preview_url END preview_url,
   o.sketch_at,o.cad_at,o.production_at,o.ready_at,o.shipping_at,o.delivered_at,
   ARRAY(SELECT DISTINCT upper(btrim(n)) FROM public.d4u_order_source s
     LEFT JOIN public.d4u_flow_order_staging f ON s.source_system='flow_staging' AND f.id=s.source_key

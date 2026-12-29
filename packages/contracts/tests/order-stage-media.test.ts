@@ -22,12 +22,14 @@ test('bespoke media is independent of order stage, status and previous uploads',
   }
 })
 
-test('standard orders only accept finished pieces without production prerequisites',()=>{
+test('standard orders share every bucket and keep cancellation and visibility guards',()=>{
   const standard={...order,fulfillment_mode:'standard' as const}
-  assert.equal(evaluateOrderStageMediaAccess({...standard,status:'cancelled'})[0].unlocked,false)
+  assert.ok(evaluateOrderStageMediaAccess({...standard,status:'cancelled'}).every(a=>!a.unlocked))
   const access=evaluateOrderStageMediaAccess(standard,[file('cad'),file('finished')])
-  assert.deepEqual(access.map(a=>[a.bucket,a.unlocked,a.can_create_version,a.media_count]),[['finished',true,true,1]])
-  assert.equal(evaluateOrderStageMediaAccess(standard,[file('finished',1,false)])[0].can_create_version,false)
+  assert.deepEqual(access.map(a=>a.bucket),ORDER_STAGE_MEDIA_BUCKETS)
+  assert.ok(access.every(a=>a.unlocked))
+  assert.deepEqual(access.filter(a=>a.can_create_version).map(a=>[a.bucket,a.media_count]),[['cad',1],['finished',1]])
+  assert.equal(evaluateOrderStageMediaAccess(standard,[file('finished',1,false)])[4].can_create_version,false)
 })
 
 test('only visible files in the newest version enable a revision of that bucket',()=>{

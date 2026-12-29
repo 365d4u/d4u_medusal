@@ -229,7 +229,7 @@ test('Biz SQL runs read-only against Flow-shaped relations and includes owners w
     CREATE TABLE new_products_with_work_fields(product_no text,product_name text,customer_no text,
       product_stage text,current_stage_status text,total_price_amount numeric,total_received_amount numeric,
       preview_image_raw text,reference_media_raw text,shipping_company text,tracking_no text,
-      shipped_at_raw text,logistics_estimated_arrival text);
+      shipped_at_raw text,logistics_estimated_arrival text,product_type text);
     CREATE TABLE new_product_media(id int,product_no text,category text,url varchar);
     CREATE TABLE new_product_all_status(product_stage text,current_stage_status text,is_active boolean,
       english_label text,sort_order int,option_id int);
@@ -245,6 +245,7 @@ test('Biz SQL runs read-only against Flow-shaped relations and includes owners w
       ('CD1','One','CUS1','完成阶段',NULL,100.50,-1.50,'[]','[{"url":"https://img.365d4u.cn/ref.jpg"}]'),
       ('CD2','Two',NULL,'完成阶段',NULL,NULL,NULL,'invalid','[]'),
       ('CD3','Three',NULL,'阶段','状态',NULL,NULL,NULL,NULL);
+    UPDATE new_products_with_work_fields SET product_type='G2' WHERE product_no='CD1';
     INSERT INTO new_product_all_status VALUES ('完成阶段','',true,'Completed',0,1);
     INSERT INTO new_product_after_sale_status_cache VALUES ('CD2',1,'售后反馈');
     INSERT INTO new_product_status_change VALUES ('CD1','首稿阶段',NULL,NULL,NULL,'new_products_trigger',NULL,'2026-05-01');
@@ -258,8 +259,27 @@ test('Biz SQL runs read-only against Flow-shaped relations and includes owners w
   assert.equal(rows[0].product.multi_cus_same_email,true)
   assert.deepEqual(rows.map(r => r.product.status),['Completed','After-Sales Feedback','阶段-状态'])
   const first = projectFlowProduct(rows[0].product)
+  assert.equal(first.classification.product_type,'G2')
+  assert.equal(first.classification.fulfillment_mode,'bespoke')
   assert.equal(first.paid_cents,-150)
   assert.equal(first.preview_url,cdn+'ref.jpg')
   assert.deepEqual(first.detail_json.stage_updates,{sketch:'2026-05-01'})
   assert.deepEqual(first.detail_json.payments,[{amount_cents:1000,paid_at:'2026-05-03'}])
+})
+
+test('G codes override conflicting history, empty preserves legacy review, unknown stays pending',()=>{
+  const input={...sample,custom_type:'库存品',compat:{custom_type:'定制品'}}
+  for (const product_type of ['g0',' G1 ','G2','G3',' gx ']) {
+    const c=projectFlowProduct({...input,product_type}).classification
+    assert.equal(c.product_type,product_type.trim().toUpperCase())
+    assert.equal(c.fulfillment_mode,['g0',' G1 '].includes(product_type)?'standard':'bespoke')
+    assert.equal(c.pending,false)
+  }
+  for (const product_type of [null,'','  ']) {
+    assert.equal(projectFlowProduct({...input,product_type}).classification.pending,true)
+    assert.equal(projectFlowProduct({...input,product_type,custom_type:null}).classification.fulfillment_mode,'bespoke')
+  }
+  const unknown=projectFlowProduct({...sample,custom_type:'定制品',product_type:'G4'}).classification
+  assert.equal(unknown.pending,true)
+  assert.equal(unknown.fulfillment_mode,null)
 })

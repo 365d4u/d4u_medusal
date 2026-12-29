@@ -39,7 +39,7 @@ async function state(db:Connection,id:string,lock=true) {
 function requireAccess({groups}:Awaited<ReturnType<typeof state>>,bucket:OrderStageMediaBucket,version?:number) {
   const group = groups.find(g=>g.bucket===bucket)
   if (!group) throw new AccountError(400,'INVALID_STAGE_MEDIA_BUCKET',undefined,
-    {stage_bucket:bucket,message:'标品订单仅支持成品素材'})
+    {stage_bucket:bucket,message:'无效的素材阶段'})
   if (group.lock_reason_code) throw new AccountError(409,group.lock_reason_code,undefined,
     {stage_bucket:bucket,message:group.lock_reason_message})
   if (version!==undefined && !group.versions.some(v=>v.version_no===version))

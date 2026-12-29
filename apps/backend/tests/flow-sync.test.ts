@@ -230,6 +230,32 @@ if (process.env.FLOW_SYNC_TEST_PG_DIR) test('PG17 real Medusa router, atomic wat
     assert.deepEqual(await read(),{...expected,current_stage:'cad',total_paid_cents:'200',version:5})
   })
 
+  await t.test('typed updates preserve historical evidence, support old workers, and reject mixed contracts',async()=>{
+    const submit=(product_type:string|null|undefined,fulfillment_mode='standard',status=200)=>
+      request('apply-batch',{orders:[{...order,order_no:'TYPE987',customer_no:'UNRESOLVED987',
+        product_type,fulfillment_mode}]},status)
+    await submit('GX','standard',400)
+    await submit('G42','standard',400)
+    await submit(' g0 ')
+    const read=()=>one(`SELECT version,fulfillment_mode,detail_json,line_items->0->>'sku' sku
+      FROM d4u_order WHERE order_no='TYPE987'`)
+    const evidence={flow_customer_no:'UNRESOLVED987',flow_product_type:'G0'}
+    assert.deepEqual(await read(),{version:1,fulfillment_mode:'standard',detail_json:evidence,sku:null})
+    await db.query(`UPDATE d4u_order SET detail_json=detail_json||'{"classification":{"pending":false}}'
+      WHERE order_no='TYPE987'`)
+    await submit('G1')
+    await submit(undefined)
+    await submit('G1')
+    assert.deepEqual(await read(),{version:2,fulfillment_mode:'standard',sku:null,
+      detail_json:{...evidence,flow_product_type:'G1',classification:{pending:false}}})
+    await submit('G3','bespoke')
+    assert.equal((await read()).sku,'CUSTOM-JEWELRY-GENERIC')
+    await submit(null)
+    await submit(null)
+    assert.deepEqual(await read(),{version:4,fulfillment_mode:'standard',sku:null,
+      detail_json:{...evidence,flow_product_type:null,classification:{pending:false}}})
+  })
+
   await t.test('CUS002634 attaches only unique unowned Flow orders when the final conflict clears atomically',async()=>{
     const customer_no='CUS002634',email='item770@example.test'
     await db.query(`INSERT INTO d4u_customer_profile(customer_no,source,audit_status) VALUES
@@ -275,5 +301,24 @@ if (process.env.FLOW_SYNC_TEST_PG_DIR) test('PG17 real Medusa router, atomic wat
     await request('apply-batch',evidence)
     await request('apply-batch',{customers:[{customer_no,emails:[email]}]})
     assert.deepEqual(await attached(),expected)
+  })
+
+  await t.test('classification repair rejects invalid batches and stale watermarks before writes',async()=>{
+    const body={action:'repair-fulfillment-mode',expected_watermark:null,products:[{order_no:'TYPE987',product_type:'GX'}]}
+    await request('apply-batch',{...body,products:[{order_no:'TYPE987',product_type:'G5'}]},400)
+    await request('apply-batch',{...body,orders:[]},400)
+    await request('apply-batch',{...body,apply:true,expected_watermark:'2025-01-01T00:00:00Z'},409)
+    const expected_watermark=(await request('state')).streams.find((s:{stream_key:string})=>s.stream_key==='new_products').cursor_ts
+    const repair=(apply?:boolean)=>request('apply-batch',{...body,expected_watermark,apply})
+    const before=await one("SELECT * FROM d4u_order WHERE order_no='TYPE987'")
+    assert.equal(before.version,4)
+    assert.equal((await repair()).counts.standard_to_bespoke,1)
+    assert.deepEqual(await one("SELECT * FROM d4u_order WHERE order_no='TYPE987'"),before)
+    assert.equal((await repair(true)).counts.standard_to_bespoke,1)
+    assert.equal((await repair(false)).counts.same,1)
+    const after=await one("SELECT * FROM d4u_order WHERE order_no='TYPE987'")
+    assert.equal(after.line_items[0].sku,'CUSTOM-JEWELRY-GENERIC')
+    assert.deepEqual(after,{...before,fulfillment_mode:'bespoke',version:5,updated_at:after.updated_at,
+      line_items:after.line_items,detail_json:{...before.detail_json,flow_product_type:'GX'}})
   })
 })

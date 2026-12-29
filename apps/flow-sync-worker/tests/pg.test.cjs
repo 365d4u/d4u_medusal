@@ -39,7 +39,7 @@ test('PG17 Flow to real Medusa routes and local object storage',{skip:!process.e
     CREATE TABLE new_product_all_status(product_stage text,current_stage_status text,english_label text,
       is_active boolean DEFAULT true,sort_order int,option_id bigint);
     CREATE TABLE new_product_after_sale_status_cache(product_no text,record_count int);
-    CREATE TABLE new_products(product_no text PRIMARY KEY,custom_type text,product_name text,customer_no text,
+    CREATE TABLE new_products(product_no text PRIMARY KEY,product_type text,custom_type text,product_name text,customer_no text,
       product_stage text,current_stage_status text,logistics_current_status text,total_price_amount numeric,
       shipping_fee numeric,received numeric,
       updated_at timestamp DEFAULT (now() AT TIME ZONE 'Asia/Shanghai'));
@@ -340,4 +340,89 @@ test('PG17 Flow to real Medusa routes and local object storage',{skip:!process.e
   assert.deepEqual(await one("SELECT notify_bucket,status FROM d4u_order_progress_queue WHERE order_id='o'"),
     {notify_bucket:'finished',status:'pending'})
   assert.equal((await one("SELECT count(*)::int n FROM d4u_order_stage_media WHERE media_url LIKE '%.cn/%'")).n,0)
+  await t.test('incremental polls read product_type, persist same-mode changes and reject unknown codes',async()=>{
+    const read=()=>one(`SELECT fulfillment_mode,detail_json->>'flow_product_type' code,version
+      FROM d4u_order WHERE order_no='O12'`)
+    const start=(await read()).version
+    for (const [product_type,mode,delta] of [[' gx ','bespoke',1],['G0','standard',2],['G1','standard',3],['G1','standard',3]]) {
+      await flow.query("UPDATE new_products SET product_type=$1,updated_at=now() AT TIME ZONE 'Asia/Shanghai' WHERE product_no='O12'",[product_type])
+      await syncOnce()
+      assert.deepEqual(await read(),{fulfillment_mode:mode,code:product_type.trim().toUpperCase(),version:start+delta})
+    }
+    const before=(await request('state')).streams
+    await flow.query("UPDATE new_products SET product_type='G9' WHERE product_no='O12'")
+    await assert.rejects(syncOnce(),/Unknown Flow/)
+    assert.deepEqual((await request('state')).streams,before)
+    await flow.query("UPDATE new_products SET product_type='G1' WHERE product_no='O12'")
+  })
+
+  await t.test('repair-fulfillment-mode dry run, 1824 flips, evidence-only edits, quarantine and replay',async()=>{
+    process.env.BATCH_SIZE='200'
+    const command='repair-fulfillment-mode'
+    for (const args of [['--since','2026-01-01'],['--apply','--dry-run'],['--once'],['--apply','--apply']])
+      await assert.rejects(cli(command,...args))
+    await flow.query(`INSERT INTO new_products(product_no,product_type)
+      SELECT 'FIX'||n,CASE WHEN n<=1808 THEN 'G0' ELSE 'G3' END FROM generate_series(1,1824) n;
+      INSERT INTO new_products(product_no,product_type,product_name) VALUES
+        ('META','G1',NULL),('STD','G2',NULL),('LOCALTEST','G2',NULL),('REVIEW','G3',NULL),
+        ('NATIVE','GX',NULL),('DUP','GX',NULL),('MISSING','G0',NULL),('REMOVED','G2',NULL),
+        ('SOURCEDUP','G0',NULL),(' sourcedup ','G2',NULL),('FILTER','GX','[Test] x'),
+        ('TEST_WEB_987','G1',NULL),('UNKNOWN','G9',NULL)`)
+    await db.query(`INSERT INTO d4u_order(id,order_no,origin,fulfillment_mode,title,customer_no,status,current_stage,
+        product_total_cents,grand_total_cents,total_paid_cents,detail_json,line_items)
+      SELECT 'fix'||n,'FIX'||n,'legacy_flow',CASE WHEN n<=1808 THEN 'bespoke' ELSE 'standard' END,'Retail',
+        'C1','shipping','shipping',1000,1200,500,'{"classification":{"pending":false},"flow_customer_no":"keep"}',
+        CASE WHEN n<=1808 THEN (SELECT line_items FROM d4u_order WHERE id='o') END
+      FROM generate_series(1,1824) n;
+      UPDATE d4u_order SET line_items=line_items||'[{"sku":"REAL","is_generic_custom_product":false}]' WHERE id='fix1';
+      INSERT INTO d4u_order_progress_queue(order_id,customer_no,notify_bucket,status)
+        VALUES ('fix1','C1','cad','notified'),('fix1824','C1','finished','pending');
+      INSERT INTO d4u_order(id,order_no,origin,title,is_test,medusa_order_id,detail_json,deleted_at) VALUES
+        ('meta','META','legacy_flow','meta',false,NULL,'{"flow_product_type":"G0"}',NULL),
+        ('test','LOCALTEST','legacy_flow','test',true,NULL,NULL,NULL),
+        ('pending','REVIEW','legacy_flow','pending',false,NULL,'{"classification":{"pending":true}}',NULL),
+        ('native','NATIVE','legacy_flow','native',false,'real-native',NULL,NULL),
+        ('dup','DUP','legacy_flow','duplicate',false,NULL,NULL,NULL),
+        ('other',' dup ','website_admin','other',false,NULL,NULL,NULL),
+        ('removed','REMOVED','legacy_flow','removed',false,NULL,NULL,now())`)
+    const snapshot=async()=>one(`SELECT
+      (SELECT jsonb_agg(CASE WHEN id LIKE 'fix%' OR id='meta' THEN
+        (to_jsonb(o)-ARRAY['fulfillment_mode','version','updated_at','line_items','detail_json'])
+         ||jsonb_build_object('detail',detail_json-'flow_product_type') ELSE to_jsonb(o) END ORDER BY id)
+         FROM d4u_order o) orders,
+      (SELECT jsonb_agg(q ORDER BY order_id) FROM d4u_order_progress_queue q) queue,
+      (SELECT jsonb_agg(s ORDER BY stream_key) FROM d4u_flow_sync_state s) cursors,
+      (SELECT count(*) FROM d4u_order_payment_link) links,
+      (SELECT count(*) FROM notification) notices,
+      (SELECT count(*) FROM d4u_customer_auth_mail_outbox) mail`)
+    const revisions=()=>one("SELECT sum(version) versions,max(updated_at) latest FROM d4u_order")
+    const before=await snapshot(),v=await revisions()
+    await assert.rejects(cli(command,'--apply'))
+    await flow.query("DELETE FROM new_products WHERE product_no='UNKNOWN'")
+    const dry=await cli(command)
+    assert.equal(dry.dry_run,true)
+    assert.deepEqual(dry.counts,{same:1,bespoke_to_standard:1808,standard_to_bespoke:16,metadata_only:1,
+      lines_only:0,skipped_duplicate:1,skipped_missing:2,skipped_non_flow:1,skipped_test:1,
+      skipped_native_conflict:1,skipped_pending:1,skipped_invalid_snapshot:0,skipped_source_duplicate:2,skipped_source_key:0})
+    assert.equal(dry.samples.length,9)
+    assert.doesNotMatch(JSON.stringify(dry),/FIX\d|LOCALTEST|NATIVE|DUP|C1|REVIEW/)
+    assert.deepEqual(await revisions(),v)
+    assert.deepEqual(await snapshot(),before)
+    const applied=await cli(command,'--apply')
+    assert.deepEqual(applied,{...dry,dry_run:false})
+    const after=await revisions()
+    assert.equal(+after.versions-Number(v.versions),1825)
+    assert.equal((await one(`SELECT count(*)::int n FROM d4u_order WHERE id LIKE 'fix%'
+      AND version=2 AND fulfillment_mode='standard' AND detail_json->>'flow_product_type'='G0' AND line_items IS NULL`)).n,1807)
+    assert.deepEqual((await one("SELECT line_items FROM d4u_order WHERE id='fix1'")).line_items,
+      [{sku:'REAL',is_generic_custom_product:false}])
+    assert.equal((await one(`SELECT count(*)::int n FROM d4u_order WHERE id LIKE 'fix%'
+      AND version=2 AND fulfillment_mode='bespoke' AND detail_json->>'flow_product_type'='G3'
+      AND line_items->0->>'sku'='CUSTOM-JEWELRY-GENERIC'`)).n,16)
+    const repeat=await cli(command,'--dry-run')
+    assert.deepEqual(repeat.counts,{...dry.counts,same:1826,bespoke_to_standard:0,standard_to_bespoke:0,metadata_only:0})
+    assert.deepEqual((await cli(command,'--apply')).counts,repeat.counts)
+    assert.deepEqual(await revisions(),after)
+    assert.deepEqual(await snapshot(),before)
+  })
 })

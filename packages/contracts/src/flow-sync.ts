@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { flowProductType, flowProductTypes } from './flow-product-type'
 
 const text = (n:number) => z.string().trim().min(1).max(n).regex(/^[^\x00-\x1f\x7f]+$/)
 const key = text(128).toUpperCase()
@@ -11,11 +12,29 @@ const customer = z.strictObject({
   updated_at:timestamp.nullish(),
   crm_id:text(128).nullish(), phone:text(128).nullish(), contact_channel:text(128).nullish(),
 })
+const productType = z.string().trim().toUpperCase().transform(value=>value || null)
+  .pipe(z.enum(flowProductTypes).nullable())
 const order = z.strictObject({
+  product_type:productType.nullish(),
   order_no:key, customer_no:key.nullable(), fulfillment_mode:z.enum(['standard','bespoke']),
   title:text(500), status:text(100).toLowerCase(), current_stage:text(100).toLowerCase().nullable(),
   product_total_cents:cents.nullable(), shipping_total_cents:cents, grand_total_cents:cents.nullable(), total_paid_cents:cents,
+}).refine(o=>{
+  const type=flowProductType(o.product_type)
+  return type===null || (type!=='unknown' && type.fulfillment_mode===o.fulfillment_mode)
 })
+
+// A distinct, strict request on the existing authenticated apply-batch endpoint.
+// No full order, customer, cursor or notification fields are accepted.
+export const flowRepairBatch = z.strictObject({
+  action:z.literal('repair-fulfillment-mode'),
+  apply:z.boolean().default(false),
+  expected_watermark:timestamp.nullable(),
+  products:z.array(z.strictObject({
+    order_no:key,product_type:z.string().trim().toUpperCase().pipe(z.enum(flowProductTypes)),
+  })).min(1).max(250),
+}).refine(b=>new Set(b.products.map(p=>p.order_no)).size===b.products.length)
+export type FlowRepairBatch = z.infer<typeof flowRepairBatch>
 const media = z.strictObject({
   order_no:key, source_media_id:text(128).nullish(), source_url:text(2048).refine(value=>{
     try {
@@ -52,6 +71,7 @@ export const flowBatch = z.strictObject({
 }).refine(b=>!b.conflict_snapshot || (!b.customers.length && b.expected_watermark!==undefined &&
   (b.expected_watermark===null || Date.parse(b.conflict_snapshot.snapshot_at)>=Date.parse(b.expected_watermark))))
 export type FlowBatch = z.infer<typeof flowBatch>
+export const flowApplyRequest = z.union([flowBatch,flowRepairBatch])
 export const flowMediaKey = /^c365\/order-media\/finished\/([0-9a-f]{2})\/([0-9a-f]{64})\.(webp|mp4)$/
 const receipt = {job_id:text(128),lease:text(128).optional()}
 export const flowTransfer = z.discriminatedUnion('status',[

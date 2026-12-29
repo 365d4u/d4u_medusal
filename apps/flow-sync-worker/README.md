@@ -49,7 +49,7 @@ dry-run 只读取水位和源快照。正式同步按客户、订单、发货素
 
 升级时先更新后端，再更新 worker。旧后端会拒绝新增的客户字段 `updated_at`，新后端兼容不带该字段的旧 worker。客户更新时间保留源库微秒精度，同一批的重复 `crm_id` 归更新时间最新的客户，时间相同或均缺失时按客户号升序取首位。其余客户保留档案并清空该绑定。后端在同一事务内先释放旧归属再写入新归属，水位按毫秒比较。
 
-- new_products 和 new_product_media 的本地 timestamp 按 Asia/Shanghai 解释，其他时间列为 timestamptz。订单、媒体和对账均排除空单号、TEST_WEB_ 前缀或标题以 [Test] 开头的测试单。主分类非空时以主分类为准，否则回退到 new_product_custom_type_compat。定制品、高定品、半定品为 bespoke，库存品、模板标品及缺失或未知分类为 standard。补填后可双向切换。仅 bespoke 使用通用定制商品。
+- new_products 和 new_product_media 的本地 timestamp 按 Asia/Shanghai 解释，其他时间列为 timestamptz。订单、媒体和对账均排除空单号、TEST_WEB_ 前缀或标题以 [Test] 开头的测试单。优先读取 product_type，去首尾空白并转大写。G0、G1 为 standard，G2、G3、GX 为 bespoke；非空未知码中止本轮，不推进水位。空码沿用 custom_type，主值为空才取 new_product_custom_type_compat.custom_type，定制品、高定品、半定品为 bespoke，其余为 standard。仅 bespoke 使用通用定制商品。存量仅修分类请按[校正说明](../../docs/website-worker.md#flow-产品订单分类校正item-987)运行 `repair-fulfillment-mode --dry-run`。
 - Flow 订单只认来源 `legacy_flow_migration`、活跃、未合并、审核 `ok` 或 `clean` 且无 conflict/hold 身份的档案。客户增量、冲突对账和合档时，按 `detail_json.flow_customer_no` 补绑未删除、非测试、无原生单关联且单号唯一的无主 `legacy_flow` 订单，更新版本和时间并移除已消费的客户号。明确清空的客户号不可回退。没有此字段时，沿用原有的 `ok` 档案和 flow_staging 来源映射规则，无映射时要求两侧单号唯一。
 - 每轮正式同步提交 `new_products` 水位时，后端沿 `idx_d4u_order_customer` 的空客户号范围巡检一页，最多处理 250 行。分页位置保存在 `last_stats.repair_after`，按创建时间降序、订单 ID 升序推进，到末尾后下一轮从头开始。没有源增量也能补绑，无需改 Flow 更新时间。dry-run、指定日期回扫和摘要对账均不触发此巡检。
 - 付款明细 new_product_payment_detail_allocations 变更只决定哪些订单需要刷新。按 product_no 从 new_products_with_work_fields 读取 total_received_amount 作为整单实付。商品价 total_price_amount 缺失或为负时商品额和总价都传 null，已知总价只加一次 shipping_fee，负运费和负实付归零。
@@ -101,6 +101,8 @@ sudo systemctl is-active testmedusa-flow@sync.service testmedusa-flow@media.serv
 ```
 
 ## 本地验收
+
+纯函数来自 `packages/contracts/src/flow-product-type.ts`。变更后在本包执行 `npm run sync:shared`，提交生成文件。构建自动执行 `check:shared`，独立发布包使用随包提供的副本。
 
 ```sh
 npm ci

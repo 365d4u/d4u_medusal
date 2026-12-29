@@ -864,7 +864,8 @@ async function exercisePayments(t:TestContext,{db,rt,psp,id}:Awaited<ReturnType<
     }
     const items=ids.map(order_id=>({order_id,amount_cents:0}))
     delete process.env.ORDER_PROGRESS_PAYMENT_ENABLED
-    await result(admin,{items:[{...items[1],focus_stage:'cad'}]},400)
+    const cadLink=await result(admin,{items:[{...items[1],focus_stage:'cad'}]},201)
+    assert.equal((await result(trackPath,{token:cadLink.track_url.split('/').pop()})).items[0].focus_stage,'cad')
     const single=await result('/admin/order-progress',{items:[items[1]],create_short_link:true},201)
     assert.ok(single.short_url)
     const issue=async()=>{
@@ -878,8 +879,9 @@ async function exercisePayments(t:TestContext,{db,rt,psp,id}:Awaited<ReturnType<
       assert.deepEqual([piece.order_no,piece.product_title,piece.fulfillment_mode,piece.order_status,
         piece.shipping_carrier,piece.tracking_number,piece.timeline,piece.next_amount_cents,piece.payment_url],
         ['#687','Gold Band','standard','shipping','顺丰','SF687',[],0,null])
-      assert.deepEqual(piece.media_groups.map(group=>group.kind),['finished'])
-      assert.deepEqual(piece.media_groups[0].media.map(m=>m.url).sort(),
+      assert.deepEqual(piece.media_groups.map(group=>group.kind),['sketch','cad','wax','casting','finished'])
+      assert.deepEqual(piece.media_groups[1].media,[{type:'image',url:cdn+'cad.jpg'}])
+      assert.deepEqual(piece.media_groups[4].media.map(m=>m.url).sort(),
         [cdn+'finished.jpg',...Array.from({length:14},(_,i)=>cdn+'finished-'+(i+1)+'.jpg')].sort())
       return token
     }
