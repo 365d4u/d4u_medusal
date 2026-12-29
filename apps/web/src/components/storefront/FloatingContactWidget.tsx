@@ -112,20 +112,40 @@ function getPositionClasses(
   mobileTabBarVisible: boolean
 ): string {
   if (layoutMode === 'pdp') {
-    // Sit cleanly above the mobile TabBar (88px) / PDP sticky bottom bar on mobile and desktop (~72px)
+    // Sit cleanly above the mobile TabBar (88px) / PDP sticky bottom bar on mobile and desktop (~72px),
+    // and elevate into the desktop widescreen right-middle focal zone on >= 1024px.
+    return mobileTabBarVisible
+      ? 'right-3 sm:right-6 lg:right-[32px] xl:right-[36px] bottom-[calc(env(safe-area-inset-bottom,0px)+88px)] md:bottom-[84px] lg:bottom-[clamp(120px,16vh,184px)]'
+      : 'right-3 sm:right-6 lg:right-[32px] xl:right-[36px] bottom-[calc(env(safe-area-inset-bottom,0px)+78px)] md:bottom-[84px] lg:bottom-[clamp(120px,16vh,184px)]'
+  }
+  if (layoutMode === 'listing') {
+    // On mobile listing routes, lift strictly above the centered Filter & Sort pill (which clears the 5-tab bar)
+    return mobileTabBarVisible
+      ? 'right-3 bottom-[calc(env(safe-area-inset-bottom,0px)+146px)] md:right-6 md:bottom-6 lg:right-[32px] xl:right-[36px] lg:bottom-[clamp(120px,16vh,184px)]'
+      : 'right-3 bottom-[calc(env(safe-area-inset-bottom,0px)+82px)] md:right-6 md:bottom-6 lg:right-[32px] xl:right-[36px] lg:bottom-[clamp(120px,16vh,184px)]'
+  }
+  return mobileTabBarVisible
+    ? 'right-3 md:right-6 lg:right-[32px] xl:right-[36px] bottom-[calc(env(safe-area-inset-bottom,0px)+88px)] md:bottom-6 lg:bottom-[clamp(120px,16vh,184px)]'
+    : 'right-3 md:right-6 lg:right-[32px] xl:right-[36px] bottom-[calc(env(safe-area-inset-bottom,0px)+12px)] md:bottom-6 lg:bottom-[clamp(120px,16vh,184px)]'
+}
+
+function getDockPositionClasses(
+  layoutMode: Exclude<FloatingContactLayoutMode, 'hidden'>,
+  mobileTabBarVisible: boolean
+): string {
+  if (layoutMode === 'pdp') {
     return mobileTabBarVisible
       ? 'right-3 sm:right-6 lg:right-[32px] xl:right-[36px] bottom-[calc(env(safe-area-inset-bottom,0px)+88px)] md:bottom-[84px]'
       : 'right-3 sm:right-6 lg:right-[32px] xl:right-[36px] bottom-[calc(env(safe-area-inset-bottom,0px)+78px)] md:bottom-[84px]'
   }
   if (layoutMode === 'listing') {
-    // On mobile listing routes, lift strictly above the centered Filter & Sort pill (which clears the 5-tab bar)
     return mobileTabBarVisible
-      ? 'right-3 bottom-[calc(env(safe-area-inset-bottom,0px)+146px)] md:right-6 md:bottom-6 lg:right-[32px] lg:bottom-[36px] xl:right-[36px] xl:bottom-[40px]'
-      : 'right-3 bottom-[calc(env(safe-area-inset-bottom,0px)+82px)] md:right-6 md:bottom-6 lg:right-[32px] lg:bottom-[36px] xl:right-[36px] xl:bottom-[40px]'
+      ? 'right-3 bottom-[calc(env(safe-area-inset-bottom,0px)+146px)] md:right-6 md:bottom-6 lg:right-[32px] xl:right-[36px] lg:bottom-[28px]'
+      : 'right-3 bottom-[calc(env(safe-area-inset-bottom,0px)+82px)] md:right-6 md:bottom-6 lg:right-[32px] xl:right-[36px] lg:bottom-[28px]'
   }
   return mobileTabBarVisible
-    ? 'right-3 md:right-6 lg:right-[32px] xl:right-[36px] bottom-[calc(env(safe-area-inset-bottom,0px)+88px)] md:bottom-6 lg:bottom-[36px] xl:bottom-[40px]'
-    : 'right-3 md:right-6 lg:right-[32px] xl:right-[36px] bottom-[calc(env(safe-area-inset-bottom,0px)+12px)] md:bottom-6 lg:bottom-[36px] xl:bottom-[40px]'
+    ? 'right-3 md:right-6 lg:right-[32px] xl:right-[36px] bottom-[calc(env(safe-area-inset-bottom,0px)+88px)] md:bottom-6 lg:bottom-[28px]'
+    : 'right-3 md:right-6 lg:right-[32px] xl:right-[36px] bottom-[calc(env(safe-area-inset-bottom,0px)+12px)] md:bottom-6 lg:bottom-[28px]'
 }
 
 function getPanelMaxHeightClasses(
@@ -135,17 +155,17 @@ function getPanelMaxHeightClasses(
   if (layoutMode === 'pdp') {
     // Reserves mobile bottom offset + trigger + gap + top margin so panel stays inside viewport
     return mobileTabBarVisible
-      ? 'max-h-[calc(100dvh-env(safe-area-inset-bottom,0px)-168px)] md:max-h-[calc(100dvh-156px)] lg:max-h-[calc(100dvh-166px)]'
-      : 'max-h-[calc(100dvh-env(safe-area-inset-bottom,0px)-150px)] md:max-h-[calc(100dvh-156px)] lg:max-h-[calc(100dvh-166px)]'
+      ? 'max-h-[calc(100dvh-env(safe-area-inset-bottom,0px)-168px)] md:max-h-[calc(100dvh-156px)] lg:max-h-[calc(100dvh-clamp(120px,16vh,184px)-98px)]'
+      : 'max-h-[calc(100dvh-env(safe-area-inset-bottom,0px)-150px)] md:max-h-[calc(100dvh-156px)] lg:max-h-[calc(100dvh-clamp(120px,16vh,184px)-98px)]'
   }
   if (layoutMode === 'listing') {
     return mobileTabBarVisible
-      ? 'max-h-[calc(100dvh-env(safe-area-inset-bottom,0px)-168px)] md:max-h-[calc(100dvh-110px)] lg:max-h-[calc(100dvh-134px)] xl:max-h-[calc(100dvh-142px)]'
-      : 'max-h-[calc(100dvh-env(safe-area-inset-bottom,0px)-154px)] md:max-h-[calc(100dvh-110px)] lg:max-h-[calc(100dvh-134px)] xl:max-h-[calc(100dvh-142px)]'
+      ? 'max-h-[calc(100dvh-env(safe-area-inset-bottom,0px)-168px)] md:max-h-[calc(100dvh-110px)] lg:max-h-[calc(100dvh-clamp(120px,16vh,184px)-98px)]'
+      : 'max-h-[calc(100dvh-env(safe-area-inset-bottom,0px)-154px)] md:max-h-[calc(100dvh-110px)] lg:max-h-[calc(100dvh-clamp(120px,16vh,184px)-98px)]'
   }
   return mobileTabBarVisible
-    ? 'max-h-[calc(100dvh-env(safe-area-inset-bottom,0px)-112px)] md:max-h-[calc(100dvh-110px)] lg:max-h-[calc(100dvh-134px)] xl:max-h-[calc(100dvh-142px)]'
-    : 'max-h-[calc(100dvh-env(safe-area-inset-bottom,0px)-84px)] md:max-h-[calc(100dvh-110px)] lg:max-h-[calc(100dvh-134px)] xl:max-h-[calc(100dvh-142px)]'
+    ? 'max-h-[calc(100dvh-env(safe-area-inset-bottom,0px)-112px)] md:max-h-[calc(100dvh-110px)] lg:max-h-[calc(100dvh-clamp(120px,16vh,184px)-98px)]'
+    : 'max-h-[calc(100dvh-env(safe-area-inset-bottom,0px)-84px)] md:max-h-[calc(100dvh-110px)] lg:max-h-[calc(100dvh-clamp(120px,16vh,184px)-98px)]'
 }
 
 function isElementFocusableAndVisible(
@@ -468,7 +488,13 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
       const vw = window.innerWidth
       const vh = window.innerHeight
       const isMobile = vw < 768
-      const baseBottom = isMobile ? (hideTriggerForMobileTabBar ? 88 : 78) : 84
+      const baseBottom = isMobile
+        ? hideTriggerForMobileTabBar
+          ? 88
+          : 78
+        : vw >= 1024
+          ? Math.max(120, Math.min(184, Math.round(vh * 0.16)))
+          : 84
 
       const stickyBarEl = document.querySelector<HTMLElement>(
         '[data-pdp-sticky-bar="true"]'
@@ -656,14 +682,19 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
 
   if (!mounted) return null
   const positionClasses = isTrackPath
-    ? 'right-3 sm:right-6 lg:right-[32px] xl:right-[36px] bottom-[calc(env(safe-area-inset-bottom,0px)+68px)] sm:bottom-6 lg:bottom-[36px] xl:bottom-[40px]'
+    ? 'right-3 sm:right-6 lg:right-[32px] xl:right-[36px] bottom-[calc(env(safe-area-inset-bottom,0px)+68px)] sm:bottom-6 lg:bottom-[clamp(120px,16vh,184px)]'
     : dockMode !== 'hidden'
       ? getPositionClasses(dockMode, hideTriggerForMobileTabBar)
       : /^\/(pay|payit|checkout)(\/|$)/.test(normalizedRouterPathname)
         ? 'right-3 md:right-6 bottom-[calc(env(safe-area-inset-bottom,0px)+104px)] lg:bottom-6'
         : hideTriggerForMobileTabBar
-          ? 'right-3 md:right-6 lg:right-[32px] xl:right-[36px] bottom-[calc(env(safe-area-inset-bottom,0px)+88px)] md:bottom-6 lg:bottom-[36px] xl:bottom-[40px]'
-          : 'right-3 md:right-6 lg:right-[32px] xl:right-[36px] bottom-[calc(env(safe-area-inset-bottom,0px)+12px)] md:bottom-6 lg:bottom-[36px] xl:bottom-[40px]'
+          ? 'right-3 md:right-6 lg:right-[32px] xl:right-[36px] bottom-[calc(env(safe-area-inset-bottom,0px)+88px)] md:bottom-6 lg:bottom-[clamp(120px,16vh,184px)]'
+          : 'right-3 md:right-6 lg:right-[32px] xl:right-[36px] bottom-[calc(env(safe-area-inset-bottom,0px)+12px)] md:bottom-6 lg:bottom-[clamp(120px,16vh,184px)]'
+  const dockPositionClasses = isTrackPath
+    ? 'right-3 sm:right-6 lg:right-[32px] xl:right-[36px] bottom-[calc(env(safe-area-inset-bottom,0px)+68px)] sm:bottom-6 lg:bottom-[28px]'
+    : dockMode !== 'hidden'
+      ? getDockPositionClasses(dockMode, hideTriggerForMobileTabBar)
+      : positionClasses
   const panelMaxHeightClasses =
     layoutMode !== 'hidden'
       ? getPanelMaxHeightClasses(layoutMode, hideTriggerForMobileTabBar)
@@ -826,8 +857,12 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
         <div
           ref={updatesRef}
           style={dynamicBottomStyle}
-          className={`${orderHelpStyles.dock} pointer-events-none fixed left-3 md:left-6 z-[35] flex h-0 items-end ${positionClasses} ${
-            showContact || showOrderHelp ? '[--order-offset:68px] lg:[--order-offset:74px]' : '[--order-offset:0px]'
+          className={`${orderHelpStyles.dock} pointer-events-none fixed left-3 md:left-6 z-[35] flex h-0 items-end ${dockPositionClasses} ${
+            showContact || showOrderHelp
+              ? dockMode === 'pdp'
+                ? '[--order-offset:68px] lg:[--order-offset:calc(clamp(120px,16vh,184px)-8px)]'
+                : '[--order-offset:68px] lg:[--order-offset:calc(clamp(120px,16vh,184px)+48px)]'
+              : '[--order-offset:0px]'
           } ${open || hideForMobileProtectedZone || updatesOverlap ? 'invisible' : ''}`}
         >
           {children}

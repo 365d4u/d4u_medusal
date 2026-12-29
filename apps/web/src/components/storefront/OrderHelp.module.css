@@ -144,8 +144,8 @@
 }
 @media (min-width: 1024px) {
   .compact {
-    right: 232px;
-    bottom: 8px;
+    right: 0;
+    bottom: 0;
   }
 }
 @media (max-width: 639px) {

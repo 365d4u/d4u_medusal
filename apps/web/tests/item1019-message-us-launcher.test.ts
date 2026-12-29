@@ -54,14 +54,15 @@ describe('Item 1019: Site-wide Message Us copy & Obsidian Chat-Bubble Launcher',
       'FloatingContactWidget must never use a headset icon'
     )
 
-    // Pure black #0b0b0b pill, Plan A elevated desktop anchor & 62px scale, glowing #22c55e green dot, Message Us + 24/7 Support, upward chevron, 0 backdrop-blur
+    // Pure black #0b0b0b pill, vertically elevated desktop focal zone & 62px scale, glowing #22c55e green dot, Message Us + 24/7 Support, upward chevron, 0 backdrop-blur
     assert.match(widgetSrc, /bg-\[#0b0b0b\]/)
     assert.match(widgetSrc, /border-\[#2d2d2d\]/)
     assert.match(widgetSrc, /rounded-full/)
     assert.match(widgetSrc, /lg:right-\[32px\]/)
-    assert.match(widgetSrc, /lg:bottom-\[36px\]/)
     assert.match(widgetSrc, /xl:right-\[36px\]/)
-    assert.match(widgetSrc, /xl:bottom-\[40px\]/)
+    assert.match(widgetSrc, /lg:bottom-\[clamp\(120px,16vh,184px\)\]/)
+    assert.match(widgetSrc, /lg:bottom-\[28px\]/)
+    assert.match(widgetSrc, /lg:max-h-\[calc\(100dvh-clamp\(120px,16vh,184px\)-98px\)\]/)
     assert.match(widgetSrc, /lg:h-\[62px\]/)
     assert.match(widgetSrc, /lg:h-\[29px\]/)
     assert.match(widgetSrc, /lg:text-\[15\.5px\]/)
@@ -93,8 +94,8 @@ describe('Item 1019: Site-wide Message Us copy & Obsidian Chat-Bubble Launcher',
     assert.equal(orderHelpCss.includes('backdrop-filter'), false)
 
     const liveChatDrawerSrc = readSrc('components/live-chat/LiveChatDesktopDrawer.tsx')
-    assert.match(liveChatDrawerSrc, /lg:right-\[32px\] lg:bottom-\[36px\]/)
-    assert.match(liveChatDrawerSrc, /xl:right-\[36px\] xl:bottom-\[40px\]/)
+    assert.match(liveChatDrawerSrc, /lg:right-\[32px\] lg:bottom-\[28px\]/)
+    assert.match(liveChatDrawerSrc, /xl:right-\[36px\] xl:bottom-\[28px\]/)
     assert.equal(liveChatDrawerSrc.includes('backdrop-blur'), false)
   })
 
