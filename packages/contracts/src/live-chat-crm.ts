@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { chatAttachment, chatReaction, chatReactionRequest, chatSequence, liveChatChannel, liveChatKey,
   chatEditRequest, liveChatImageMime, liveChatVideoMime, liveChatMaxBytes, liveChatMaxVideoBytes,
-  liveChatClientPlatform, liveChatPresenceStatus, liveChatPresenceSurface, omniChatMessage } from './live-chat'
+  liveChatAttribution, liveChatClientPlatform, liveChatPresenceStatus, liveChatPresenceSurface, omniChatMessage } from './live-chat'
 
 // CRM v1. Normalize safe numeric wire IDs at the boundary, retain BIGINTs as strings.
 const numeric = z.int().nonnegative().transform(String)
@@ -28,13 +28,19 @@ const inboundIdentity = {
   schema_version:z.literal(1),medusa_customer_id:liveChatKey,crm_id:crmId.nullable(),cus_code:liveChatKey.nullable(),
   external_event_id:crmReference,account_id:crmLiveChatAccount,external_conversation_id:crmReference,
 }
+export const crmChatContext = z.strictObject({
+  page_url:z.string().max(4096).nullish(),product_id:z.string().max(200).nullish(),
+  product_title:z.string().max(300).nullish(),client_platform:liveChatClientPlatform.nullish(),
+  client_origin:z.string().min(1).max(200).nullish(),
+  attribution:liveChatAttribution.refine(v=>Object.values(v).some(s=>s?.trim())).nullish(),
+})
 const crmMessageCreated = z.strictObject({
   ...inboundIdentity,event_type:z.literal('customer.message.created'),external_message_id:crmReference,
   customer_profile:z.strictObject({
     display_name:z.string(),verified_email:z.email().nullable(),login_email:z.string().max(320).nullish(),
   }),
   kind,text:z.string().nullable(),reply_to_external_message_id:externalMessageId.nullable(),
-  reply_to_crm_message_id:reference.nullish(),context:omniChatMessage.shape.context,
+  reply_to_crm_message_id:reference.nullish(),context:crmChatContext.nullable(),
   occurred_at:instant,attachments:z.array(uploadedFile).max(5),
 }).refine(v=>v.external_event_id===v.external_message_id)
   .refine(v=>v.kind==='video' ? v.attachments.length===1 && v.attachments[0].type==='video' :

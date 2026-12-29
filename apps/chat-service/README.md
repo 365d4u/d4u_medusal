@@ -28,6 +28,7 @@ npm start
 | 服务 | `LIVE_CHAT_HOST`, `LIVE_CHAT_PORT`, `LIVE_CHAT_MAX_ATTEMPTS` | 默认监听 127.0.0.1 端口 3410，投递最多尝试 8 次。 |
 | CRM | `CRM_WORKSPACE_ID`, `CRM_LIVE_CHAT_ACCOUNT_ID`, `CRM_LIVE_CHAT_INBOUND_WEBHOOK_URL` | 测试用 2、`testmedusa.365d4u.com`（365D4U Test）、https://crm-hooks.365d4u.com/webhooks/v1/live-chat/testing-inbox 。生产用 1、`365d4u.com`（365D4U）、https://crm-hooks.365d4u.com/webhooks/v1/live-chat/inbox 。 |
 | CRM | `CRM_LIVE_CHAT_SEND_CLIENT_SOURCE` | 默认 false，上行省略 client_platform、client_origin 和 customer_profile.login_email。确认 CRM 支持这三个字段后，与账号切换同步设为 true。过渡期测试环境继续使用 `live_chat_testing`，生产兼容 `live_chat_official`。下行账号仍须与实例配置完全匹配。 |
+| CRM | `CRM_LIVE_CHAT_SEND_ATTRIBUTION` | 默认 false。先关闭开关发布 chat-service 和 web 并验活。启用时在 `/data/d4u_medusal/shared/chat-service.env` 设为 `true` 并重启 chat-service，设回 `false` 后重启即可停止投递归因（含已排队消息）。 |
 | CRM | `CRM_LIVE_CHAT_DRY_RUN` | 非生产环境设为 true 或省略投递 URL 会告警并模拟接收，状态停在 sent。NODE_ENV=production 禁止模拟，要求 HTTPS 上行与完整私有 R2 配置。 |
 | CRM | `CRM_LIVE_CHAT_SEND_REPLY_TO_CRM_ID` | 默认 false。上行仅发送 `reply_to_external_message_id`，没有外部 ID 时传 null，本地仍保留引用。确认 CRM 收件接口已支持 `reply_to_crm_message_id` 后设为 true，允许引用外渠道或缺少外部 ID 的消息时附带 CRM 消息 ID。 |
 | CRM | `CRM_LIVE_CHAT_SEND_REACTIONS` | 默认 `false`，仍保存本地表情、推送 SSE 并接收 CRM 更新。确认 CRM 收件接口接受 `customer.reaction.updated` 后再设为 `true`。关闭期间产生的操作不会补发。 |
@@ -87,6 +88,8 @@ Testing 使用 `CRM_WORKSPACE_ID=2`、`CRM_MQ_SYNC_ENABLED=true`、`CRM_MQ_PASSI
 JWT 的 `allow_crm_history` 缺省为 true 以兼容旧令牌。邮箱未核验或归属冲突时签发 false，限本人官网聊天与回复，跳过历史回填。CRM 上行的 `crm_id`、`cus_code`、`customer_profile.verified_email` 均为 null，按 `medusa_customer_id` 关联对话。先升级支持空邮箱的 CRM 和 chat-service，再启用新签发端。
 
 JWT 可选字段 `login_email` 来自当前客户的规范化登录邮箱，旧令牌兼容。chat-service 启动时在独立聊天库幂等增加可空列 `chat_customer_bindings.login_email`，随新会话更新。开启 `CRM_LIVE_CHAT_SEND_CLIENT_SOURCE` 后，投递时将该值写入 `customer_profile.login_email`（最多 320 字符，可为 null）。仅供坐席展示，不能作为邮箱核验、身份匹配、客户合并或历史授权的依据。
+
+官网通过 `GET /bootstrap?attribution=1` 协商，只有响应含 `attribution: true` 才在发消息时读取有效的第一方归因快照，优先使用末次触点，缺失时使用首次触点。支付页和短信同意页禁用。首次消息和后续消息均通过 `POST /messages` 发送，签发 JWT 不传归因。开关开启时，清洗后的归因随消息保存在现有 `context_json`，不回显给客户端，也不参与重试内容比较。Graphile 仍只传 `external`，投递前再次过滤 23 个允许字段并去掉 URL 参数和片段，空归因直接省略。CRM 上行将 `productId` 映射为 `product_id`，不发送 `orderId`。无需迁移或访问 Medusa 数据库。
 
 ## 客户编辑与撤回
 

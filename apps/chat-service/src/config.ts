@@ -17,6 +17,7 @@ const settings = z.object({
   CRM_LIVE_CHAT_SEND_PRESENCE:enabled,
   CRM_LIVE_CHAT_PRESENCE_WEBHOOK_URL:z.url({protocol:/^https?$/}).optional(),
   CRM_LIVE_CHAT_SEND_CLIENT_SOURCE:enabled,
+  CRM_LIVE_CHAT_SEND_ATTRIBUTION:enabled,
   LIVE_CHAT_REDIS_URL:z.url(),
   CRM_LIVE_CHAT_ACCOUNT_ID:crmLiveChatAccount,
   CRM_OPEN_API_BASE_URL:z.url({protocol:/^https?$/}).optional(),

@@ -1,5 +1,7 @@
 // AUTO-GENERATED from packages/*/src — DO NOT EDIT DIRECTLY
 import { z } from 'zod'
+import { sanitizeChatTracking } from './live-chat-attribution'
+export * from './live-chat-attribution'
 
 export const liveChatChannel = z.enum(['live_chat','whatsapp','instagram','imessage','facebook','email','apple_messages'])
 export const liveChatImageMime = z.enum(['image/jpeg','image/png','image/webp','image/gif'])
@@ -55,6 +57,12 @@ const context = z.strictObject({
   client_platform:liveChatClientPlatform.optional(),
   client_origin:z.string().trim().min(1).max(120).optional(),
 }).nullable()
+// Send-only hints must never become part of the public history/SSE schema.
+const sendContext = context.unwrap().extend({
+  page_url:z.unknown().optional(),attribution:z.unknown().optional(),
+}).transform(({page_url,attribution,...visible})=>({
+  ...visible,...sanitizeChatTracking(attribution,page_url),
+})).nullable()
 const direction = z.enum(['inbound','outbound'])
 const kind = z.enum(['text','media'])
 const deliveryStatus = z.enum(['queued','sent','delivered','failed'])
@@ -95,6 +103,7 @@ export type ChatRecallResponse = z.infer<typeof chatRecallResponse>
 export const chatReactionResponse = z.strictObject({message:omniChatMessage})
 export const chatBootstrap = z.strictObject({
   unreadCount:z.int().nonnegative(),channels:z.array(liveChatChannel),realtime:z.boolean(),
+  attribution:z.boolean().catch(false).optional(),
   version:chatSequence.optional(),
   editRecall:z.strictObject({enabled:z.boolean(),editWindowSeconds:z.int().nonnegative(),
     recallWindowSeconds:z.int().nonnegative(),maxEditChars:z.literal(liveChatMaxEditChars)}).optional(),
@@ -108,7 +117,7 @@ export const chatPageQuery = z.strictObject({
 export const chatPage = z.strictObject({ messages:z.array(omniChatMessage),hasMore:z.boolean() })
 export const chatSend = z.strictObject({
   client_message_id:liveChatKey,replyToMessageId:liveChatKey.optional(),text:z.string().trim().min(1).max(8000).optional(),
-  upload_ids:z.array(liveChatKey).max(5).default([]),context:context.default(null),
+  upload_ids:z.array(liveChatKey).max(5).default([]),context:sendContext.default(null),
 }).refine(v => !!v.text || !!v.upload_ids.length).refine(v => new Set(v.upload_ids).size === v.upload_ids.length)
 export const chatRead = z.strictObject({
   last_read_sequence_id:chatSequence.optional(),read_seq:chatSequence.optional(),up_to_sequence_id:chatSequence.optional(),

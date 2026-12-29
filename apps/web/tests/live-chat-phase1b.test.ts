@@ -148,6 +148,66 @@ function makeMessage(overrides: Partial<OmniChatMessage> = {}): OmniChatMessage 
 }
 
 describe('Phase 1B Live Chat: Message Merging, Optimistic Send, Retry & Stream Events', () => {
+  it('negotiates attribution, uses the active touch and never reads cookies on isolated pages', async (t) => {
+    const location = new URL('https://shop.test/products/ring?email=private#secret')
+    const fbc = 'fb.1.' + (Date.now() - 1000) + '.click_id'
+    const attr = encodeURIComponent(JSON.stringify({
+      f: { utm_campaign: 'first', gclid: 'stale' },
+      l: { utm_source: 'meta', landing_page: '/sale?token=private', referrer: 'https://ads.test/x#secret',
+        utm_adset: 'ignore', captured_at: '2026-12-25T10:00:00Z' },
+    }))
+    let cookies = '_d4u_aid=aid; _d4u_bind=aid; _d4u_attr=' + attr + '; _fbp=fb.1.123.45; _fbc=' + fbc + '; _ttp=tt'
+    let reads = 0
+    const doc = { get cookie() {
+      reads++
+      if (!cookies) throw Error('denied')
+      return cookies
+    } }
+    for (const [key, value] of Object.entries({ window: { location }, document: doc })) {
+      const previous = Object.getOwnPropertyDescriptor(globalThis, key)
+      Object.defineProperty(globalThis, key, { configurable: true, value })
+      t.after(() => {
+        if (previous) Object.defineProperty(globalThis, key, previous)
+        else Reflect.deleteProperty(globalThis, key)
+      })
+    }
+    const manager = new LiveChatTokenManager()
+    let enabled = false
+    let context: unknown
+    t.mock.method(manager, 'fetchAuthorized', async (path: string, init: RequestInit) => {
+      if (path.startsWith('/bootstrap')) {
+        assert.match(path, /attribution=1/)
+        return Response.json({ unreadCount: 0, channels: ['live_chat'], realtime: true,
+          uploads: { mimeTypes: [], maxBytes: 10, maxAttachments: 1 }, ...(enabled ? { attribution: true } : {}) })
+      }
+      context = JSON.parse(String(init.body)).context
+      return Response.json(makeMessage())
+    })
+    const source = { productId: 'prod_1', client_origin: 'shop.test', client_platform: 'web' }
+    const send = async () => {
+      await sendChatMessage(manager, { text: 'Hello', client_message_id: 'key', upload_ids: [],
+        context: { productId: 'prod_1', attribution: { anonymous_id: 'untrusted' } } })
+      return context
+    }
+    await fetchChatBootstrap(manager)
+    assert.deepEqual(await send(), source)
+    enabled = true
+    await fetchChatBootstrap(manager)
+    for (const path of ['/sms-consent', '/SmS-CoNsEnT/info/', '/%73ms-consent/', '/checkout', '/pay/a', '/payit/x/y']) {
+      location.pathname = path
+      assert.deepEqual(await send(), source)
+    }
+    assert.equal(reads, 0)
+    location.pathname = '/products/ring'
+    assert.deepEqual(await send(), { ...source, page_url: 'https://shop.test/products/ring',
+      attribution: { anonymous_id: 'aid', utm_source: 'meta', fbp: 'fb.1.123.45', fbc, ttp: 'tt',
+        landing_page: 'https://shop.test/sale', referrer: 'https://ads.test/x', captured_at: '2026-12-25T10:00:00.000Z' } })
+    cookies += '; _d4u_attr_iso=1'
+    assert.deepEqual(await send(), source)
+    cookies = ''
+    assert.deepEqual(await send(), source)
+  })
+
   it('merges the web host into message context without replacing product and order IDs', async (t) => {
     const previous = Object.getOwnPropertyDescriptor(globalThis, 'window')
     const location = new URL('https://testmedusa.365d4u.com:8443/account/messages?private=1')
@@ -2820,7 +2880,7 @@ describe('Item 826 Live Chat: Bidirectional Video Playback & Direct R2 Video Upl
     })
 
     const boot = await fetchChatBootstrap(manager)
-    assert.equal(requests[0]?.url, 'https://chat.365d4u.com/v1/chat/bootstrap?video=1&read_version=1')
+    assert.equal(requests[0]?.url, 'https://chat.365d4u.com/v1/chat/bootstrap?video=1&read_version=1&attribution=1')
     assert.equal(boot.uploads.maxVideoBytes, 50 * 1024 * 1024)
     assert.equal(boot.uploads.maxVideos, 1)
     assert.ok(boot.uploads.mimeTypes.includes('video/mp4'))
@@ -3449,7 +3509,7 @@ describe('Item 839 Live Chat: True-Read Visibility Gate & Versioned Unread Sync'
 
     const boot = await fetchChatBootstrap(manager)
     assert.equal(boot.version, '42')
-    assert.equal(urls[0], 'https://chat.365d4u.com/v1/chat/bootstrap?video=1&read_version=1')
+    assert.equal(urls[0], 'https://chat.365d4u.com/v1/chat/bootstrap?video=1&read_version=1&attribution=1')
 
     const seenStreamEvents: Array<{ type: string; version?: string }> = []
     const streamCtrl = new AbortController()

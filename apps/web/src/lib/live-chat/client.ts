@@ -1,4 +1,5 @@
 import {
+  blockedChatAttributionPath,
   chatBootstrap,
   chatEditResponse,
   chatMediaUrlResponse,
@@ -11,8 +12,10 @@ import {
   chatStreamEvent,
   chatUploadPrepared,
   omniChatMessage,
+  sanitizeChatTracking,
 } from '@d4u/contracts/live-chat'
-import { sanitizeLiveChatUrl, setLiveChatAuthHint } from './guards'
+import { getAttributionSnapshot } from '../tracking/attribution'
+import { isLiveChatPaymentRoute, sanitizeLiveChatUrl, setLiveChatAuthHint } from './guards'
 import type {
   ActiveChatSession,
   ChatBootstrap,
@@ -130,6 +133,7 @@ export async function requestChatSession(
 }
 
 export class LiveChatTokenManager {
+  attributionEnabled = false
   private session: ActiveChatSession | null = null
   private inflightRefresh: Promise<ChatSessionProbeResult> | null = null
   private inflightController: AbortController | null = null
@@ -158,6 +162,7 @@ export class LiveChatTokenManager {
   }
 
   clear(): void {
+    this.attributionEnabled = false
     this.generation += 1
     this.clearGeneration += 1
     const controller = this.inflightController
@@ -341,13 +346,19 @@ export async function fetchChatBootstrap(
   const params = new URLSearchParams()
   if (options?.video ?? true) params.set('video', '1')
   if (options?.readVersion ?? true) params.set('read_version', '1')
+  params.set('attribution', '1')
+  const generation = manager.currentGeneration
   const qs = params.toString()
   const response = await manager.fetchAuthorized(`/bootstrap${qs ? `?${qs}` : ''}`, {
     method: 'GET',
     signal,
   })
   if (!response.ok) throw await parseErrorResponse(response)
-  return chatBootstrap.parse(await response.json())
+  const bootstrap = chatBootstrap.parse(await response.json())
+  if (manager.currentGeneration === generation) {
+    manager.attributionEnabled = bootstrap.attribution === true
+  }
+  return bootstrap
 }
 
 export async function fetchChatMessages(
@@ -382,6 +393,30 @@ export async function fetchChatMessages(
   return chatPage.parse(await response.json())
 }
 
+function chatTracking() {
+  try {
+    const { pathname, origin, protocol } = window.location
+    if (!pathname || isLiveChatPaymentRoute(pathname) || blockedChatAttributionPath(pathname)) return {}
+    // Use the existing cookie parser and logout isolation rules, with a single
+    // read-only snapshot. A blocked cookie jar must not revive in-memory IDs.
+    const header = document.cookie
+    const snapshot = getAttributionSnapshot({
+      readCookieHeader: () => header,
+      writeCookie: () => {},
+      isSecureContext: () => protocol === 'https:',
+    })
+    const touch = snapshot.last_touch ?? snapshot.first_touch
+    const landing = touch?.landing_page
+    return sanitizeChatTracking({
+      ...touch,
+      anonymous_id: snapshot.anonymous_id,
+      landing_page: landing?.startsWith('/') ? origin + landing : landing,
+    }, origin + pathname)
+  } catch {
+    return {}
+  }
+}
+
 export async function sendChatMessage(
   manager: LiveChatTokenManager,
   payload: ChatSend,
@@ -397,9 +432,11 @@ export async function sendChatMessage(
     body: JSON.stringify({
       ...payload,
       context: {
-        ...payload.context,
+        orderId: payload.context?.orderId,
+        productId: payload.context?.productId,
         client_platform: 'web',
         ...(host ? { client_origin: host } : {}),
+        ...(manager.attributionEnabled ? chatTracking() : {}),
       },
     }),
     signal,

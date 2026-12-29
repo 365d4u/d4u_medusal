@@ -826,15 +826,16 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
     const enabled = config({...env,CRM_LIVE_CHAT_ACCOUNT_ID:'testmedusa.365d4u.com',CRM_LIVE_CHAT_SEND_CLIENT_SOURCE:'true'})
     for (const [text,context,settings,expected] of [
       ['source only',source,c,null],
-      ['source disabled',{...product,...source},c,product],
-      ['source enabled',{...product,client_platform:'ios_app',client_origin:'com.365d4u.ios'},enabled],
+      ['source disabled',{...product,...source},c,{product_id:'prod_1'}],
+      ['source enabled',{...product,client_platform:'ios_app',client_origin:'com.365d4u.ios'},enabled,
+        {product_id:'prod_1',client_platform:'ios_app',client_origin:'com.365d4u.ios'}],
     ]) {
       const body = {text,context,client_message_id:text.replace(' ','-')}
       const message = await req(auth,'messages',body,201)
       assert.deepEqual(message.context,context)
       await run(settings)
       const sentMessage = sent.find(m=>m.text===text)
-      assert.deepEqual(sentMessage.context,expected===undefined?context:expected)
+      assert.deepEqual(sentMessage.context,expected)
       assert.equal(sentMessage.customer_profile.verified_email,'source@example.test')
       assert.equal(sentMessage.customer_profile.login_email,settings===enabled?'source@example.test':undefined)
       const [stored] = await sql('SELECT context_json FROM chat_messages WHERE id=$1',[message.id])
@@ -842,6 +843,75 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
       assert.equal((await req(auth,'messages',body,201)).id,message.id)
       await req(auth,'messages',{...body,context:{...context,client_platform:'android_app'}},409)
     }
+  })
+  await t.test('attribution is opt-in at intake and delivery, private, immutable on retry and compatible with old jobs',async t=>{
+    const auth = token('tracking')
+    const disabled = config({...env,CRM_LIVE_CHAT_SEND_ATTRIBUTION:'false'})
+    const enabled = config({...env,CRM_LIVE_CHAT_SEND_ATTRIBUTION:'true',CRM_LIVE_CHAT_SEND_CLIENT_SOURCE:'true'})
+    assert.equal(c.CRM_LIVE_CHAT_SEND_ATTRIBUTION,false)
+    assert.equal((await req(auth,'bootstrap?attribution=1')).attribution,undefined)
+    const visible = {productId:'prod_1',orderId:'ord_1',client_platform:'web',client_origin:'shop.test'}
+    const base = {product_id:'prod_1'}
+    const sourced = {...base,client_platform:'web',client_origin:'shop.test'}
+    const page_url = 'https://shop.test/chat'
+    const attribution = {
+      anonymous_id:'aid',ad_id:'ad',adset_id:'set',campaign_id:'campaign',ad_account_id:'account',
+      utm_source:'meta',utm_medium:'cpc',utm_campaign:'sale',utm_content:'image',utm_term:'ring',platform:'Meta-1',
+      fbclid:'fb',gclid:'g',gbraid:'gb',wbraid:'wb',ttclid:'tt',epik:'pin',fbp:'p',fbc:'c',ttp:'t',
+      landing_page:'https://shop.test/p',referrer:'https://ads.test/s',captured_at:'2026-12-25T02:03:00.000Z',
+    }
+    const raw = {...attribution,ga_client_id:'extra',landing_page:attribution.landing_page+'?email=private',
+      referrer:attribution.referrer+'#secret',captured_at:'2026-12-25T10:03:00+08:00'}
+    const body = (text,attr=raw,page=page_url+'?private')=>({text,client_message_id:text,
+      context:{...visible,page_url:page,attribution:attr}})
+    const post = async input=>{
+      const m = await req(auth,'messages',input,201)
+      assert.deepEqual(m.context,visible)
+      return m.id
+    }
+    const stored = async id=>(await sql('SELECT context_json FROM chat_messages WHERE id=$1',[id]))[0].context_json
+    const delivered = text=>sent.find(m=>m.text===text).context
+    assert.deepEqual(await stored(await post(body('tracking-default'))),visible)
+    await run(c)
+    assert.deepEqual(delivered('tracking-default'),base)
+    await post({text:'tracking-legacy',client_message_id:'legacy',context:visible})
+    await run(enabled)
+    assert.deepEqual(delivered('tracking-legacy'),sourced)
+    c.CRM_LIVE_CHAT_SEND_ATTRIBUTION = true
+    t.after(()=>{ c.CRM_LIVE_CHAT_SEND_ATTRIBUTION = false })
+    assert.equal((await req(auth,'bootstrap')).attribution,undefined)
+    assert.equal((await req(auth,'bootstrap?attribution=1')).attribution,true)
+    const id = await post(body('tracking-full'))
+    assert.equal(await post(body('tracking-full',{anonymous_id:'changed'})),id)
+    assert.deepEqual(await stored(id),{...visible,page_url,attribution})
+    await run(enabled)
+    assert.deepEqual(delivered('tracking-full'),{...sourced,page_url,attribution})
+    await post(body('tracking-switched-off'))
+    await run(disabled)
+    assert.deepEqual(delivered('tracking-switched-off'),base)
+    await post(body('tracking-retry'))
+    fail = true
+    try { await run(c) } finally { fail = false }
+    const [job] = await sql("SELECT id FROM graphile_worker.jobs WHERE task_identifier='deliver_message_to_crm' AND attempts=1")
+    await sql('SELECT graphile_worker.reschedule_jobs(ARRAY[$1::bigint],run_at:=now())',[job.id])
+    await run(disabled)
+    assert.deepEqual(sent.filter(m=>m.text==='tracking-retry').map(m=>m.context),
+      [{...base,page_url,attribution},base])
+    for (const key of ['page_url','landing_page','referrer']) {
+      const blocked = 'https://shop.test/SmS-ConSent/child/?private=1'
+      const input = body('blocked-'+key,{...raw,[key]:blocked},key==='page_url'?blocked:page_url)
+      const messageId = await post(input)
+      assert.deepEqual(await stored(messageId),visible)
+      // Exercise the second filter independently of the HTTP intake filter.
+      await sql('UPDATE chat_messages SET context_json=$2 WHERE id=$1',[messageId,input.context])
+      await run(enabled)
+      assert.deepEqual(delivered(input.text),sourced)
+    }
+    await post(body('tracking-invalid',{platform:'bad value',fbp:'bad\0value',gclid:'x'.repeat(513)}))
+    await run(enabled)
+    assert.deepEqual(delivered('tracking-invalid'),sourced)
+    const history = await req(auth,'messages')
+    for (const message of history.messages) assert.deepEqual(message.context,visible)
   })
   const react = (auth,id,action,emoji,status)=>req(auth,'messages/'+id+'/reaction',{action,emoji},status)
   const reactionJobs = ()=>sql("SELECT * FROM graphile_worker.jobs WHERE task_identifier='deliver_reaction_to_crm'")

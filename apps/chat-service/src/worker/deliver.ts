@@ -2,7 +2,7 @@ import type { TaskList } from 'graphile-worker'
 import type { Pool } from 'pg'
 import { z } from 'zod'
 import type { Config } from '../config'
-import { crmInbound, crmMessageMutation, crmReactionUpdated, crmReceipt, type CrmInbound } from '../contracts'
+import { crmInbound, crmMessageMutation, crmReactionUpdated, crmReceipt, sanitizeChatTracking, type CrmInbound } from '../contracts'
 import { signature } from '../crm-bridge/signature'
 import { inScope } from '../db/replies'
 import type { Media } from '../media'
@@ -51,11 +51,14 @@ export function tasks(pool:Pool,config:Config,media:Media,streams:Streams):TaskL
       const allowed = m.queued_history && m.allow_crm_history
       const crm = allowed ? m.merged_flow_crm_id ?? m.flow_crm_id ?? m.live_chat_crm_id : null
       if (m.crm_id && m.crm_id!==crm) throw Error('Binding changed')
-      // Keep the stored context intact while older CRM inboxes reject source keys.
-      const context = {...m.context_json}
-      if (!config.CRM_LIVE_CHAT_SEND_CLIENT_SOURCE) {
-        delete context.client_platform
-        delete context.client_origin
+      // CRM's strict schema differs from the public chat context. Never spread
+      // stored JSON here, and recheck the flag on every attempt, including retries.
+      const stored = m.context_json
+      const context = {
+        ...(stored?.productId ? {product_id:stored.productId} : {}),
+        ...(config.CRM_LIVE_CHAT_SEND_CLIENT_SOURCE && stored?.client_platform ? {client_platform:stored.client_platform} : {}),
+        ...(config.CRM_LIVE_CHAT_SEND_CLIENT_SOURCE && stored?.client_origin ? {client_origin:stored.client_origin} : {}),
+        ...(config.CRM_LIVE_CHAT_SEND_ATTRIBUTION ? sanitizeChatTracking(stored?.attribution,stored?.page_url) : {}),
       }
       const attachments = await Promise.all(m.attachments_json.map((f:{uploadId:string})=>media.forCrm(owner,f.uploadId)))
       const input = crmInbound.parse({

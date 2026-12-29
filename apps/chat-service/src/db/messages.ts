@@ -51,6 +51,16 @@ export async function publicMessages(db:Database,a:Scope,rows:QueryResultRow[]) 
 }
 
 const displayName = (m:QueryResultRow)=>m.sender_role==='support'?'365D4U Support':m.sender_display_name
+// Freeze the first send's tracking hints for asynchronous delivery (including
+// video). Neither public responses nor idempotency depend on browser cookies.
+function publicContext(context:ChatSend['context']) {
+  if (!context) return null
+  const visible = {...context}
+  delete visible.attribution
+  delete visible.page_url
+  return Object.keys(visible).length ? visible : null
+}
+
 export function publicMessage(m:QueryResultRow,r?:ReplyTarget) {
   if (m.is_deleted) return omniChatMessage.parse({
     id:m.id,channel:m.channel,direction:m.direction,senderRole:m.sender_role,senderDisplayName:displayName(m),
@@ -67,7 +77,8 @@ export function publicMessage(m:QueryResultRow,r?:ReplyTarget) {
     kind:m.kind,text:m.text,attachments:m.attachments_json.map(({uploadId,type,mimeType,sizeBytes,mediaState}:QueryResultRow)=>
       chatAttachment.parse({uploadId,type,mimeType,sizeBytes,mediaState})),
     isEdited:m.is_edited,editedAt:m.edited_at?.toISOString() ?? null,cards:m.cards_json,
-    context:m.context_json,deliveryStatus:m.delivery_status,occurredAt:m.occurred_at.toISOString(),sequenceId:m.sequence_id,
+    context:m.is_local ? publicContext(m.context_json) : m.context_json,
+    deliveryStatus:m.delivery_status,occurredAt:m.occurred_at.toISOString(),sequenceId:m.sequence_id,
   })
 }
 
@@ -147,7 +158,8 @@ export async function enqueue(pool:Pool,a:LiveChatClaims,input:ChatSend,config:C
     if (attachments.length>1 && attachments.some(f=>f.type==='video')) throw new ChatError(400,'INVALID_ATTACHMENTS')
     let message
     if (previous) {
-      if (previous.is_deleted || previous.text!==(input.text ?? null) || !isDeepStrictEqual(previous.context_json,input.context)
+      if (previous.is_deleted || previous.text!==(input.text ?? null)
+          || !isDeepStrictEqual(publicContext(previous.context_json),publicContext(input.context))
           || previous.reply_to_message_id!==(input.replyToMessageId ?? null)
           || !isDeepStrictEqual(previous.attachments_json.map((f:{uploadId:string})=>f.uploadId),input.upload_ids))
         throw new ChatError(409,'IDEMPOTENCY_CONFLICT')
@@ -163,7 +175,8 @@ export async function enqueue(pool:Pool,a:LiveChatClaims,input:ChatSend,config:C
           reply_to_message_id,reply_to_external_message_id,reply_to_crm_message_id)
         VALUES($1,$2,$3,'live_chat','inbound','customer',$4,$5,$6,$7,$8,$9,'queued',clock_timestamp(),true,$10,$11,$12,$13)
         RETURNING *`,[randomUUID(),a.sub,crm,a.display_name,
-        media.length?'media':'text',input.text,JSON.stringify(attachments),input.context,external,a.allow_crm_history,
+        media.length?'media':'text',input.text,JSON.stringify(attachments),
+        config.CRM_LIVE_CHAT_SEND_ATTRIBUTION ? input.context : publicContext(input.context),external,a.allow_crm_history,
         target?.id,target?.external_message_id,target?.crm_message_id])).rows[0]
     }
     if (media.length===1 && waiting(media[0])) {

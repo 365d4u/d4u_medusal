@@ -38,10 +38,11 @@ export async function client(app:FastifyInstance,{pool,config,streams,media}:Dep
     await bind(pool,req.customer)
   })
   // Older clients use a strict image-only bootstrap schema.
-  app.get<{Querystring:{video?:string;read_version?:string}}>('/bootstrap',async req=>{
+  app.get<{Querystring:{video?:string;read_version?:string;attribution?:string}}>('/bootstrap',async req=>{
     const {unreadCount,version} = await unreadSnapshot(pool,req.customer)
     return {
       unreadCount,...(req.query.read_version==='1'?{version}:{}),
+      ...(req.query.attribution==='1' && config.CRM_LIVE_CHAT_SEND_ATTRIBUTION ? {attribution:true} : {}),
       editRecall:{enabled:config.LIVE_CHAT_EDIT_RECALL_ENABLED,editWindowSeconds:config.LIVE_CHAT_EDIT_WINDOW_SECONDS,
         recallWindowSeconds:config.LIVE_CHAT_RECALL_WINDOW_SECONDS,maxEditChars:liveChatMaxEditChars},
       channels:req.customer.allow_crm_history ? liveChatChannel.options : ['live_chat'],realtime:true,
