@@ -405,12 +405,6 @@ export function UnifiedOrderDetailView({
                   {display.paymentSummary.productTotalText}
                 </dd>
               </div>
-              <div className="flex items-center justify-between gap-2">
-                <dt className="text-[#595959]">Shipping</dt>
-                <dd className="font-medium text-[#0B0B0B] tabular-nums">
-                  {display.paymentSummary.shippingFeeText}
-                </dd>
-              </div>
               <div className="flex items-center justify-between gap-2 border-t border-[#EFECE6] pt-2.5">
                 <dt className="font-medium text-[#0B0B0B]">Total</dt>
                 <dd
@@ -518,12 +512,6 @@ export function UnifiedOrderDetailView({
                 <dt className="text-[#595959]">Product Total</dt>
                 <dd className="font-medium text-[#0B0B0B] tabular-nums">
                   {display.paymentSummary.productTotalText}
-                </dd>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <dt className="text-[#595959]">Shipping</dt>
-                <dd className="font-medium text-[#0B0B0B] tabular-nums">
-                  {display.paymentSummary.shippingFeeText}
                 </dd>
               </div>
               <div className="flex items-center justify-between gap-2 border-t border-[#EFECE6] pt-2">

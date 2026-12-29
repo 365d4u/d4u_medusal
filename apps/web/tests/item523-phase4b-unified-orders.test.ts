@@ -908,3 +908,59 @@ test('Unified /account/orders consolidation: legacy /account/products redirects,
   assert.equal(detailViewSrc.includes('unified-standard-order-summary'), true)
   assert.equal(detailViewSrc.includes('standard-detail-refunded'), true)
 })
+
+test('UnifiedOrderDetailView hides Shipping fee row in Payments and Order Summary cards while keeping totals and Shipping & Tracking card', () => {
+  // 1) Bespoke order with non-zero shipping fee and tracking info
+  const bespokePaidShipping = makeBespokeDetail({
+    shipping_fee_cents: '3000',
+    grand_total_cents: '123000',
+    shipping_carrier: 'FedEx',
+    tracking_number: 'FX123456789',
+    shipping_at: '2026-12-23T12:00:00.000Z',
+  })
+  const bespokeHtml = renderDetail(bespokePaidShipping)
+  const paymentsSection = bespokeHtml.match(
+    /<section[^>]*data-testid="unified-order-payments"[\s\S]*?<\/section>/
+  )?.[0]
+  assert.ok(paymentsSection, 'Payments section must render for bespoke order')
+  assert.doesNotMatch(paymentsSection, /<dt[^>]*>Shipping<\/dt>/)
+  assert.doesNotMatch(paymentsSection, /\$30\.00/)
+  assert.doesNotMatch(paymentsSection, /Complimentary/)
+  assert.match(paymentsSection, /<dt[^>]*>Product Total<\/dt>[\s\S]*?\$1,200\.00/)
+  assert.match(paymentsSection, /<dt[^>]*>Order Total<\/dt>[\s\S]*?\$1,230\.00/)
+  assert.match(paymentsSection, /<dt[^>]*>Paid<\/dt>[\s\S]*?\$420\.00/)
+  assert.match(paymentsSection, /<dt[^>]*>Remaining<\/dt>[\s\S]*?\$810\.00/)
+  // Shipment / tracking card remains intact
+  assert.match(bespokeHtml, /data-testid="unified-order-shipping"/)
+  assert.match(bespokeHtml, /Shipping &amp; Tracking/)
+  assert.match(bespokeHtml, /FX123456789/)
+
+  // 2) Bespoke order with complimentary ($0) shipping
+  const bespokeFreeShippingHtml = renderDetail(
+    makeBespokeDetail({ shipping_fee_cents: '0', grand_total_cents: '120000' })
+  )
+  const freePaymentsSection = bespokeFreeShippingHtml.match(
+    /<section[^>]*data-testid="unified-order-payments"[\s\S]*?<\/section>/
+  )?.[0]
+  assert.ok(freePaymentsSection, 'Payments section must render when shipping is complimentary')
+  assert.doesNotMatch(freePaymentsSection, /<dt[^>]*>Shipping<\/dt>/)
+  assert.doesNotMatch(freePaymentsSection, /Complimentary/)
+
+  // 3) Standard order hides Shipping row in Order Summary while keeping Subtotal, Total, and Shipping & Tracking card
+  const stdHtml = renderDetail(makeStandardDetail({ shipping_fee_cents: '0' }))
+  const stdSummarySection = stdHtml.match(
+    /<section[^>]*data-testid="unified-standard-order-summary"[\s\S]*?<\/section>/
+  )?.[0]
+  assert.ok(stdSummarySection, 'Order Summary section must render for standard order')
+  assert.doesNotMatch(stdSummarySection, /<dt[^>]*>Shipping<\/dt>/)
+  assert.doesNotMatch(stdSummarySection, /Complimentary/)
+  assert.match(stdSummarySection, /<dt[^>]*>Subtotal<\/dt>[\s\S]*?\$950\.00/)
+  assert.match(stdSummarySection, /<dt[^>]*>Total<\/dt>[\s\S]*?\$950\.00/)
+  assert.match(stdHtml, /data-testid="unified-order-shipping"/)
+  assert.match(stdHtml, /FX987654321/)
+
+  // 4) Underlying payment summary calculation still retains shippingFeeText and grandTotalText
+  const summary = summarizeUnifiedOrderPayments(bespokePaidShipping)
+  assert.equal(summary.shippingFeeText, '$30.00')
+  assert.equal(summary.grandTotalText, '$1,230.00')
+})
