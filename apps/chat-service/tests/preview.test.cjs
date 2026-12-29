@@ -74,6 +74,14 @@ test('staff preview on isolated read-only PostgreSQL, Redis, CRM and private sto
     INSERT INTO chat_media_uploads(id,medusa_customer_id,object_key,mime_type,file_name,size_bytes,status)
     VALUES ('upload','alice','private-key','video/mp4','clip.mp4',24,'completed');
     INSERT INTO chat_read_cursors(medusa_customer_id) VALUES ('alice')`)
+  await pool.query(`INSERT INTO chat_customer_bindings(medusa_customer_id,live_chat_crm_id,merged_flow_crm_id)
+    VALUES ('newcomer','42',NULL),('merged-only',NULL,'42');
+    INSERT INTO chat_messages(id,medusa_customer_id,crm_id,channel,direction,sender_role,sender_display_name,
+      kind,text,delivery_status,occurred_at,is_local,is_history,attachments_json)
+    VALUES ('direct','newcomer','42','live_chat','inbound','customer','Customer','text','direct','sent',now(),true,false,'[]'),
+      ('archive','newcomer','42','instagram','outbound','support','Support','media','archive','sent',now()-interval '1 day',false,true,
+       '[{"type":"image","uploadId":"archived","originalUrl":"https://images.test/secret.jpg","mediaState":"ready"}]'),
+      ('stale','merged-only','42','email','outbound','support','Support','text','stale','sent',now(),false,true,'[]')`)
   for (const [id,extra] of [['web',{local:true}],['synced',{}],['recalled',{deleted:true}]]) {
     await pool.query(`INSERT INTO chat_messages(id,medusa_customer_id,crm_id,channel,direction,sender_role,sender_display_name,
       kind,text,external_message_id,crm_message_id,delivery_status,occurred_at,is_local,is_deleted,attachments_json)
@@ -138,6 +146,30 @@ test('staff preview on isolated read-only PostgreSQL, Redis, CRM and private sto
     const count = urls.length
     assert.deepEqual((await page({},{medusa_customer_id:'done',flow_crm_id:'42'})).messages,[])
     assert.deepEqual((await page({},{allow_crm_history:false,flow_crm_id:null})).messages.map(m=>m.text),['web'])
+    assert.equal(urls.length,count)
+  })
+  await t.test('cleared Flow identity hides stale local and remote history and invalidates CRM media',async()=>{
+    const active = await page({},{flow_crm_id:'42'})
+    const key = active.messages.find(m=>m.text==='photo').media[0].key
+    const count = urls.length
+    const cleared = {flow_crm_id:null,allow_crm_history:true}
+    assert.deepEqual((await page({},cleared)).messages.map(m=>m.text),['web'])
+    assert.deepEqual((await page({channel:'facebook'},cleared)).messages,[])
+    assert.equal((await get('media',{key},cleared)).statusCode,404)
+    assert.deepEqual((await page({},{...cleared,medusa_customer_id:'merged-only'})).messages,[])
+    assert.equal(urls.length,count)
+  })
+  await t.test('a live-only customer keeps synced media until a different Flow identity takes precedence',async()=>{
+    const count = urls.length
+    const newcomer = {medusa_customer_id:'newcomer',flow_crm_id:null,allow_crm_history:true}
+    const active = await page({},newcomer)
+    assert.deepEqual(active.messages.map(m=>m.text),['archive','direct'])
+    const key = active.messages[0].media[0].key
+    assert.equal((await get('media',{key},newcomer)).body,'photo')
+    const relinked = {...newcomer,flow_crm_id:'99'}
+    assert.deepEqual((await page({},relinked)).messages.map(m=>m.text),['direct'])
+    assert.deepEqual((await page({channel:'instagram'},relinked)).messages,[])
+    assert.equal((await get('media',{key},relinked)).statusCode,404)
     assert.equal(urls.length,count)
   })
   await t.test('unbound 2059-message archive advances with bounded reads, even for a sparse channel',async()=>{

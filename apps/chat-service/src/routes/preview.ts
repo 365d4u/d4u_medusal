@@ -65,10 +65,12 @@ async function binding(pool:Pool,a:StaffPreviewRequest) {
   const sub = a.medusa_customer_id
   const {rows:[b]} = await pool.query(`SELECT flow_crm_id,merged_flow_crm_id,live_chat_crm_id,allow_crm_history,
     history_backfilled_at,history_backfill_crm_id FROM chat_customer_bindings WHERE medusa_customer_id=$1`,[sub])
-  // Do not follow a stale merge across a Flow relink or override a revoked grant.
+  // A stored Flow link (even a merge alone) requires a current match. A live-only
+  // customer can keep their local history until Flow supplies a different identity.
   const bound = b?.merged_flow_crm_id ?? b?.flow_crm_id
   const conflict = b && (!b.allow_crm_history ||
-    (bound && a.flow_crm_id && b.flow_crm_id!==a.flow_crm_id && bound!==a.flow_crm_id))
+    (bound && (a.flow_crm_id===null || (b.flow_crm_id!==a.flow_crm_id && bound!==a.flow_crm_id))) ||
+    (!bound && b.live_chat_crm_id && a.flow_crm_id && b.live_chat_crm_id!==a.flow_crm_id))
   const limited = !a.allow_crm_history || !!conflict
   const id = chatSequence.safeParse(bound ?? a.flow_crm_id)
   const crm = limited || !id.success || id.data==='0' ? null : id.data
