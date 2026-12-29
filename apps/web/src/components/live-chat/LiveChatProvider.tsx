@@ -34,6 +34,7 @@ import {
   getWarmChannelSnapshot,
   isAccountProtectedLiveChatPath,
   isIncomingSupportMessage,
+  isLiveChatFeatureEnabled,
   isLiveChatPaymentRoute,
   isTrackOrIsolatedNoAuthProbePath,
   maybeShowDesktopChatNotification,
@@ -145,6 +146,13 @@ export function useLiveChat(): LiveChatContextValue {
 }
 
 export function LiveChatProvider({ children }: { children: ReactNode }) {
+  if (!isLiveChatFeatureEnabled()) {
+    return <>{children}</>
+  }
+  return <LiveChatProviderInner>{children}</LiveChatProviderInner>
+}
+
+function LiveChatProviderInner({ children }: { children: ReactNode }) {
   const pathname = usePathname()
   const router = useRouter()
 

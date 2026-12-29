@@ -27,6 +27,7 @@ import {
 import { subscribeSessionChanges } from '@/lib/store-api'
 import { useCart } from '@/components/cart/CartProvider'
 import { useOptionalLiveChat } from '@/components/live-chat/LiveChatProvider'
+import { isLiveChatFeatureEnabled } from '@/lib/live-chat'
 import { PageContainer } from '@/components/layout/PageContainer'
 import { Alert } from '@/components/ui/Alert'
 import { Button } from '@/components/ui/Button'
@@ -175,7 +176,8 @@ export function AccountShellFrame({
   const displayName = getCustomerDisplayName(customer)
   const initials = getCustomerInitials(customer)
   const liveChat = useOptionalLiveChat()
-  const unreadMessages = !previewMode && liveChat?.enabled ? liveChat.unreadCount : 0
+  const liveChatNavEnabled = !previewMode && isLiveChatFeatureEnabled()
+  const unreadMessages = liveChatNavEnabled && liveChat?.enabled ? liveChat.unreadCount : 0
   const previewBlockedTitle = previewMode ? '仅支持客户只读预览' : undefined
   const visibleNavItems =
     previewMode && previewHiddenTabs
@@ -248,9 +250,9 @@ export function AccountShellFrame({
               (item.key === 'orders' &&
                 (activeTab === 'products' || activeTab === 'custom-orders'))
             const itemLabel =
-              !previewMode && item.key === 'chat-history' ? 'Messages' : item.label
+              liveChatNavEnabled && item.key === 'chat-history' ? 'Messages' : item.label
             const itemHref =
-              !previewMode && item.key === 'chat-history' ? '/account/messages' : item.href
+              liveChatNavEnabled && item.key === 'chat-history' ? '/account/messages' : item.href
             const previewHref = previewMode ? previewNavHrefs?.[item.key] : undefined
             const isBlockedInPreview = previewMode && !previewHref
             const ownedByMobileTabBar =
@@ -334,9 +336,9 @@ export function AccountShellFrame({
                 (item.key === 'orders' &&
                   (activeTab === 'products' || activeTab === 'custom-orders'))
               const itemLabel =
-                !previewMode && item.key === 'chat-history' ? 'Messages' : item.label
+                liveChatNavEnabled && item.key === 'chat-history' ? 'Messages' : item.label
               const itemHref =
-                !previewMode && item.key === 'chat-history' ? '/account/messages' : item.href
+                liveChatNavEnabled && item.key === 'chat-history' ? '/account/messages' : item.href
               const previewHref = previewMode ? previewNavHrefs?.[item.key] : undefined
               const isBlockedInPreview = previewMode && !previewHref
               return (

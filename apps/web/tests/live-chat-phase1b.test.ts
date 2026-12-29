@@ -74,6 +74,7 @@ import {
   isCopyFreeOfTechnicalJargon,
   isEligibleLiveChatReadReceiptTarget,
   isIncomingSupportMessage,
+  isLiveChatFeatureEnabled,
   isLiveChatPaymentRoute,
   markChatRead,
   markOptimisticFailed,
@@ -4582,5 +4583,216 @@ describe('Live Chat Performance & Craftsmanship: Crisp Reaction Pills, On-Demand
     assert.ok(menuSrc.includes('liveChat?.preloadLiveChat()'))
     assert.ok(tabBarSrc.includes('liveChat?.preloadLiveChat()'))
     assert.ok(hookSrc.includes('getWarmChannelSnapshot(tokenManager, initialChannel)'))
+  })
+})
+
+describe('Item 915 Master Switch: NEXT_PUBLIC_LIVE_CHAT_ENABLED (default false)', () => {
+  it('defaults strictly to false unless NEXT_PUBLIC_LIVE_CHAT_ENABLED is literally "true" and uses static Next.js env lookup', () => {
+    const prevEnv = process.env.NEXT_PUBLIC_LIVE_CHAT_ENABLED
+    try {
+      delete process.env.NEXT_PUBLIC_LIVE_CHAT_ENABLED
+      assert.equal(isLiveChatFeatureEnabled(), false)
+
+      for (const falsy of ['', 'false', '0', '1', 'TRUE', 'yes']) {
+        process.env.NEXT_PUBLIC_LIVE_CHAT_ENABLED = falsy
+        assert.equal(isLiveChatFeatureEnabled(), false, `Expected false for "${falsy}"`)
+      }
+
+      process.env.NEXT_PUBLIC_LIVE_CHAT_ENABLED = 'true'
+      assert.equal(isLiveChatFeatureEnabled(), true)
+
+      // Pure override check
+      assert.equal(isLiveChatFeatureEnabled('false'), false)
+      assert.equal(isLiveChatFeatureEnabled('true'), true)
+    } finally {
+      if (prevEnv === undefined) {
+        delete process.env.NEXT_PUBLIC_LIVE_CHAT_ENABLED
+      } else {
+        process.env.NEXT_PUBLIC_LIVE_CHAT_ENABLED = prevEnv
+      }
+    }
+
+    // Must use literal `process.env.NEXT_PUBLIC_LIVE_CHAT_ENABLED` for Next.js static client inlining
+    const flagSrc = readFileSync(
+      path.join(WEB_SRC, 'lib/live-chat/feature-flag.ts'),
+      'utf8'
+    )
+    assert.ok(flagSrc.includes('process.env.NEXT_PUBLIC_LIVE_CHAT_ENABLED'))
+    assert.equal(flagSrc.includes('process.env['), false)
+  })
+
+  it('hides all Live Chat entries & guest sign-in prompt in ContactChannelMenuPanel when flag is false, while preserving existing contact channels and restoring Live Chat when true', () => {
+    const menuSrc = readFileSync(
+      path.join(WEB_SRC, 'components/storefront/ContactChannelMenuPanel.tsx'),
+      'utf8'
+    )
+    const { outputText } = ts.transpileModule(menuSrc, {
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2022,
+        jsx: ts.JsxEmit.React,
+      },
+    })
+
+    let mockLiveChat: { enabled: boolean; isAuthenticated: boolean; openLiveChat: () => void; preloadLiveChat: () => void } | null = null
+    let mockFlag = false
+
+    const whatsappDef = {
+      id: 'whatsapp',
+      label: 'WhatsApp',
+      subtitle: 'Fast reply on WhatsApp',
+      href: 'https://wa.me/15551234567',
+      external: true,
+    }
+
+    const mocks: Record<string, unknown> = {
+      react: React,
+      'next/link': {
+        default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) =>
+          React.createElement('a', { href, ...rest }, children),
+      },
+      'lucide-react': new Proxy(
+        {},
+        { get: () => (props: Record<string, unknown>) => React.createElement('svg', props) }
+      ),
+      '@/components/contact/ContactChannelsProvider': {
+        useContactChannels: () => ({
+          surfaces: { quick: ['whatsapp'] },
+          channels: { whatsapp: whatsappDef },
+        }),
+      },
+      '@/components/live-chat/LiveChatProvider': {
+        useOptionalLiveChat: () => mockLiveChat,
+      },
+      '@/components/tracking/TrackedContactLink': {
+        TrackedContactLink: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) =>
+          React.createElement('a', { href, ...rest }, children),
+      },
+      '@/lib/contact-channels': {
+        getResolvedChannelDefinition: (_ctx: unknown, id: string) =>
+          id === 'whatsapp' ? whatsappDef : null,
+      },
+      '@/content/pages/contact-config': {
+        PROTECTED_CONTACT_CONFIG: {
+          smsConsent: { href: '/sms-consent' },
+        },
+      },
+      '@/lib/live-chat': {
+        buildLoginRedirectForLiveChat,
+        isLiveChatFeatureEnabled: () => mockFlag,
+        sanitizeProductContext,
+      },
+    }
+
+    const mod = {} as {
+      ContactChannelMenuPanel: React.FC<{
+        id: string
+        pageType: string
+        trackingPlacement: string
+        testIdPrefix?: string
+      }>
+    }
+    new Function('require', 'exports', 'React', outputText)(
+      (name: string) => mocks[name] ?? {},
+      mod,
+      React
+    )
+
+    const renderPanel = (flag: boolean, liveChatVal: typeof mockLiveChat) => {
+      mockFlag = flag
+      mockLiveChat = liveChatVal
+      return renderToStaticMarkup(
+        React.createElement(mod.ContactChannelMenuPanel, {
+          id: 'panel-1',
+          pageType: 'floating_contact_widget',
+          trackingPlacement: 'floating_contact_widget',
+          testIdPrefix: 'floating-contact',
+        })
+      )
+    }
+
+    // Flag OFF + Guest: ZERO guest login prompt, ZERO Start Live Chat, WhatsApp preserved!
+    const offGuestHtml = renderPanel(false, null)
+    assert.doesNotMatch(offGuestHtml, /floating-contact-signin-live-chat/)
+    assert.doesNotMatch(offGuestHtml, /floating-contact-channel-live-chat/)
+    assert.doesNotMatch(offGuestHtml, /Start Live Chat/)
+    assert.doesNotMatch(offGuestHtml, /Sign in to Live Chat/)
+    assert.match(offGuestHtml, /floating-contact-channel-whatsapp/)
+
+    // Flag OFF + Authenticated (even if provider existed): ZERO Start Live Chat, WhatsApp preserved!
+    const offAuthHtml = renderPanel(false, {
+      enabled: true,
+      isAuthenticated: true,
+      openLiveChat: () => {},
+      preloadLiveChat: () => {},
+    })
+    assert.doesNotMatch(offAuthHtml, /floating-contact-channel-live-chat/)
+    assert.doesNotMatch(offAuthHtml, /floating-contact-signin-live-chat/)
+    assert.match(offAuthHtml, /floating-contact-channel-whatsapp/)
+
+    // Flag ON + Guest: shows guest login guide
+    const onGuestHtml = renderPanel(true, null)
+    assert.match(onGuestHtml, /floating-contact-signin-live-chat/)
+    assert.doesNotMatch(onGuestHtml, /floating-contact-channel-live-chat/)
+
+    // Flag ON + Authenticated: shows Start Live Chat button
+    const onAuthHtml = renderPanel(true, {
+      enabled: true,
+      isAuthenticated: true,
+      openLiveChat: () => {},
+      preloadLiveChat: () => {},
+    })
+    assert.match(onAuthHtml, /floating-contact-channel-live-chat/)
+    assert.match(onAuthHtml, /Start Live Chat/)
+  })
+
+  it('skips LiveChatProvider & chat-session probing when disabled, gates Account nav/fallback, and injects default-false env var in deploy-production.yml', () => {
+    const storefrontProvidersSrc = readFileSync(
+      path.join(WEB_SRC, 'components/layout/StorefrontProviders.tsx'),
+      'utf8'
+    )
+    const providerSrc = readFileSync(
+      path.join(WEB_SRC, 'components/live-chat/LiveChatProvider.tsx'),
+      'utf8'
+    )
+    const accountShellSrc = readFileSync(
+      path.join(WEB_SRC, 'components/account/AccountShell.tsx'),
+      'utf8'
+    )
+    const overviewSrc = readFileSync(
+      path.join(WEB_SRC, 'components/account/AccountOverviewClient.tsx'),
+      'utf8'
+    )
+    const messagesClientSrc = readFileSync(
+      path.join(WEB_SRC, 'components/account/AccountMessagesClient.tsx'),
+      'utf8'
+    )
+    const chatHistorySrc = readFileSync(
+      path.join(WEB_SRC, 'components/account/AccountChatHistory.tsx'),
+      'utf8'
+    )
+    const workflowSrc = readFileSync(
+      path.resolve(WEB_SRC, '../../../.github/workflows/deploy-production.yml'),
+      'utf8'
+    )
+
+    // StorefrontProviders & LiveChatProvider both gate on isLiveChatFeatureEnabled()
+    assert.ok(storefrontProvidersSrc.includes('isLiveChatFeatureEnabled()'))
+    assert.ok(providerSrc.includes('if (!isLiveChatFeatureEnabled())'))
+    assert.ok(providerSrc.includes('return <LiveChatProviderInner>{children}</LiveChatProviderInner>'))
+
+    // Account nav, overview quick links, /account/messages, and /account/chat-history all gate on isLiveChatFeatureEnabled()
+    assert.ok(accountShellSrc.includes('const liveChatNavEnabled = !previewMode && isLiveChatFeatureEnabled()'))
+    assert.ok(overviewSrc.includes('isLiveChatFeatureEnabled()'))
+    assert.ok(overviewSrc.includes("{ title: 'Chat History', href: '/account/chat-history' }"))
+    assert.ok(messagesClientSrc.includes('if (!liveChatFeatureEnabled || liveChat?.availability === \'disabled\')'))
+    assert.ok(chatHistorySrc.includes('const liveChat = isLiveChatFeatureEnabled() ? rawLiveChat : null'))
+
+    // deploy-production.yml passes default-false NEXT_PUBLIC_LIVE_CHAT_ENABLED into production web build
+    assert.ok(
+      workflowSrc.includes(
+        "NEXT_PUBLIC_LIVE_CHAT_ENABLED: ${{ vars.NEXT_PUBLIC_LIVE_CHAT_ENABLED || 'false' }}"
+      )
+    )
   })
 })

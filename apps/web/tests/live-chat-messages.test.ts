@@ -11,6 +11,7 @@ test('account messages renders legacy history only after an explicit disabled re
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
   })
   let availability: string | null = null
+  let flagEnabled = true
   const mocks: Record<string, unknown> = {
     react: React,
     'next/dynamic': { default: () => () => 'Live composer' },
@@ -20,25 +21,36 @@ test('account messages renders legacy history only after an explicit disabled re
     '@/components/live-chat/LiveChatProvider': {
       useOptionalLiveChat: () => availability && { availability, enabled: availability === 'enabled' },
     },
-    '@/lib/live-chat': { LiveChatTokenManager: class {}, parseProductContextFromSearchParams: () => null },
+    '@/lib/live-chat': {
+      LiveChatTokenManager: class {},
+      isLiveChatFeatureEnabled: () => flagEnabled,
+      parseProductContextFromSearchParams: () => null,
+    },
     './AccountShell': { AccountShell: ({ children }: { children: (ctx: unknown) => React.ReactNode }) =>
       children({ customer: { id: 'new' } }) },
     './AccountChatHistory': { AccountChatHistory: () => 'Legacy history' },
   }
   const exports = {} as { AccountMessagesClient: React.FC }
   new Function('require', 'exports', 'React', outputText)((name: string) => mocks[name], exports, React)
-  const render = (state: string | null) => {
+  const render = (state: string | null, featureFlag = true) => {
+    flagEnabled = featureFlag
     availability = state
     return renderToStaticMarkup(React.createElement(exports.AccountMessagesClient))
   }
-  for (const state of [null, 'idle', 'loading', 'guest', 'forbidden', 'unavailable', 'enabled']) {
-    assert.doesNotMatch(render(state), /Legacy history/)
+  // When NEXT_PUBLIC_LIVE_CHAT_ENABLED is false (default), ALWAYS falls back to Legacy history without mounting Live composer
+  for (const state of [null, 'idle', 'loading', 'guest', 'forbidden', 'unavailable', 'enabled', 'disabled']) {
+    assert.match(render(state, false), /Legacy history/)
+    assert.doesNotMatch(render(state, false), /Live composer/)
   }
-  assert.match(render('disabled'), /Legacy history/)
-  assert.match(render('unavailable'), /Try again/)
-  assert.match(render('forbidden'), /Chat is unavailable for this account/)
-  assert.match(render('guest'), /Sign in/)
-  assert.match(render('enabled'), /Live composer/)
+  // When NEXT_PUBLIC_LIVE_CHAT_ENABLED is 'true', preserves full availability state machine
+  for (const state of [null, 'idle', 'loading', 'guest', 'forbidden', 'unavailable', 'enabled']) {
+    assert.doesNotMatch(render(state, true), /Legacy history/)
+  }
+  assert.match(render('disabled', true), /Legacy history/)
+  assert.match(render('unavailable', true), /Try again/)
+  assert.match(render('forbidden', true), /Chat is unavailable for this account/)
+  assert.match(render('guest', true), /Sign in/)
+  assert.match(render('enabled', true), /Live composer/)
 })
 
 test('an empty conversation has a writable composer on the account page and in the drawer', () => {

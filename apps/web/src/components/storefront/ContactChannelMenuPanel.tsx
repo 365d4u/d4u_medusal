@@ -26,6 +26,7 @@ import {
 } from '@/lib/contact-channels'
 import {
   buildLoginRedirectForLiveChat,
+  isLiveChatFeatureEnabled,
   sanitizeProductContext,
   type LiveChatProductContext,
 } from '@/lib/live-chat'
@@ -194,10 +195,12 @@ export function ContactChannelMenuPanel({
     return sanitizeProductContext(base)
   }, [productContext, productHandle, productId, referenceOrderNo])
 
+  const effectiveShowLiveChatEntry =
+    showLiveChatEntry && isLiveChatFeatureEnabled()
   const canStartLiveChat =
-    showLiveChatEntry && Boolean(liveChat?.enabled && liveChat.isAuthenticated)
+    effectiveShowLiveChatEntry && Boolean(liveChat?.enabled && liveChat.isAuthenticated)
   const showGuestLiveChatPrompt =
-    showLiveChatEntry && !liveChat?.isAuthenticated
+    effectiveShowLiveChatEntry && !liveChat?.isAuthenticated
   const guestLoginHref = useMemo(
     () => buildLoginRedirectForLiveChat(resolvedProductContext),
     [resolvedProductContext]

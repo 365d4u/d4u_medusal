@@ -6,6 +6,7 @@ import { CartProvider } from '@/components/cart/CartProvider'
 import { ContactChannelsProvider } from '@/components/contact/ContactChannelsProvider'
 import { SmsContactProvider } from '@/components/contact/SmsContactProvider'
 import { LiveChatProvider } from '@/components/live-chat/LiveChatProvider'
+import { isLiveChatFeatureEnabled } from '@/lib/live-chat'
 import { SiteFooter } from '@/components/layout/SiteFooter'
 import { SiteHeader } from '@/components/layout/SiteHeader'
 import { StorefrontChrome } from '@/components/layout/StorefrontChrome'
@@ -63,21 +64,29 @@ export function StorefrontProviders({
     return <>{children}</>
   }
 
+  const storefrontTree = (
+    <>
+      <TrackingProvider trackingConfig={trackingConfig} />
+      <SmsContactProvider>
+        <StorefrontChrome
+          announcement={announcements[0]}
+          announcements={announcements}
+          navItems={navItems}
+        >
+          {children}
+        </StorefrontChrome>
+      </SmsContactProvider>
+    </>
+  )
+
   return (
     <ContactChannelsProvider>
       <CartProvider>
-        <LiveChatProvider>
-          <TrackingProvider trackingConfig={trackingConfig} />
-          <SmsContactProvider>
-            <StorefrontChrome
-              announcement={announcements[0]}
-              announcements={announcements}
-              navItems={navItems}
-            >
-              {children}
-            </StorefrontChrome>
-          </SmsContactProvider>
-        </LiveChatProvider>
+        {isLiveChatFeatureEnabled() ? (
+          <LiveChatProvider>{storefrontTree}</LiveChatProvider>
+        ) : (
+          storefrontTree
+        )}
       </CartProvider>
     </ContactChannelsProvider>
   )
