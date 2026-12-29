@@ -54,9 +54,18 @@ describe('Item 1019: Site-wide Message Us copy & Obsidian Chat-Bubble Launcher',
       'FloatingContactWidget must never use a headset icon'
     )
 
-    // Pure black #0b0b0b pill, glowing #22c55e green dot, Message Us + 24/7 Support, upward chevron, 0 backdrop-blur
+    // Pure black #0b0b0b pill, Plan A elevated desktop anchor & 62px scale, glowing #22c55e green dot, Message Us + 24/7 Support, upward chevron, 0 backdrop-blur
     assert.match(widgetSrc, /bg-\[#0b0b0b\]/)
+    assert.match(widgetSrc, /border-\[#2d2d2d\]/)
     assert.match(widgetSrc, /rounded-full/)
+    assert.match(widgetSrc, /lg:right-\[32px\]/)
+    assert.match(widgetSrc, /lg:bottom-\[36px\]/)
+    assert.match(widgetSrc, /xl:right-\[36px\]/)
+    assert.match(widgetSrc, /xl:bottom-\[40px\]/)
+    assert.match(widgetSrc, /lg:h-\[62px\]/)
+    assert.match(widgetSrc, /lg:h-\[29px\]/)
+    assert.match(widgetSrc, /lg:text-\[15\.5px\]/)
+    assert.match(widgetSrc, /lg:h-\[9px\]/)
     assert.match(widgetSrc, /bg-\[#22c55e\]/)
     assert.match(widgetSrc, /testId="floating-contact-online-dot"/)
     assert.match(widgetSrc, /data-testid="floating-contact-label"/)
@@ -74,6 +83,19 @@ describe('Item 1019: Site-wide Message Us copy & Obsidian Chat-Bubble Launcher',
       false,
       'FloatingContactWidget must not retain legacy Contact us copy'
     )
+
+    // Plan A secondary white outlined OrderHelp pill + aligned LiveChatDesktopDrawer anchor (0 backdrop-blur)
+    const orderHelpCss = readSrc('components/storefront/OrderHelp.module.css')
+    assert.match(orderHelpCss, /background:\s*#ffffff;/)
+    assert.match(orderHelpCss, /color:\s*#0b0b0b;/)
+    assert.match(orderHelpCss, /border:\s*1px solid #d6d3cd;/)
+    assert.match(orderHelpCss, /@media \(min-width: 1024px\)/)
+    assert.equal(orderHelpCss.includes('backdrop-filter'), false)
+
+    const liveChatDrawerSrc = readSrc('components/live-chat/LiveChatDesktopDrawer.tsx')
+    assert.match(liveChatDrawerSrc, /lg:right-\[32px\] lg:bottom-\[36px\]/)
+    assert.match(liveChatDrawerSrc, /xl:right-\[36px\] xl:bottom-\[40px\]/)
+    assert.equal(liveChatDrawerSrc.includes('backdrop-blur'), false)
   })
 
   it('aligns MobileBottomTabBar center hero button & MobileMessageGuestSheet with chat bubble icon, luminous green dot, Message Us & 24/7 Support', () => {
