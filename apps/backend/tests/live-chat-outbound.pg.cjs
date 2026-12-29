@@ -78,7 +78,7 @@ test('PG17 website outbox, dispatch and revocable notice links',async t=>{
     assert.equal((await db.query('SELECT * FROM '+table)).rowCount,0)
   await assert.rejects(enqueueLiveChatOutboundNotice(db,input),/caller-owned transaction/)
   await assert.rejects(enqueue({medusa_customer_id:''}))
-  await assert.rejects(enqueue({attachments:[{kind:'image',url:'https://evil.test/a.jpg',file_name:'a.jpg',mime_type:'image/jpeg'}]}))
+  await assert.rejects(enqueue({attachments:[{kind:'image',url:'https://evil.test/a.jpg',file_name:'a.jpg',mime_type:'image/jpeg',size_bytes:1}]}))
   const results = await Promise.all([enqueue({}),enqueue({})])
   const {deliveryId,notice} = results.find(r=>!r.deduplicated)
   assert.equal(results.find(r=>r.deduplicated).deliveryId,deliveryId)

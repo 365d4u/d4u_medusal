@@ -27,8 +27,12 @@ test('Medusa direct send, scoped playback, mirror job and target window',async t
   t.mock.method(streams,'publish',async(_,__,e)=>sent.push(e))
   const secret = 'internal-'.repeat(4)
   const url = 'https://img.3654u.top/c365/order-media/finished/test.mp4'
+  const action = {label:'View messages',url:'https://www.365d4u.com/account/messages'}
+  const video = {kind:'video',mime_type:'video/mp4',url,file_name:'clip.mp4',size_bytes:16}
+  const image = {kind:'image',mime_type:'image/avif',url:url+'.avif',file_name:'frame.avif',size_bytes:0}
   const data = {idempotency_key:'test:1',medusa_customer_id:'alice',automation_origin:'order_progress_notice',text:'Ready',
-    cards:[{title:'Your order'}],attachments:[{kind:'video',mime_type:'video/mp4',url,file_name:'clip.mp4'}],
+    cards:[{type:'order',title:'Your order',description:'Finished',actions:[action]},
+      {title:'Shipping',subtitle:'Next step'}],attachments:[video,image],
     metadata:{stage:'finished'},customer_hints:{crm_id:'55',verified_email:'hint@example.test'}}
   const post = (payload=data,key=secret,at=String(Math.floor(Date.now()/1000)))=>{
     const body = JSON.stringify(payload)
@@ -42,6 +46,10 @@ test('Medusa direct send, scoped playback, mirror job and target window',async t
   assert.equal((await post({...data,medusa_customer_id:''})).statusCode,400)
   assert.equal(c.CRM_LIVE_CHAT_MIRROR_OUTBOUND_ENABLED,false)
   c.CRM_LIVE_CHAT_MIRROR_OUTBOUND_ENABLED = true
+  for (const invalid of [{size_bytes:undefined},{size_bytes:104857601},{mime_type:'video/webm'},
+    {url:url+'?x=1'},{url:url+'/../clip.mp4'},{url:url+'//clip.mp4'}]) {
+    assert.equal((await post({...data,attachments:[{...video,...invalid}]})).statusCode,400)
+  }
   const results = await Promise.all([post(),post({...data,metadata:{stage:'finished'}})])
   for (const r of results) assert.equal(r.statusCode,200,r.body)
   assert.deepEqual(results.map(r=>r.json().deduplicated).sort(),[false,true])
@@ -60,6 +68,11 @@ test('Medusa direct send, scoped playback, mirror job and target window',async t
   assert.deepEqual(sent.map(e=>e.type),['message.upserted','unread.updated'])
   assert.equal(sent[1].unreadCount,1)
   assert.doesNotMatch(JSON.stringify(sent),/hint@example|customer_hints|originalUrl|order-media/)
+  const stored = await row()
+  // Even legacy presentation-only properties must not leak onto the wire.
+  await pool.query(`UPDATE chat_messages SET cards_json=$2 WHERE id=$1`,[id,JSON.stringify([
+    {...data.cards[0],image_url:'private',price:100,actions:[{...action,internal_id:'private'}]},data.cards[1],
+  ])])
   const echoes = []
   t.mock.method(globalThis,'fetch',async (target,init)=>{
     assert.equal(init.redirect,'error')
@@ -81,16 +94,35 @@ test('Medusa direct send, scoped playback, mirror job and target window',async t
   assert.equal((await row()).crm_mirror_status,'mirrored')
   assert.equal((await row()).crm_mirror_error,null)
   assert.equal(echoes.length,2)
-  for (const {headers,body} of echoes) {
+  for (const {headers,body,credentials} of echoes) {
+    assert.equal(credentials,'omit')
+    const sentHeaders = new globalThis.Headers(headers)
+    assert.equal(sentHeaders.has('cookie'),false)
+    assert.equal(sentHeaders.has('authorization'),false)
+    assert.match(headers['X-Chat-Timestamp'],/^\d{10}$/)
     assert.equal(headers['Idempotency-Key'],'mirror:'+info.external_message_id)
     assert.equal(headers['X-Chat-Signature'],signature(c.CRM_LIVE_CHAT_WEBHOOK_SECRET,headers['X-Chat-Timestamp'],body))
     const event = JSON.parse(body)
-    assert.equal(event.event_type,'operator.message.mirrored')
-    assert.equal(event.message.automation_origin,data.automation_origin)
-    assert.equal(event.message.attachments[0].url,url)
-    assert.equal(event.crm_id,'55')
-    assert.equal(event.customer_profile.verified_email,'hint@example.test')
+    // Independent exact JSON fixture for CRM 81bd27c3c. Reject extra keys at every level.
+    assert.equal('message' in event,false)
+    assert.deepEqual(event,{
+      schema_version:1,event_type:'operator.message.mirrored',external_event_id:headers['Idempotency-Key'],
+      account_id:'live_chat_testing',external_conversation_id:info.conversation_id,external_message_id:info.external_message_id,
+      medusa_customer_id:'alice',crm_id:'55',cus_code:null,customer_profile:{display_name:'Customer',verified_email:'hint@example.test'},
+      automation_origin:'order_progress_notice',kind:'video',text:'Ready',occurred_at:stored.occurred_at.toISOString(),
+      attachments:[
+        {type:'video',mime_type:'video/mp4',url,file_name:'clip.mp4',size_bytes:16,expires_at:null},
+        {type:'image',mime_type:'image/avif',url:image.url,file_name:'frame.avif',size_bytes:0,expires_at:null},
+      ],
+      cards:[{title:'Your order',subtitle:'Finished',actions:[action]},{title:'Shipping',subtitle:'Next step'}],
+      metadata:{stage:'finished'},
+    })
+    for (const f of event.attachments) {
+      assert.match(f.url,/^https:\/\/img\.3654u\.top\/c365\/order-media\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/)
+      assert.ok(Number.isInteger(f.size_bytes) && f.size_bytes>=0 && f.size_bytes<=104857600)
+    }
   }
+  await pool.query('UPDATE chat_messages SET cards_json=$2 WHERE id=$1',[id,JSON.stringify(data.cards)])
   const echo = crmSyncEvent.parse({type:'customer.visible_message.upserted',data:{
     external_message_id:info.external_message_id,external_conversation_id:info.conversation_id,canonical_crm_id:'55',
     medusa_customer_id:'alice',crm_message_id:'123',crm_conversation_id:'crm',direction:'outbound',channel:'live_chat',
@@ -149,6 +181,19 @@ test('Medusa direct send, scoped playback, mirror job and target window',async t
   assert.equal((await get(around,'bob')).json().target_found,false)
   for (const [query,expected] of [['before_seq='+page.before_seq,ids.slice(0,3)],['newer_than_seq='+page.newer_than_seq,ids.slice(6)]])
     assert.deepEqual((await get('messages?limit=3&'+query)).json().messages.map(m=>m.id),expected)
+  // A stale row without sizeBytes must fail locally, before any CRM request.
+  c.CRM_LIVE_CHAT_MIRROR_OUTBOUND_ENABLED = true
+  await sql("UPDATE chat_messages SET crm_mirror_status='pending',attachments_json=attachments_json #- '{0,sizeBytes}' WHERE id=$1",[id])
+  await assert.rejects(list.mirror_order_notice({messageId:id}),/CRM mirror unavailable/)
+  assert.equal(echoes.length,2)
+  assert.equal((await row()).crm_mirror_status,'failed')
+  assert.equal((await row()).delivery_status,'sent')
+  await sql("UPDATE chat_customer_bindings SET live_chat_crm_id='0',cus_code=repeat('x',65) WHERE medusa_customer_id='alice'")
+  await sql('UPDATE chat_messages SET attachments_json=$1 WHERE id=$2',[JSON.stringify(m.attachments_json),id])
+  await list.mirror_order_notice({messageId:id})
+  const retry = JSON.parse(echoes[2].body)
+  assert.equal(retry.crm_id,null)
+  assert.equal(retry.cus_code,null)
   await sql('UPDATE chat_messages SET is_deleted=true WHERE id=$1',[id])
   assert.equal((await play()).statusCode,404)
   assert.equal((await preview('media',{key})).statusCode,404)

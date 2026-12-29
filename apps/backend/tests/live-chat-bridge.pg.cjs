@@ -29,9 +29,11 @@ test('website and chat databases communicate over signed HTTP with a separate CR
   await site.query(`CREATE TABLE customer(id text,email text,has_account bool,deleted_at timestamptz);
     INSERT INTO customer VALUES ('customer_1','owner@example.test',true,null)`)
   const events = []
+  const receivedHeaders = []
   const crm = await server(async (req,res)=>{
     let body = ''
     for await (const chunk of req) body+=chunk
+    receivedHeaders.push(req.headers)
     events.push(JSON.parse(body))
     res.writeHead(202).end()
   })
@@ -64,8 +66,16 @@ test('website and chat databases communicate over signed HTTP with a separate CR
   assert.equal((await chat.query('SELECT payload FROM graphile_worker._private_jobs')).rows[0].payload.messageId,link.message_id)
   await runAndSettle(chat,tasks(chat,c,media,streams))
   assert.equal(events.length,1)
+  assert.equal(receivedHeaders[0].cookie,undefined)
+  assert.equal(receivedHeaders[0].authorization,undefined)
+  assert.match(receivedHeaders[0]['x-chat-timestamp'],/^\d{10}$/)
+  assert.equal(receivedHeaders[0]['idempotency-key'],events[0].external_event_id)
   assert.equal(events[0].external_message_id,record.chat_external_message_id)
-  assert.equal(events[0].message.text,input.text)
-  assert.deepEqual(events[0].message.metadata,input.metadata)
+  assert.equal('message' in events[0],false)
+  assert.equal(events[0].kind,'text')
+  assert.deepEqual(events[0].attachments,[])
+  assert.equal('cards' in events[0],false)
+  assert.equal(events[0].text,input.text)
+  assert.deepEqual(events[0].metadata,input.metadata)
   assert.equal((await chat.query('SELECT crm_mirror_status FROM chat_messages')).rows[0].crm_mirror_status,'mirrored')
 })

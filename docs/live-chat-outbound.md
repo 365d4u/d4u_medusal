@@ -35,23 +35,33 @@ const result = await enqueueLiveChatOutboundNotice(tx, {
 2. `apps/backend/src/modules/customer-account/migrations/Migration20261229220000.ts` 仅新增两个业务表和索引，应用回退时保留幂等记录和撤销信息。
 3. 先确保两侧迁移完成、聊天端点可达且网站任务已注册，再接入业务发送方。镜像可独立灰度。检查网站的 status、attempt_count、last_error 和聊天表的 crm_mirror_status、crm_mirror_error、crm_mirrored_at。镜像失败由 Graphile 退避重试，禁用后已排队任务等待重新启用。
 
-## CRM 字段对照
+## CRM 字段对照（81bd27c3c）
 
-沿用现有 `deliver.ts` 的扁平身份字段和 `customer_profile`。目标为 `POST /webhooks/v1/live-chat/:endpointKey`，Content-Type 为 application/json。两个 HTTP 跳点均以 `X-Chat-Timestamp` 发送 Unix 秒，以 `X-Chat-Signature` 发送 `sha256=` 加 `HMAC-SHA256(secret, timestamp + "." + rawBody)` 的小写十六进制结果。直发校验时间差最多 300 秒。两跳分别使用 Medusa 和 CRM 密钥。
+目标为 `POST /webhooks/v1/live-chat/:endpointKey`，Content-Type 为 application/json。所有消息字段直接放在顶层，禁止 `message` 包装和任何未声明字段。请求不带 Cookie 或 Authorization，禁用重定向。两个 HTTP 跳点均以 `X-Chat-Timestamp` 发送 10 位 Unix 秒，以 `X-Chat-Signature` 发送 `sha256=` 加 `HMAC-SHA256(secret, timestamp + "." + rawBody)` 的小写十六进制结果。直发校验时间差最多 300 秒。两跳分别使用 Medusa 和 CRM 密钥。
 
-| CRM 字段 | 来源或规则 |
+| CRM 顶层字段 | 来源或规则 |
 | --- | --- |
 | schema_version / event_type | 1 / operator.message.mirrored |
-| external_event_id / HTTP Idempotency-Key | 均为 mirror: 加 external_message_id |
-| account_id | CRM_LIVE_CHAT_ACCOUNT_ID |
-| external_conversation_id | 当前绑定会话，冷启动使用 wlc_conv_ 加客户 ID 的 SHA-256 |
-| medusa_customer_id / external_message_id | 客户 ID / wlc_sys_ 加幂等键的 SHA-256 |
-| crm_id | 当前合并身份、live_chat_crm_id、flow_crm_id、消息线索，依次回退至 null |
-| cus_code | 绑定值、消息线索或 null |
-| customer_profile.display_name / verified_email | 绑定名或 Customer / 绑定已验证邮箱、消息线索或 null |
-| occurred_at | 原消息时间，ISO 8601 |
-| message.automation_origin / text | snake_case 来源 / 可选正文，最多 16000 字符。正文与附件至少一项 |
-| message.attachments[] | 0 到 20 个。kind 映射为 type，image 或 video。保留 url、mime_type、file_name 和可选 width、height、size_bytes。expires_at 可选，稳定媒体链接不填 |
-| message.cards / metadata | 复用 CRM 卡片。可选 metadata 仅接受 order_no、stage、version |
+| external_event_id / HTTP Idempotency-Key | 均为 `mirror:` 加 external_message_id，长度 1 到 200 |
+| account_id | CRM_LIVE_CHAT_ACCOUNT_ID，长度 1 到 100 |
+| external_conversation_id | 当前绑定会话，冷启动使用 wlc_conv_ 加客户 ID 的 SHA-256，长度 1 到 200 |
+| medusa_customer_id / external_message_id | 客户 ID / wlc_sys_ 加幂等键的 SHA-256，各长 1 到 200 |
+| crm_id | 当前合并身份、live_chat_crm_id、flow_crm_id、消息线索依次取值，仅接受正整数 bigint 字符串，异常或缺失发 null |
+| cus_code | 绑定值、消息线索或 null，最长 64 字符 |
+| customer_profile | display_name 为绑定名或 Customer，最多 200 字符。verified_email 为已验证邮箱、消息线索或 null，最多 254 字符。可选 login_email 本期省略 |
+| occurred_at | 原消息时间，带时区的 ISO 8601 |
+| automation_origin | 必填，1 到 64 字符，匹配 `^[a-z0-9._-]+$`，大小写均可 |
+| kind / text | 首个附件的 type，无附件时为 text。正文最多 16000 字符，无正文传 null。正文与附件至少一项 |
+| attachments | 必填数组，0 到 20 项，详见下文 |
+| cards | 最多 10 项，无卡片时省略 |
+| metadata | 可选，网站仅传 order_no、stage、version。镜像契约允许最多 32 个键，键名匹配 `^[a-zA-Z0-9._-]{1,64}$`，值限 512 字符以内的字符串、有限数值、布尔值或 null，整个对象按 UTF-8 序列化不超过 4096 字节 |
+| reply_to_external_message_id / reply_to_crm_message_id | 可选字符串或 null，网站通知省略 |
 
-仅允许 `https://img.3654u.top/c365/order-media/` 下的规范路径，禁止重定向。图片上限 32 MiB，视频 512 MiB。CRM 返回任意 2xx 即确认。CRM 应保留 external_message_id，按事件键去重，避免再次向客户推送。可见消息回流仅静默补齐 crm_message_id，不覆盖卡片、发送状态、未读或客户绑定。
+### 附件与卡片
+
+- 每项附件仅包含 type、url、mime_type、file_name、size_bytes、expires_at 及可选 width、height、sha256。文件名长 1 到 255 字符。稳定链接传 `expires_at: null`。宽高为正整数或 null，摘要为 64 位小写十六进制或 null。
+- 网站入队时必须提供整数 size_bytes，范围 0 到 104857600 字节。网站图片另受 32 MiB 限制。旧记录如缺少大小，Worker 会在发起 HTTP 前拒绝并记录镜像失败。零值完整传给 CRM，客户侧省略可选的大小字段。
+- 网址限定在 `https://img.3654u.top/c365/order-media/` 下，每段仅允许英文字母、数字、点、下划线和短横线。拒绝空段、单点段、连续两个点、转义、查询或片段。网站仅发送 image 和 video，逐项检查 MIME 与扩展名。支持 JPEG（jpg、jpeg）、PNG、WebP、GIF、AVIF、MP4、QuickTime（mov）和 WebM。
+- 卡片仅传 title（1 到 200 字符）、可选 subtitle（最多 500 字符）和可选 actions（最多 5 项）。网站 description 映射到 subtitle，两者同时提供时须一致。每项操作只保留 label（1 到 80 字符）和可选 url（HTTP 或 HTTPS，最长 2048 字符，允许 null）。type、image_url、price 等展示字段不会进入 CRM 请求。
+
+CRM 返回任意 2xx 即确认。CRM 应保留 external_message_id，按事件键去重，避免再次向客户推送。可见消息回流仅静默补齐 crm_message_id，不覆盖卡片、发送状态、未读或客户绑定。

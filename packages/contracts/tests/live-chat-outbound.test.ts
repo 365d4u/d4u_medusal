@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { medusaOutboundRequest, chatNoticeResponse, crmOperatorMessageMirrored } from '../src/live-chat-outbound'
 import { chatPageQuery } from '../src/live-chat'
 
-const file = {kind:'image',url:'https://img.3654u.top/c365/order-media/stage/a.jpg',mime_type:'image/jpeg',file_name:'a.jpg'}
+const file = {kind:'image',url:'https://img.3654u.top/c365/order-media/stage/a.jpg',mime_type:'image/jpeg',file_name:'a.jpg',size_bytes:0}
 const data = {medusa_customer_id:'cus_01',automation_origin:'order_progress_notice',idempotency_key:'test:1'}
 
 test('Medusa outbound limits, strictly controlled media and no arbitrary metadata',()=>{
@@ -16,22 +16,56 @@ test('Medusa outbound limits, strictly controlled media and no arbitrary metadat
     {text:'hi',medusa_customer_id:'',customer_hints:{crm_id:'1'}}]) assert.equal(parse(extra),false)
   for (const url of ['http://img.3654u.top/c365/order-media/a.jpg','https://img.3654u.top.evil/c365/order-media/a.jpg',
     'https://img.3654u.top/c365/order-media-poc/a.jpg',file.url+'?token=1',file.url+'#x',
-    ...['../a','%2e%2e/a','a%252fb','a\\b','a//b'].map(key=>'https://img.3654u.top/c365/order-media/'+key)]) {
+    ...['../a','./a','a..b','a@b','%2e%2e/a','a%252fb','a\\b','a//b'].map(key=>'https://img.3654u.top/c365/order-media/'+key)]) {
     assert.equal(parse({attachments:[{...file,url}]}),false,url)
   }
 })
 
-test('mirror has an independent event key and optional grant expiry, account responses stay narrow',()=>{
+test('outbound attachments require an integer byte count and exact kind, MIME and extension',()=>{
+  const accept = (extra:object)=>medusaOutboundRequest.safeParse({...data,attachments:[{...file,...extra}]}).success
+  const video = {kind:'video',mime_type:'video/mp4',url:file.url+'.mp4'}
+  assert.ok(accept({...video,size_bytes:104857600}))
+  assert.ok(accept({mime_type:'image/avif',url:file.url+'.avif'}))
+  for (const size_bytes of [undefined,null,'1',-1,1.2,104857601]) assert.ok(!accept({...video,size_bytes}))
+  for (const invalid of [{mime_type:'image/png'},{url:file.url+'.svg'},{...video,kind:'image'},{...video,url:file.url}])
+    assert.ok(!accept(invalid))
+  for (const cards of [[{}],[{title:'X'.repeat(201)}],[{title:'t',description:'X'.repeat(501)}],
+    [{title:'t',subtitle:'first',description:'second'}],Array(11).fill({title:'t'})]) {
+    assert.ok(!medusaOutboundRequest.safeParse({...data,text:'test',cards}).success)
+  }
+})
+
+test('CRM 81bd27c3c accepts only the flat envelope and strict profile, file, card and action fields',()=>{
   const {kind,...rest} = file
-  const item = {...rest,type:kind}
+  const item = {...rest,type:kind,expires_at:null}
+  const action = {label:'Read',url:'https://www.365d4u.com/account/messages'}
+  const card = {title:'Update',subtitle:'Ready',actions:[action]}
   const input = {schema_version:1,event_type:'operator.message.mirrored',external_event_id:'mirror:sys',
     external_message_id:'sys',account_id:'live_chat_testing',external_conversation_id:'conv',occurred_at:new Date().toISOString(),
-    medusa_customer_id:'c',crm_id:null,cus_code:null,customer_profile:{display_name:'Customer',verified_email:null}}
-  const valid = (attachments:unknown[])=>crmOperatorMessageMirrored.safeParse({...input,
-    message:{automation_origin:'notice',attachments}}).success
-  assert.ok(valid([item,{...item,expires_at:input.occurred_at}]))
-  assert.ok(!valid(Array(21).fill(item)))
-  assert.ok(!valid([{...item,url:'https://evil.test/a.jpg'}]))
+    medusa_customer_id:'c',crm_id:null,cus_code:null,customer_profile:{display_name:'Customer',verified_email:null},
+    automation_origin:'Ops.notice-v1',kind:'image',text:null,attachments:[item],cards:[card]}
+  const valid = (extra:object)=>crmOperatorMessageMirrored.safeParse({...input,...extra}).success
+  assert.deepEqual(crmOperatorMessageMirrored.parse(input),input)
+  assert.ok(valid({text:'Hello',kind:'text',attachments:[],cards:null,customer_profile:null}))
+  assert.ok(valid({attachments:Array(20).fill({...item,expires_at:input.occurred_at,sha256:'f'.repeat(64),width:null})}))
+  assert.ok(valid({metadata:{ok:true,price:1,empty:null,'order.no':'x'},crm_id:'9223372036854775807'}))
+  for (const extra of [{message:{}},{context:null},{kind:undefined},{kind:'video'},{kind:'text'},{automation_origin:'x'.repeat(65)},
+    {external_event_id:'sys'},{medusa_customer_id:'x'.repeat(201)},{account_id:'x'.repeat(101)},{crm_id:1},{crm_id:'0'},
+    {crm_id:'9223372036854775808'},{cus_code:'x'.repeat(65)},{customer_profile:{email:'z'}},
+    {customer_profile:{login_email:'invalid'}},{customer_profile:{verified_email:'x'.repeat(255)}},
+    {occurred_at:'2026-12-29T14:00:00'},{attachments:Array(21).fill(item)},{cards:Array(11).fill(card)},
+    {metadata:{'bad key':1}},{metadata:{key:Infinity}},{metadata:{key:'x'.repeat(513)}},{metadata:{nested:{}}},
+    {metadata:Object.fromEntries(Array.from({length:33},(_,i)=>[i,true]))},
+    {metadata:{a:'字'.repeat(512),b:'字'.repeat(512),c:'字'.repeat(512)}}]) assert.ok(!valid(extra),JSON.stringify(extra))
+  for (const bad of [{type:'order'},{image_url:'x'},{price:1},{description:'x'},{title:''},{subtitle:'x'.repeat(501)},
+    {actions:Array(6).fill(action)},{actions:[{...action,extra:true}]},{actions:[{label:'x',url:'javascript:alert(1)'}]},
+    {actions:[{label:'x'.repeat(81)}]}]) assert.ok(!valid({cards:[{...card,...bad}]}))
+  for (const bad of [{size_bytes:undefined},{size_bytes:0.5},{size_bytes:104857601},{expires_at:undefined},{width:0},
+    {sha256:'F'.repeat(64)},{uploadId:'secret'},{mime_type:'image/png'},{url:'https://evil.test/a.jpg'},
+    {url:file.url+'?x=1'},{url:file.url+'/../b.jpg'}]) assert.ok(!valid({attachments:[{...item,...bad}]}))
+})
+
+test('account responses stay narrow',()=>{
   assert.ok(!chatNoticeResponse.safeParse({state:'invalid',message_id:'secret'}).success)
   assert.ok(!chatNoticeResponse.safeParse({state:'wrong_account',masked_email:'full@example.test'}).success)
   assert.ok(!chatPageQuery.safeParse({around_message_id:'abc',after_seq:'1'}).success)

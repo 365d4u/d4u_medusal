@@ -73,6 +73,7 @@ export function publicMessage(m:QueryResultRow,r?:ReplyTarget) {
     recalledAt:(m.recalled_at ?? m.updated_at).toISOString(),deliveryStatus:m.delivery_status,
     occurredAt:m.occurred_at.toISOString(),sequenceId:m.sequence_id,
   })
+  const notice = m.message_source==='medusa_outbound'
   return omniChatMessage.parse({
     id:m.id,channel:m.channel,direction:m.direction,senderRole:m.sender_role,
     senderDisplayName:displayName(m),
@@ -80,9 +81,12 @@ export function publicMessage(m:QueryResultRow,r?:ReplyTarget) {
     replyTo:r?{id:r.id,channel:r.channel,senderRole:r.sender_role,senderDisplayName:displayName(r),
       kind:r.kind,text:r.text,deleted:r.is_deleted,attachmentCount:r.attachment_count}:null,
     kind:m.kind,text:m.text,attachments:m.attachments_json.map(({uploadId,type,mimeType,sizeBytes,mediaState}:QueryResultRow)=>
-      chatAttachment.parse({uploadId,type,mimeType,sizeBytes,mediaState})),
-    isEdited:m.is_edited,editedAt:m.edited_at?.toISOString() ?? null,cards:m.cards_json,
-    context:m.message_source==='medusa_outbound' ? null : m.is_local ? publicContext(m.context_json) : m.context_json,
+      chatAttachment.parse({uploadId,type,mimeType,sizeBytes:notice && sizeBytes===0 ? undefined : sizeBytes,mediaState})),
+    isEdited:m.is_edited,editedAt:m.edited_at?.toISOString() ?? null,
+    cards:notice ? m.cards_json.map((c:QueryResultRow)=>({
+      type:c.type,title:c.title,description:c.description ?? c.subtitle ?? undefined,
+    })) : m.cards_json,
+    context:notice ? null : m.is_local ? publicContext(m.context_json) : m.context_json,
     deliveryStatus:m.delivery_status,occurredAt:m.occurred_at.toISOString(),sequenceId:m.sequence_id,
   })
 }
