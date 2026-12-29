@@ -7,6 +7,9 @@ import { chatAttachment, chatReaction, chatReactionRequest, chatSequence, liveCh
 const numeric = z.int().nonnegative().transform(String)
 const crmId = z.union([chatSequence,numeric]).refine(s => s !== '0')
 export const crmReference = z.string().regex(/^[A-Za-z0-9._:-]{1,256}$/)
+// Provider message IDs are opaque. Reject controls before trimming so CR/LF cannot disappear.
+// Keep CRM identifiers and locally issued idempotency keys on the narrower reference schema.
+const externalMessageId = z.string().max(512).regex(/^[^\u0000-\u001f\u007f]+$/).trim().min(1)
 const reference = z.union([crmReference,numeric])
 const instant = z.iso.datetime({offset:true})
 export const crmLiveChatAccount = z.enum(['365d4u.com','testmedusa.365d4u.com','live_chat_official','live_chat_testing'])
@@ -30,7 +33,7 @@ const crmMessageCreated = z.strictObject({
   customer_profile:z.strictObject({
     display_name:z.string(),verified_email:z.email().nullable(),login_email:z.string().max(320).nullish(),
   }),
-  kind,text:z.string().nullable(),reply_to_external_message_id:crmReference.nullable(),
+  kind,text:z.string().nullable(),reply_to_external_message_id:externalMessageId.nullable(),
   reply_to_crm_message_id:reference.nullish(),context:omniChatMessage.shape.context,
   occurred_at:instant,attachments:z.array(uploadedFile).max(5),
 }).refine(v=>v.external_event_id===v.external_message_id)
@@ -38,7 +41,7 @@ const crmMessageCreated = z.strictObject({
     v.kind==='image' ? v.attachments.length>0 && v.attachments.every(f=>f.type==='image') : !v.attachments.length)
 export const crmReactionUpdated = z.strictObject({
   ...inboundIdentity,event_type:z.literal('customer.reaction.updated'),
-  target_external_message_id:crmReference.nullable(),target_crm_message_id:reference.nullable(),
+  target_external_message_id:externalMessageId.nullable(),target_crm_message_id:reference.nullable(),
   ...chatReactionRequest.shape,occurred_at:instant,
 }).refine(v=>!!(v.target_external_message_id || v.target_crm_message_id))
 const mutation = {...inboundIdentity,external_message_id:crmReference,crm_message_id:crmReference.nullable(),occurred_at:instant}
@@ -63,7 +66,7 @@ export const crmReadReceiptEventSchema = z.strictObject({
   schema_version:z.literal(1),event_type:z.literal('customer.messages.read'),
   external_event_id:crmReference.startsWith('lc_rr_'),account_id:crmLiveChatAccount,
   medusa_customer_id:liveChatKey,crm_id:chatSequence.refine(v=>v!=='0').nullable(),
-  read_up_to_crm_message_id:crmReference.nullable(),read_up_to_external_message_id:crmReference.nullable(),
+  read_up_to_crm_message_id:crmReference.nullable(),read_up_to_external_message_id:externalMessageId.nullable(),
   read_at:instant,occurred_at:instant,client_platform:liveChatClientPlatform,
 }).refine(v=>!!(v.read_up_to_crm_message_id || v.read_up_to_external_message_id))
 export type CrmReadReceiptEvent = z.infer<typeof crmReadReceiptEventSchema>
@@ -72,7 +75,7 @@ export const crmReceipt = z.object({
 })
 const target = {
   canonical_crm_id:crmId,medusa_customer_id:liveChatKey.nullish(),crm_message_id:reference,
-  external_message_id:crmReference.nullish(),external_conversation_id:crmReference.nullish(),
+  external_message_id:externalMessageId.nullish(),external_conversation_id:crmReference.nullish(),
   revision:z.union([chatSequence,numeric]).default('0'),
 }
 const content = {
@@ -84,7 +87,7 @@ const content = {
   })).max(30).default([]),
   cards:z.array(z.object({type:z.string().max(80).optional(),title:z.string().max(500).optional(),
     description:z.string().max(2000).optional()})).max(20).default([]),
-  reply_to_external_message_id:crmReference.nullish(),reply_to_crm_message_id:reference.nullish(),
+  reply_to_external_message_id:externalMessageId.nullish(),reply_to_crm_message_id:reference.nullish(),
 }
 // Only the customer-visible feeds accept provider-specific kinds. Never map private records to text.
 const providerKind = z.string().trim().min(1).refine(value=>

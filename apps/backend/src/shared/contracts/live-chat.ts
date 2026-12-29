@@ -11,7 +11,7 @@ export function liveChatUploadType(mime:string) {
   return liveChatMime.parse(mime).startsWith('video/') ? 'video' : 'image'
 }
 export const liveChatKey = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/)
-export const chatSequence = z.string().regex(/^(0|[1-9]\d{0,18})$/).refine(v => BigInt(v) <= 9223372036854775807n)
+export const chatSequence = z.string().regex(/^(0|[1-9]\d{0,18})$/, {abort:true}).refine(v => BigInt(v) <= 9223372036854775807n)
 const crmId = chatSequence.refine(v => v !== '0')
 const instant = z.iso.datetime({offset:true})
 export const liveChatPresenceStatus = z.enum(['online','away','offline'])
