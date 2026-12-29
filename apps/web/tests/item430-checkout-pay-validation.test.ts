@@ -48,33 +48,65 @@ describe('Item 430 Unit: Shared validation core & 4-beat interaction cadence', (
     }
     const fiftyOne = 'a'.repeat(40) + '@example.co' // 51 chars
     assert.equal(validateCheckoutEmail(fiftyOne, { ocean: false }), null)
-    assert.match(
-      validateCheckoutEmail(fiftyOne, { ocean: true }) ?? '',
-      /under 50 characters/
-    )
-    assert.equal(validateCheckoutEmail("o'neil@example.com", { ocean: false }), null)
-    assert.match(
-      validateCheckoutEmail("o'neil@example.com", { ocean: true }) ?? '',
-      /apostrophes/
-    )
+    assert.equal(validateCheckoutEmail(fiftyOne, { ocean: true }), null)
+    assert.equal(validateCheckoutEmail("o'neil@example.com", { ocean: true }), null)
+    assert.match(validateCheckoutEmail('a'.repeat(90) + '@example.co', { ocean: true }) ?? '', /100 characters/)
   })
 
-  it('validates phone numbers strictly between 7 and 15 digits with international punctuation', () => {
-    for (const good of [
-      '5550100',
-      '123456789012345',
-      '+1 (212) 555-0194',
-      '+44 20 7946 0958',
-      '+86 138 0013 8000',
-      '206.555.0123',
-    ]) {
-      assert.equal(validateCheckoutPhone(good), null, `Expected valid phone: ${good}`)
+  it('validates SMS-reachable phone numbers by country and normalizes to E.164 while blocking extensions and fake numbers', async () => {
+    const { normalizeCheckoutPhoneToE164 } = await import('../src/lib/checkout-validation.ts')
+    for (const [good, cc, expectedE164] of [
+      ['(310) 555-2345', 'US', '+13105552345'],
+      ['3105552345', 'US', '+13105552345'],
+      ['+1 (310) 555-2345', 'US', '+13105552345'],
+      ['(416) 555-2345', 'CA', '+14165552345'],
+      ['07911 123456', 'GB', '+447911123456'],
+      ['+44 7911 123456', 'US', '+447911123456'],
+      ['0412 345 678', 'AU', '+61412345678'],
+      ['9123 4567', 'SG', '+6591234567'],
+      ['9123 4567', 'HK', '+85291234567'],
+      ['0151 23456789', 'DE', '+4915123456789'],
+      ['+86 138 0013 8000', 'CN', '+8613800138000'],
+    ] as const) {
+      assert.equal(validateCheckoutPhone(good, { countryCode: cc }), null, `Expected valid phone: ${good} (${cc})`)
+      assert.equal(normalizeCheckoutPhoneToE164(good, cc), expectedE164)
     }
-    assert.equal(validateCheckoutPhone('   '), 'Enter your phone number.')
-    for (const bad of ['abc', '123', '555-12', '123456', '1234567890123456', 'abc1234567', '+1 212 CALLNOW']) {
-      assert.ok(validateCheckoutPhone(bad), `Expected invalid phone: ${bad}`)
+    assert.equal(validateCheckoutPhone('   ', { countryCode: 'US' }), 'Enter your phone number.')
+    for (const [bad, cc] of [
+      ['abc', 'US'],
+      ['123', 'US'],
+      ['---', 'US'],
+      ['555-12', 'US'],
+      ['123456', 'US'],
+      ['5552345', 'US'],
+      ['123-456-7890', 'US'],
+      ['012-345-6789', 'US'],
+      ['000-000-0000', 'US'],
+      ['(310) 555-0199', 'US'],
+      ['+1 (310) 555-2345 ext. 12', 'US'],
+      ['+44 7911 123456 x12', 'GB'],
+      ['07911 123', 'GB'],
+      ['123456789012345678901', 'US'],
+      ['abc1234567', 'US'],
+      ['+1 212 CALLNOW', 'US'],
+      ['3105552345 💍', 'US'],
+    ] as const) {
+      assert.ok(validateCheckoutPhone(bad, { countryCode: cc }), `Expected invalid phone: ${bad} (${cc})`)
     }
-    assert.ok(validateCheckoutPhone('+1 ' + '-'.repeat(45) + '2125550194', { ocean: true }))
+    assert.ok(validateCheckoutPhone('+1 ' + '-'.repeat(45) + '3105552345', { ocean: true, countryCode: 'US' }))
+
+    // Verify PhoneNumberInput helper behavior (international paste auto-detection & prefix stripping)
+    const {
+      detectDialCountryFromInternationalPhone,
+      extractDisplayLocalPhone,
+      phonePlaceholderForCountry,
+    } = await import('../src/lib/phone-input.ts')
+    assert.equal(detectDialCountryFromInternationalPhone('+44 7911 123456', 'US'), 'GB')
+    assert.equal(detectDialCountryFromInternationalPhone('+61 412 345 678', 'US'), 'AU')
+    assert.equal(extractDisplayLocalPhone('+44 7911 123456', 'GB'), '7911 123456')
+    assert.equal(extractDisplayLocalPhone('+1 (310) 555-2345', 'US'), '(310) 555-2345')
+    assert.equal(phonePlaceholderForCountry('US'), '(310) 555-2345')
+    assert.equal(phonePlaceholderForCountry('GB'), '07911 123456')
   })
 
   it('validates US/CA/international postal codes and exports all 13 Canadian provinces', () => {
@@ -107,11 +139,37 @@ describe('Item 430 Unit: Shared validation core & 4-beat interaction cadence', (
       city: 'New York',
       province: 'NY',
       postal_code: '10022',
-      phone: '+1 (212) 555-0194',
+      phone: '+1 (310) 555-2345',
     }
     assert.deepEqual(validateCheckoutAddress(baseUS), {})
+    assert.deepEqual(validateCheckoutAddress({ ...baseUS, first_name: '陈', last_name: "O'Brien" }, { ocean: true }), {})
+    assert.deepEqual(validateCheckoutAddress({ ...baseUS, first_name: 'Jean-Luc', last_name: 'José Jr.' }), {})
+    assert.equal(validateCheckoutEmail("o'brien@example.test", { ocean: true }), null)
+    for (const badName of ['John123', '12345', 'Alex 💍', '<script>', 'https://evil.test', 'www.spam.com', "'''", '—+♥', 'A'.repeat(51)]) {
+      assert.ok(validateCheckoutAddress({ ...baseUS, first_name: badName }).first_name, badName)
+      assert.ok(validateCheckoutAddress({ ...baseUS, last_name: badName }).last_name, badName)
+    }
+    for (const badCity of ['12345', '---', 'NYC 🗽', '<tag>', 'C'.repeat(101)]) {
+      assert.ok(validateCheckoutAddress({ ...baseUS, city: badCity }).city, badCity)
+    }
+    for (const badAddr of ['1 Main\nApt 2', '1 Main <tag>', '1 Main "q"', '1 Main 💍', '---', 'A'.repeat(251)]) {
+      assert.ok(validateCheckoutAddress({ ...baseUS, address_1: badAddr }).address_1, badAddr)
+    }
+    for (const value of ["'''", '—+♥']) {
+      for (const key of ['first_name', 'last_name', 'address_1', 'phone'] as const) {
+        assert.ok(validateCheckoutAddress({ ...baseUS, [key]: value }, { ocean: true })[key])
+      }
+    }
     assert.ok(validateCheckoutAddress({ ...baseUS, first_name: "'" }, { ocean: true }).first_name)
     assert.ok(validateCheckoutAddress({ ...baseUS, address_1: '""' }, { ocean: true }).address_1)
+    assert.deepEqual(
+      validateCheckoutAddress({ ...baseUS, country_code: 'HK', province: '', postal_code: '' }),
+      {}
+    )
+    assert.deepEqual(
+      validateCheckoutAddress({ ...baseUS, country_code: 'AE', province: '', postal_code: '' }),
+      {}
+    )
     assert.ok(
       validateCheckoutAddress(baseUS, {
         allowedCountries: [{ iso_2: 'CA' }],
@@ -246,6 +304,127 @@ describe('Item 430 Unit: Shared validation core & 4-beat interaction cadence', (
       assert.doesNotMatch(src, /256-Bit|PCI Encrypted/i, `Unexpected payment badge in ${rel}`)
     }
     assert.equal(typeof createUseCheckoutValidation, 'function')
+
+    // All three payment pages enforce unified maxLength limits sourced from @d4u/contracts
+    const checkoutFormSrc = readFileSync(join(WEB_ROOT, 'src/components/checkout/CheckoutForm.tsx'), 'utf8')
+    assert.ok(checkoutFormSrc.includes('maxLength={PAYMENT_ADDRESS_MAX_LENGTHS[key]}'))
+    const unifiedFormSrc = readFileSync(join(WEB_ROOT, 'src/components/checkout/unified/UnifiedContactAddressForm.tsx'), 'utf8')
+    assert.ok(unifiedFormSrc.includes('maxLength={PAYMENT_CONTACT_LIMITS.email}'))
+    const paymentFormSrc = readFileSync(join(WEB_ROOT, 'src/components/checkout/PaymentContactAddressForm.tsx'), 'utf8')
+    assert.ok(paymentFormSrc.includes('PAYMENT_ADDRESS_MAX_LENGTHS[key]'))
+    assert.ok(paymentFormSrc.includes('PAYMENT_CONTACT_LIMITS.email'))
+
+    // Item 894: All three payment pages wire OrderNotificationConsentField under Contact (default checked, optional, zero backdrop-blur)
+    const consentFieldSrc = readFileSync(join(WEB_ROOT, 'src/components/checkout/OrderNotificationConsentField.tsx'), 'utf8')
+    assert.equal(consentFieldSrc.includes('backdrop-blur'), false)
+    assert.equal(consentFieldSrc.includes('fixed bottom-0'), false)
+    assert.ok(consentFieldSrc.includes('ORDER_NOTIFICATION_CONSENT_COPY'))
+    assert.ok(consentFieldSrc.includes('ORDER_NOTIFICATION_CONSENT_DISCLOSURE'))
+    assert.ok(unifiedFormSrc.includes('<OrderNotificationConsentField'))
+    assert.ok(paymentFormSrc.includes('<OrderNotificationConsentField'))
+    for (const rel of [
+      'src/components/checkout/CheckoutPageClient.tsx',
+      'src/components/checkout/InvoiceCheckoutClient.tsx',
+      'src/components/InvoiceCheckoutClient.tsx',
+      'src/components/CardCheckoutClient.tsx',
+    ]) {
+      const src = readFileSync(join(WEB_ROOT, rel), 'utf8')
+      assert.ok(src.includes('useState(true)'), `Expected default checked consent state in ${rel}`)
+      assert.ok(src.includes('orderNotificationConsent={orderNotificationConsent}'), `Expected consent prop in ${rel}`)
+      assert.ok(src.includes('order_notification_consent: orderNotificationConsent'), `Expected consent payload forwarding in ${rel}`)
+    }
+  })
+
+  it('Item 894: checkout draft preserves explicit user opt-out (orderNotificationConsent: false) across reloads', async () => {
+    const { hasMeaningfulCheckoutDraft } = await import('../src/lib/checkout-draft.ts')
+    const emptyAddress = {
+      first_name: '',
+      last_name: '',
+      address_1: '',
+      address_2: '',
+      city: '',
+      province: '',
+      postal_code: '',
+      country_code: 'US',
+      phone: '',
+    }
+    assert.equal(
+      hasMeaningfulCheckoutDraft({
+        email: '',
+        shipping: emptyAddress,
+        sameAddress: true,
+        orderNotificationConsent: true,
+      }),
+      false
+    )
+    assert.equal(
+      hasMeaningfulCheckoutDraft({
+        email: '',
+        shipping: emptyAddress,
+        sameAddress: true,
+        orderNotificationConsent: false,
+      }),
+      true
+    )
+
+    // Real BFF save -> read round-trip preserving orderNotificationConsent: false
+    const { handleCheckoutDraft } = await import('../src/lib/checkout-draft-bff.ts')
+    const draftEnv = {
+      NODE_ENV: 'production',
+      APP_ORIGIN: 'https://shop.365d4u.com',
+      NEXT_PUBLIC_SITE_URL: 'https://shop.365d4u.com',
+      STOREFRONT_COOKIE_SECRET: 'item894-test-secret-0123456789abcdef',
+      MEDUSA_BACKEND_URL: 'https://backend.example.test',
+      MEDUSA_PUBLISHABLE_KEY: 'pk_test',
+    }
+    const saveRes = await handleCheckoutDraft(
+      new Request('https://shop.365d4u.com/pay/api/checkout-draft', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: 'https://shop.365d4u.com',
+        },
+        body: JSON.stringify({
+          action: 'save',
+          kind: 'card',
+          target: 'tok_item894_optout_01',
+          contact: { email: '', shipping: emptyAddress, sameAddress: true },
+          meta: { orderNotificationConsent: false },
+        }),
+      }),
+      { env: draftEnv }
+    )
+    assert.equal(saveRes.status, 200)
+    const saveBody = (await saveRes.json()) as { nonce: string }
+    const setCookies: string[] = saveRes.headers.getSetCookie?.() ?? []
+    const cookieHeader = setCookies.map((c: string) => c.split(';')[0]).join('; ')
+    const readRes = await handleCheckoutDraft(
+      new Request('https://shop.365d4u.com/pay/api/checkout-draft', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: 'https://shop.365d4u.com',
+          cookie: cookieHeader,
+        },
+        body: JSON.stringify({
+          action: 'read',
+          kind: 'card',
+          target: 'tok_item894_optout_01',
+          nonce: saveBody.nonce,
+        }),
+      }),
+      {
+        env: draftEnv,
+        fetchImpl: async () =>
+          new Response(JSON.stringify({ status: 'open', effective_status: 'open', expires_at: null }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+      }
+    )
+    assert.equal(readRes.status, 200)
+    const readBody = (await readRes.json()) as { meta?: { orderNotificationConsent?: boolean } }
+    assert.equal(readBody.meta?.orderNotificationConsent, false)
   })
 })
 
@@ -494,7 +673,7 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
     await street.press('Enter')
     await page.getByTestId('checkout-validation-summary').waitFor()
     assert.equal(await card.getAttribute('aria-checked'), 'true')
-    await page.locator('#express-paypal strong').click()
+    assert.equal(await page.locator('#express-paypal').count(), 0)
     assert.equal(await card.getAttribute('aria-checked'), 'true')
     await page.setViewportSize({ width: 375, height: 568 })
     await page.getByTestId('checkout-pay-button').tap()
@@ -570,7 +749,7 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
     await page.fill('#shipping-city', 'New York')
     await page.selectOption('#shipping-province', 'NY')
     await page.fill('#shipping-postal-code', '1002')
-    await page.fill('#shipping-phone', '+1 (212) 555-0194')
+    await page.fill('#shipping-phone', '+1 (310) 555-2345')
     await pay.click()
     await page.waitForFunction(() => document.activeElement?.id === 'checkout-email')
     assert.ok(await page.getByTestId('checkout-validation-summary').isVisible())
@@ -700,7 +879,7 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
     await input.fill('mock digits')
     assert.equal(backendCalls.filter((c) => c.method === 'POST').length, 0)
 
-    // Fill delivery record as UK, uncheck same billing, leave UK billing postal code blank (required on Card!)
+    // Fill delivery record as UK, uncheck same billing, leave UK billing postal code blank (optional on Card)
     await page.fill('#card-email', 'sam.carter@icloud')
     await page.selectOption('#card-shipping-country', 'GB')
     await page.fill('#card-shipping-first-name', 'Alex')
@@ -721,7 +900,7 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
     await page.waitForFunction(() => document.activeElement?.id === 'card-email')
     assert.ok(await page.getByTestId('card-validation-summary').isVisible())
     assert.ok(await page.locator('#card-email-error').isVisible())
-    assert.ok(await page.locator('#card-billing-postal-code-error').isVisible())
+    assert.equal(await page.locator('#card-billing-postal-code-error').count(), 0)
     assert.equal(await cardFrame.evaluate((el) => el.isConnected), true)
     assert.equal(backendCalls.filter((c) => c.method === 'POST').length, 0)
 
@@ -735,30 +914,27 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
     await page.getByTestId('card-same-billing-address').check()
     assert.equal(await page.locator('#card-billing-postal-code-error').count(), 0)
     await page.getByTestId('card-same-billing-address').uncheck()
-    await page.locator('#card-billing-postal-code-error').waitFor()
-    // Channel switch from Card -> PayPal preserves existing email error while relaxing optional UK postal code
+    assert.equal(await page.locator('#card-billing-postal-code-error').count(), 0)
+    // Channel switch from Card -> PayPal preserves existing email error with optional UK postal code
     await page.getByTestId('card-payment-method-paypal_ppcp').click()
     assert.ok(await page.locator('#card-email-error').isVisible())
     assert.equal(await page.locator('#card-billing-postal-code-error').count(), 0)
   })
 
-  it('includes item selection and terms in mobile navigation, clears them and restores them on edits', async () => {
+  it('includes item selection in mobile navigation, clears them and restores them on edits', async () => {
     await openCard()
     await page.setViewportSize({ width: 375, height: 520 })
     const item = page.locator('#card-items input[type=checkbox]')
-    const terms = page.locator('#card-terms')
+    assert.equal(await page.locator('input#card-terms').count(), 0)
     await item.uncheck()
-    await terms.uncheck()
     assert.equal(await page.getByTestId('card-mobile-sticky-bar').count(), 0)
     await page.getByTestId('card-pay-button').tap()
     await assertFocusedInViewport('card-email')
-    assert.equal(await page.locator('#card-terms-error, #card-items-error').count(), 2)
-    await terms.check()
+    assert.equal(await page.locator('#card-terms-error, #card-items-error').count(), 1)
     await item.check()
     assert.equal(await page.locator('#card-terms-error, #card-items-error').count(), 0)
-    await terms.uncheck()
     await item.uncheck()
-    assert.equal(await page.locator('#card-terms-error, #card-items-error').count(), 2)
+    assert.equal(await page.locator('#card-terms-error, #card-items-error').count(), 1)
     assert.equal(backendCalls.filter(c => c.method === 'POST').length, 0)
   })
 
@@ -819,7 +995,7 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
       await body.filter({ hasText: 'methodType' }).waitFor()
       assert.deepEqual(JSON.parse(await body.innerText()), {
         methodType: 'init', cssUrl: origin + '/vendor/card-expiry-v1.css',
-        language: 'en_US', backUrl: origin + '/', showCardName: false,
+        language: 'en_US', backUrl: origin, showCardName: false,
       })
     }
     await openCard()
@@ -837,21 +1013,14 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
 
   it('requires no cart or address hydration and loads no Crisp client on either anonymous link', async () => {
     const unexpected: string[] = []
-    const invoiceUnexpected: string[] = []
-    let onInvoice = false
     page.on('request', req => {
       const url = new URL(req.url())
       if (/^\/account\/api\/(cart|addresses)/.test(url.pathname) ||
           url.hostname.endsWith('crisp.chat')) unexpected.push(url.pathname)
-      if (onInvoice && /^\/account\/api\/(auth\/session|cart|addresses)/.test(url.pathname)) {
-        invoiceUnexpected.push(url.pathname)
-      }
     })
     await openCard()
-    onInvoice = true
     await openInvoice()
     assert.deepEqual(unexpected, [])
-    assert.deepEqual(invoiceUnexpected, [])
   })
 
   it('reconciles the invoice province, postal and billing errors across markets', async () => {
@@ -925,12 +1094,92 @@ describe('Item 430 Live Playwright E2E: /checkout, /pay/[token], and /payit/[num
     assert.equal(await input.inputValue(), 'mock digits')
     // Fixing both clears errors & summary completely
     await page.selectOption('#invoice-shipping-province', 'NY')
-    await page.fill('#invoice-shipping-phone', '+1 (212) 555-0194')
+    await page.fill('#invoice-shipping-phone', '+1 (310) 555-2345')
     assert.equal(await page.locator('[aria-invalid="true"]').count(), 0)
     assert.equal(await page.getByTestId('invoice-validation-summary').count(), 0)
     assert.equal(await page.getByTestId('invoice-validation-summary-bottom').count(), 0)
     await changeAccount()
     await page.waitForFunction(() => (document.getElementById('invoice-email') as HTMLInputElement).value === '')
     assert.equal(await input.inputValue(), '')
+  })
+
+  it('Item 894: shows optional default-checked order notification consent directly below Delivery Phone on all 3 pages and never disables Pay CTA on opt-out', async () => {
+    // 1. /checkout
+    await openCheckout()
+    const checkoutConsent = page.locator('#checkout-order-notification-consent')
+    await checkoutConsent.waitFor({ state: 'visible' })
+    assert.equal(await checkoutConsent.isChecked(), true)
+    assert.equal(await page.getByTestId('checkout-pay-button').isDisabled(), false)
+    const checkoutPhoneBox = await page.locator('#shipping-phone').boundingBox()
+    const checkoutConsentBox = await checkoutConsent.boundingBox()
+    assert.ok(checkoutPhoneBox && checkoutConsentBox && checkoutConsentBox.y > checkoutPhoneBox.y)
+    assert.ok(await page.locator('#checkout-order-notification-consent-disclosure').isVisible())
+    await page.locator('label[for="checkout-order-notification-consent"]').click()
+    assert.equal(await checkoutConsent.isChecked(), false)
+    assert.equal(await page.getByTestId('checkout-pay-button').isDisabled(), false)
+
+    // 2. /pay/[token]
+    const cardPay = await openCard()
+    const cardConsent = page.locator('#card-order-notification-consent')
+    await cardConsent.waitFor({ state: 'visible' })
+    assert.equal(await cardConsent.isChecked(), true)
+    assert.equal(await cardPay.isDisabled(), false)
+    const cardPhoneBox = await page.locator('#card-shipping-phone').boundingBox()
+    const cardConsentBox = await cardConsent.boundingBox()
+    assert.ok(cardPhoneBox && cardConsentBox && cardConsentBox.y > cardPhoneBox.y)
+    assert.ok(await page.locator('#card-order-notification-consent-disclosure').isVisible())
+    await page.locator('label[for="card-order-notification-consent"]').click()
+    assert.equal(await cardConsent.isChecked(), false)
+    assert.equal(await cardPay.isDisabled(), false)
+
+    // 3. /payit/[number]/[key]
+    const invoicePay = await openInvoice()
+    const invoiceConsent = page.locator('#invoice-order-notification-consent')
+    await invoiceConsent.waitFor({ state: 'visible' })
+    assert.equal(await invoiceConsent.isChecked(), true)
+    assert.equal(await invoicePay.isDisabled(), false)
+    const invoicePhoneBox = await page.locator('#invoice-shipping-phone').boundingBox()
+    const invoiceConsentBox = await invoiceConsent.boundingBox()
+    assert.ok(invoicePhoneBox && invoiceConsentBox && invoiceConsentBox.y > invoicePhoneBox.y)
+    assert.ok(await page.locator('#invoice-order-notification-consent-disclosure').isVisible())
+    await page.locator('label[for="invoice-order-notification-consent"]').click()
+    assert.equal(await invoiceConsent.isChecked(), false)
+    assert.equal(await invoicePay.isDisabled(), false)
+  })
+
+  it('PhoneNumberInput links dial code to address country, supports manual override and international paste, and blocks invalid phones without disabling Pay CTA', async () => {
+    await openCheckout()
+    const countrySelect = page.locator('#shipping-country')
+    const dialSelect = page.locator('#shipping-phone-country')
+    const phoneInput = page.locator('#shipping-phone')
+    const payBtn = page.getByTestId('checkout-pay-button')
+
+    // Defaults to US (+1)
+    assert.equal(await dialSelect.inputValue(), 'US')
+
+    // Changing shipping country to CA updates dial code to CA automatically
+    await countrySelect.selectOption('CA')
+    assert.equal(await dialSelect.inputValue(), 'CA')
+
+    // Pasting full UK international phone auto-detects GB (+44) and strips duplicate +44 from text box
+    await phoneInput.fill('+44 7911 123456')
+    assert.equal(await dialSelect.inputValue(), 'GB')
+    assert.equal(await phoneInput.inputValue(), '7911 123456')
+
+    // Switching country back to US does NOT clobber the explicit international UK phone
+    await countrySelect.selectOption('US')
+    assert.equal(await dialSelect.inputValue(), 'GB')
+
+    // Manual dial switch to US + invalid 7-digit number shows field error on blur without disabling Pay CTA
+    await phoneInput.fill('')
+    await dialSelect.selectOption('US')
+    await phoneInput.fill('5552345')
+    await phoneInput.blur()
+    await page.locator('#shipping-phone-error').waitFor({ state: 'visible' })
+    assert.equal(await payBtn.isDisabled(), false)
+
+    // Typing valid US number clears error immediately
+    await phoneInput.fill('(310) 555-2345')
+    assert.equal(await page.locator('#shipping-phone-error').count(), 0)
   })
 })

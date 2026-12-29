@@ -5,7 +5,9 @@ import { Button } from '@/components/ui/Button'
 import { SITE_CONTACT_CONFIG } from '@/content/pages/contact-config'
 import {
   describeConflictReason,
+  isInternalPaymentRef,
   resolvePaymentCardItemReference,
+  resolvePaymentCardItemTitle,
   type CombinedPaymentConflictItem,
   type PublicPaymentCardItem,
 } from '@/lib/store-api'
@@ -95,11 +97,22 @@ export function CardStatusBanners({
               const item = conflict.custom_order_id
                 ? itemById.get(conflict.custom_order_id)
                 : undefined
+              const rawRef = item
+                ? resolvePaymentCardItemReference(item)
+                : conflict.custom_order_id
+              const itemLabel =
+                rawRef && !isInternalPaymentRef(rawRef)
+                  ? rawRef
+                  : item
+                    ? resolvePaymentCardItemTitle(item)
+                    : null
+              const safeLabel =
+                itemLabel && !isInternalPaymentRef(itemLabel) ? itemLabel : null
               return (
                 <li key={`${conflict.custom_order_id ?? 'card'}-${idx}`}>
-                  {conflict.custom_order_id ? (
+                  {safeLabel ? (
                     <span className="font-semibold">
-                      {item ? resolvePaymentCardItemReference(item) : conflict.custom_order_id}:{' '}
+                      {safeLabel}:{' '}
                     </span>
                   ) : null}
                   {describeConflictReason(conflict.reason)}

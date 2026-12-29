@@ -1,6 +1,7 @@
 'use client'
 
 import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
+import { recordContactLinkBehavior } from '@/lib/tracking'
 import { useEffect, useRef, useState } from 'react'
 import { usePathname } from 'next/navigation'
 import { Play, VolumeX, X } from 'lucide-react'
@@ -183,7 +184,13 @@ function FloatingVideo({ link }: { link: LivestreamLink | null }) {
     }
   }, [effectiveMinimized])
 
-  function watch() {
+  function watch(event?: React.MouseEvent<HTMLButtonElement>) {
+    recordContactLinkBehavior?.({
+      href: fullUrl,
+      targetHint: 'video',
+      placement: 'statement_video',
+      domEvent: event,
+    })
     const video = player.current
     if (!dialog.current || !video) return
     preview.current?.pause()
@@ -224,6 +231,7 @@ function FloatingVideo({ link }: { link: LivestreamLink | null }) {
             <Play size={14} aria-hidden />
           </button>
           <TrackedContactLink placement="livestream_widget"
+            targetType="live_stream"
             href={link.url}
             target="_blank"
             rel="noopener noreferrer"
@@ -254,6 +262,7 @@ function FloatingVideo({ link }: { link: LivestreamLink | null }) {
           />
           {link ? (
             <TrackedContactLink placement="livestream_widget"
+              targetType="live_stream"
               ref={liveLink}
               href={link.url}
               target="_blank"
@@ -303,7 +312,22 @@ function FloatingVideo({ link }: { link: LivestreamLink | null }) {
           onError={() => { if (dialog.current?.open) setFailed(true) }}
           className="h-full w-full object-contain"
         />
-        {failed && <a href={fullUrl} className="absolute inset-x-0 top-1/2 bg-black p-3 text-center underline">Open video</a>}
+        {failed && (
+          <a
+            href={fullUrl}
+            onClick={(event) => {
+              recordContactLinkBehavior?.({
+                href: fullUrl,
+                targetHint: 'video',
+                placement: 'statement_video',
+                domEvent: event,
+              })
+            }}
+            className="absolute inset-x-0 top-1/2 bg-black p-3 text-center underline"
+          >
+            Open video
+          </a>
+        )}
         <button
           type="button"
           aria-label="Close official update"

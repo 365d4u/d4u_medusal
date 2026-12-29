@@ -23,7 +23,8 @@ import {
   fetchStoreReviewsDetailed,
   serializeJsonLd,
 } from '@/lib/catalog-api'
-import { buildProductJsonLd } from '@/lib/custom-product-pricing'
+import { unifiedCardEnabled } from '@/lib/unified-payment-bff'
+import { buildProductJsonLd, isSelfServeDepositEligible } from '@/lib/custom-product-pricing'
 import { loadCachedProductDetail } from '@/lib/pdp-server-loader'
 import {
   buildBreadcrumbListJsonLd,
@@ -217,6 +218,7 @@ export default async function ProductDetailPage({
 
         <CustomProductDetailClient
           product={product}
+          unifiedDeposit={isSelfServeDepositEligible(product) && await unifiedCardEnabled()}
           wishlistPending={wishlistPending}
         >
           <Suspense fallback={<CustomProductCommunitySkeleton />}>

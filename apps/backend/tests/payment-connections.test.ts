@@ -13,7 +13,7 @@ import { RESPONSE_FIELDS, signRequest } from '../src/modules/oceanpayment/protoc
 
 const env = { DATABASE_URL: 'postgres://payment-connections-fixture', COOKIE_SECRET: 'fixture-encryption-key', PAYPAL_ENABLED: 'true', PAYPAL_CLIENT_ID: 'app-old', PAYPAL_CLIENT_SECRET: 'paypal-old-secret', PAYPAL_WEBHOOK_ID: 'webhook-old', PAYPAL_ENVIRONMENT: 'sandbox', OCEAN_ENABLED: 'true', OCEAN_ACCOUNT: '123456', OCEAN_TERMINAL: 'card-old', OCEAN_SECURE_CODE: 'ocean-old-secret', OCEAN_PUBLIC_KEY: 'public-old', OCEAN_ENVIRONMENT: 'sandbox', APPLEPAY_ENABLED: 'true', OCEAN_APPLEPAY_TERMINAL: 'apple-old', OCEAN_APPLEPAY_SECURE_CODE: 'apple-old-secret' }
 const options = { database_url: env.DATABASE_URL, session_secret: env.COOKIE_SECRET, runtime_config: true, storefront_url: 'https://store.example.invalid', backend_url: 'https://api.example.invalid' }
-const initiation = { amount: 12.3, currency_code: 'usd', data: { session_id: 'payses_fixture', ip_address: '192.0.2.10', email: 'test@example.invalid', billing_address: { first_name: 'Test', last_name: 'Buyer', address_1: 'Example Street', phone: '0000000000', country_code: 'us' } } }
+const initiation = { amount: 12.3, currency_code: 'usd', data: { session_id: 'payses_fixture', ip_address: '192.0.2.10', email: 'test@example.invalid', billing_address: { first_name: 'Test', last_name: 'Buyer', address_1: 'Example Street', city: 'Seattle', province: 'WA', postal_code: '98101', phone: '+12065552345', country_code: 'us' } } }
 
 test('Payment secrets are authenticated ciphertext, write-only, and empty edits preserve them', () => {
   const saved = environmentConnections(env), encrypted = encryptConnections(saved, env.COOKIE_SECRET)

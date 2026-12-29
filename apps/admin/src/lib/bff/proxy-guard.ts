@@ -62,7 +62,15 @@ const STANDARD_CHECKOUT_REF_RE = /^[1-9]\d{0,15}$/
 const UNIFIED_ORDER_ID_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/
 const STAGE_MEDIA_ID_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/
 const PRODUCT_ID_SEGMENT_RE = /^prod_[\w-]{1,80}$/
+const PRODUCT_OPTION_ID_SEGMENT_RE = /^opt_[\w-]{1,80}$/
 const PRODUCT_STATUS_PATH_RE = /^\/admin\/products\/prod_[\w-]{1,80}\/status$/
+const PRODUCT_OPTION_SUGGESTIONS_PATH = '/admin/products/option-suggestions'
+const PRODUCT_OPTION_SYNC_PATH_RE = /^\/admin\/products\/prod_[\w-]{1,80}\/options\/opt_[\w-]{1,80}\/sync$/
+const PRODUCT_OPTION_GOVERNANCE_PATH = '/admin/products/option-governance'
+const PRODUCT_OPTION_GOVERNANCE_PRODUCTS_PATH = '/admin/products/option-governance/products'
+const PRODUCT_OPTION_GOVERNANCE_LIBRARY_PATH = '/admin/products/option-governance/library'
+const PRODUCT_OPTION_GOVERNANCE_MERGE_PREVIEW_PATH = '/admin/products/option-governance/merge/preview'
+const PRODUCT_OPTION_GOVERNANCE_MERGE_APPLY_PATH = '/admin/products/option-governance/merge/apply'
 const SHORT_LINK_NAMESPACE_RE = /^(?:p|pay|g)$/
 const SHORT_LINK_CODE_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{2,31}$/
 const ORDER_PROGRESS_ID_RE = /^[A-Za-z0-9_-]{1,80}$/
@@ -171,6 +179,119 @@ export function validateAdminProxySegments(
           code: 'METHOD_NOT_ALLOWED',
           message: 'Only POST products/:id/status is allowlisted.',
           allow: 'POST',
+        }
+      }
+    }
+
+    const isOptionSuggestionsRoute = normalized.some(
+      seg => seg.toLowerCase() === 'option-suggestions'
+    )
+    if (isOptionSuggestionsRoute) {
+      if (normalized.length !== 2 || normalized[1] !== 'option-suggestions') {
+        return {
+          ok: false,
+          status: 403,
+          code: 'PROXY_PREFIX_FORBIDDEN',
+          message: 'Only GET products/option-suggestions is allowlisted.',
+        }
+      }
+      if (method !== undefined && method.trim().toUpperCase() !== 'GET') {
+        return {
+          ok: false,
+          status: 405,
+          code: 'METHOD_NOT_ALLOWED',
+          message: 'Only GET products/option-suggestions is allowlisted.',
+          allow: 'GET',
+        }
+      }
+    }
+
+    const isOptionSyncRoute =
+      normalized.length >= 4 &&
+      normalized[2]?.toLowerCase() === 'options' &&
+      normalized.some(seg => seg.toLowerCase() === 'sync')
+    if (isOptionSyncRoute) {
+      if (
+        normalized.length !== 5 ||
+        normalized[2] !== 'options' ||
+        normalized[4] !== 'sync' ||
+        !PRODUCT_ID_SEGMENT_RE.test(normalized[1]) ||
+        !PRODUCT_OPTION_ID_SEGMENT_RE.test(normalized[3])
+      ) {
+        return {
+          ok: false,
+          status: 403,
+          code: 'PROXY_PREFIX_FORBIDDEN',
+          message: 'Only POST products/:id/options/:optionId/sync is allowlisted.',
+        }
+      }
+      if (method !== undefined && method.trim().toUpperCase() !== 'POST') {
+        return {
+          ok: false,
+          status: 405,
+          code: 'METHOD_NOT_ALLOWED',
+          message: 'Only POST products/:id/options/:optionId/sync is allowlisted.',
+          allow: 'POST',
+        }
+      }
+    }
+
+    const isOptionGovernanceRoute = normalized.some(
+      seg => seg.toLowerCase() === 'option-governance'
+    )
+    if (isOptionGovernanceRoute) {
+      const isOverview = normalized.length === 2 && normalized[1] === 'option-governance'
+      const isProducts =
+        normalized.length === 3 &&
+        normalized[1] === 'option-governance' &&
+        normalized[2] === 'products'
+      const isLibrary =
+        normalized.length === 3 &&
+        normalized[1] === 'option-governance' &&
+        normalized[2] === 'library'
+      const isMergeAction =
+        normalized.length === 4 &&
+        normalized[1] === 'option-governance' &&
+        normalized[2] === 'merge' &&
+        (normalized[3] === 'preview' || normalized[3] === 'apply')
+
+      if (!isOverview && !isProducts && !isLibrary && !isMergeAction) {
+        return {
+          ok: false,
+          status: 403,
+          code: 'PROXY_PREFIX_FORBIDDEN',
+          message:
+            'Only option-governance overview, products, library, and merge preview/apply endpoints are allowlisted.',
+        }
+      }
+      if (method !== undefined) {
+        const upper = method.trim().toUpperCase()
+        if ((isOverview || isProducts) && upper !== 'GET') {
+          return {
+            ok: false,
+            status: 405,
+            code: 'METHOD_NOT_ALLOWED',
+            message: 'Only GET is allowlisted for this option-governance endpoint.',
+            allow: 'GET',
+          }
+        }
+        if (isLibrary && upper !== 'PUT') {
+          return {
+            ok: false,
+            status: 405,
+            code: 'METHOD_NOT_ALLOWED',
+            message: 'Only PUT is allowlisted for option-governance/library.',
+            allow: 'PUT',
+          }
+        }
+        if (isMergeAction && upper !== 'POST') {
+          return {
+            ok: false,
+            status: 405,
+            code: 'METHOD_NOT_ALLOWED',
+            message: 'Only POST is allowlisted for option-governance merge actions.',
+            allow: 'POST',
+          }
         }
       }
     }
@@ -454,6 +575,7 @@ export function validateAdminProxySegments(
   if (prefix === 'tracking') {
     const len = normalized.length
     const isOverview = len === 2 && normalized[1] === 'overview'
+    const isInquirySummary = len === 2 && normalized[1] === 'inquiry-summary'
     const isEventsList = len === 2 && normalized[1] === 'events'
     const isEventDetail =
       len === 3 && normalized[1] === 'events' && TRACKING_EVENT_ID_SEGMENT_RE.test(normalized[2])
@@ -477,6 +599,8 @@ export function validateAdminProxySegments(
       normalized[1] === 'channels' &&
       TRACKING_TEST_EVENT_CHANNEL_RE.test(normalized[2]) &&
       normalized[3] === 'test-event'
+    const isRuleRoute = (len === 2 && ['schema', 'rules', 'audit'].includes(normalized[1])) ||
+      (len === 3 && normalized[1] === 'rules' && ['validate', 'preview', 'publish', 'rollback'].includes(normalized[2]))
     const isCatalogFeeds =
       len === 3 &&
       normalized[1] === 'feeds' &&
@@ -487,6 +611,7 @@ export function validateAdminProxySegments(
 
     if (
       !isOverview &&
+      !isInquirySummary &&
       !isEventsList &&
       !isEventDetail &&
       !isEventReplay &&
@@ -496,6 +621,7 @@ export function validateAdminProxySegments(
       !isChannelUpdate &&
       !isChannelSecret &&
       !isChannelTestEvent &&
+      !isRuleRoute &&
       !isCatalogFeeds
     ) {
       return {
@@ -597,6 +723,79 @@ export function validateAdminProxyMethod(
   const method = rawMethod.trim().toUpperCase()
 
   if (prefix === 'products' && PRODUCT_STATUS_PATH_RE.test(adminPath)) {
+    if (method !== 'POST') {
+      return {
+        ok: false,
+        status: 405,
+        code: 'METHOD_NOT_ALLOWED',
+        allow: 'POST',
+        message: '仅支持 POST 请求 / Only POST is allowed.',
+      }
+    }
+    return { ok: true }
+  }
+
+  if (prefix === 'products' && adminPath === PRODUCT_OPTION_SUGGESTIONS_PATH) {
+    if (method !== 'GET') {
+      return {
+        ok: false,
+        status: 405,
+        code: 'METHOD_NOT_ALLOWED',
+        allow: 'GET',
+        message: '仅支持 GET 请求 / Only GET is allowed.',
+      }
+    }
+    return { ok: true }
+  }
+
+  if (prefix === 'products' && PRODUCT_OPTION_SYNC_PATH_RE.test(adminPath)) {
+    if (method !== 'POST') {
+      return {
+        ok: false,
+        status: 405,
+        code: 'METHOD_NOT_ALLOWED',
+        allow: 'POST',
+        message: '仅支持 POST 请求 / Only POST is allowed.',
+      }
+    }
+    return { ok: true }
+  }
+
+  if (
+    prefix === 'products' &&
+    (adminPath === PRODUCT_OPTION_GOVERNANCE_PATH ||
+      adminPath === PRODUCT_OPTION_GOVERNANCE_PRODUCTS_PATH)
+  ) {
+    if (method !== 'GET') {
+      return {
+        ok: false,
+        status: 405,
+        code: 'METHOD_NOT_ALLOWED',
+        allow: 'GET',
+        message: '仅支持 GET 请求 / Only GET is allowed.',
+      }
+    }
+    return { ok: true }
+  }
+
+  if (prefix === 'products' && adminPath === PRODUCT_OPTION_GOVERNANCE_LIBRARY_PATH) {
+    if (method !== 'PUT') {
+      return {
+        ok: false,
+        status: 405,
+        code: 'METHOD_NOT_ALLOWED',
+        allow: 'PUT',
+        message: '仅支持 PUT 请求 / Only PUT is allowed.',
+      }
+    }
+    return { ok: true }
+  }
+
+  if (
+    prefix === 'products' &&
+    (adminPath === PRODUCT_OPTION_GOVERNANCE_MERGE_PREVIEW_PATH ||
+      adminPath === PRODUCT_OPTION_GOVERNANCE_MERGE_APPLY_PATH)
+  ) {
     if (method !== 'POST') {
       return {
         ok: false,
@@ -898,11 +1097,19 @@ export function validateAdminProxyMethod(
 
   if (prefix === 'tracking') {
     const rest = adminPath.slice('/admin/tracking'.length)
+    if (rest === '/rules') {
+      if (method === 'GET' || method === 'PUT') return { ok: true }
+      return { ok: false, status: 405, code: 'METHOD_NOT_ALLOWED', allow: 'GET, PUT',
+        message: '仅支持 GET 或 PUT / Only GET or PUT is allowed.' }
+    }
     if (
       rest === '/overview' ||
+      rest === '/inquiry-summary' ||
       rest === '/events' ||
       rest === '/attributions' ||
       rest === '/channels' ||
+      rest === '/schema' ||
+      rest === '/audit' ||
       rest === '/feeds/status' ||
       rest === '/feeds/audit' ||
       rest === '/feeds/sample' ||
@@ -921,6 +1128,7 @@ export function validateAdminProxyMethod(
     }
     if (
       rest === '/dispatch' ||
+      /^\/rules\/(?:validate|preview|publish|rollback)$/.test(rest) ||
       rest === '/feeds/refresh' ||
       /^\/events\/[A-Za-z0-9_.:-]{1,128}\/replay$/.test(rest) ||
       /^\/channels\/(?:meta|pinterest|ga4)\/test-event$/.test(rest)

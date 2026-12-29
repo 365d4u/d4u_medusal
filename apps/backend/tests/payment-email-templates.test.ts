@@ -255,6 +255,7 @@ test('Custom mail validates the recipient before opening a transport and closes 
   const close = t.mock.fn()
   const create = t.mock.fn(() => ({ close, async sendMail() { return { accepted: ['other@example.test'] } } }))
   assert.equal(customEmailSender({ ...env, CUSTOM_ORDER_EMAIL_ENABLED: 'false' }, create), null)
+  assert.equal(customEmailSender({ ...env, PAID_SMTP_FROM: '' }, create), null)
   const send = customEmailSender(env, create)!
   await assert.rejects(send('example', { ...receipt, recipient: 'bad\ncc:bad@example.test' }), /SMTP_INVALID_RECIPIENT/)
   assert.equal(create.mock.callCount(), 0)

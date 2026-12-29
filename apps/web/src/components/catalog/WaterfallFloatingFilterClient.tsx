@@ -86,6 +86,7 @@ export function WaterfallFloatingFilterClient({
             aria-expanded={drawerOpen}
             aria-haspopup="dialog"
             data-waterfall-floating-filter="true"
+            data-track-id="collection_filter"
             className="pointer-events-auto inline-flex items-center gap-2.5 rounded-full border border-[#2a2927] bg-[#111111] px-5 py-3 text-[13.5px] font-medium tracking-[0.01em] text-white shadow-[0_12px_32px_rgba(0,0,0,0.28),0_2px_6px_rgba(0,0,0,0.16)] transition-all duration-200 hover:-translate-y-0.5 hover:bg-[#000000] hover:shadow-[0_16px_38px_rgba(0,0,0,0.34)] active:translate-y-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#c9a96e] focus-visible:ring-offset-2 cursor-pointer"
           >
             {/* Crisp 3-line filter glyph echoing the native 365D4U storefront */}
@@ -124,6 +125,7 @@ export function WaterfallFloatingFilterClient({
       >
         <div
           data-waterfall-filter-drawer="true"
+          data-track-id="collection_filter"
           className="flex-1 overflow-y-auto px-5 py-5 space-y-7"
         >
           {/* Sort By Section */}

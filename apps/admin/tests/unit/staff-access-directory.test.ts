@@ -100,7 +100,7 @@ const sampleDepartments: StaffDepartmentNode[] = [
 test('Wave 1 contract parity: STAFF_PERMISSION_CODES matches packages/contracts/src/staff-access.ts', () => {
   const contractPath = path.join(REPO_ROOT, 'packages/contracts/src/staff-access.ts')
   const contractSrc = readFileSync(contractPath, 'utf8')
-  assert.equal(STAFF_PERMISSION_CODES.length, 35)
+  assert.equal(STAFF_PERMISSION_CODES.length, 38)
   for (const code of STAFF_PERMISSION_CODES) {
     assert.ok(
       contractSrc.includes(`'${code}'`),
@@ -597,7 +597,7 @@ test('Permission matrix follows console navigation and isolates CLI tasks', () =
     ['customers', 'reviews', 'product-reviews'],
     ['tracking', 'tracking-manage', 'store-settings', 'store-settings-edit', 'contact-channels-edit', 'email-log', 'email-manage'],
     ['manage_payment_limit', 'custom_order.supervisor', 'custom_order.finance', 'custom_order.admin'],
-    ['catalog-read', 'content-read', 'category-preview', 'category-edit', 'category-publish', 'stories-read', 'stories-edit', 'stories-publish', 'landing-preview', 'landing-edit'],
+    ['catalog-read', 'content-read', 'category-preview', 'category-edit', 'category-publish', 'stories-read', 'stories-edit', 'stories-publish', 'landing-preview', 'landing-edit', 'pay-cli-read', 'pay-cli-create', 'pay-cli-manage'],
     ['for-you-select', 'for-you-manage'],
   ])
 })
@@ -608,6 +608,7 @@ test('Single and filtered group edits add prerequisites and clear all dependent 
     ['store-settings', 'store-settings-edit'], ['tracking', 'tracking-manage'], ['email-log', 'email-manage'],
     ['category-preview', 'category-edit'], ['category-preview', 'category-publish'], ['landing-preview', 'landing-edit'],
     ['stories-read', 'stories-edit'], ['stories-read', 'stories-publish'], ['for-you-select', 'for-you-manage'],
+    ['pay-cli-read', 'pay-cli-create'], ['pay-cli-read', 'pay-cli-manage'],
   ] as const) {
     const selected = changePermissionSelection(['orders'], [child], true)
     assert.deepEqual(selected, ['orders', parent, child])

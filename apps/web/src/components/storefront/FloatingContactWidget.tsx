@@ -763,6 +763,7 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
         aria-haspopup="dialog"
         aria-controls={open ? panelId : undefined}
         data-testid="floating-contact-trigger"
+        data-track-id="contact_widget_open"
         className={`relative ${
           hideTriggerForMobileTabBar ? 'hidden md:inline-flex' : 'inline-flex'
         } h-12 w-12 sm:w-auto sm:pl-[7px] sm:pr-[18px] items-center justify-center sm:gap-2.5 rounded-full border border-[#E5E2DC] bg-white text-[#111111] shadow-[0_6px_20px_rgba(0,0,0,0.16)] sm:shadow-[0_6px_22px_rgba(0,0,0,0.10)] transition-[border-color,transform,box-shadow] duration-150 hover:border-[#CFCBC2] hover:-translate-y-0.5 active:translate-y-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 cursor-pointer`}

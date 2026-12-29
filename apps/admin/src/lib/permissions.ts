@@ -128,7 +128,10 @@ export function canAccessSettings(grant: StaffGrant | null | undefined): boolean
   )
 }
 
-const nonConsolePages = new Set(['catalog-read', 'content-read', 'stories-read', 'stories-edit', 'stories-publish', 'for-you-select', 'for-you-manage'])
+const nonConsolePages = new Set([
+  'catalog-read', 'content-read', 'stories-read', 'stories-edit', 'stories-publish',
+  'for-you-select', 'for-you-manage', 'pay-cli-read', 'pay-cli-create', 'pay-cli-manage',
+])
 
 export function hasConsoleAccess(grant: StaffGrant | null | undefined): grant is StaffGrant {
   if (grant?.enabled !== true) return false

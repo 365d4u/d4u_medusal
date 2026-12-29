@@ -16,17 +16,34 @@ import { enforceCachedMinimum, notifyUpdate, scheduleUpdateCheck, upgrade } from
 import { UpgradeRequired, version } from './version'
 import { landingCommand, landingFlags, landingError } from './commands/landing'
 import { lpCommand, lpFlags, LpCommandError } from './commands/lp'
+import { payCommand, payFlags, handlePayModeError } from './pay'
 
 const usage = [
+  'd4u pay create (--title <t> --amount <usd> | --file <items.json>) [--email <e>] [--note <n>] [--short | --no-short] [--dry-run] [--yes | --confirm] [--idempotency-key <uuid>] [--json]',
+  'd4u pay list [--status unpaid|paid|void] [--email <e>] [--q <query>] [--limit <1..100>] [--offset <n>] [--json]',
+  'd4u pay get <bill_no> [--json]',
+  'd4u pay link <bill_no> [--short | --no-short] [--json]',
+  'd4u pay resend <bill_no> [--idempotency-key <uuid>] [--json]',
+  'd4u pay void <bill_no> [--yes | --confirm] [--json]',
   'd4u feeds status',
   'd4u feeds audit [--platform google|meta|pinterest] [--include-custom] [--limit 50]',
   'd4u feeds sample <google|meta|pinterest> [--include-custom] [--limit 5]',
   'd4u feeds refresh',
+  'd4u tracking schema',
+  'd4u tracking rules list [--state draft|published|all]',
+  'd4u tracking rules set --file <rules.json> [--rule-id <id>] [--expected-revision <rev>]',
+  'd4u tracking rules validate [--file <rules.json>]',
+  'd4u tracking rules preview --url <url> [--utm-campaign <name>] [--ad-id <id>] [--campaign-id <id>] [--file <rules.json>]',
+  'd4u tracking rules publish [--note <text>] --confirm-production',
+  'd4u tracking rules rollback [--version <n>] --confirm-production',
+  'd4u tracking audit [--hours 24]',
   'd4u tracking channels list',
   'd4u tracking channel set <channel> --public-json <file> [--mode disabled|dry_run|test|production] [--engine direct|zernio] [--test-code <code>] [--expected-version <n>] [--confirm-production]',
   'd4u tracking secret set <channel> [--stdin]',
   'd4u tracking verify-meta list | set <name> <content> | rm <name>',
   'd4u tracking test-event <meta|pinterest|ga4> [--event purchase|lead]',
+  'd4u tracking summary --environment <test|production> --from <ISO> --until <ISO> [--account <id> [--ads <id1,id2>]] [--landing-page <path>] [--channel <ch>] [--component <id>] [--group-by <ad|account|landing_page|channel|component>] [--check] [--json]',
+  'd4u tracking preview --file <plan.json> --offline [--json]',
   'd4u tracking events list [--channel <channel>] [--status <status>] [--limit 20]',
   'd4u tracking replay <event_id>',
   'd4u tracking attribution show <id>',
@@ -116,20 +133,30 @@ const usage = [
 
 // Keep parseArgs failures machine-readable even before command dispatch.
 const raw = process.argv.slice(2).filter(arg => arg !== '--json')
+const inquiryMode = raw[0]==='tracking' && ['summary','preview'].includes(raw[1])
+const payMode = raw[0] === 'pay'
 let landingMode = ['landing','storefront'].includes(raw[0]) || Object.hasOwn(landingFlags, raw.slice(0,2).join(' '))
 
 async function main() {
   if (process.argv.length === 3 && process.argv[2] === '--notify-update') return notifyUpdate().catch(() => {})
   if (raw[0]==='tracking' && raw.some(arg=>/^--(?:token|secret)(?:=|$)/.test(arg)))
     throw Error('Credentials must be entered privately or via --stdin')
+  if (inquiryMode) {
+    const flags = raw.filter(arg=>arg.startsWith('--')).map(arg=>arg.split('=')[0])
+    if (flags.length!==new Set(flags).size || flags.includes('--version') || raw.includes('-v')) throw Error('UNSUPPORTED_FILTER')
+  }
   const { values, positionals: [command, ...args] } = parseArgs({
     allowPositionals: true,
-    args: raw.slice(0,3).join(' ') === 'category page rollback' || ['stories rollback','pins rollback'].includes(raw.slice(0,2).join(' '))
+    args: ['category page rollback','tracking rules rollback'].includes(raw.slice(0,3).join(' ')) || ['stories rollback','pins rollback'].includes(raw.slice(0,2).join(' '))
       ? process.argv.slice(2).map(arg => arg.replace(/^--version(?==|$)/,'--release-version')) : process.argv.slice(2),
     options: {
       'public-json':{type:'string'}, mode:{type:'string'}, engine:{type:'string'}, 'test-code':{type:'string'},
       platform:{type:'string'}, 'include-custom':{type:'boolean'},
       'expected-version':{type:'string'}, 'confirm-production':{type:'boolean'}, stdin:{type:'boolean'},
+      state:{type:'string'}, 'rule-id':{type:'string'}, hours:{type:'string'}, note:{type:'string'},
+      'utm-campaign':{type:'string'}, 'ad-id':{type:'string'}, 'campaign-id':{type:'string'},
+      environment:{type:'string'}, until:{type:'string'}, account:{type:'string'}, ads:{type:'string'},
+      'landing-page':{type:'string'}, component:{type:'string'}, 'group-by':{type:'string'},
       event:{type:'string'},channel:{type:'string'},
       placement:{type:'string'}, draft:{type:'boolean'}, video:{type:'string'}, poster:{type:'string'},
       id:{type:'string'}, 'no-compress':{type:'boolean'}, publish:{type:'boolean'}, 'idempotency-key':{type:'string'},
@@ -155,13 +182,15 @@ async function main() {
       'source-platform': { type: 'string' },
       'dry-run': { type: 'boolean' }, concurrency: { type: 'string' }, from: { type: 'string' }, yes: { type: 'boolean' },
       template: { type: 'string' }, confirm: { type: 'boolean' }, to: { type: 'string' }, 'static-only': { type: 'boolean' },
+      title: { type: 'string' }, amount: { type: 'string' }, email: { type: 'string' },
+      short: { type: 'boolean' }, 'no-short': { type: 'boolean' },
     },
   })
   if (values.version) return output({ version }, () => console.log(version))
   if (!command || values.help) return output({ usage }, () => console.log(usage.join('\n')))
   const pushFlags = ['dry-run','concurrency','force-compress','require-prebuilt']
   const allowed: Record<string, string[]> = {
-    ...feedFlags, ...trackingFlags, ...pinsFlags, ...storiesFlags, ...categoryFlags, ...landingFlags, ...lpFlags, version: [], upgrade: ['url', 'check', 'force'], 'skill list': [], 'skill sync': ['target'],
+    ...payFlags, ...feedFlags, ...trackingFlags, ...pinsFlags, ...storiesFlags, ...categoryFlags, ...landingFlags, ...lpFlags, version: [], upgrade: ['url', 'check', 'force'], 'skill list': [], 'skill sync': ['target'],
     'config set': ['url'], 'config show': [], whoami: [], login: ['url','no-open'], logout: [],
     'media compress': ['profile','slot','out','recursive','manifest','force','dry-run'],
     'reviews policy': ['from', 'yes'],
@@ -176,7 +205,7 @@ async function main() {
     for (const action of domain === 'reviews' ? ['approve','hide','trash'] : ['publish','unpublish'])
       allowed[domain + ' ' + action] = ['from','yes']
   }
-  const domains = ['feeds','tracking','pins','stories','storefront','landing','lp',...Object.keys(readFilters)]
+  const domains = ['pay','feeds','tracking','pins','stories','storefront','landing','lp',...Object.keys(readFilters)]
   // Explicit management filters and native product IDs keep the 0.5.1 aliases.
   // Unqualified catalog reads use public projections and never retry with a broader scope.
   const management = command === 'catalog' && (values.management ||
@@ -188,7 +217,7 @@ async function main() {
     allowed[domain + ' list'] = ['q', 'limit', 'offset', ...filters, ...extra]
     allowed[domain + ' get'] = extra
   }
-  const key = command === 'tracking' ? 'tracking '+args.slice(0,['test-event','replay'].includes(args[0]) ? 1 : 2).join(' ')
+  const key = command === 'tracking' ? 'tracking '+args.slice(0,['test-event','replay','schema','audit','summary','preview'].includes(args[0]) ? 1 : 2).join(' ')
     : command === 'stories' && args[0] === 'media' ? 'stories '+args.slice(0,2).join(' ')
     : command === 'category' && ['page','media'].includes(args[0]) ? 'category '+args.slice(0,2).join(' ')
     : ['config', ...domains, 'skill', 'media'].includes(command) ? command + ' ' + args[0] : command
@@ -205,10 +234,12 @@ async function main() {
     throw new Error('Unexpected arguments. Run d4u --help')
   if (command === 'version') return output({ version }, () => console.log(version))
   if (command === 'upgrade') return upgrade(values)
+  if (key==='tracking preview') return trackingCommand(key,args.slice(1),values)
   if ([...domains.filter(d => d !== 'lp'), 'whoami', 'login'].includes(command)) enforceCachedMinimum(values.url)
   if (!landingMode && Object.hasOwn(readFilters, command) && ['list', 'get'].includes(args[0]))
     return readCommand(command, args, values)
   if (!asJson && !values.offline && !values['dry-run'] && process.stderr.isTTY) scheduleUpdateCheck()
+  if (command === 'pay') return payCommand(args[0], args.slice(1), values)
   if (command === 'feeds') return feedsCommand(args[0],args.slice(1),values)
   if (command === 'tracking') return trackingCommand(key,args.slice(key.split(' ').length-1),values)
   if (command === 'pins') return pinsCommand(args[0],args.slice(1),values)
@@ -227,6 +258,20 @@ async function main() {
 }
 
 main().catch(error => {
+  if (payMode) {
+    handlePayModeError(error)
+    return
+  }
+  if (inquiryMode) {
+    process.exitCode = error instanceof UpgradeRequired ? 42 : 1
+    const code = raw[1]==='preview' ? 'INVALID_PREVIEW' : error instanceof UpgradeRequired ? 'CLI_UPGRADE_REQUIRED' :
+      !(error instanceof ApiError) ? 'UNSUPPORTED_FILTER' : error.status===403 ? 'FORBIDDEN' :
+      error.status===401 ? 'AUTH_REQUIRED' : error.status===400 ?
+        (error.details.code==='SUMMARY_LIMIT' ? 'SUMMARY_LIMIT':'UNSUPPORTED_FILTER') : 'SUMMARY_UNAVAILABLE'
+    if (asJson) output({code})
+    else console.error(code)
+    return
+  }
   if (landingMode) {
     process.exitCode = error instanceof UpgradeRequired ? 42 : 1
     const details = { ...(process.argv.includes('--watch') && { event: 'error' }), ...landingError(error) }
@@ -251,7 +296,8 @@ main().catch(error => {
     return
   }
   process.exitCode = 1
-  if (asJson && ['category','stories','pins'].includes(raw[0]) && error instanceof ApiError)
+  if (asJson && (['category','stories','pins'].includes(raw[0]) ||
+    (raw[0]==='tracking' && ['rules','schema','audit'].includes(raw[1]))) && error instanceof ApiError)
     console.log(JSON.stringify({ ...error.details,status:error.status,error:error.message }))
   else if (asJson) console.log(JSON.stringify({ error: error.message }))
   else console.error(error.message)

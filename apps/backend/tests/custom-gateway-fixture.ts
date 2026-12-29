@@ -4,7 +4,7 @@ import { createCustomPaymentGateway } from '../src/adapters/custom-payment-gatew
 import { encryptConnections, decryptConnections, environmentConnections } from '../src/lib/payment-connections'
 import type { Row } from '../src/modules/customization/store'
 
-export const billing = { email: 'payer@example.test', first_name: 'Ada', last_name: 'Test', address_1: 'One Test Street', phone: '123456', country_code: 'US', province: 'NY' }
+export const billing = { email: 'payer@example.test', first_name: 'Ada', last_name: 'Test', address_1: 'One Test Street', city: 'New York', postal_code: '10001', phone: '+12125552345', country_code: 'US', province: 'NY' }
 const sha = (value: string) => createHash('sha256').update(value).digest('hex')
 const json = (value: unknown) => Response.json(value)
 const tags = (data: Row) => Object.entries(data).map(([key,value]) => '<' + key + '>' + value + '</' + key + '>').join('')
@@ -23,7 +23,7 @@ export function protocolFixture(probe: (path: string) => Promise<void> = async (
   const orders = new Map<string, Row>()
   const oceanOrders = new Map<string, Row | Row[]>()
   const operations: string[] = []
-  const calls = { paypal404:'', missingPaymentInfo:false, failSession: false, forgedQuery: false }
+  const calls = { declineCapture:false, paypal404:'', missingPaymentInfo:false, failSession: false, forgedQuery: false }
   const signed = (fields: Row, keys: string[], secret: string) => sha(keys.map(k => fields[k] ?? '').join('') + secret)
   const capture = (order: Row, id = 'CAP-' + order.id) => {
     const unit = order.purchase_units[0]
@@ -97,6 +97,8 @@ export function protocolFixture(probe: (path: string) => Promise<void> = async (
       if (calls.paypal404) return Response.json({name:calls.paypal404},{status:404})
       const order = orders.get(path.split('/')[4])!
       assert.equal(order.revision, rev)
+      if (path.endsWith('/capture') && calls.declineCapture)
+        return Response.json({details:[{issue:'INSTRUMENT_DECLINED'}]},{status:422})
       if (path.endsWith('/capture')) capture(order)
       return json(order)
     }

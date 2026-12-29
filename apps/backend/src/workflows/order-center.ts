@@ -1,3 +1,4 @@
+import { assertCustomWritable } from '../modules/customization/store'
 import { requireCustomOrderAdminMutations } from '../lib/flow-transition-guards'
 import { recordShippingOverride, shippingGuard } from '../modules/customization/shipping-guard'
 import { createHash } from 'node:crypto'
@@ -133,6 +134,10 @@ async function reserve(rt: CustomizationRuntime,actor: Actor,access: OrderAccess
     const prior=(await tx.query(`SELECT * FROM d4u_order_action WHERE business_env=$1 AND actor_type=$2
       AND actor_id=$3 AND request_key=$4 FOR UPDATE`,owner)).rows[0]
     if (prior && prior.request_hash!==hash) conflict('Key already bound')
+    if (!prior && cmd.action!=='pay') {
+      const linked=await tx.query('SELECT id FROM d4u_custom_order WHERE medusa_order_id=$1 AND deleted_at IS NULL',[id])
+      await assertCustomWritable(tx,null,linked.rows.map(o=>o.id))
+    }
     // Wait for concurrent reservations to commit before rechecking shipment gates.
     if (cmd.action==='ship') await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['oc:'+id])
     else {

@@ -3,15 +3,17 @@ import type { TrackingClient, TrackingPayload } from '../../modules/tracking/ser
 import { freshMetaFbc, metaProductContentId, trackingUnixSeconds, type StandardTrackingEventName,
   type TrackingDeliveryMode, type TrackingMode } from '../../shared/contracts'
 import { visitorIp, visitorUserAgent } from '../../shared/contracts/tracking-client'
-import { productionGates, retryAfter, storefrontOrigin, type Delivery, type Identity, type TrackingDestinationAdapter } from './adapter'
+import { isCrmInquiry, productionGates, retryAfter, storefrontOrigin, type Delivery, type Identity, type TrackingDestinationAdapter } from './adapter'
 import { eventSourceUrl } from './zernio'
 import { metaPhone } from './phone'
 
 type Names = Partial<Record<StandardTrackingEventName,string>>
 const meta:Names = {view_item:'ViewContent',search:'Search',add_to_cart:'AddToCart',
+  crm_inquiry_contacted:'Contact',crm_inquiry_qualified:'Lead',
   begin_checkout:'InitiateCheckout',add_payment_info:'AddPaymentInfo',lead:'Lead',contact:'Contact',
   open_contact_widget:'Contact',complete_registration:'CompleteRegistration',purchase:'Purchase',custom_payment_received:'Purchase'}
 const pinterest:Names = {view_item:'page_visit',search:'search',add_to_cart:'add_to_cart',
+  crm_inquiry_qualified:'lead',
   lead:'lead',contact:'lead',open_contact_widget:'lead',complete_registration:'signup',
   purchase:'checkout',custom_payment_received:'checkout'}
 
@@ -65,7 +67,7 @@ abstract class DirectCapi implements TrackingDestinationAdapter {
     const isMeta = this.name==='meta_capi'
     const event_name = (isMeta ? meta : pinterest)[event.event_name]
     const request = {method:'POST',event_name}
-    if (!this.enabled || !event_name) return {status:'not_supported_by_platform',request,
+    if (!this.enabled || !event_name || (isCrmInquiry(event.event_name) && event.source!=='server')) return {status:'not_supported_by_platform',request,
       response:{reason:event.event_name==='order_refunded' ? 'refund_not_supported' : 'unsupported_event'}}
     const fail = (error:string):Delivery=>({status:'failed',request,error,retry:false})
     const purchase = event.event_name==='purchase' || event.event_name==='custom_payment_received'

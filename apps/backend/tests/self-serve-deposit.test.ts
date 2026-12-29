@@ -6,6 +6,8 @@ import { mergeAttribution } from '../src/modules/tracking/service'
 import { Ga4MpTrackingAdapter, ga4MpConfig } from '../src/lib/tracking/ga4-mp'
 import { TrackingDispatcher } from '../src/lib/tracking/dispatcher'
 import { issueSelfServeDeposit, startSelfServeDeposit } from '../src/workflows/customization/self-serve-deposit'
+import { protocolFixture } from './custom-gateway-fixture'
+import { createPaymentIntent, capturePaymentIntent } from '../src/workflows/customization/intents'
 import { cardDetail } from '../src/lib/customization-http'
 import { clerk, fixture } from './customization-fixture'
 import { createHmac } from 'node:crypto'
@@ -49,6 +51,36 @@ test('a guest can create a sixth unpaid draft and replay it with the same sessio
   assert.deepEqual(await issue('sixth'), { ...sixth, reused: true })
   const drafts = await pg.query("SELECT id FROM d4u_custom_order WHERE customer_email=$1 AND status='draft'", [owner.email])
   assert.equal(drafts.rows.length, 6)
+})
+
+test('only the unpaid guest card token can correct its isolated draft and frozen payment contact', async t => {
+  const { rt, pg } = await depositFixture(t)
+  rt.intentGateway = protocolFixture().gateway
+  const owner = { email: 'guest@example.test', session: 'browser' }
+  const issue = (key: string) => issueSelfServeDeposit(rt, { product_id: 'one', idempotency_key: key }, owner, undefined)
+  const first = await issue('first'), second = await issue('second')
+  const actor = { type:'card' as const, id:'token-holder' }
+  const pay = (id:string,email:string,key:string) => createPaymentIntent(rt,{ actor,id,body:{
+    payment_provider:'paypal_ppcp',idempotency_key:key,contact_version:1,email,
+    shipping_address:{first_name:'Ada',last_name:"O'Neil",address_1:'Street',city:'Dubai',country_code:'AE',phone:'+971501234567'},
+  }})
+  await assert.rejects(pay(first.card_id,'b@example.test','wrong-token'))
+  const i = await pay(first.card_token,'b@example.test','correct')
+  assert.equal((await pay(first.card_token,'b@example.test','correct')).id,i.id)
+  const {rows:[row]} = await pg.query<Row>(`SELECT o.customer_email, o.customer_id, i.customer_id AS payer,
+    i.customer_email AS email FROM d4u_custom_order o JOIN d4u_custom_payment_intent i ON i.id=$1 WHERE o.id=$2`,[i.id,first.draft_id])
+  assert.equal(row.customer_email,'b@example.test')
+  assert.equal(row.email,row.customer_email)
+  assert.equal(row.customer_id,first.card_id)
+  assert.equal(row.payer,first.card_id)
+  assert.equal((await getCard(pg,second.card_id)).customer_email,owner.email)
+  await capturePaymentIntent(rt,{actor,id:i.id,cardToken:first.card_token,body:{}})
+  await assert.rejects(pay(first.card_token,'other@example.test','after-capture'))
+  assert.equal((await getCard(pg,first.card_id)).customer_email,'b@example.test')
+  const stale = await issue('stale')
+  await pg.query('UPDATE d4u_custom_payment_intent SET payment_card_id=$1 WHERE id=$2',[stale.card_id,i.id])
+  await assert.rejects(pay(stale.card_token,'other@example.test','already-settled'))
+  assert.equal((await getCard(pg,stale.card_id)).customer_email,owner.email)
 })
 
 test('deposit checkout exposes only the product preview and still works without one', async t => {
@@ -167,7 +199,7 @@ const notify = {
   CUSTOM_ORDER_FEISHU_WEBHOOK_URL:'https://open.feishu.cn/open-apis/bot/v2/hook/private-key',
   CUSTOM_ORDER_FEISHU_WEBHOOK_SECRET:'private-secret', STAFF_CONSOLE_ORIGIN:'https://staff.example.test',
   CUSTOM_ORDER_EMAIL_ENABLED:'true', PAID_SMTP_HOST:'mail.example.test', PAID_SMTP_USER:'sender',
-  PAID_SMTP_PASSWORD:'password', PAID_SMTP_FROM:'unused@example.test', STOREFRONT_ORIGIN:'https://shop.example.test',
+  PAID_SMTP_PASSWORD:'password', PAID_SMTP_FROM:'orders@365d4u.com', STOREFRONT_ORIGIN:'https://shop.example.test',
 }
 
 async function paidFixture(t: TestContext, displayId = 200175) {
@@ -263,14 +295,14 @@ for (const failed of ['feishu','email'] as const) test('only the failed '+failed
   assert.equal(robot.card.elements[1].actions[0].url,
     notify.STAFF_CONSOLE_ORIGIN+'/app/payment-bills?source=self_serve_deposit&q=INV-200175')
   assert.ok(!body.includes(checkout.draft_number))
-  assert.equal(mail[0].from.address,'support@365d4u.com')
-  assert.equal(mail[0].replyTo,'support@365d4u.com')
+  assert.equal(mail[0].from.address,notify.PAID_SMTP_FROM)
+  assert.equal(mail[0].replyTo,notify.PAID_SMTP_FROM)
   assert.equal(mail[0].subject,'365D4U deposit received · Order #200175')
   for (const content of [mail[0].text,mail[0].html]) {
     for (const part of ['Order #200175','one','30.00 USD','designer will contact you','support@365d4u.com',
       'https://shop.example.test/account/custom-orders/'+checkout.draft_id]) assert.ok(content.includes(part),part)
     assert.ok(!content.includes(checkout.draft_number))
-    assert.doesNotMatch(content,/INV-|##|CUT-OFF-MARKER|tranche|Outbox|Medusa|private-secret|unused@example.test/)
+    assert.doesNotMatch(content,/INV-|##|CUT-OFF-MARKER|tranche|Outbox|Medusa|private-secret|orders@365d4u\.com/)
   }
 })
 

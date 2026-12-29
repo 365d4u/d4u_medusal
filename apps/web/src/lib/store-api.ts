@@ -1,6 +1,9 @@
+import { paymentFetch } from './payment-fetch.ts'
 import {
   assertCardPaymentAddress,
   assertCardPaymentContact,
+  validatePaymentAddress,
+  validatePaymentEmail,
   type CardPaymentAddress,
   type CardPaymentChannel,
   type CardPaymentContactInput,
@@ -71,16 +74,15 @@ export interface CardEmbeddedCapabilities {
 
 export function resolveCardEmbeddedCapabilities(params: {
   policy?: PaymentCardPolicy | null
-  oceanBlocked?: boolean
   applePaySupported?: boolean
 }): CardEmbeddedCapabilities {
-  const { policy, oceanBlocked = false, applePaySupported = false } = params
+  const { policy, applePaySupported = false } = params
   const embedded = policy?.ocean_embedded
   const sandbox =
     typeof embedded?.sandbox === 'boolean'
       ? embedded.sandbox
       : policy?.ocean_sandbox !== false
-  if (!policy || !embedded || oceanBlocked) {
+  if (!policy || !embedded) {
     return { cardEnabled: false, applePayEnabled: false, sandbox }
   }
   return {
@@ -506,6 +508,17 @@ export function isInternalCustomOrderNo(orderNo?: string | null): boolean {
   )
 }
 
+export function isInternalPaymentRef(value?: string | null): boolean {
+  const trimmed = typeof value === 'string' ? value.trim() : ''
+  if (!trimmed) return true
+  if (isInternalCustomOrderNo(trimmed)) return true
+  return (
+    /^CC[_-][0-9a-f-]{16,}$/i.test(trimmed) ||
+    /^(?:cc|co|shp|opi)_[A-Za-z0-9_-]+$/.test(trimmed) ||
+    /^(?:upi|d4u_pi|d4u_ci)_[A-Za-z0-9_-]+$/i.test(trimmed)
+  )
+}
+
 export function formatPaymentCardItemKind(
   kind?: PublicPaymentCardItem['item_kind'] | string
 ): string {
@@ -692,7 +705,7 @@ export type StatelessPaymentReturnResult = CardRecovery & (
       message?: string
     }
   | {
-      status: 'pending' | 'cancelled' | 'failed'
+      status: 'pending' | 'cancelled' | 'failed' | 'expired'
       failure_code?: string | null
     }
 
@@ -1025,16 +1038,6 @@ export function subscribeCartSync(onChange: (local: boolean) => void) {
   return subscribeChange(cartTopic, onChange)
 }
 
-function getBackendBaseUrl(): string {
-  const raw =
-    process.env.NEXT_PUBLIC_MEDUSA_BACKEND_URL?.trim() || 'http://localhost:9000'
-  return raw.replace(/\/+$/, '')
-}
-
-function getPublishableApiKey(): string {
-  return process.env.NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY?.trim() || ''
-}
-
 export function isOceanInstallmentProvider(provider: CustomProvider): boolean {
   return provider === 'klarna' || provider === 'afterpay'
 }
@@ -1047,33 +1050,16 @@ export function isOceanProvider(provider: CustomProvider): boolean {
   )
 }
 
-export function isPaymentCardOceanAllowed(params: {
-  amountCents: number
-  currencyCode: string
-  oceanExempt?: boolean
-  policy?: PaymentCardPolicy | null
-}): boolean {
-  const ocean = params.policy?.ocean
-  if (!ocean || !ocean.enabled || params.oceanExempt) return true
-  const thresholdCents = Math.round(ocean.threshold * 100)
-  return (
-    params.currencyCode.toLowerCase() === ocean.currency.toLowerCase() &&
-    params.amountCents < thresholdCents
-  )
-}
-
 export function resolvePaymentCardChannels(params: {
   policy?: PaymentCardPolicy | null
   currencyCode?: string
   billingCountry?: string
-  oceanBlocked?: boolean
   applePaySupported?: boolean
 }): ResolvedCardChannel[] {
   const {
     policy,
     currencyCode = 'usd',
     billingCountry = 'US',
-    oceanBlocked = false,
     applePaySupported = false,
   } = params
 
@@ -1096,7 +1082,7 @@ export function resolvePaymentCardChannels(params: {
     if (!policy) return false
     if (!methodEnabled(channel)) return false
     if (policy.ocean_sandbox) return false
-    if (oceanBlocked) return false
+    if (normalizedCurrency !== 'USD' || normalizedCountry !== 'US') return false
     const currencies = (policy.installment_currencies ?? []).map((c) =>
       c.trim().toUpperCase()
     )
@@ -1115,13 +1101,13 @@ export function resolvePaymentCardChannels(params: {
     channels.push({ id: 'paypal_ppcp', blocked: false })
   }
   if (methodEnabled('ocean_card')) {
-    channels.push({ id: 'ocean_card', blocked: oceanBlocked })
+    channels.push({ id: 'ocean_card', blocked: false })
   }
   if (
     methodEnabled('ocean_applepay') &&
     (applePayHosted || applePaySupported)
   ) {
-    channels.push({ id: 'ocean_applepay', blocked: oceanBlocked })
+    channels.push({ id: 'ocean_applepay', blocked: false })
   }
   if (installmentEligible('klarna')) {
     channels.push({ id: 'klarna', blocked: false })
@@ -1303,7 +1289,7 @@ export function buildCallbackRedirectLocation(
 // --- Oceanpayment Hosted Billing Address Validation & Hashing ---
 
 function cleanHostedText(value: string | undefined): string {
-  return String(value ?? '').replace(/["'<>]/g, '').trim()
+  return String(value ?? '').trim()
 }
 
 function codePointLength(value: string): number {
@@ -1376,81 +1362,31 @@ export function validateBillingAddressFields(
   options: { requireEmail?: boolean; requireCityAndPostal?: boolean } = {}
 ): BillingValidationErrors {
   const { requireEmail = false, requireCityAndPostal = false } = options
-  const clean = sanitizeBillingAddress(input, { includeEmail: true })
   const errors: BillingValidationErrors = {}
-
-  const firstName = cleanHostedText(clean.first_name)
-  const lastName = cleanHostedText(clean.last_name)
-  const email = (clean.email ?? '').trim()
-  const address1 = cleanHostedText(clean.address_1)
-  const phone = cleanHostedText(clean.phone)
-  const combinedAddress = [clean.address_1, clean.address_2]
-    .filter(Boolean)
-    .join(' ')
-
-  if (!firstName) {
-    errors.first_name = 'Enter the cardholder first name.'
-  } else if (codePointLength(firstName) > 50) {
-    errors.first_name = 'First name must be 50 characters or fewer.'
+  const addressErrors = validatePaymentAddress(
+    {
+      first_name: input.first_name ?? '',
+      last_name: input.last_name ?? '',
+      address_1: input.address_1 ?? '',
+      address_2: input.address_2 ?? '',
+      city: input.city ?? '',
+      province: input.province ?? '',
+      postal_code: input.postal_code ?? '',
+      country_code: input.country_code ?? '',
+      phone: input.phone ?? '',
+    },
+    { postalRequiredMode: 'us_ca', kind: 'billing' }
+  )
+  for (const [key, msg] of Object.entries(addressErrors)) {
+    if (!msg) continue
+    if (key === 'city' && !requireCityAndPostal && !(input.city ?? '').trim()) continue
+    errors[key as keyof BillingValidationErrors] = msg
   }
-
-  if (!lastName) {
-    errors.last_name = 'Enter the cardholder last name.'
-  } else if (codePointLength(lastName) > 50) {
-    errors.last_name = 'Last name must be 50 characters or fewer.'
+  const rawEmail = input.email ?? ''
+  if (requireEmail || rawEmail.trim()) {
+    const emailErr = validatePaymentEmail(rawEmail, { context: 'payer' })
+    if (emailErr) errors.email = emailErr
   }
-
-  if (requireEmail && !email) {
-    errors.email = 'Enter the payer email address for card verification.'
-  } else if (email) {
-    if (codePointLength(email) > 50) {
-      errors.email = 'Billing email must be 50 characters or fewer.'
-    } else if (!isSimpleEmailAddress(email)) {
-      errors.email = 'Enter a valid billing email address.'
-    }
-  }
-
-  if (!phone) {
-    errors.phone = 'Enter a contact phone number for verification.'
-  } else if (codePointLength(clean.phone) > 50) {
-    errors.phone = 'Phone number must be 50 characters or fewer.'
-  }
-
-  if (!/^[A-Z]{2}$/.test(clean.country_code)) {
-    errors.country_code = 'Select a valid 2-letter billing country.'
-  }
-
-  if (!address1) {
-    errors.address_1 = 'Enter your billing street address.'
-  } else if (codePointLength(combinedAddress) > 500) {
-    errors.address_1 =
-      'Combined street address lines must be 500 characters or fewer.'
-  }
-
-  if (
-    (clean.country_code === 'US' || clean.country_code === 'CA') &&
-    !(clean.province ?? '').trim()
-  ) {
-    errors.province =
-      clean.country_code === 'US'
-        ? 'State is required for United States billing addresses.'
-        : 'Province is required for Canada billing addresses.'
-  } else if (clean.province && codePointLength(clean.province) > 100) {
-    errors.province = 'State / Province must be 100 characters or fewer.'
-  }
-
-  if (requireCityAndPostal && !(clean.city ?? '').trim()) {
-    errors.city = 'Enter your billing city.'
-  } else if (clean.city && codePointLength(clean.city) > 500) {
-    errors.city = 'City must be 500 characters or fewer.'
-  }
-
-  if (requireCityAndPostal && !(clean.postal_code ?? '').trim()) {
-    errors.postal_code = 'Enter your ZIP / postal code.'
-  } else if (clean.postal_code && codePointLength(clean.postal_code) > 50) {
-    errors.postal_code = 'ZIP / Postal code must be 50 characters or fewer.'
-  }
-
   return errors
 }
 
@@ -1587,7 +1523,7 @@ export function validateCardPaymentAddressFields(
   const ocean = isOceanProvider(provider)
   return validateCheckoutAddress(input, {
     ocean,
-    postalRequiredMode: ocean ? 'always' : 'us_ca',
+    postalRequiredMode: 'us_ca',
     kind,
   })
 }
@@ -2382,8 +2318,6 @@ export function describeStoreError(
         return `This payment return reference does not match the active PayPal checkout session. Please return to your payment link or contact ${SITE_CONTACT_CONFIG.email.displayValue}.`
       case 'STORAGE_UNAVAILABLE':
         return 'Please allow browser storage in this tab and try again so we can verify your payment.'
-      case 'OCEAN_LIMIT_EXCEEDED':
-        return 'This payment amount exceeds the single-transaction limit for Credit Card and Apple Pay. Please select PayPal or contact your jewelry advisor.'
       case 'COMBINED_PAYMENT_CONFLICT':
         return 'One or more pieces on this payment card have updated balances or statuses. Review the details below before retrying.'
       case 'SHIPPING_BILL_NOT_PAYABLE':
@@ -2446,7 +2380,6 @@ export function describeStoreError(
 interface RequestOptions {
   method?: 'GET' | 'POST'
   body?: Record<string, unknown>
-  includePublishableKey?: boolean
   fetchImpl?: typeof fetch
 }
 
@@ -2473,7 +2406,6 @@ async function storeRequest<T>(
   const {
     method = 'GET',
     body,
-    includePublishableKey = true,
     fetchImpl = fetch,
   } = options
 
@@ -2481,18 +2413,12 @@ async function storeRequest<T>(
     Accept: 'application/json',
   }
 
-  if (includePublishableKey) {
-    const publishableKey = getPublishableApiKey()
-    if (publishableKey) {
-      headers['x-publishable-api-key'] = publishableKey
-    }
-  }
   if (method === 'POST') {
     headers['Content-Type'] = 'application/json'
   }
 
-  const url = `${getBackendBaseUrl()}${path}`
-  const response = await fetchImpl(url, {
+  const url = '/pay/api' + path
+  const {response,rawText} = await paymentFetch(fetchImpl,url, {
     method,
     headers,
     credentials: 'omit',
@@ -2500,7 +2426,6 @@ async function storeRequest<T>(
     ...(method === 'POST' ? { body: JSON.stringify(body ?? {}) } : {}),
   })
 
-  const rawText = await response.text()
   let parsed: Record<string, unknown> = {}
   if (rawText) {
     try {
@@ -2547,7 +2472,7 @@ async function storeRequest<T>(
 // --- Public Anonymous Payment Card Endpoints (Zero Cookies, Zero Customer Session) ---
 
 /**
- * Fetches a public payment card strictly by its path token + publishable key.
+ * The server BFF adds the publishable key for anonymous payment requests.
  * NEVER attaches any customer Bearer JWT so partner/gift payers stay isolated
  * from any signed-in browser session on the device.
  */
@@ -2579,6 +2504,7 @@ export type CreateCardPaymentIntentPayload = {
   ocean_card_mode?: CardOceanMode
   ocean_applepay_mode?: CardOceanMode
   terms_accepted?: true
+  order_notification_consent?: boolean
   payment_mode?: PaymentMode
   currency_code?: string
   selected_order_ids?: string[]
@@ -2660,6 +2586,9 @@ export async function createCardPaymentIntent(
   if (payload.terms_accepted === true) {
     body.terms_accepted = true
   }
+  if (typeof payload.order_notification_consent === 'boolean') {
+    body.order_notification_consent = payload.order_notification_consent
+  }
   if (payload.payment_mode !== undefined) {
     body.payment_mode = payload.payment_mode
   }
@@ -2728,7 +2657,7 @@ export async function createCardPaymentIntent(
 
 /**
  * Captures a card payment intent directly when still holding the card token (e.g. PayPal JS SDK).
- * Strictly sends `{}` and only `x-publishable-api-key` (never Bearer JWT), with StrictMode deduplication.
+ * Sends only `{}` to the anonymous BFF, with StrictMode deduplication.
  */
 export async function captureCardPaymentIntent(
   cardToken: string,
@@ -2760,7 +2689,7 @@ export async function captureCardPaymentIntent(
 
 /**
  * Stateless cross-WebView payment return confirmation (`POST /store/payment-cards/returns/confirm`).
- * Requires ONLY `x-publishable-api-key` and the server-issued `return_ref` (`rt_...`) —
+ * Requires the server-issued `return_ref` (`rt_...`) —
  * zero `card_token`, zero customer Bearer JWT, zero `sessionStorage` dependency!
  * Allowlists the return fields and deduplicates concurrent StrictMode calls.
  */
@@ -2848,6 +2777,8 @@ export type StatelessReturnCheckOutcome =
   | { kind: 'auth_required'; error: StoreApiError }
   | { kind: 'error'; message: string; canRetry: boolean }
 
+export const SAFE_RETRY_MESSAGE = 'You haven’t been charged. You can safely return to your original payment link to try again or choose another card or payment method.'
+
 export async function runStatelessReturnCheck(
   input: {
     returnRef: string
@@ -2876,6 +2807,14 @@ export async function runStatelessReturnCheck(
       return { kind: 'settled', receipt: result.receipt, cleanupLocal: true }
     }
 
+    if (result.safe_to_retry === true) {
+      return {
+        kind: 'cancelled',
+        message: SAFE_RETRY_MESSAGE,
+        cleanupLocal: true,
+      }
+    }
+
     if (
       result.status === 'unallocated_needs_refund' ||
       (result.status === 'failed' &&
@@ -2899,14 +2838,6 @@ export async function runStatelessReturnCheck(
           ? 'Your previous payment is still being confirmed. Check its status before choosing another payment method.'
           : 'Your bank or payment provider is still confirming this payment. Wait a moment and click Check Status Again—no duplicate charge will be created.',
         cleanupLocal: false,
-      }
-    }
-
-    if (result.status === 'cancelled' && result.safe_to_retry === true) {
-      return {
-        kind: 'cancelled',
-        message: 'This payment session has ended. Use your original payment link to choose a payment method.',
-        cleanupLocal: true,
       }
     }
 

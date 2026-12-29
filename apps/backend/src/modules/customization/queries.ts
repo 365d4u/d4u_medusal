@@ -7,7 +7,7 @@ import { purchaseSignals, cardTargetType, paymentTargetId, type CardPaymentSubmi
 import { crmCustomerFilter } from './crm'
 import type { CustomOrderStatus, StageOverrideAuditDTO, FulfillmentStageNo, PublicPaymentCardItemDTO, PublicPaymentCard, PaymentCardReceipt } from '../../shared/contracts'
 import { evaluateOrderProgress, calculateCancellationRefund, type OrderProgressInput } from '../../shared/customization-core'
-import { CustomizationError, getOrder, isGuestDepositCard, owned, resolveCustomOrderId, type Actor, type Connection, type CustomOrder, type PaymentCard, type Row } from './store'
+import { CustomizationError, getOrder, owned, resolveCustomOrderId, type Actor, type Connection, type CustomOrder, type PaymentCard, type Row } from './store'
 import { orderRefundableCents } from './refund-eligibility'
 
 export function domainStatus(o: CustomOrder): CustomOrderStatus {
@@ -145,11 +145,11 @@ export function publicCard(c: PaymentCard, snapshotStatus = c.status): PublicPay
   const expiresAt = c.expires_at ? new Date(c.expires_at).toISOString() : null
   const expired = (snapshotStatus === 'open' || snapshotStatus === 'processing') && hasCardExpired(c.expires_at)
   const effective = expired ? 'expired' : snapshotStatus
-  return { ...(isGuestDepositCard(c) && { requires_matching_email: true }),
+  return {
     masked_customer_email: maskEmail(c.customer_email), receipt: paidCardReceipt(c), card_no: c.card_no,
     status: c.status, effective_status: effective, currency_code: c.currency_code,
     total_amount_cents: Number(c.total_amount_cents), suggested_total_cents: Number(c.total_amount_cents), expires_at: expiresAt,
-    ocean_over_limit: c.ocean_over_limit, ocean_exempt: Boolean(c.ocean_exempt_by_staff_id), items: c.items_json.map((i): PublicPaymentCardItemDTO => i.item_type==='flow_order_milestone' ? {
+    ocean_over_limit: false, ocean_exempt: Boolean(c.ocean_exempt_by_staff_id), items: c.items_json.map((i): PublicPaymentCardItemDTO => i.item_type==='flow_order_milestone' ? {
       ...flowMetadata(i),kind:i.kind,item_kind:i.item_kind,target_type:i.target_type,label:i.label,
       thumbnail_url:i.thumbnail_url,amount_cents:i.amount_cents,suggested_amount_cents:i.amount_cents,
       allow_amount_edit:false,allow_customer_deselect:false,

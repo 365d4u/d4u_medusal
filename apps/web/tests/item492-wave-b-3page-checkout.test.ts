@@ -72,7 +72,7 @@ const SAMPLE_ADDRESS = {
   province: 'NY',
   postal_code: '10022',
   country_code: 'us',
-  phone: '+12125550194',
+  phone: '+12125552394',
 }
 
 async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
@@ -148,6 +148,7 @@ describe('Item 492 Wave B E2E: Unified 3-page non-locking checkout, email auto-p
             ocean: { enabled: true, threshold: 1000, currency: 'usd' },
             ocean_sandbox: false,
             applepay_enabled: true,
+            ocean_embedded: { enabled: true, applepay_enabled: true, sandbox: false },
             applepay_hosted: false,
           })
         )
@@ -643,7 +644,7 @@ describe('Item 492 Wave B E2E: Unified 3-page non-locking checkout, email auto-p
     await p.locator('[data-testid="checkout-pay-button"]:enabled').waitFor()
     assert.equal(await p.getByTestId('checkout-payment-recovery').count(), 0)
     assert.equal(await p.locator('a[href="/checkout/return"]').count(), 0)
-    assert.equal(await p.locator('#express-paypal').isDisabled(), false)
+    assert.equal(await p.locator('#express-paypal').count(), 0)
     for (const { id } of FULL_POLICY_METHODS)
       assert.equal(await p.getByTestId('payment-method-' + id).isDisabled(), false)
     await p.getByTestId('payment-method-pp_oceanpayment-klarna_oceanpayment').click()
@@ -715,7 +716,8 @@ describe('Item 492 Wave B E2E: Unified 3-page non-locking checkout, email auto-p
       return route.fulfill({ json: { status: 'cancelled', safe_to_retry: true } })
     })
     await p.goto('/pay/return?target=card&ref=' + ref + '&cancelled=1&token=PP499')
-    await p.getByText('Payment Was Cancelled', { exact: true }).waitFor()
+    await p.getByText('Payment Not Completed', { exact: true }).waitFor()
+    await p.getByText(/haven’t been charged.*safely return/).waitFor()
     assert.deepEqual(requests, [{ return_ref: ref, cancelled: true }])
   })
 
@@ -967,7 +969,7 @@ describe('Item 492 Wave B E2E: Unified 3-page non-locking checkout, email auto-p
     await p.locator('#card-shipping-city').fill('New York')
     await p.locator('#card-shipping-province').selectOption('NY')
     await p.locator('#card-shipping-postal-code').fill('10022')
-    await p.locator('#card-shipping-phone').fill('+12125550194')
+    await p.locator('#card-shipping-phone').fill('+12125552394')
     await p.getByTestId('card-payment-method-klarna').click()
     await p.getByTestId('card-pay-button').click()
     await p.waitForURL((u) => u.hostname === 'secure.oceanpayment.com')
@@ -1005,7 +1007,7 @@ describe('Item 492 Wave B E2E: Unified 3-page non-locking checkout, email auto-p
     await p.locator('#invoice-shipping-city').fill('New York')
     await p.locator('#invoice-shipping-province').selectOption('NY')
     await p.locator('#invoice-shipping-postal-code').fill('10022')
-    await p.locator('#invoice-shipping-phone').fill('+12125550194')
+    await p.locator('#invoice-shipping-phone').fill('+12125552394')
     await p.getByTestId('invoice-method-pp_oceanpayment-klarna_oceanpayment').click()
     assert.equal(await p.getByTestId('invoice-pay-button').isDisabled(), false)
     await p.getByTestId('invoice-pay-button').click()

@@ -216,7 +216,7 @@ medusaIntegrationTestRunner({
       const dispatch = () => dispatchPendingCustomOutboxEvents(customizationRuntime(scope),{
         env:{CUSTOM_ORDER_FEISHU_WEBHOOK_URL:'https://open.feishu.cn/open-apis/bot/v2/hook/local-test',
           STAFF_CONSOLE_ORIGIN:'https://staff.example.test',CUSTOM_ORDER_EMAIL_ENABLED:'true',
-          PAID_SMTP_HOST:'mail.example.test',PAID_SMTP_USER:'support',PAID_SMTP_PASSWORD:'test'},
+          PAID_SMTP_HOST:'mail.example.test',PAID_SMTP_USER:'support',PAID_SMTP_PASSWORD:'test',PAID_SMTP_FROM:'orders@example.test'},
         transport:async (_url,init)=>{ sent.push(String(init?.body));return Response.json({code:0}) },
         createTransport:()=>({async sendMail(m:{text:string;to:{address:string}}){
           sent.push(m.text)
@@ -340,11 +340,12 @@ medusaIntegrationTestRunner({
       expect((await api.get(detailPath, owner)).status).toBe(404)
       const guestCard = '/store/payment-cards/' + first.data.card_token
       const preview = await api.get(guestCard, store)
-      expect(preview.data).toMatchObject({ requires_matching_email: true, masked_customer_email: 'b***@example.test' })
+      expect(preview.data).toMatchObject({ masked_customer_email: 'b***@example.test' })
+      expect(preview.data.requires_matching_email).toBeFalsy()
       expect(JSON.stringify(preview.data)).not.toMatch(/buyer@|"Dee"|"Lee"|customer_id|has_account|phone|address/i)
       const createIntent = (fields: object) => api.post(guestCard + '/payment-intents', { ...payment, ...fields }, store)
-      expect((await createIntent({})).data.code).toBe('DEPOSIT_EMAIL_MISMATCH')
-      expect((await createIntent({ ...contact, email: 'bad@example.test' })).data.code).toBe('DEPOSIT_EMAIL_MISMATCH')
+      expect((await createIntent({})).data.code).toBe('INVALID_INTENT')
+      expect((await createIntent({ ...contact, email: 'bad-email' })).status).toBe(400)
       const pay = await createIntent({ ...contact, email: customer.email })
       expect(pay.status).toBe(201)
       const expire = async (id: string) => db.query('UPDATE d4u_custom_payment_card SET expires_at=now() WHERE id=$1', [id])

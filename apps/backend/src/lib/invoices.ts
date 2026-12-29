@@ -1,23 +1,31 @@
+import { legacyPaymentStatus } from './woo-payment-status'
+import { paymentAlert } from './payment-alerts'
 import type { TrackingClient } from '../modules/tracking/service'
+import { blockedByUnified, hasUnifiedPayments, invoiceKey, lockTarget, withLegacyClaim } from '../modules/payment-shared/target'
 import { capturedSessions, freezePaymentContact, invoiceReceiptView } from '../modules/payment-shared/payment-contact'
+import { recordCheckoutSmsConsentAudit } from '../modules/payment-shared/order-notification-consent'
+import { buildOrderNotificationConsentRecord, parseAndNormalizePaymentPhone } from '../shared/contracts'
 import { accountDatabase } from '../modules/customer-account/database'
 import { installmentItems, installmentProvider, plans } from '../modules/oceanpayment/installments'
-import { cancelOceanCheckout } from '../modules/oceanpayment/cancel-checkout'
+import { cancelOceanCheckout, retiredOcean } from '../modules/oceanpayment/cancel-checkout'
 import { readStorefrontPayPalEvidence } from '../modules/paypal/service'
 import { PayPalAuthenticationError, PayPalOrderRequestError, PayPalRequestError } from '../modules/paypal/client'
+import type { PoolClient } from 'pg'
 import type { Connection } from '../modules/customization/store'
+import { websiteTransaction } from '../worker/enqueue'
 import { requireOrdinary } from './native-order-boundary'
 import { businessEnvironment } from '../modules/payment-shared/environment'
 import { oceanFinality } from '../modules/payment-shared/ocean-finality'
 import {checkoutPaymentSettings,assertMethodEnabled} from './store-management'
-import { createHash, randomBytes, randomUUID } from "node:crypto"
+import { createHmac, createHash, randomBytes, randomUUID } from "node:crypto"
 import { MedusaError, Modules } from "@medusajs/framework/utils"
 import { createOrderWorkflow, createOrderPaymentCollectionWorkflow, capturePaymentWorkflow } from "@medusajs/medusa/core-flows"
 import { database, decimal, equal, sha256, seal } from "../modules/payment-shared/security"
-import { assertOceanAllowed, legacyInstallments, oceanAllowed } from "./payment-policy"
+import { legacyInstallments } from "./payment-policy"
 import { parseInvoiceNote, validInvoiceEmail } from './invoice-note'
 import { enqueueInvoiceEmail } from './invoice-email'
 import { isUnifiedInvoiceToken, parseUnifiedInvoiceDisplayId, UNIFIED_INVOICE_TOKEN_PREFIX } from '../shared/contracts'
+import { invoiceEvidence, invoiceProtection } from './invoice-payment-protection'
 import { requireMutableInvoice } from './invoice-mutations'
 import { canPayInvoice, currentInvoiceSession, invoiceAttemptFailed, invoiceAttemptKey, invoicePaymentState, installmentReturnSession } from './invoice-payment-status'
 
@@ -65,6 +73,16 @@ export function invoiceUnifiedToken(record: InvoiceLink) {
   const digest = createHash('sha256').update('unified-pay-v1:' + record.token).digest().subarray(0, 18)
   return UNIFIED_INVOICE_TOKEN_PREFIX + BigInt(record.display_id).toString(36) + '.' + digest.toString('base64url')
 }
+// The return capability expires in two hours. Never exchange it for the
+// permanent share URL, including on subsequent payment attempts.
+export function invoiceReturnToken(record:InvoiceLink,expires=Math.floor(Date.now()/1000)+7200) {
+  const body=BigInt(record.display_id).toString(36)+'.'+expires
+  const signature=createHmac('sha256',record.token).update('invoice-return:v1:'+body).digest('base64url').slice(0,24)
+  return 'irt_'+body+'.'+signature
+}
+export function invoicePaymentLock(record:any) {
+  return record.created_by==='api:woo-bill' ? 'woo-bill:'+record.display_id : 'invoice-payment:'+record.payment_collection_id
+}
 export function invoicePayPath(record: InvoiceLink) { return '/pay/' + invoiceUnifiedToken(record) }
 // Stable Woo-style share alias. Use a separate namespace from all previously issued keys.
 const wooAlphabet = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'
@@ -83,6 +101,10 @@ export function invoiceSharePath(record: InvoiceLink) {
   return '/payit/' + record.display_id + '/' + invoiceCompatKey(record.token)
 }
 export function validInvoiceKey(record:any,key:string){
+  if(isUnifiedInvoiceToken(key) && key.startsWith('irt_')){
+    const expires=Number(key.split('.')[1])
+    return expires>Date.now()/1000 && equal(invoiceReturnToken(record,expires),key)
+  }
   if(isUnifiedInvoiceToken(key))return equal(invoiceUnifiedToken(record),key)
   if(/^wc_order_[A-Za-z0-9]{13}$/.test(key))return equal(invoiceCompatKey(record.token),key)
   if(/^wc_order_[a-f0-9]{32}$/.test(key))return equal('wc_order_'+createHash('sha256').update('woocommerce:'+record.token).digest('hex').slice(0,32),key)
@@ -106,6 +128,13 @@ export async function invoiceOrderSnapshot(scope:any,record:any,connection:Conne
     throw new MedusaError(MedusaError.Types.NOT_FOUND,"Invoice order not found.")
   // Other read models use this graph helper with only an order_id.
   if(record.payment_collection_id || record.display_id)await requireOrdinary(connection,[record.order_id])
+  // Re-read legacy state inside the payment lock. A link lookup may have
+  // raced an old settlement or authorization while waiting for that lock.
+  if (record.created_by==='api:woo-bill') {
+    const {rows:[legacy]}=await connection.query(`SELECT payload FROM d4u_content_record
+      WHERE key=$1 AND deleted_at IS NULL`,['order:'+record.display_id])
+    order.legacy_status=legacy ? legacyPaymentStatus(legacy.payload) : 'on_hold'
+  }
   const keys=(collection?.payment_sessions??[]).map(invoiceAttemptKey).filter(Boolean)
   if(collection){
     order.invoice_receipts={}
@@ -122,7 +151,11 @@ export async function invoiceOrderSnapshot(scope:any,record:any,connection:Conne
 export async function invoiceOrder(scope:any,record:any){
   const order=await invoiceOrderSnapshot(scope,record,db())
   order.payment_settings=await checkoutPaymentSettings()
-  return record.payment_collection_id ? invoiceReceiptView(db(),order) : order
+  if (!record.payment_collection_id) return order
+  // Only public/staff views include the headless attempt. The adapter checks
+  // native settlement independently, including when posting its own debit.
+  order.invoice_protection=await invoiceProtection(db(),record.order_id)
+  return invoiceReceiptView(db(),order)
 }
 export function invoiceStatus(record:any,order:any){
   return invoicePaymentState(record,order).status
@@ -130,7 +163,8 @@ export function invoiceStatus(record:any,order:any){
 export function invoiceView(record:any,order:any,admin=false){
   const view:any={id:record.order_id,display_id:record.display_id,created_at:record.created_at,amount:record.amount,currency_code:record.currency_code,...invoicePaymentState(record,order),email:order.email||"",items:order.items.map((i:any)=>({title:i.title,quantity:i.quantity,unit_price:i.unit_price,thumbnail:i.thumbnail})),shipping_address:order.shipping_address,billing_address:order.billing_address}
   view.payment_choice=invoicePaymentChoice(record,order)
-  view.ocean_allowed=oceanAllowed(record.amount,record.currency_code,order.metadata?.no_ocean_limit===true,order.payment_settings?.ocean)
+  if (view.status==='failed') view.safe_to_retry=true
+  view.ocean_allowed=true
   view.payment_methods=order.payment_settings?.methods
   view.payment_config={ocean_sandbox:order.payment_settings?.ocean_sandbox,applepay_enabled:order.payment_settings?.applepay_enabled,
     applepay_hosted:order.payment_settings?.applepay_hosted,...(legacyInstallments(record)&&{legacy_installments:true})}
@@ -139,7 +173,14 @@ export function invoiceView(record:any,order:any,admin=false){
   if(admin)Object.assign(view,{target_order_id:record.target_order_id??null,payment_url:(process.env.STOREFRONT_URL||'').replace(/\/+$/,'')+invoiceSharePath(record),note:record.note,invoice_email:record.email||'',contact_version:Number(record.contact_version||0),created_by:record.created_by,no_ocean_limit:order.metadata?.no_ocean_limit===true})
   return view
 }
-export async function createInvoice(scope:any,input:any,actor:string,requestId:string,options:{metadata?:Record<string,any>,suppressEmail?:boolean,legacy?:InvoiceLink}={}){
+export async function createInvoice(scope:any,input:any,actor:string,requestId:string,options:{
+  metadata?:Record<string,any>
+  suppressEmail?:boolean
+  legacy?:InvoiceLink
+  onRecordTx?:(tx:PoolClient,info:{orderId:string;displayId:string;replayed:boolean})=>Promise<void>
+  onEmailTx?:(tx:PoolClient,info:{orderId:string;displayId:string})=>Promise<void>
+  onEmailResult?:(result:{queued:boolean;error?:unknown})=>void
+}={}){
   const validated=validateInvoice(input)
   const legacy=options.legacy
   if(legacy && (actor!=='api:woo-bill'||!/^1\d{5}$/.test(String(legacy.display_id))||!/^([a-f0-9]{64})$/.test(legacy.token)))
@@ -165,18 +206,32 @@ export async function createInvoice(scope:any,input:any,actor:string,requestId:s
     if(!collection){const {result}=await createOrderPaymentCollectionWorkflow(scope).run({input:{order_id:orderId,amount:validated.amount}});collection=result[0]}
     const record={order_id:orderId,target_order_id:validated.target_order_id??null,owner_id:order.customer_id??null,display_id:order.display_id,token:randomBytes(32).toString("hex"),payment_collection_id:collection.id,amount:validated.amount,currency_code:"usd",created_by:actor,note:validated.note,customer_note:validated.note,email:validated.email,invoice_email_recipient:validated.email,invoice_email_enabled:!options.suppressEmail&&process.env.INVOICE_EMAIL_ENABLED==='true',items:validated.items.map(({title,quantity,unit_price}:any)=>({title,quantity,unit_price})),created_at:new Date().toISOString()}
     if(legacy)record.token=legacy.token
-    await db().query(`INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at) VALUES($1,$2,$3,now(),now()) ON CONFLICT(key) WHERE deleted_at IS NULL DO NOTHING`,["invoice_"+randomUUID(),"invoice:"+order.display_id,JSON.stringify(record)])
+    if(options.onRecordTx){
+      await websiteTransaction(db(),async tx=>{
+        const inserted=await tx.query(`INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at) VALUES($1,$2,$3,now(),now()) ON CONFLICT(key) WHERE deleted_at IS NULL DO NOTHING RETURNING key`,["invoice_"+randomUUID(),"invoice:"+order.display_id,JSON.stringify(record)])
+        await options.onRecordTx!(tx,{orderId,displayId:String(order.display_id),replayed:!!existing && inserted.rows.length===0})
+      })
+    }else{
+      await db().query(`INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at) VALUES($1,$2,$3,now(),now()) ON CONFLICT(key) WHERE deleted_at IS NULL DO NOTHING`,["invoice_"+randomUUID(),"invoice:"+order.display_id,JSON.stringify(record)])
+    }
     const saved=await invoiceRecord(String(order.display_id)),view=invoiceView(saved,await invoiceOrder(scope,record),true)
     // Creation succeeds even if the outbox is temporarily unavailable; the
     // scheduled reconciler retries only explicitly opted-in new records.
-    try{await enqueueInvoiceEmail(saved,view)}catch{scope.resolve('logger').warn('Invoice email queue will be reconciled')}
+    try{
+      const queued=await enqueueInvoiceEmail(saved,view,undefined,options.onEmailTx
+        ? {onTx:tx=>options.onEmailTx!(tx,{orderId,displayId:String(order.display_id)})}
+        : undefined)
+      options.onEmailResult?.({queued:Boolean(queued)})
+    }catch(error){
+      options.onEmailResult?.({queued:false,error})
+      scope.resolve('logger').warn('Invoice email queue will be reconciled')
+    }
     return view
   },{timeout:30})
 }
 export async function updateInvoiceContact(scope:any,record:any,input:any,actor:string){
  const {email,note}=validateInvoiceContact(input)
- return scope.resolve(Modules.LOCKING).execute('invoice-payment:'+record.payment_collection_id,async()=>{
-  record=await invoiceRecord(String(record.display_id))
+ return invoiceStaffWrite(scope,record,async record=>{
   const order=await invoiceOrder(scope,record)
   requireMutableInvoice(invoiceStatus(record,order))
   if(input.contact_version!==Number(record.contact_version||0))throw invalid('Invoice details changed in another page. Refresh before saving.')
@@ -186,12 +241,12 @@ export async function updateInvoiceContact(scope:any,record:any,input:any,actor:
   await db().query('UPDATE d4u_content_record SET payload=$2,updated_at=now() WHERE key=$1 AND deleted_at IS NULL',['invoice:'+record.display_id,JSON.stringify(next)])
   if(email!==record.email)await db().query(`UPDATE d4u_content_record SET payload=payload||'{"state":"canceled","last_error":"RECIPIENT_CHANGED"}'::jsonb,updated_at=now() WHERE key LIKE 'invoice-mail:%' AND payload->>'order_id'=$1 AND payload->>'channel'='customer' AND payload->>'customer_recipient'<>$2 AND payload->>'state' IN ('pending','retry') AND deleted_at IS NULL`,[record.order_id,email])
   // Invoice recipient and payer email are separate after payment begins.
-  const hasPaymentAttempt=(order.payment_collections||[]).some((p:any)=>p.payment_sessions?.length||p.payments?.length)
+  const hasPaymentAttempt=!!order.invoice_protection?.attempt || (order.payment_collections||[]).some((p:any)=>p.payment_sessions?.length||p.payments?.length)
   if(email!==record.email&&!hasPaymentAttempt)await scope.resolve(Modules.ORDER).updateOrders(order.id,{email})
   const view=invoiceView(next,await invoiceOrder(scope,next),true)
   try{await enqueueInvoiceEmail(next,view)}catch{scope.resolve('logger').warn('Invoice email queue will be reconciled')}
   return {invoice:view}
- },{timeout:30})
+ })
 }
 export function cleanInvoiceAddress(input:any){
   const address:any={}
@@ -204,18 +259,17 @@ export function cleanInvoiceAddress(input:any){
   if(!/^[a-z]{2}$/.test(address.country_code))throw invalid("Select a valid country.")
   if(['us','ca'].includes(address.country_code)&&(!address.province||!address.postal_code))
     throw invalid('Please complete the state or province and postal code.')
+  const parsedPhone=parseAndNormalizePaymentPhone(address.phone,address.country_code)
+  if(!parsedPhone.ok)throw invalid(parsedPhone.error)
+  address.phone=parsedPhone.value.e164
   return address
 }
 export function invoicePaymentChoice(record:any,order:any){
   const active=(order.payment_collections||[]).flatMap((c:any)=>c.payment_sessions||[]).find((s:any)=>!['error','canceled'].includes(s.status))
-  return {provider_id:record.payment_provider||active?.provider_id||'pp_paypal_paypal',version:Number(record.payment_version||0)}
+  const protectedProvider=order.invoice_protection?.status && order.invoice_protection.attempt?.provider_id
+  return {provider_id:protectedProvider||record.payment_provider||active?.provider_id||'pp_paypal_paypal',version:Number(record.payment_version||0)}
 }
 export const OCEAN_INVOICE_PROVIDERS=['pp_oceanpayment_oceanpayment','pp_oceanpayment-applepay_oceanpayment',...plans.map(p=>p.id)]
-function checkInvoiceLimit(provider:string,record:any,order:any) {
-  if (!OCEAN_INVOICE_PROVIDERS.includes(provider)) return
-  if (installmentProvider(provider) && legacyInstallments(record)) return
-  assertOceanAllowed(record.amount,record.currency_code,order.metadata?.no_ocean_limit===true,order.payment_settings?.ocean)
-}
 export function validateInvoiceProvider(provider:string,appleEnabled=process.env.APPLEPAY_ENABLED==='true'){
   if(!['pp_paypal_paypal',...OCEAN_INVOICE_PROVIDERS].includes(provider))throw invalid('Choose an available payment method.')
   if(provider==='pp_oceanpayment-applepay_oceanpayment'&&!appleEnabled)throw invalid('Apple Pay is not enabled on this store.')
@@ -274,8 +328,7 @@ async function retireInvoiceSelection(scope:any,record:any,order:any,next:any,
   for (const session of sessions) {
     const paypal = session.provider_id==='pp_paypal_paypal'
     if (!currentInvoiceSession(record,session) ||
-        (invoiceAttemptFailed(session,order.invoice_receipts) && !(paypal && session.status==='pending')) ||
-        installmentProvider(session.provider_id)) continue
+        (invoiceAttemptFailed(session,order.invoice_receipts) && !(paypal && session.status==='pending' && !order.invoice_receipts[invoiceAttemptKey(session)]?.safe_to_retry))) continue
     const data = session.data, binding = data?.binding
     const created = session.created_at
     const age = created instanceof Date || typeof created==='string' ? Date.now()-new Date(created).getTime() : NaN
@@ -301,10 +354,12 @@ async function retireInvoiceSelection(scope:any,record:any,order:any,next:any,
           httpStatus = 200
           code = 'PAYPAL_'+state.toUpperCase()
           retired = ['pending','cancelled','declined'].includes(state)
-        } else if (binding.method === (session.provider_id==='pp_oceanpayment-applepay_oceanpayment' ? 'ApplePay' : 'Credit Card') &&
+        } else if (binding.method === (installmentProvider(session.provider_id)?.method ?? (session.provider_id==='pp_oceanpayment-applepay_oceanpayment' ? 'ApplePay' : 'Credit Card')) &&
                    OCEAN_INVOICE_PROVIDERS.includes(session.provider_id)) {
           code = 'OCEAN_UNCONFIRMED'
-          retired = await cancelOceanCheckout(data,process.env.COOKIE_SECRET!,order.invoice_receipts[invoiceAttemptKey(session)])
+          const result = await cancelOceanCheckout(data,process.env.COOKIE_SECRET!,order.invoice_receipts[invoiceAttemptKey(session)])
+          if (result==='paid') return await completeInvoiceLocked(scope,record,'webhook')
+          retired = retiredOcean(result)
         }
       } catch (error) {
         if (error instanceof PayPalRequestError || error instanceof PayPalAuthenticationError) httpStatus = error.status
@@ -340,16 +395,86 @@ async function retireInvoiceSelection(scope:any,record:any,order:any,next:any,
   }
   await db().query("UPDATE d4u_content_record SET payload=$2,updated_at=now() WHERE key=$1 AND deleted_at IS NULL",['invoice:'+record.display_id,JSON.stringify(next)])
 }
+async function retireUnpaidUnifiedInvoiceForRollback(scope:any, orderId:string) {
+  if (process.env.UNIFIED_PAYMENT_INVOICE_ENABLED==='true') return
+  const pool=db()
+  if (!await hasUnifiedPayments(pool)) return
+  const key=invoiceKey(orderId), env=businessEnvironment()
+  const candidates=await accountDatabase(pool).run(w=>w.transaction(async tx=>{
+    await lockTarget(tx,[key])
+    if (await blockedByUnified(tx,[key],undefined,false,false) || await invoiceEvidence(tx,orderId)) return []
+    const {rows}=await tx.query(
+      `SELECT id,intent_no,status,version,provider_session_id,action_ciphertext,gateway_session_json,
+              provider_payment_id,authorized_trade,verified_capture_json,captured_at
+         FROM d4u_payment_intent
+        WHERE business_env=$1 AND target_type='invoice' AND target_id=$2
+          AND status IN ('created','awaiting_customer')`,
+      [env,orderId]
+    )
+    if (!rows.length) return []
+    if (rows.some((r:any)=>r.provider_payment_id!==null || r.authorized_trade!==null ||
+        r.verified_capture_json!==null || r.captured_at!==null)) return []
+    const toInspect:string[]=[]
+    for (const r of rows) {
+      const {rows:ev}=await tx.query(
+        `SELECT 1 FROM d4u_payment_gateway_evidence WHERE business_env=$1 AND session_id=$2 LIMIT 1`,
+        [env,r.intent_no]
+      )
+      if (ev.length) return []
+      if (r.provider_session_id===null && r.gateway_session_json===null &&
+          (r.status==='created' || r.action_ciphertext===null)) {
+        await tx.query(
+          `UPDATE d4u_payment_intent
+              SET status='cancelled',failure_code=NULL,action_ciphertext=NULL,
+                  capture_lease_token=NULL,capture_lease_until=NULL,next_recovery_at=NULL,
+                  version=version+1,updated_at=now()
+            WHERE id=$1 AND version=$2 AND status IN ('created','awaiting_customer')
+              AND provider_payment_id IS NULL AND authorized_trade IS NULL
+              AND verified_capture_json IS NULL AND captured_at IS NULL`,
+          [r.id,r.version]
+        )
+      } else {
+        toInspect.push(r.id)
+      }
+    }
+    return toInspect
+  }))
+  if (!candidates.length) return
+  const { paymentCore }: typeof import('../modules/unified-payment/runtime') = require('../modules/unified-payment/runtime')
+  const core=paymentCore(scope)
+  for (const id of candidates) {
+    await core.retireRollback(id)
+  }
+}
+function legacyInvoiceWrite<T>(scope:any,record:any,write:(current:any)=>Promise<T>,staff=false):Promise<T>{
+  const busy=():never=>{
+    if (staff) throw new MedusaError(MedusaError.Types.CONFLICT,
+      'Resolve the existing payment before changing this invoice.','INVOICE_ON_HOLD')
+    throw new MedusaError(MedusaError.Types.CONFLICT,
+      'Cancellation has not been confirmed. Check the payment status before paying again.','INVOICE_ON_HOLD')
+  }
+  return scope.resolve(Modules.LOCKING).execute(invoicePaymentLock(record),async()=>{
+    const current=await invoiceRecord(String(record.display_id))
+    if (!staff) await retireUnpaidUnifiedInvoiceForRollback(scope,current.order_id)
+    // Check both ledgers under the same target lock. Only the durable claim
+    // spans the Medusa workflow, never an open PostgreSQL transaction.
+    return withLegacyClaim(db(),invoiceKey(current.order_id),busy,()=>write(current),staff?async tx=>{
+      if (await invoiceEvidence(tx,current.order_id)) busy()
+    }:undefined,!staff)
+  },{timeout:staff?30:8})
+}
+export function invoiceStaffWrite<T>(scope:any,record:any,write:(current:any)=>Promise<T>) {
+  return legacyInvoiceWrite(scope,record,write,true)
+}
 export async function changeInvoicePaymentMethod(scope:any,record:any,input:any){
-  return scope.resolve(Modules.LOCKING).execute('invoice-payment:'+record.payment_collection_id,async()=>{
-    record=await invoiceRecord(String(record.display_id))
+  return legacyInvoiceWrite(scope,record,async record=>{
     const order=await invoiceOrder(scope,record),view=invoiceView(record,order)
     assertInvoicePayable(view.status)
+    if (await allocatedInvoice(record.order_id)) return completeInvoiceLocked(scope,record,'webhook')
     const provider=String(input.provider_id||''),choice=invoicePaymentChoice(record,order)
     validateInvoiceProvider(provider,order.payment_settings?.applepay_enabled===true)
     if(!order.payment_settings.methods.some((method:any)=>method.id===provider&&method.enabled))throw invalid('This payment method is no longer available. Please choose another method.')
     await assertMethodEnabled(provider)
-    checkInvoiceLimit(provider,record,order)
     if(input.payment_version!==choice.version)throw invalid('The payment method changed in another page. Refresh this page before switching.')
     if(provider===choice.provider_id)return {invoice:view}
     // Preserve both families' signed sessions for late callbacks. The version
@@ -357,11 +482,12 @@ export async function changeInvoicePaymentMethod(scope:any,record:any,input:any)
     const next={...record,payment_provider:provider,payment_version:choice.version+1}
     delete next.installment_return_session_id
     delete next.klarna_return_session_id
-    await retireInvoiceSelection(scope,record,order,next)
+    const settled=await retireInvoiceSelection(scope,record,order,next)
+    if (settled) return settled
     return {invoice:invoiceView(next,await invoiceOrder(scope,next))}
-  },{timeout:60})
+  })
 }
-async function canSupersedeOceanSession(order:any,session:any): Promise<boolean> {
+async function canSupersedeOceanSession(scope:any,record:any,order:any,session:any): Promise<boolean> {
   if (session.authorized_at!=null || session.deleted_at || session.data?.capture_id!=null ||
       capturedSessions(order).length ||
       order.payment_collections.some((c:any)=>Number(c.captured_amount)>0 || Number(c.refunded_amount)>0)) {
@@ -372,50 +498,87 @@ async function canSupersedeOceanSession(order:any,session:any): Promise<boolean>
     return false
   }
   const data = session.data, binding = data?.binding
-  if (!OCEAN_INVOICE_PROVIDERS.includes(session.provider_id) || installmentProvider(session.provider_id)) return true
-  if (session.status!=='pending' || binding?.session_id!==session.id ||
-      !equal(String(data.seal || ''),seal(binding,process.env.COOKIE_SECRET!))) return false
-  try {
-    return await cancelOceanCheckout(data,process.env.COOKIE_SECRET!,receipt)
-  } catch { return false }
+  if (OCEAN_INVOICE_PROVIDERS.includes(session.provider_id) && session.status==='pending' && binding?.session_id===session.id) {
+    const result = await cancelOceanCheckout(data,process.env.COOKIE_SECRET!,receipt)
+    if (result==='paid') await completeInvoiceLocked(scope,record,'webhook')
+    return retiredOcean(result)
+  }
+  return !OCEAN_INVOICE_PROVIDERS.includes(session.provider_id)
 }
-export async function beginInvoicePayment(scope:any,record:any,input:any,ip:string,client?:TrackingClient){
-  return scope.resolve(Modules.LOCKING).execute("invoice-payment:"+record.payment_collection_id,async()=>{
-    record=await invoiceRecord(String(record.display_id))
+// A retry can find a pre-upgrade signed form or a session older than its
+// return capability. Retire it through normal provider checks before reuse.
+function reusableInvoiceReturn(record:InvoiceLink,data:any) {
+  const paths=[data.return_path,data.cancel_path,data.back_path,data.fields?.backUrl]
+  return paths.every(path=>{
+    if (path==null) return true
+    if (typeof path!=='string') return false
+    const key=/^(?:https?:\/\/[^/]+)?\/pay\/(irt_[^?]+)(?:\?payment_return=1)?$/.exec(path)?.[1]
+    return !!key && validInvoiceKey(record,key)
+  })
+}
+export async function beginInvoicePayment(scope:any,record:any,input:any,ip:string,client?:TrackingClient,returnKey?:string){
+  return legacyInvoiceWrite(scope,record,async record=>{
     const order=await invoiceOrder(scope,record),view=invoiceView(record,order)
     assertInvoicePayable(view.status)
+    if (await allocatedInvoice(record.order_id)) {
+      await completeInvoiceLocked(scope,record,'webhook')
+      throw invalid('This invoice has already been paid.')
+    }
     if(decimal(Number(order.total))!==decimal(record.amount))throw invalid("This invoice was changed. Please contact the sender for an updated payment link.")
     const provider=String(input.provider_id||"")
     validateInvoiceProvider(provider,order.payment_settings?.applepay_enabled===true)
     if(!order.payment_settings.methods.some((method:any)=>method.id===provider&&method.enabled))throw invalid('This payment method is no longer available. Please choose another method.')
     await assertMethodEnabled(provider)
-    checkInvoiceLimit(provider,record,order)
     const choice=invoicePaymentChoice(record,order)
     if(input.payment_version!==undefined&&Number(input.payment_version)!==choice.version)throw invalid("Payment options were updated. Refresh this page before paying.")
     const shipping=cleanInvoiceAddress(input.shipping_address),billing=input.same_address!==false?shipping:cleanInvoiceAddress(input.billing_address)
     const email=typeof input.email==='string'?input.email.trim().toLowerCase():''
     if(!validInvoiceEmail(email))throw invalid("Enter a valid email address.")
+    if (input.order_notification_consent !== undefined && typeof input.order_notification_consent !== 'boolean') {
+      throw invalid("Invalid notification preference.")
+    }
+    const consentGranted = typeof input.order_notification_consent === 'boolean' ? input.order_notification_consent : undefined
+    const consentRecord = consentGranted !== undefined
+      ? buildOrderNotificationConsentRecord(consentGranted, { sourcePath: '/pay' })
+      : undefined
     const freeze=(sessionId:string,payerClient?:TrackingClient)=>freezePaymentContact(db(),{payerClient,session_id:sessionId,collection_id:record.payment_collection_id,
       provider_id:provider,target_type:'invoice',target_id:order.id,payment_version:String(record.payment_version||0),
       customer_id:order.customer_id,owner_email:order.email,email,shipping_address:shipping,billing_address:billing,
+      ...(consentRecord && { order_notification_consent: consentRecord }),
       amount:record.amount,currency_code:record.currency_code})
+    if (consentGranted === true) {
+      await recordCheckoutSmsConsentAudit(db(), {
+        first_name: shipping.first_name ?? billing.first_name,
+        last_name: shipping.last_name ?? billing.last_name,
+        email,
+        phone: shipping.phone ?? billing.phone,
+        source_url: '/pay',
+        ip_address: ip || client?.client_ip_address,
+        user_agent: client?.client_user_agent,
+      })
+    }
     const service=scope.resolve(Modules.PAYMENT),sessions=await service.listPaymentSessions({payment_collection_id:record.payment_collection_id})
     let needsVersionBump = provider !== choice.provider_id
     const active = sessions.filter((s:any)=>currentInvoiceSession(record,s))
     const stalePayPal = active.some((s:any)=>s.provider_id==='pp_paypal_paypal' &&
       Date.now()-new Date(s.created_at).getTime()>=paypalExpiryMs)
     for(const session of active){
-      if(invoiceAttemptFailed(session,order.invoice_receipts)){await service.deletePaymentSession(session.id);continue}
+      if(invoiceAttemptFailed(session,order.invoice_receipts)){
+        // Preserve sealed references for a late Ocean debit after a confirmed failure.
+        if (session.data?.binding && OCEAN_INVOICE_PROVIDERS.includes(session.provider_id)) needsVersionBump=true
+        else await service.deletePaymentSession(session.id)
+        continue
+      }
       const sameContact = session.provider_id===provider &&
         seal(session.data.billing_address,'address-comparison')===seal(billing,'address-comparison') &&
         session.data.email===email &&
         (!session.data.shipping_address || seal(session.data.shipping_address,'address-comparison')===seal(shipping,'address-comparison'))
-      if(sameContact && !stalePayPal && !needsVersionBump){
+      if(sameContact && !stalePayPal && !needsVersionBump && reusableInvoiceReturn(record,session.data)){
         // Repair a lost acknowledgement only from a session containing both original addresses.
         if (session.data.shipping_address) await freeze(session.id)
         return {session:{id:session.id,provider_id:session.provider_id,data:session.data},payment_choice:{provider_id:provider,version:Number(record.payment_version||0)}}
       }
-      if (session.provider_id!=='pp_paypal_paypal' && !await canSupersedeOceanSession(order,session))
+      if (session.provider_id!=='pp_paypal_paypal' && !await canSupersedeOceanSession(scope,record,order,session))
         throw unconfirmed()
       needsVersionBump = true
     }
@@ -431,22 +594,42 @@ export async function beginInvoicePayment(scope:any,record:any,input:any,ip:stri
       record = next
     }
     // Never publish the next payer on the invoice while another provider may still win.
-    const path=invoicePayPath(record)
+    if (returnKey?.startsWith('irt_') && !validInvoiceKey(record,returnKey)) throw invalidLink()
+    const path='/pay/'+(returnKey?.startsWith('irt_') ? returnKey : invoiceReturnToken(record))
     const returnPath=path+'?payment_return=1'
     const result=await service.createPaymentSession(record.payment_collection_id,{provider_id:provider,amount:record.amount,currency_code:record.currency_code,
       data:{shipping_address:shipping,billing_address:billing,email,ip_address:ip,invoice_number:record.display_id,
-        ...(installmentProvider(provider) && {installment_items:installmentItems(order)}),
+        installment_items:installmentItems(order),
         invoice_payment_version:Number(record.payment_version||0),return_path:returnPath,cancel_path:path,back_path:returnPath}})
     // A repaired older session above must never inherit the retrying device.
     await freeze(result.id,client)
     return {session:{id:result.id,provider_id:result.provider_id,data:result.data},payment_choice:{provider_id:provider,version:Number(record.payment_version||0)}}
-  },{timeout:30})
+  })
 }
 // A recovery may only finish the specific installment that supplied the
 // stored success. Never fall back to another session (especially PayPal).
 export type InstallmentRecovery = {sessionId:string; transactionId:string}
-export async function completeInvoicePayment(scope:any,record:any,source:InstallmentRecovery|{paypalSession:string;orderId:string}|'payment_return'|'webhook'='webhook'){
-  return scope.resolve(Modules.LOCKING).execute("invoice-payment:"+record.payment_collection_id,async()=>{
+type InvoiceSource=InstallmentRecovery|{paypalSession:string;orderId:string}|'payment_return'|'webhook'
+export async function completeInvoicePayment(scope:any,record:any,source:InvoiceSource='webhook'){
+  return scope.resolve(Modules.LOCKING).execute(invoicePaymentLock(record),
+    ()=>completeInvoiceLocked(scope,record,source),{timeout:8})
+}
+async function completeInvoiceLocked(scope:any,record:any,source:InvoiceSource){
+  try { return await postInvoice(scope,record,source) }
+  catch (error) {
+    if (process.env.PAYMENT_ALERT_FEISHU_ENABLED==='true' && process.env.PAYMENT_ALERT_FEISHU_CHAT_ID) {
+      void db().query(`SELECT session_id,psp_transaction_id,gateway_family FROM d4u_payment_gateway_evidence
+        WHERE business_env=$1 AND target_type='invoice' AND target_ref=$2 AND allocation_status='allocated'`,
+        [businessEnvironment(),record.order_id]).then(({rows:[winner]})=>{
+          if (winner) paymentAlert('invoice_posting_failed',record.order_id,{session:winner.session_id,
+            ref:record.display_id,email:record.email,amount:record.amount,currency:record.currency_code,
+            transaction:winner.psp_transaction_id,channel:winner.gateway_family})
+        }).catch(()=>{})
+    }
+    throw error
+  }
+}
+async function postInvoice(scope:any,record:any,source:InvoiceSource){
     const recovery=typeof source==='object' && 'transactionId' in source?source:undefined
     const approval=typeof source==='object' && 'paypalSession' in source?source:undefined
     const original=record
@@ -456,7 +639,11 @@ export async function completeInvoicePayment(scope:any,record:any,source:Install
     let order=await invoiceOrder(scope,record)
     if(['canceled','cancelled'].includes(order.status))throw invalid('This invoice is canceled.')
     const view=invoiceView(record,order)
-    if(view.status==='paid'||view.status==='refunded')return {invoice:view}
+    if(view.status==='paid'||view.status==='refunded'||order.legacy_status==='canceled')return {invoice:view}
+    if (await blockedByUnified(db(),[invoiceKey(record.order_id)]) ||
+        (await db().query(`SELECT 1 FROM d4u_payment_gateway_evidence WHERE business_env=$1 AND target_type='invoice'
+          AND target_ref=$2 AND allocation_status='manual_resolution_required'`,[businessEnvironment(),record.order_id])).rows.length)
+      throw unconfirmed()
     const service=scope.resolve(Modules.PAYMENT),sessions=await service.listPaymentSessions({payment_collection_id:record.payment_collection_id})
     // A signed successful card receipt, including an earlier selection, wins before any new PayPal capture.
     const confirmed:any[]=[]
@@ -467,6 +654,7 @@ export async function completeInvoicePayment(scope:any,record:any,source:Install
     }
     const {rows:[winner]}=await db().query("SELECT session_id FROM d4u_payment_gateway_evidence WHERE business_env=$1 AND target_type='invoice' AND target_ref=$2 AND allocation_status='allocated'",
       [businessEnvironment(),record.order_id])
+    if (order.legacy_status==='on_hold' && !winner && !confirmed.length) return {invoice:view}
     const candidates=winner?sessions.filter((s:any)=>s.id===winner.session_id)
       :confirmed.length?confirmed:sessions.filter((s:any)=>currentInvoiceSession(record,s)&&!invoiceAttemptFailed(s,order.invoice_receipts))
     if(approval){
@@ -484,11 +672,11 @@ export async function completeInvoicePayment(scope:any,record:any,source:Install
     if(recovery){
       const [session]=confirmed
       const receipt=session && order.invoice_receipts[invoiceAttemptKey(session)]
-      if(!['on_hold','approved'].includes(view.status) || confirmed.length!==1 || candidates.length!==1 || candidates[0].id!==session.id ||
+      if(confirmed.length!==1 || candidates.length!==1 || candidates[0].id!==session.id ||
         session.id!==recovery.sessionId || !installmentProvider(session.provider_id) ||
         session.data?.mode!=='installment' || session.data.binding?.session_id!==session.id ||
         session.data.binding?.trade_id!==recovery.transactionId || receipt.payment_id!==recovery.transactionId ||
-        session.status!=='pending' || !currentInvoiceSession(record,session) ||
+        session.status!=='pending' ||
         decimal(order.total)!==decimal(record.amount) || decimal(session.amount)!==decimal(record.amount) ||
         order.currency_code!==record.currency_code || session.currency_code!==record.currency_code ||
         order.payment_collections.some((c:any)=>c.payments?.length || Number(c.captured_amount)>0 || Number(c.refunded_amount)>0))
@@ -502,6 +690,7 @@ export async function completeInvoicePayment(scope:any,record:any,source:Install
       try{const payment=await service.authorizePaymentSession(session.id,{});if(payment)await capturePaymentWorkflow(scope).run({input:{payment_id:payment.id}})}
       catch(error){
         const invoice=invoiceView(record,await invoiceOrder(scope,record))
+        if (winner || confirmed.length || (await allocatedInvoice(record.order_id))) throw error
         if(['failed','on_hold','approved'].includes(invoice.status))return {invoice}
         throw invalid('Payment has not been confirmed. Please complete payment or try again shortly.')
       }
@@ -509,8 +698,13 @@ export async function completeInvoicePayment(scope:any,record:any,source:Install
       if(invoiceView(record,order).status==='paid')break
     }
     order=await invoiceOrder(scope,record)
-    return {invoice:invoiceView(record,order)}
-  },{timeout:30})
+    const invoice=invoiceView(record,order)
+    if (!['paid','refunded'].includes(invoice.status) && (winner || confirmed.length || (await allocatedInvoice(record.order_id))))
+      throw new Error('Captured invoice awaiting posting')
+    return {invoice}
+}
+export async function allocatedInvoice(order:string) {
+  return await blockedByUnified(db(),[invoiceKey(order)]) || !!await invoiceEvidence(db(),order)
 }
 export async function invoiceForSession(scope:any,sessionId:string){
   const session=await scope.resolve(Modules.PAYMENT).retrievePaymentSession(sessionId)

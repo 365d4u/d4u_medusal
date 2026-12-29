@@ -1,121 +1,114 @@
-import { SITE_UI_ASSETS } from './site-assets.ts'
+import type { PaymentBrandBadgeId } from '../components/payments/PaymentBrandBadges.tsx'
 
-export type BnplMethodKey = 'klarna'
+export type BnplMethodKey = 'klarna' | 'afterpay'
 
 export interface BnplMethodFlags {
   readonly klarna: boolean
+  readonly afterpay: boolean
 }
 
 /** Display flags only. The backend controls checkout availability. */
 export const ENABLED_BNPL_METHODS: BnplMethodFlags = {
   klarna: true,
+  afterpay: true,
 } as const
 
-export interface PaymentBadgeImage {
-  readonly id: string
+export interface FooterPaymentBadgeConfig {
+  readonly id: PaymentBrandBadgeId
   readonly alt: string
-  readonly src: string
-}
-
-export interface FooterPaymentBadgeConfig extends PaymentBadgeImage {
   readonly category: 'wallet' | 'card' | 'bnpl' | 'trust'
   readonly enabled: boolean
   readonly bnplKey?: BnplMethodKey
 }
 
 /**
- * Canonical footer trust & payment badge order aligned with the legacy 365d4u.com strip.
+ * Canonical footer payment & security badge strip (12 payment + 2 security = 14 vector badges),
+ * aligned 1:1 with the unified checkout payment brand badges.
  */
 export const FOOTER_PAYMENT_BADGES: readonly FooterPaymentBadgeConfig[] = [
   {
     id: 'paypal',
     alt: 'PayPal',
-    src: SITE_UI_ASSETS.paymentBadges.paypal,
     category: 'wallet',
     enabled: true,
   },
   {
     id: 'apple-pay',
     alt: 'Apple Pay',
-    src: SITE_UI_ASSETS.paymentBadges.applePay,
     category: 'wallet',
     enabled: true,
   },
   {
     id: 'visa',
-    alt: 'VISA',
-    src: SITE_UI_ASSETS.paymentBadges.visa,
+    alt: 'Visa',
     category: 'card',
     enabled: true,
   },
   {
     id: 'mastercard',
     alt: 'Mastercard',
-    src: SITE_UI_ASSETS.paymentBadges.mastercard,
     category: 'card',
     enabled: true,
   },
   {
     id: 'maestro',
     alt: 'Maestro',
-    src: SITE_UI_ASSETS.paymentBadges.maestro,
-    category: 'card',
-    enabled: true,
-  },
-  {
-    id: 'jcb',
-    alt: 'JCB',
-    src: SITE_UI_ASSETS.paymentBadges.jcb,
     category: 'card',
     enabled: true,
   },
   {
     id: 'amex',
     alt: 'American Express',
-    src: SITE_UI_ASSETS.paymentBadges.amex,
     category: 'card',
     enabled: true,
   },
   {
-    id: 'diners-club',
+    id: 'jcb',
+    alt: 'JCB',
+    category: 'card',
+    enabled: true,
+  },
+  {
+    id: 'diners',
     alt: 'Diners Club International',
-    src: SITE_UI_ASSETS.paymentBadges.dinersClub,
     category: 'card',
     enabled: true,
   },
   {
     id: 'discover',
     alt: 'Discover',
-    src: SITE_UI_ASSETS.paymentBadges.discover,
+    category: 'card',
+    enabled: true,
+  },
+  {
+    id: 'unionpay',
+    alt: 'UnionPay',
     category: 'card',
     enabled: true,
   },
   {
     id: 'klarna',
     alt: 'Klarna',
-    src: SITE_UI_ASSETS.paymentBadges.klarna,
     category: 'bnpl',
     bnplKey: 'klarna',
     enabled: ENABLED_BNPL_METHODS.klarna,
   },
   {
-    id: 'unionpay-debit',
-    alt: 'UnionPay Debit Card',
-    src: SITE_UI_ASSETS.paymentBadges.debitCard,
-    category: 'card',
-    enabled: true,
+    id: 'afterpay',
+    alt: 'Afterpay',
+    category: 'bnpl',
+    bnplKey: 'afterpay',
+    enabled: ENABLED_BNPL_METHODS.afterpay,
   },
   {
     id: 'ssl-secure',
     alt: 'SSL Secure',
-    src: SITE_UI_ASSETS.paymentBadges.sslSecure,
     category: 'trust',
     enabled: true,
   },
   {
     id: 'secure-checkout',
     alt: 'Secure Checkout',
-    src: SITE_UI_ASSETS.paymentBadges.secureCheckout,
     category: 'trust',
     enabled: true,
   },

@@ -37,7 +37,7 @@ const BASE_CONTACT = validateCardPaymentContact(
       province: 'NY',
       postal_code: '10022',
       country_code: 'US',
-      phone: '+12125550194',
+      phone: '+12125552394',
     },
     billing_address: {
       first_name: '',
@@ -112,7 +112,6 @@ describe('Item 385 Unit Tests: embedded capabilities, payload allowlist, fingerp
     assert.deepEqual(
       resolveCardEmbeddedCapabilities({
         policy: EMBEDDED_FIVE_CHANNEL_POLICY,
-        oceanBlocked: false,
         applePaySupported: false,
       }),
       { cardEnabled: true, applePayEnabled: false, sandbox: true }
@@ -120,18 +119,16 @@ describe('Item 385 Unit Tests: embedded capabilities, payload allowlist, fingerp
     assert.deepEqual(
       resolveCardEmbeddedCapabilities({
         policy: EMBEDDED_FIVE_CHANNEL_POLICY,
-        oceanBlocked: false,
         applePaySupported: true,
       }),
       { cardEnabled: true, applePayEnabled: true, sandbox: true }
     )
     assert.deepEqual(
       resolveCardEmbeddedCapabilities({
-        policy: EMBEDDED_FIVE_CHANNEL_POLICY,
-        oceanBlocked: true,
+        policy: { ...EMBEDDED_FIVE_CHANNEL_POLICY, ocean_embedded: undefined },
         applePaySupported: true,
       }),
-      { cardEnabled: false, applePayEnabled: false, sandbox: true }
+      { cardEnabled: false, applePayEnabled: false, sandbox: false }
     )
   })
 
@@ -278,6 +275,18 @@ describe('Item 385 Unit Tests: embedded capabilities, payload allowlist, fingerp
         ),
       (err: unknown) => err instanceof StoreApiError && err.code === 'INVALID_INTENT'
     )
+  })
+
+  it('keeps PayPal checkout radio titles and details free of Pay in 4 promotions', () => {
+    for (const rel of [
+      'src/components/checkout/CheckoutPageClient.tsx',
+      'src/components/InvoiceCheckoutClient.tsx',
+      'src/components/CardCheckoutClient.tsx',
+      'src/components/PaymentMethodSelector.tsx',
+      'src/lib/invoice-api.ts',
+    ]) {
+      assert.doesNotMatch(readFileSync(join(WEB_ROOT, rel), 'utf8'), /Pay in 4/i, rel)
+    }
   })
 
   it('maps PAYMENT_FAILED and UNVERIFIED_PAYMENT to customer-safe copy and preserves source invariants', () => {
@@ -524,7 +533,7 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
     await page.fill('#card-shipping-city', overrides.city ?? 'New York')
     await page.selectOption('#card-shipping-province', overrides.province ?? 'NY')
     await page.fill('#card-shipping-postal-code', overrides.postalCode ?? '10022')
-    await page.fill('#card-shipping-phone', overrides.phone ?? '+12125550194')
+    await page.fill('#card-shipping-phone', overrides.phone ?? '+12125552394')
   }
 
   before(async () => {
@@ -751,7 +760,8 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
     assert.deepEqual(consoleErrors, [], 'Zero console errors allowed')
   })
 
-  it('Part A: matches /payit Payment block 1:1 (native radiogroup, exact labels, zero subtitles, 9-brand strip swap, over-limit styling)', async () => {
+  it('Part A: matches /payit Payment block 1:1 (native radiogroup, exact labels, zero subtitles, 9-brand strip swap, unrestricted amounts)', async () => {
+    await page.addInitScript('window.ApplePaySession = { canMakePayments: () => true }')
     const token = 'tok_385_parta_01'
     state.cards.set(token, makeCard('CC-385-PARTA'))
 
@@ -759,8 +769,8 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
     const radioGroup = page.locator('#card-payment-methods [role="radiogroup"][aria-label="Payment method"]')
     await radioGroup.waitFor()
 
-    // 1. Native <input type="radio"> controls in exact canonical order
-    const radios = radioGroup.locator('input[type="radio"][name="card_payment_method"]')
+    // 1. Unified button-radio controls in exact canonical order
+    const radios = radioGroup.locator('button[role="radio"]')
     assert.equal(await radios.count(), 5)
     const testIds = await radios.evaluateAll((els) => els.map((e) => e.getAttribute('data-testid')))
     assert.deepEqual(testIds, [
@@ -771,9 +781,9 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
       'card-payment-method-afterpay',
     ])
 
-    // 2. Single-line centered labels with exact /payit titles & ZERO subtitles
-    const labelTexts = await radioGroup.locator('label').evaluateAll((els) =>
-      els.map((el) => el.textContent?.trim() ?? '')
+    // 2. Single-line centered labels with exact /checkout titles & ZERO subtitles
+    const labelTexts = await radioGroup.locator('[role="radio"]').evaluateAll((els) =>
+      els.map((el) => el.querySelector('span:nth-child(2)')?.textContent?.trim() ?? '')
     )
     assert.deepEqual(labelTexts, [
       'PayPal',
@@ -783,23 +793,23 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
       'Afterpay',
     ])
     const bodyText = await radioGroup.innerText()
-    assert.doesNotMatch(bodyText, /Pay in full or Pay in 4/i)
+    assert.doesNotMatch(bodyText, /Pay in 4/i)
     assert.doesNotMatch(bodyText, /Visa, Mastercard, and American Express/i)
     assert.doesNotMatch(bodyText, /Pay securely with Apple Pay/i)
     assert.doesNotMatch(bodyText, /4 interest-free payments/i)
-    assert.match(bodyText, /Pay via PayPal\./)
 
-    // 3. Unselected Card row shows 3 compact logos on right
-    const cardLabel = radioGroup.locator('label').filter({ has: page.getByTestId('card-payment-method-ocean_card') })
-    assert.equal(await cardLabel.locator('img').count(), 3)
+    // 3. Unselected Card row shows compact [VISA] [Mastercard] [AMEX] [+5] on right
+    const cardRadio = page.getByTestId('card-payment-method-ocean_card')
+    assert.equal(await cardRadio.locator('[data-payment-badge]').count(), 4)
+    assert.equal(await cardRadio.locator('[data-payment-badge="card-overflow"]').innerText(), '+5')
 
-    // 4. Selecting Card hides the 3 right-side logos and pre-mounts the empty card iframe immediately (0 intents created!)
-    await page.getByTestId('card-payment-method-ocean_card').click()
-    assert.equal(await page.getByTestId('card-payment-method-ocean_card').isChecked(), true)
-    assert.equal(await cardLabel.locator('img').count(), 0, 'Compact 3-logo right badge must hide when Card selected')
+    // 4. Selecting Card hides the compact right-side badges and pre-mounts the empty card iframe immediately (0 intents created!)
+    await cardRadio.click()
+    assert.equal(await cardRadio.isChecked(), true)
+    assert.equal(await cardRadio.locator('[data-payment-badge]').count(), 0, 'Compact card badges must hide when Card selected')
     const cardDetail = page.locator('#card-ocean-panel')
     await cardDetail.waitFor()
-    assert.equal(await cardDetail.locator('img').count(), 9, 'Selected Card detail must show all 9 card brands')
+    assert.equal(await cardDetail.locator('[data-payment-badge]').count(), 8, 'Selected Card detail must show all 8 card brands (without Visa Electron)')
     await page.locator('#oceanpayment-iframe-card').waitFor()
     assert.equal(await page.getByTestId('ocean-embedded-panel').count(), 1, 'Pre-mounts empty card frame immediately')
     assert.equal(state.intentCalls.length, 0, 'Pre-mounting card frame must fire ZERO intent calls')
@@ -819,12 +829,12 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
     assert.equal(await page.getByTestId('card-pay-button').isDisabled(),false)
     assert.equal(state.statusCalls.length,0)
     assert.equal(state.intentCalls.length,0)
-    // 5. Switching back to PayPal restores the 3 compact card logos on Card row
+    // 5. Switching back to PayPal restores the compact card logos on Card row
     await page.getByTestId('card-payment-method-paypal_ppcp').click()
-    assert.equal(await cardLabel.locator('img').count(), 3)
+    assert.equal(await cardRadio.locator('[data-payment-badge]').count(), 4)
     assert.equal(await page.locator('#card-ocean-panel').count(), 0)
 
-    // 6. Over-limit card uses /payit styles.notice (no boxed Alert, no Recommended pill) & <small>Over Card Limit</small>
+    // Historical limits cannot block checkout.
     const overLimitToken = 'tok_385_overlimit_01'
     state.cards.set(
       overLimitToken,
@@ -837,18 +847,10 @@ describe('Item 385 Playwright Chromium E2E: Part A /payit visual parity & Part B
     )
     await page.goto(`/pay/${overLimitToken}`)
     await page.getByTestId('card-payment-method-ocean_card').waitFor()
-    assert.equal(await page.getByTestId('card-payment-method-ocean_card').isDisabled(), true)
-    assert.equal(await page.getByTestId('card-payment-method-ocean_applepay').isDisabled(), true)
-    assert.equal(await page.getByText('Single-Transaction Card Limit Reached').count(), 0)
-    assert.equal(await page.getByText('Recommended', { exact: true }).count(), 0)
-    assert.match(
-      await page.locator('#card-payment-methods').innerText(),
-      /Credit Card and Apple Pay are unavailable for this order total/
-    )
-    assert.equal(
-      await page.locator('#card-payment-methods label small', { hasText: 'Over Card Limit' }).count(),
-      2
-    )
+    for (const method of ['ocean_card','klarna','afterpay'])
+      assert.equal(await page.getByTestId('card-payment-method-' + method).isEnabled(), true)
+    assert.ok(await page.getByTestId('card-payment-method-ocean_applepay').isEnabled())
+    assert.doesNotMatch(await page.locator('#card-payment-methods').innerText(), /Over Card Limit|unavailable for this order total/)
   })
 
   it('Part B1: missing ocean_embedded capability stays Hosted with zero iframe/CardResources, and Hosted fallback works when server downgrades', async () => {

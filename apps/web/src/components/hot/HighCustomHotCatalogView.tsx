@@ -1031,10 +1031,12 @@ export function HighCustomHotCatalogView({
 
       <div className="hc-wrap">
         {hasStories ? (
-          <HighCustomHotStoriesRail
-            videos={resolvedStories}
-            onStoryOpenChange={setRailStoryOpen}
-          />
+          <div data-behavior-module="first_screen">
+            <HighCustomHotStoriesRail
+              videos={resolvedStories}
+              onStoryOpenChange={setRailStoryOpen}
+            />
+          </div>
         ) : (
           <h1 className="sr-only">
             {breadcrumbs[breadcrumbs.length - 1]?.label || 'Custom'}
@@ -1047,7 +1049,10 @@ export function HighCustomHotCatalogView({
           aria-labelledby="hc-foryou-title"
           aria-busy={isFeedBusy}
         >
-          <div className="hc-filterline">
+          <div
+            className="hc-filterline"
+            data-behavior-module={hasStories ? 'high_custom_filter_bar' : 'first_screen'}
+          >
             <h2 id="hc-foryou-title" className="hc-heading">
               For You
             </h2>
@@ -1058,6 +1063,7 @@ export function HighCustomHotCatalogView({
               role="group"
               aria-label="Custom jewelry category"
               data-testid="high-custom-subcategory-pills"
+              data-track-id="collection_filter"
             >
               <button
                 type="button"
@@ -1107,6 +1113,7 @@ export function HighCustomHotCatalogView({
               aria-expanded={filterDrawerOpen}
               aria-haspopup="dialog"
               data-testid="high-custom-filter-trigger"
+              data-track-id="collection_filter"
               onClick={() => setFilterDrawerOpen(true)}
             >
               <HotTuneIcon className="hc-icon-svg" />
@@ -1170,6 +1177,8 @@ export function HighCustomHotCatalogView({
 
           <div
             data-testid="high-custom-feed-region"
+            data-track-id="case_gallery"
+            data-behavior-module="high_custom_feed"
             aria-busy={isFeedBusy}
           >
             <WaterfallVideoProvider suspended={storyOpen}>
@@ -1361,7 +1370,10 @@ export function HighCustomHotCatalogView({
 
           <div ref={sentinelRef} aria-hidden="true" className="h-1 w-full" />
 
-          <div className="hc-footer-actions">
+          <div
+            className="hc-footer-actions"
+            data-behavior-module="high_custom_footer_actions"
+          >
             {!isFeedBusy &&
             !switchError &&
             (totalCount > 0 || activePinnedItems.length > 0) ? (

@@ -4,12 +4,12 @@ import { confirmReferencedIntent } from './intents'
 import { randomBytes } from 'node:crypto'
 import { cardRequest, prepareCard, postCard, snapshots } from './card-allocation'
 import { billsById, changeBill, requirePayable, shippingMetadata } from '../../modules/customization/shipping-bills'
-import { assertCreateCombinedPaymentCardRequest, assertIssuePaymentCardInput, isNonEmptyString, type CombinedPaymentCardItemDTO, type StoredPaymentCardItem } from '../../shared/contracts'
+import { paymentTargetId, assertCreateCombinedPaymentCardRequest, assertIssuePaymentCardInput, isNonEmptyString, type CombinedPaymentCardItemDTO, type StoredPaymentCardItem } from '../../shared/contracts'
 import { planCombinedPaymentAllocations } from '../../shared/customization-core'
 import { hasCardExpired } from '../../modules/customization/queries'
-import { CardConflict, conflict, CustomizationError, forbidden, getCard, insert, newId, notFound, ordersById, staff, staffCapabilities, update,
+import { assertCustomWritable, CardConflict, conflict, CustomizationError, forbidden, getCard, insert, newId, notFound, ordersById, staff, staffCapabilities, update,
   type CustomizationRuntime, type PaymentCard, type Transaction, type Row, type CustomOrder } from '../../modules/customization/store'
-import { claimCapture, oceanOverLimit, requestFingerprint } from './payment-allocation'
+import { claimCapture, requestFingerprint } from './payment-allocation'
 import type { Command } from './orders'
 import { requiresBoundIntent, captureReference, paymentDetails, requestedProvider, requirePaymentAccess } from './payments'
 
@@ -18,27 +18,24 @@ export async function createCombinedPaymentCard(rt: CustomizationRuntime, { acto
   const exempt = body.request_ocean_limit_exemption === true
   if (exempt && !staffCapabilities(employee).can_exempt_ocean) forbidden()
   const audit = crmAudit(body, employee)
-  const policy = await rt.oceanPolicy?.()
-  return rt.transaction(tx => issueCard(tx, rt, body, { audit, creator: employee.id, exempt, policy }))
+  return rt.transaction(tx => issueCard(tx, rt, body, { audit, creator: employee.id, exempt }))
 }
 
-type OceanPolicy = Awaited<ReturnType<NonNullable<CustomizationRuntime['oceanPolicy']>>> | undefined
-
 // Caller supplies only the newly persisted Draft and server-side price.
-export function issueDepositCard(tx: Transaction, rt: CustomizationRuntime, policy: OceanPolicy,
+export function issueDepositCard(tx: Transaction, rt: CustomizationRuntime,
   cardId: string, draft: CustomOrder, deposit: number) {
   return issueCard(tx, rt, {
     customer_id: draft.customer_id,
     items: [{ custom_order_id: draft.id, item_kind: 'new_draft_deposit', amount_cents: deposit,
       label: draft.title, allow_customer_deselect: false }],
     expires_at: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
-  }, { ...selfServeIssuer, exempt: false, policy, cardId })
+  }, { ...selfServeIssuer, exempt: false, cardId })
 }
 
 async function issueCard(tx: Transaction, rt: CustomizationRuntime, body: Row,
-  { audit, creator, exempt, policy, cardId }: {
+  { audit, creator, exempt, cardId }: {
     audit: ReturnType<typeof crmAudit>
-    creator: string; exempt: boolean; policy: OceanPolicy; cardId?: string
+    creator: string; exempt: boolean; cardId?: string
   }) {
   const input = assertIssuePaymentCardInput(body)
   const custom = input.items.filter(i => i.custom_order_id !== undefined)
@@ -46,6 +43,7 @@ async function issueCard(tx: Transaction, rt: CustomizationRuntime, body: Row,
   const shipping = new Map(input.items.filter(i => i.shipping_fee_bill_id !== undefined).map(i => [i.shipping_fee_bill_id,i]))
   const billIds = [...shipping.keys()]
   if (audit.source === 'crm_inbox' && billIds.length) forbidden()
+  await assertCustomWritable(tx,null,[...ids,...billIds])
   const orders = await ordersById(tx, ids, true)
   const bills = await billsById(tx,billIds,true)
   if (ids.length !== orders.length || bills.length !== billIds.length) notFound()
@@ -101,7 +99,7 @@ async function issueCard(tx: Transaction, rt: CustomizationRuntime, body: Row,
     customer_id: customerId, customer_email: card.customer_email, currency_code: card.currency_code, total_amount_cents: total,
     raw_total_amount_cents: JSON.stringify({ value: String(total), precision: 20 }),
     ocean_exempt_by_staff_id: exempt ? creator : null,
-    ocean_over_limit: oceanOverLimit(total, card.currency_code, policy), items_json: items, expires_at: card.expires_at ?? null, created_by_staff_id: creator })
+    ocean_over_limit: false, items_json: items, expires_at: card.expires_at ?? null, created_by_staff_id: creator })
   if (audit.source !== selfServeIssuer.audit.source) {
     for (const order of orders) tx.afterCommit?.(db=>customSource(db,order,body.attribution,audit.crm_contact_id))
   }
@@ -110,6 +108,8 @@ async function issueCard(tx: Transaction, rt: CustomizationRuntime, body: Row,
 export async function cancelPaymentCard(rt: CustomizationRuntime, { actor, id }: Command) {
   staff(actor)
   return rt.transaction(async tx => {
+    const snapshot=await getCard(tx,id!)
+    await assertCustomWritable(tx,snapshot.id,snapshot.items_json.map(paymentTargetId))
     const card = await getCard(tx, id!, false, true)
     if (card.status !== 'open') conflict('Only open cards can be cancelled')
     if (hasCardExpired(card.expires_at)) throw new CustomizationError(409, 'CARD_EXPIRED', 'Payment card has expired')
@@ -138,16 +138,18 @@ export async function settleCombinedPaymentCard(rt: CustomizationRuntime, { id, 
     receipt_reference: details.reference, provider_transaction_id: details.transactionId,
     installment: req.installment_metadata, note: typeof body.note === 'string' && body.note.trim() ? body.note.trim() : undefined })
 
-  const policy = await rt.oceanPolicy?.()
   let reference: string | null = null
   let verifiedAmount: number | undefined
   if (card.status !== 'paid') {
-    const { plan } = await rt.transaction(async tx =>
-      prepareCard(rt, tx, await getCard(tx,card.id,false,true), req, policy, true))
+    const { plan } = await rt.transaction(async tx => {
+      await assertCustomWritable(tx,card.id,req.selected_order_ids)
+      return prepareCard(rt, tx, await getCard(tx,card.id,false,true), req, true)
+    })
     verifiedAmount = plan.total_charged_cents
     reference = await captureReference(rt, actor, card.id, key, verifiedAmount, card.currency_code, req.payment_provider, details)
   }
   return rt.transaction(async tx => {
+    if (card.status!=='paid') await assertCustomWritable(tx,card.id,req.selected_order_ids)
     const current = await getCard(tx, id!, byToken, true)
     if (current.status === 'paid' && key === current.idempotency_key && current.receipt_json) {
       if (current.receipt_json.request_fingerprint !== fingerprint)
@@ -155,7 +157,7 @@ export async function settleCombinedPaymentCard(rt: CustomizationRuntime, { id, 
       const { request_fingerprint, payment_intent_id, payment_method, ...receipt } = current.receipt_json
       return receipt
     }
-    const prepared = await prepareCard(rt, tx, current, req, policy, true)
+    const prepared = await prepareCard(rt, tx, current, req, true)
     for (const o of prepared.orders) if (req.selected_order_ids.includes(o.id)) await tx.checkOrder?.(o,'record_payment')
     if (verifiedAmount !== prepared.plan.total_charged_cents) conflict('Payment card changed during verification')
     await claimCapture(tx, req.payment_provider, reference)

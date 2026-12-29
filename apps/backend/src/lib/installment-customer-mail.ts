@@ -3,6 +3,7 @@ import type { Connection, Row } from '../modules/customization/store'
 import { installmentProvider } from '../modules/oceanpayment/installments'
 import { amountCard, brandEmailLayout, brandFooterText, emailButton, emailIntro, emailMoney,
   emailNote, secureEmailUrl } from './brand-email-layout'
+import { formatCustomerOrderLabel } from './customer-order-ref'
 import { validInvoiceEmail } from './invoice-note'
 import { savePaidRecord } from './paid-notifications-queue'
 import { notificationKey, notificationTargets } from './payment-notification-outbox'
@@ -34,6 +35,7 @@ export function retryLink(row:Row) {
   const origin=secureEmailUrl(process.env.STOREFRONT_URL)
   if(!origin || origin.port) throw new Error('A secure storefront URL is required')
   if(row.target_type==='cart') return origin.origin+'/checkout'
+  if(row.target_type==='payment_card' && /^[\w-]{43}$/.test(row.token)) return origin.origin+'/pay/'+row.token
   // This is the existing public payment page. No raw invoice token, gateway
   // session, user-provided return URL or auto-charge action goes in the mail.
   const {invoiceSharePath}:typeof import('./invoices')=require('./invoices')
@@ -43,8 +45,10 @@ export function retryLink(row:Row) {
 export function retryMessage(row:Row, link?:string) {
   const method=installmentProvider(row.provider_id)!.method
   const cart=row.target_type==='cart'
-  const reference=cart?'your checkout':'Order #'+row.order_no
-  const subject=cart?'Please retry your 365D4U payment':'Please retry payment for 365D4U Order #'+row.order_no
+  const orderLabel=cart?null:formatCustomerOrderLabel(row.order_no)
+  const fallbackReference=row.target_type==='custom_order'?'your custom order':'your order'
+  const reference=cart?'your checkout':(orderLabel??fallbackReference)
+  const subject=orderLabel?'Please retry payment for 365D4U '+orderLabel:'Please retry your 365D4U payment'
   const title='Your payment didn’t go through'
   const intro=`Your ${method} payment for ${reference} was canceled or could not be completed. You can try again or choose another payment method.`
   const note=(cart?'Open checkout in the same browser you used to place your order. Review your bag before paying. ':'')+

@@ -1,8 +1,10 @@
+import { retireBeforeCartEdit } from '../modules/unified-payment/cart-edit'
+import { blockedByUnified, cartKey, invoiceKey, withLegacyClaim } from '../modules/payment-shared/target'
 import { CheckoutError, withCartLock } from '../modules/storefront-checkout/database'
 import { requirePaymentDetails } from '../modules/storefront-checkout/payment-details'
 import { database } from '../modules/payment-shared/security'
 import type { AuthenticatedMedusaRequest, MedusaStoreRequest, MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
-import { parseAttributionV1, StorefrontInputError, type AttributionV1 } from '../shared/contracts'
+import { buildOrderNotificationConsentRecord, parseAndNormalizePaymentPhone, parseAttributionV1, StorefrontInputError, type AttributionV1 } from '../shared/contracts'
 import { validateAccountAccess } from './account-http'
 import { hasActiveCategorySql, highCustomTree } from './storefront-categories'
 import { standardVariant } from './storefront-pricing'
@@ -21,12 +23,52 @@ export async function validateCartBearer(req: MedusaRequest, res: MedusaResponse
 }
 
 export function protectCartMetadata(req: MedusaRequest, res: MedusaResponse, next: (err?: unknown) => void) {
+  const body = req.body as Record<string, unknown> | undefined
+  const validatedBody = req.validatedBody as Record<string, unknown> | undefined
+  for (const addressKey of ['shipping_address', 'billing_address'] as const) {
+    const rawAddr = body?.[addressKey]
+    if (!rawAddr || typeof rawAddr !== 'object' || Array.isArray(rawAddr)) continue
+    const addr = rawAddr as Record<string, unknown>
+    if (!Object.hasOwn(addr, 'phone') || addr.phone === undefined || addr.phone === null) continue
+    if (typeof addr.phone !== 'string') {
+      res.status(400).json({ code: 'INVALID_INPUT', message: 'Enter a valid phone number.' })
+      return
+    }
+    if (!addr.phone.trim()) continue
+    const countryCode = typeof addr.country_code === 'string' ? addr.country_code : undefined
+    const parsedPhone = parseAndNormalizePaymentPhone(addr.phone, countryCode)
+    if (!parsedPhone.ok) {
+      res.status(400).json({ code: 'INVALID_INPUT', message: parsedPhone.error })
+      return
+    }
+    addr.phone = parsedPhone.value.e164
+    const validatedAddr = validatedBody?.[addressKey]
+    if (validatedAddr && typeof validatedAddr === 'object' && !Array.isArray(validatedAddr)) {
+      ;(validatedAddr as Record<string, unknown>).phone = parsedPhone.value.e164
+    }
+  }
   const metadata = (req.body as { metadata?: Record<string,unknown> })?.metadata
   if (!metadata) return next()
   if (Object.hasOwn(metadata,'checkout_note') && (typeof metadata.checkout_note!=='string' ||
       metadata.checkout_note.length>500 || /[<>\u0000]/.test(metadata.checkout_note))) {
     res.status(400).json({code:'INVALID_INPUT'})
     return
+  }
+  if (Object.hasOwn(metadata,'order_notification_consent')) {
+    const rawConsent = metadata.order_notification_consent
+    const granted = typeof rawConsent === 'boolean'
+      ? rawConsent
+      : (rawConsent && typeof rawConsent === 'object' && !Array.isArray(rawConsent) && typeof (rawConsent as Record<string,unknown>).granted === 'boolean')
+        ? (rawConsent as Record<string,unknown>).granted as boolean
+        : null
+    if (granted === null) {
+      res.status(400).json({code:'INVALID_INPUT'})
+      return
+    }
+    const normalizedConsent = buildOrderNotificationConsentRecord(granted, { sourcePath: '/checkout' })
+    metadata.order_notification_consent = normalizedConsent
+    const validated = (req.validatedBody as {metadata?: Record<string,unknown>} | undefined)?.metadata
+    if (validated) validated.order_notification_consent = normalizedConsent
   }
   if (Object.keys(metadata).some(k => /^(?:d4u_ledger_authority|order_kind|custom_order_id|source|legacy_id|is_invoice|no_ocean_limit|woo_compat|source_type|is_crm_order|is_respond_order|_wc_order_attribution_source_type|_crm|_respond|_payment_link_token|_cus365d_fee_id|_cus365d_fee_key|_?payment_stage|(?:pa_)?payment-type)$|^(?:d4u_custom_|d4u_cart_merge_|invoice_|woo_mobile_)/i.test(k))) {
     res.status(400).json({code:'INVALID_INPUT'})
@@ -89,6 +131,7 @@ export async function cartAccessError(req: MedusaRequest, id: string, db: Connec
     AND (c.deleted_at IS NULL OR c.metadata ? 'd4u_cart_merge_into')`,[id])
   const channels = (req as MedusaStoreRequest).publishable_key_context?.sales_channel_ids
   if (!cart?.sales_channel_id || !channels?.includes(cart.sales_channel_id) ||
+      (req.headers['x-unified-sales-channel'] && req.headers['x-unified-sales-channel']!==cart.sales_channel_id) ||
       (cart.customer_id && cart.has_account == null)) return [404,'CART_NOT_FOUND'] as const
   // A stale read queued during sign-in must not erase the new cart cookie.
   // Only the bind endpoint can resolve a retired ID, after checking ownership.
@@ -153,7 +196,9 @@ export function mergeCartAttribution(previous: Partial<Record<keyof AttributionV
 
 // Storefront-managed sessions can only be replaced or completed through the
 // capability-bearing facade. Verified gateway webhooks call native workflows directly.
-async function managedCheckoutError(db: Connection, key: string, source: 'cart' | 'collection') {
+export async function managedCheckoutError(db: Connection, key: string, source: 'cart' | 'collection') {
+  const cart=source==='cart'?key:await collectionCart(db,key)
+  if (cart && await blockedByUnified(db,[cartKey(cart)])) return 'PAYMENT_IN_PROGRESS'
   const {rows} = await db.query(`SELECT 1 FROM d4u_storefront_checkout_attempt
     WHERE ${source === 'cart' ? 'cart_id' : 'payment_collection_id'}=$1 AND deleted_at IS NULL AND state NOT IN ('declined','cancelled') LIMIT 1`,[key])
   if (rows.length) return 'USE_CHECKOUT_ATTEMPT'
@@ -166,6 +211,28 @@ async function collectionCart(db: Connection, id: string): Promise<string | unde
   return rows[0]?.cart_id
 }
 
+export async function hasNativeSession(db:Connection,id:string) {
+  return !!(await db.query(`SELECT 1 FROM cart_payment_collection c JOIN payment_session s
+    ON s.payment_collection_id=c.payment_collection_id AND s.deleted_at IS NULL
+    WHERE c.cart_id=$1 AND c.deleted_at IS NULL LIMIT 1`,[id])).rows.length
+}
+
+export async function hasActiveNativeSession(db:Connection,id:string) {
+  return !!(await db.query(`SELECT 1 FROM cart_payment_collection c JOIN payment_session s
+    ON s.payment_collection_id=c.payment_collection_id AND s.deleted_at IS NULL
+    WHERE c.cart_id=$1 AND c.deleted_at IS NULL AND s.status NOT IN ('canceled','error') LIMIT 1`,[id])).rows.length
+}
+
+// Both account transfer and Store edits can refresh a collection. Run
+// retirement before either the customer lock or the cart edit barrier.
+export async function prepareCartEdit(req:MedusaRequest,id:string) {
+  const pool=database(process.env.DATABASE_URL!)
+  if (!await hasNativeSession(pool,id)) return
+  const error=await cartAccessError(req,id,pool)
+  if (error) throw new CheckoutError(error[0],error[1])
+  await retireBeforeCartEdit(pool,req.scope,id)
+}
+
 // Express next() does not await the route, and a disconnected client can close
 // before a workflow commits. Hold the lock around the handler promise itself.
 // Single-cart writers never enter the member -> source -> target bind path.
@@ -176,12 +243,16 @@ export function cartWriteRoute<Req extends MedusaRequest<any,any>, Res extends M
   return async (req: Req, res: Res) => {
     const id = source === 'collection' ? await collectionCart(database(process.env.DATABASE_URL!),req.params.id)
       : source === 'body' ? req.body?.cart_id : req.params.id
+    const cutover=source==='path' && process.env.UNIFIED_PAYMENT_CART_ENABLED==='true'
     const execute = async (db: Connection) => {
       if (source === 'collection' && await collectionCart(db,req.params.id) !== id)
         return res.status(409).json({code:'CART_CHANGED'})
       if (id) {
         const error = await cartAccessError(req,id,db)
         if (error) return res.status(error[0]).json({code:error[1]})
+        // A legacy writer could have won the interval between the preflight and this lock.
+        if (cutover && await hasNativeSession(db,id))
+          return res.status(409).json({code:'LEGACY_PAYMENT_IN_PROGRESS'})
         if (source !== 'path') {
           // Native cart collections, session creation/update and completion can
           // bypass the managed attempts endpoint. Leave unlinked invoices alone.
@@ -195,14 +266,20 @@ export function cartWriteRoute<Req extends MedusaRequest<any,any>, Res extends M
       if (source === 'complete' || source === 'collection') {
         const code = await managedCheckoutError(db,req.params.id,source === 'complete' ? 'cart' : 'collection')
         if (code) return res.status(409).json({code})
+        const pool=database(process.env.DATABASE_URL!)
+        const busy=():never=>{throw new CheckoutError(409,'PAYMENT_IN_PROGRESS')}
+        if (!id && source==='collection') {
+          const {rows:[order]}=await pool.query('SELECT order_id FROM order_payment_collection WHERE payment_collection_id=$1 AND deleted_at IS NULL',[req.params.id])
+          if (order) return withLegacyClaim(pool,invoiceKey(order.order_id),busy,()=>write(req,res,db))
+        }
       }
       return write(req,res,db)
     }
-    // Invoice payment collections have no associated cart.
-    if (!id && source === 'collection') return execute(database(process.env.DATABASE_URL!))
-    if (typeof id !== 'string' || !id) return res.status(400).json({code:'INVALID_INPUT'})
     try {
-      return await withCartLock(id,execute)
+      if (!id && source==='collection') return await execute(database(process.env.DATABASE_URL!))
+      if (typeof id !== 'string' || !id) return res.status(400).json({code:'INVALID_INPUT'})
+      if (cutover) await prepareCartEdit(req,id)
+      return await withCartLock(id,execute,source!=='path')
     } catch (error) {
       if (error instanceof CheckoutError) return res.status(error.status).json({code:error.code})
       throw error

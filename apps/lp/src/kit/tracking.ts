@@ -11,6 +11,9 @@
  * - Standardized deterministic `trackLpEvent` API for `[data-d4u-cta]` and forms.
  */
 
+import type { PublishedTrackingRule, TrackingRuleQuery } from '../../../../packages/contracts/src/tracking-rules'
+import { mountLpTrackingRulesEngine, type LpRulesEngineHandle } from './rules-engine'
+
 export const AID_COOKIE_NAME = '_d4u_aid'
 export const ATTR_COOKIE_NAME = '_d4u_attr'
 export const AID_MAX_AGE_SECONDS = 400 * 24 * 60 * 60
@@ -24,6 +27,8 @@ const DEFAULT_ALLOWED_PROD_HOSTS = new Set([
 ])
 
 export interface StoreTrackingPublicConfig {
+  rules_version?: number
+  rules?: PublishedTrackingRule[]
   channels: {
     ga4?: { enabled: boolean; measurement_id?: string | null }
     google_ads?: {
@@ -37,13 +42,15 @@ export interface StoreTrackingPublicConfig {
     clarity?: { enabled: boolean; project_id?: string | null }
     gtm_restricted?: { enabled: boolean; container_id?: string | null }
   }
-  site_verifications?: {
-    google?: string | null
-    pinterest?: string | null
-    meta?: string | null
-    bing?: string | null
-    [key: string]: string | null | undefined
-  }
+  site_verifications?:
+    | Array<{ name: string; content: string }>
+    | {
+        google?: string | null
+        pinterest?: string | null
+        meta?: string | null
+        bing?: string | null
+        [key: string]: string | null | undefined
+      }
 }
 
 export interface LpAttributionTouch {
@@ -211,6 +218,7 @@ const FBC_PATTERN = /^fb\.[012]\.(\d{13})\.([a-zA-Z0-9_.-]{8,512})$/
 
 let runtimeStatus: LpTrackingRuntimeStatus | null = null
 let activeConfig: StoreTrackingPublicConfig | null = null
+let activeRulesHandle: LpRulesEngineHandle | null = null
 let initialized = false
 
 function sanitizeValue(key: keyof LpAttributionTouch, raw: unknown): string | undefined {
@@ -595,14 +603,16 @@ function injectExternalScript(src: string, id: string): void {
 
 function injectSiteVerifications(verifications: StoreTrackingPublicConfig['site_verifications']): void {
   if (!verifications) return
-  const mapping: Array<[string, string | null | undefined]> = [
-    ['google-site-verification', verifications.google],
-    ['p:domain_verify', verifications.pinterest],
-    ['facebook-domain-verification', verifications.meta],
-    ['msvalidate.01', verifications.bing],
-  ]
+  const mapping: Array<[string, string | null | undefined]> = Array.isArray(verifications)
+    ? verifications.map((item) => [item.name, item.content])
+    : [
+        ['google-site-verification', verifications.google],
+        ['p:domain_verify', verifications.pinterest],
+        ['facebook-domain-verification', verifications.meta],
+        ['msvalidate.01', verifications.bing],
+      ]
   for (const [metaName, content] of mapping) {
-    if (!content || !/^[A-Za-z0-9._-]{4,128}$/.test(content)) continue
+    if (!content || !/^[A-Za-z0-9_+./=-]{4,512}$/.test(content)) continue
     if (document.querySelector(`meta[name="${metaName}"]`)) continue
     const meta = document.createElement('meta')
     meta.name = metaName
@@ -916,6 +926,31 @@ export function initLpTracking(options?: {
       injectSiteVerifications(config.site_verifications)
       loadEnabledPixels(config, runtimeStatus.loadedChannels)
       trackLpEvent({ event_name: 'page_view', slug, placement: 'custom_process' })
+
+      const lastTouch = runtimeStatus.attribution.last_touch ?? runtimeStatus.attribution.first_touch
+      const fallbackQuery: TrackingRuleQuery = {}
+      if (lastTouch) {
+        for (const key of [
+          'utm_source',
+          'utm_medium',
+          'utm_campaign',
+          'campaign_id',
+          'adset_id',
+          'ad_id',
+          'platform',
+        ] as const) {
+          const val = lastTouch[key]
+          if (typeof val === 'string' && val.trim()) fallbackQuery[key] = val.trim()
+        }
+      }
+      activeRulesHandle?.destroy()
+      activeRulesHandle = mountLpTrackingRulesEngine({
+        rules: Array.isArray(config.rules) ? config.rules : [],
+        url: window.location.href,
+        origin: window.location.origin,
+        fallbackQuery,
+        eventsEndpoint,
+      })
     })
     .catch(() => {
       // Never break page UX if tracking config endpoint is temporarily unreachable

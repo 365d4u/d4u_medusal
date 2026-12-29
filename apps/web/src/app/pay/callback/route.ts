@@ -1,3 +1,4 @@
+import { unifiedReturnLocation } from '@/lib/unified-payment-return'
 import type { NextRequest } from 'next/server'
 import { buildCallbackRedirectLocation } from '@/lib/store-api'
 
@@ -8,7 +9,7 @@ const CALLBACK_HEADERS = {
 } as const
 
 function redirectToReturnPage(request: NextRequest): Response {
-  const location = buildCallbackRedirectLocation(request.nextUrl.searchParams)
+  const location = unifiedReturnLocation(request.nextUrl.searchParams) ?? buildCallbackRedirectLocation(request.nextUrl.searchParams)
   return new Response(null, {
     status: 303,
     headers: {

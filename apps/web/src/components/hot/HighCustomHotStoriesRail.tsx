@@ -184,6 +184,7 @@ export function HighCustomHotStoriesRail({
       className="hc-stories-scope"
       aria-labelledby={headingId}
       data-testid={sectionTestId}
+      data-track-id="case_gallery"
     >
       <div className="hc-section-line">
         <HeadingTag id={headingId} className="hc-heading">
@@ -229,6 +230,7 @@ export function HighCustomHotStoriesRail({
               className={`hc-story${isSeen ? ' hc-seen' : ''}`}
               aria-label={`Watch ${video.name}`}
               data-testid="hot-story-card"
+              data-track-id="case_item"
               data-video-id={video.id}
               onClick={(event) => {
                 if (suppressClickRef.current && event.detail !== 0) {

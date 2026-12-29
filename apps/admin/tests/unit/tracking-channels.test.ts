@@ -49,6 +49,14 @@ function makeChannel(overrides: Partial<AdminTrackingChannel> = {}): AdminTracki
 
 test('Admin BFF proxy guard allows all Wave 1A tracking channel routes & rejects invalid paths/methods', () => {
   const validCases: Array<[string[], string]> = [
+    [['tracking', 'schema'], 'GET'],
+    [['tracking', 'audit'], 'GET'],
+    [['tracking', 'rules'], 'GET'],
+    [['tracking', 'rules'], 'PUT'],
+    [['tracking', 'rules', 'validate'], 'POST'],
+    [['tracking', 'rules', 'preview'], 'POST'],
+    [['tracking', 'rules', 'publish'], 'POST'],
+    [['tracking', 'rules', 'rollback'], 'POST'],
     [['tracking', 'channels'], 'GET'],
     [['tracking', 'channels', 'meta'], 'PUT'],
     [['tracking', 'channels', 'pinterest'], 'PUT'],
@@ -69,6 +77,12 @@ test('Admin BFF proxy guard allows all Wave 1A tracking channel routes & rejects
     }
   }
 
+  for (const path of ['schema', 'audit', 'rules', 'rules/preview', 'rules/validate', 'rules/publish', 'rules/rollback']) {
+    const wrong = path.includes('/') ? 'GET' : 'POST'
+    assert.equal(validateAdminProxyMethod('tracking', '/admin/tracking/' + path, wrong).ok, false)
+  }
+  assert.equal(validateAdminProxySegments(['tracking', 'rules', 'unknown'], 'POST').ok, false)
+  assert.equal(validateAdminProxySegments(['tracking', 'rules', 'publish', 'extra'], 'POST').ok, false)
   // Unsupported channel for test-event is blocked
   const badTestChannel = validateAdminProxySegments(['tracking', 'channels', 'tiktok', 'test-event'], 'POST')
   assert.equal(badTestChannel.ok, false)

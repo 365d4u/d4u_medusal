@@ -30,6 +30,7 @@ import {
   formatShippingMethodTransition,
   isCombinedCardCaptureReceipt,
   isFlowMilestoneItem,
+  isInternalPaymentRef,
   isPaymentCardReceiptResponse,
   isSelfServeDepositReceipt,
   isSingleOrderCaptureReceipt,
@@ -37,8 +38,11 @@ import {
   isShippingUpgrade,
   paymentTargetId,
   readCapturedReviewLock,
+  readCardPaymentHandoff,
+  resolvePaymentCardItemTitle,
   resolvePaymentContext,
   runStatelessReturnCheck,
+  SAFE_RETRY_MESSAGE,
   saveCapturedReviewLock,
   StoreApiError,
   type CaptureIntentResponse,
@@ -265,14 +269,16 @@ export function PaymentReturnClient() {
           return
         }
 
-        if ((outcome.kind === 'cancelled' || (outcome.kind === 'pending' && isExplicitlyCancelled)) &&
-            localCtx?.target === 'card' && localCtx.card_token) {
+        // A matching same-tab handoff can reopen the form directly. The card
+        // page rechecks its status before showing the no-charge notice.
+        if (localCtx?.target === 'card' && localCtx.card_token &&
+            ((outcome.kind === 'pending' && isExplicitlyCancelled) ||
+             (outcome.kind === 'cancelled' && readCardPaymentHandoff(localCtx.card_token)?.ref === queryRef))) {
           reportReturnFailureOnce({
             provider: localCtx.payment_provider ?? (isExplicitlyCancelled ? 'paypal_ppcp' : undefined),
             failureStage: 'gateway_cancelled',
             failureCode: 'cancelled',
           })
-          // Let the token page re-read the card before clearing this handoff.
           router.replace(`/pay/${encodeURIComponent(localCtx.card_token)}`)
           return
         }
@@ -430,8 +436,6 @@ export function PaymentReturnClient() {
           const check = await checkCardPayment(cardToken!,effectiveIntentId)
           if (!mountedRef.current || requestSeqRef.current !== seq) return
           if (check.status !== 'settled') {
-            if (check.status === 'unallocated_needs_refund')
-              throw new StoreApiError(409,'UNALLOCATED_NEEDS_REFUND','Payment requires review')
             if (check.safe_to_retry === true && check.intent_id === effectiveIntentId) {
               reportReturnFailureOnce({
                 provider: localCtx?.payment_provider,
@@ -450,9 +454,12 @@ export function PaymentReturnClient() {
                         ? 'declined'
                         : 'returned_unpaid',
               })
-              window.location.replace(`/pay/${encodeURIComponent(cardToken!)}`)
+              setPhase('cancelled')
+              setMessage(SAFE_RETRY_MESSAGE)
               return
             }
+            if (check.status === 'unallocated_needs_refund')
+              throw new StoreApiError(409,'UNALLOCATED_NEEDS_REFUND','Payment requires review')
             setPhase('pending')
             setMessage('Please wait for confirmation before making another payment.')
             return
@@ -697,9 +704,21 @@ export function PaymentReturnClient() {
                             <p className="text-xs font-medium text-[#111111] break-words [overflow-wrap:anywhere]">
                               {formatShippingMethodTransition(item)}
                             </p>
-                            <p className="text-xs text-[#595959] tabular-nums break-words [overflow-wrap:anywhere]">
-                              Order #{item.source_order_no} · Bill {item.bill_no}
-                            </p>
+                            {(() => {
+                              const metaParts = [
+                                !isInternalPaymentRef(item.source_order_no)
+                                  ? `Order #${item.source_order_no}`
+                                  : null,
+                                !isInternalPaymentRef(item.bill_no)
+                                  ? `Bill ${item.bill_no}`
+                                  : null,
+                              ].filter(Boolean)
+                              return metaParts.length > 0 ? (
+                                <p className="text-xs text-[#595959] tabular-nums break-words [overflow-wrap:anywhere]">
+                                  {metaParts.join(' · ')}
+                                </p>
+                              ) : null
+                            })()}
                           </div>
                           <p className="text-sm font-semibold text-[#15803D] shrink-0 tabular-nums">
                             <MoneyText
@@ -737,25 +756,38 @@ export function PaymentReturnClient() {
                           </p>
                         </div>
                       ) : (
-                        <div
-                          key={`${item.order_no}-${idx}`}
-                          className="p-4 flex items-center justify-between gap-4"
-                        >
-                          <div className="min-w-0 space-y-0.5">
-                            <p className="text-sm font-semibold text-[#0B0B0B]">
-                              {item.title || item.order_no}
-                            </p>
-                            <p className="text-xs text-[#595959] tabular-nums">
-                              Order {item.order_no} · Insured Physical Delivery
-                            </p>
-                          </div>
-                          <p className="text-sm font-semibold text-[#15803D] shrink-0 tabular-nums">
-                            <MoneyText
-                              cents={item.amount_cents}
-                              currencyCode={statelessReceipt.currency_code}
-                            />
-                          </p>
-                        </div>
+                        (() => {
+                          const visibleOrderNo = !isInternalPaymentRef(item.order_no)
+                            ? item.order_no
+                            : null
+                          const visibleTitle =
+                            item.title && !isInternalPaymentRef(item.title)
+                              ? item.title
+                              : visibleOrderNo || 'Custom Commission'
+                          return (
+                            <div
+                              key={`${item.order_no}-${idx}`}
+                              className="p-4 flex items-center justify-between gap-4"
+                            >
+                              <div className="min-w-0 space-y-0.5">
+                                <p className="text-sm font-semibold text-[#0B0B0B]">
+                                  {visibleTitle}
+                                </p>
+                                <p className="text-xs text-[#595959] tabular-nums">
+                                  {visibleOrderNo
+                                    ? `Order ${visibleOrderNo} · Insured Physical Delivery`
+                                    : 'Insured Physical Delivery'}
+                                </p>
+                              </div>
+                              <p className="text-sm font-semibold text-[#15803D] shrink-0 tabular-nums">
+                                <MoneyText
+                                  cents={item.amount_cents}
+                                  currencyCode={statelessReceipt.currency_code}
+                                />
+                              </p>
+                            </div>
+                          )
+                        })()
                       )
                     )}
                   </div>
@@ -777,20 +809,42 @@ export function PaymentReturnClient() {
                     Items Not Included in This Payment
                   </p>
                   <p className="text-xs text-[#595959] tabular-nums break-words [overflow-wrap:anywhere]">
-                    {deselectedIds
-                      .map((id) => {
-                        const matched = paidCardItemsById.get(id)
-                        if (!matched) return id
-                        if (isShippingFeeBillItem(matched)) {
-                          return `${formatShippingFeeBillBadge(matched)} ${matched.bill_no} (Order #${matched.source_order_no})`
-                        }
-                        if (isFlowMilestoneItem(matched)) {
-                          return `Order ${matched.order_no}`
-                        }
-                        return `Order ${matched.custom_order_no}`
-                      })
-                      .join(', ')}{' '}
-                    — these deselected items remain unpaid.
+                    {(() => {
+                      const labels = deselectedIds
+                        .map((id) => {
+                          const matched = paidCardItemsById.get(id)
+                          if (!matched) return null
+                          if (isShippingFeeBillItem(matched)) {
+                            const billPart = !isInternalPaymentRef(matched.bill_no)
+                              ? ` ${matched.bill_no}`
+                              : ''
+                            const orderPart = !isInternalPaymentRef(matched.source_order_no)
+                              ? ` (Order #${matched.source_order_no})`
+                              : ''
+                            return `${formatShippingFeeBillBadge(matched)}${billPart}${orderPart}`
+                          }
+                          if (isFlowMilestoneItem(matched)) {
+                            if (!isInternalPaymentRef(matched.order_no)) {
+                              return `Order ${matched.order_no}`
+                            }
+                            const flowTitle = resolvePaymentCardItemTitle(matched)
+                            return !isInternalPaymentRef(flowTitle)
+                              ? flowTitle
+                              : 'Custom Commission'
+                          }
+                          if (!isInternalPaymentRef(matched.custom_order_no)) {
+                            return `Order ${matched.custom_order_no}`
+                          }
+                          const customTitle = resolvePaymentCardItemTitle(matched)
+                          return !isInternalPaymentRef(customTitle)
+                            ? customTitle
+                            : 'Custom Commission'
+                        })
+                        .filter((label): label is string => Boolean(label))
+                      return labels.length > 0
+                        ? `${labels.join(', ')} — these deselected items remain unpaid.`
+                        : 'Deselected items on this payment card remain unpaid.'
+                    })()}
                   </p>
                 </Card>
               ) : !paidCardDetails ? (
@@ -866,10 +920,16 @@ export function PaymentReturnClient() {
               </p>
             ) : !isPaymentCardReceiptResponse(receipt) ? (
               <p className="text-sm text-[#595959]">
-                Credited directly to order{' '}
-                <strong className="text-[#0B0B0B]">
-                  {receipt.order.order_no}
-                </strong>
+                {!isInternalPaymentRef(receipt.order.order_no) ? (
+                  <>
+                    Credited directly to order{' '}
+                    <strong className="text-[#0B0B0B]">
+                      {receipt.order.order_no}
+                    </strong>
+                  </>
+                ) : (
+                  <>Credited directly to your custom order</>
+                )}
                 {context ? (
                   <>
                     {' '}
@@ -895,39 +955,48 @@ export function PaymentReturnClient() {
                 Updated Custom Jewelry Orders
               </h2>
               <div className="divide-y divide-[#E5E5E5] rounded-xl border border-[#E5E5E5]">
-                {receipt.receipts.map((item) => (
-                  <div
-                    key={item.tranche_id}
-                    className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
-                  >
-                    <div>
-                      <p className="text-sm font-semibold text-[#0B0B0B]">
-                        {item.order.title || item.order.order_no}
-                      </p>
-                      <p className="text-xs text-[#595959] mt-0.5">
-                        {item.order.order_no} · Remaining balance:{' '}
-                        <MoneyText
-                          cents={item.remaining_balance_cents}
-                          currencyCode={item.order.currency_code}
-                        />
-                      </p>
-                    </div>
-                    <Badge
-                      variant={
-                        item.is_fully_paid || item.highest_threshold_met_stage_no > 0
-                          ? 'success'
-                          : 'dark'
-                      }
-                      className="self-start sm:self-center"
+                {receipt.receipts.map((item) => {
+                  const visibleOrderNo = !isInternalPaymentRef(item.order.order_no)
+                    ? item.order.order_no
+                    : null
+                  const visibleTitle =
+                    item.order.title && !isInternalPaymentRef(item.order.title)
+                      ? item.order.title
+                      : visibleOrderNo || 'Custom Commission'
+                  return (
+                    <div
+                      key={item.tranche_id}
+                      className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
                     >
-                      {formatMilestoneFundingLabel(
-                        item.is_fully_paid,
-                        item.highest_threshold_met_stage_no,
-                        'card'
-                      )}
-                    </Badge>
-                  </div>
-                ))}
+                      <div>
+                        <p className="text-sm font-semibold text-[#0B0B0B]">
+                          {visibleTitle}
+                        </p>
+                        <p className="text-xs text-[#595959] mt-0.5">
+                          {visibleOrderNo ? `${visibleOrderNo} · ` : ''}Remaining balance:{' '}
+                          <MoneyText
+                            cents={item.remaining_balance_cents}
+                            currencyCode={item.order.currency_code}
+                          />
+                        </p>
+                      </div>
+                      <Badge
+                        variant={
+                          item.is_fully_paid || item.highest_threshold_met_stage_no > 0
+                            ? 'success'
+                            : 'dark'
+                        }
+                        className="self-start sm:self-center"
+                      >
+                        {formatMilestoneFundingLabel(
+                          item.is_fully_paid,
+                          item.highest_threshold_met_stage_no,
+                          'card'
+                        )}
+                      </Badge>
+                    </div>
+                  )
+                })}
               </div>
             </div>
           ) : !isPaymentCardReceiptResponse(receipt) ? (
@@ -1022,7 +1091,7 @@ export function PaymentReturnClient() {
       ) : phase === 'cancelled' ? (
         <Card padding="lg" className="text-center space-y-5">
           <h1 className="text-2xl sm:text-3xl font-bold text-[#0B0B0B]">
-            Payment Was Cancelled
+            Payment Not Completed
           </h1>
           <p className="text-sm text-[#595959] max-w-md mx-auto leading-relaxed">
             {message ||
@@ -1063,14 +1132,22 @@ export function PaymentReturnClient() {
             {message ||
               `This payment could not be settled. Please do not submit another payment before checking with ${SITE_CONTACT_CONFIG.email.displayValue} — if funds were captured, our team will assist with refund review.`}
           </p>
-          {context?.card_no || context?.order_no ? (
-            <div className="rounded-xl border border-[#E5E5E5] bg-[#F6F6F6] p-4 text-center text-xs text-[#595959]">
-              {context.card_no ? 'Payment Card: ' : 'Order: '}
-              <span className="font-semibold text-[#0B0B0B] tabular-nums">
-                {context.card_no ?? context.order_no}
-              </span>
-            </div>
-          ) : null}
+          {(() => {
+            const publicCardNo = !isInternalPaymentRef(context?.card_no)
+              ? context?.card_no
+              : null
+            const publicOrderNo = !isInternalPaymentRef(context?.order_no)
+              ? context?.order_no
+              : null
+            return publicCardNo || publicOrderNo ? (
+              <div className="rounded-xl border border-[#E5E5E5] bg-[#F6F6F6] p-4 text-center text-xs text-[#595959]">
+                {publicCardNo ? 'Payment Card: ' : 'Order: '}
+                <span className="font-semibold text-[#0B0B0B] tabular-nums">
+                  {publicCardNo ?? publicOrderNo}
+                </span>
+              </div>
+            ) : null
+          })()}
           <div className="flex flex-col sm:flex-row flex-wrap items-center justify-center gap-3 pt-2">
             <ButtonLink
               href="/contact"
@@ -1101,14 +1178,22 @@ export function PaymentReturnClient() {
                 'This duplicate payment has already been refunded to your original payment method. Please allow standard bank processing time for the credit to appear on your statement.'}
             </p>
           </div>
-          {context?.card_no || context?.order_no ? (
-            <div className="rounded-xl border border-[#E5E5E5] bg-[#F6F6F6] p-4 text-center text-xs text-[#595959]">
-              {context.card_no ? 'Payment Card: ' : 'Order: '}
-              <span className="font-semibold text-[#0B0B0B] tabular-nums">
-                {context.card_no ?? context.order_no}
-              </span>
-            </div>
-          ) : null}
+          {(() => {
+            const publicCardNo = !isInternalPaymentRef(context?.card_no)
+              ? context?.card_no
+              : null
+            const publicOrderNo = !isInternalPaymentRef(context?.order_no)
+              ? context?.order_no
+              : null
+            return publicCardNo || publicOrderNo ? (
+              <div className="rounded-xl border border-[#E5E5E5] bg-[#F6F6F6] p-4 text-center text-xs text-[#595959]">
+                {publicCardNo ? 'Payment Card: ' : 'Order: '}
+                <span className="font-semibold text-[#0B0B0B] tabular-nums">
+                  {publicCardNo ?? publicOrderNo}
+                </span>
+              </div>
+            ) : null
+          })()}
           <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
             {savedCardToken ? (
               <ButtonLink
@@ -1134,7 +1219,13 @@ export function PaymentReturnClient() {
         </Card>
       ) : phase === 'unallocated' ? (
         (() => {
-          const publicRef = context?.card_no || context?.order_no || null
+          const publicCardNo = !isInternalPaymentRef(context?.card_no)
+            ? context?.card_no
+            : null
+          const publicOrderNo = !isInternalPaymentRef(context?.order_no)
+            ? context?.order_no
+            : null
+          const publicRef = publicCardNo || publicOrderNo || null
           const mailSubject = publicRef
             ? `Payment Support · ${publicRef}`
             : 'Payment Support Request'
@@ -1159,7 +1250,7 @@ export function PaymentReturnClient() {
               <div className="rounded-xl border border-[#E5E5E5] bg-[#F6F6F6] p-4 text-center space-y-1 text-xs text-[#595959]">
                 {publicRef ? (
                   <p>
-                    {context?.card_no ? 'Payment Card: ' : 'Order: '}
+                    {publicCardNo ? 'Payment Card: ' : 'Order: '}
                     <span className="font-semibold text-[#0B0B0B] tabular-nums">
                       {publicRef}
                     </span>
@@ -1207,7 +1298,7 @@ export function PaymentReturnClient() {
             {message ||
               'Please sign in with the order owner account to finish confirming this payment—your checkout reference is preserved.'}
           </p>
-          {context?.intent_no ? (
+          {context?.intent_no && !isInternalPaymentRef(context.intent_no) ? (
             <p className="text-xs text-[#737373] tabular-nums">
               Pending Reference: {context.intent_no}
             </p>
@@ -1270,7 +1361,7 @@ export function PaymentReturnClient() {
             {message ||
               `We could not immediately confirm the status with your bank or payment provider. Please do not submit a second payment—retry verification below or contact ${SITE_CONTACT_CONFIG.email.displayValue}.`}
           </p>
-          {context?.intent_no ? (
+          {context?.intent_no && !isInternalPaymentRef(context.intent_no) ? (
             <p className="text-xs text-[#737373] tabular-nums">
               Reference: {context.intent_no}
             </p>

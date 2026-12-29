@@ -1,6 +1,6 @@
 {
   "name": "@365d4u/cli",
-  "version": "0.13.0",
+  "version": "0.16.0",
   "min_version": "0.13.0",
   "description": "365D4U operations CLI",
   "bin": { "d4u": "./dist/bin.js" },

@@ -37,7 +37,7 @@ const input = {
   id: 'cart_fixture', method: '', amount: '12.01', currency_code: 'usd',
   email: 'customer@example.test', ip: '127.0.0.1', storefront: 'https://store.invalid',
   backUrl: 'https://store.invalid/return', noticeUrl: 'https://api.invalid/notice',
-  address: { first_name: 'A', last_name: 'B', address_1: '1 Main', country_code: 'us', province: 'NY', phone: '12345' },
+  address: { first_name: 'A', last_name: 'B', address_1: '1 Main', city: 'New York', country_code: 'us', province: 'NY', postal_code: '10001', phone: '+12125552345' },
 }
 for (const plan of plans) {
   const gateway = plan.method.toLowerCase()
@@ -61,12 +61,20 @@ for (const plan of plans) {
       shipping_total: '2.00',
     }, true)
     const fields: Record<string,string> = installmentRequest(credentials, input, plan.method, input.address, items)
+    assert.deepEqual(Object.keys(fields).filter(k => k.startsWith('ship_')), [])
     assert.equal(fields.productPrice, '5.00,5.01')
     assert.equal(JSON.parse(fields.itemList)['2'].type, '4')
-    assert.throws(() => installmentRequest(credentials, { ...input, amount: '12.00' }, plan.method, input.address, items), /totals/)
+    for (const amount of ['12.00','12.02','2.01','25.00']) {
+      const lines=JSON.parse(installmentRequest(credentials,{...input,amount},plan.method,input.address,items).itemList)
+      assert.equal(Array.isArray(lines),false)
+      assert.equal(Object.values<any>(lines).reduce((sum,row)=>sum+Math.round(Number(row.price)*100)*Number(row.quantity),0),Math.round(Number(amount)*100))
+    }
     assert.throws(() => installmentRequest(credentials, { ...input, currency_code: 'cad' }, plan.method, input.address, items), /market/)
     const approval = 'https://secure.oceanpayment.com/approve'
-    const respond = (pay_url: string) => async () => {
+    const respond = (pay_url: string) => async (_url:unknown,init?:RequestInit) => {
+      const form=new URLSearchParams(String(init?.body))
+      assert.deepEqual([...form.keys()].filter(k => k.startsWith('ship_')), [])
+      assert.equal(form.get('billing_address'), input.address.address_1)
       const reply = { account: fields.account, terminal: fields.terminal, order_number: input.id,
         order_currency: 'USD', order_amount: input.amount, order_notes: '', payment_id: 'trade-1',
         pay_url, pay_results: '1', pay_details: 'ok' }
@@ -166,6 +174,8 @@ for (const plan of plans) {
       {session_id:nativeFirst?'woo:100123':'payses_native',allocation_status:'unallocated_extra_capture'},
     ])
     process.env.WOO_INVOICE_LINKS_ENABLED = 'false'
+    assert.equal((await invoke('POST', gateway)).code, 200)
+    process.env.WOO_LEGACY_WEBHOOKS_ENABLED = 'false'
     assert.equal((await invoke('POST', gateway)).code, 404)
   })
 }

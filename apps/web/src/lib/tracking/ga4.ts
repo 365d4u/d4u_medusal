@@ -1366,3 +1366,91 @@ export function createGa4Adapter(
     },
   }
 }
+
+export interface Ga4RuleEventInput {
+  eventName: string
+  eventId: string
+  ruleId: string
+  params?: Record<string, string | number | boolean>
+  value?: number
+  currency?: string
+}
+
+/**
+ * Dispatches a declarative tracking rule event through the existing GA4 channel
+ * without duplicating any built-in standard storefront event.
+ */
+export function dispatchGa4RuleEvent(
+  input: Ga4RuleEventInput,
+  config: Ga4AdapterConfig = {},
+  runtime: Ga4RuntimeOverrides = {}
+): boolean {
+  try {
+    const envSnap = (runtime.readEnv ?? readStaticGa4Env)(config.env)
+    const debugMode =
+      config.debugMode ?? envSnap.ga4DebugMode?.trim().toLowerCase() === 'true'
+    const resolved =
+      config.measurementId !== undefined ||
+      config.enabled !== undefined ||
+      config.env !== undefined ||
+      runtime.readEnv !== undefined
+        ? (() => {
+            const rawId = (config.measurementId ?? envSnap.ga4MeasurementId ?? '').trim()
+            const validId = isValidGa4MeasurementId(rawId) ? rawId : ''
+            return {
+              enabled: config.enabled === false ? false : Boolean(validId),
+              id: validId,
+            }
+          })()
+        : resolveRuntimeChannelState(
+            getRuntimeTrackingConfig()?.channels.ga4,
+            'measurement_id',
+            envSnap.ga4MeasurementId,
+            isValidGa4MeasurementId
+          )
+
+    if (!resolved.enabled || !resolved.id) return false
+
+    const win = (runtime.getWindow ?? getDefaultWindow)()
+    const doc = (runtime.getDocument ?? getDefaultDocument)()
+    if (!win || !doc) return false
+
+    const href = win.location?.href ?? win.location?.pathname ?? '/'
+    const origin = win.location?.origin
+    const title = typeof doc.title === 'string' ? doc.title : undefined
+    const docReferrer = typeof doc.referrer === 'string' ? doc.referrer : ''
+    const loc = sanitizeGa4PageLocation(href, origin)
+    if (loc.isPrivateRoute) return false
+
+    const pageTitle = resolveSafeGa4PageTitle(loc.page_path, title, {
+      hasSearchQuery: loc.hasSearchQuery,
+    })
+    const pageReferrer = sanitizeGa4Referrer(docReferrer, {
+      currentOrigin: origin,
+      destinationIsPrivate: false,
+    })
+
+    const gtag = ensureGa4Bootstrapped(win, doc, resolved.id, debugMode, {
+      page_path: loc.page_path,
+      page_location: loc.page_location,
+      page_title: pageTitle,
+      page_referrer: pageReferrer,
+    })
+    if (!gtag) return false
+
+    gtag('event', input.eventName, {
+      ...(input.params ?? {}),
+      event_id: input.eventId,
+      rule_id: input.ruleId,
+      page_location: loc.page_location,
+      page_path: loc.page_path,
+      page_title: pageTitle,
+      ...(input.value !== undefined
+        ? { value: input.value, currency: input.currency ?? 'USD' }
+        : {}),
+    })
+    return true
+  } catch {
+    return false
+  }
+}

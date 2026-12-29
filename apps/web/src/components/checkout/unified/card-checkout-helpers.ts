@@ -1,11 +1,11 @@
 import { isCardExpired } from '@/lib/format'
 import {
-  isPaymentCardOceanAllowed,
   type CardRecovery,
   type CustomProvider,
   type PaymentCardPolicy,
   type PublicPaymentCard,
 } from '@/lib/store-api'
+import { PAYMENT_ADDRESS_MAX_LENGTHS } from '@/lib/checkout-validation'
 import type { PaymentAddressFieldMaxLengths } from '../PaymentContactAddressForm'
 
 export interface DepositCheckoutProduct {
@@ -23,14 +23,7 @@ export interface DepositCheckoutProduct {
 export const PENDING_DEPOSIT_ITEM_ID = '__pending_deposit__'
 
 export const CARD_ADDRESS_MAX_LENGTHS: PaymentAddressFieldMaxLengths = {
-  first_name: 200,
-  last_name: 200,
-  address_1: 500,
-  address_2: 250,
-  city: 500,
-  province: 200,
-  postal_code: 200,
-  phone: 200,
+  ...PAYMENT_ADDRESS_MAX_LENGTHS,
 }
 
 export interface ActiveEmbeddedIntent {
@@ -124,12 +117,6 @@ export function buildDepositPreviewCard(
   policyOverride?: PaymentCardPolicy | null
 ): PublicPaymentCard {
   const policy = policyOverride ?? product.paymentPolicy
-  const oceanOverLimit = !isPaymentCardOceanAllowed({
-    amountCents: product.depositCents,
-    currencyCode: product.currencyCode,
-    oceanExempt: false,
-    policy,
-  })
   return {
     card_no: '',
     status: 'open',
@@ -138,7 +125,7 @@ export function buildDepositPreviewCard(
     total_amount_cents: product.depositCents,
     suggested_total_cents: product.depositCents,
     expires_at: null,
-    ocean_over_limit: oceanOverLimit,
+    ocean_over_limit: false,
     ocean_exempt: false,
     payment_policy: policy,
     receipt: null,

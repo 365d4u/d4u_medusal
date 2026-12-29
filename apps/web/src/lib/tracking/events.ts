@@ -1,6 +1,7 @@
 import type { StorefrontCartLineItem, StorefrontCartShippingMethod, StorefrontCartView } from '../cart-api.ts'
 import { parseMajorToCents } from '../format.ts'
 import { isSensitiveTrackingValue, sanitizeFreeTextValue } from './attribution.ts'
+import { recordPanelOpenBehavior } from './behavior.ts'
 import { track, type TrackDispatchOptions } from './dispatcher.ts'
 import { currentProductView } from './pdp-context.ts'
 export { registerProductContext } from './pdp-context.ts'
@@ -413,6 +414,7 @@ export function trackContact(input: ContactInput, options?: TrackDispatchOptions
 }
 
 export function trackOpenContactWidget(action: ContactWidgetAction, placement: ContactPlacement = 'floating_contact_widget') {
+  recordPanelOpenBehavior({ placement })
   return track({
     event_name: 'open_contact_widget',
     metadata: { placement, action },

@@ -305,6 +305,7 @@ test('PG17 channel mutations, IAM audit, gated tests and hot Graphile configurat
   const migration = new Migration20261223054600(null,null)
   await migration.up()
   for (const sql of migration.getQueries()) await db.query(String(sql))
+  await db.query('CREATE TABLE d4u_content_record (key text, payload jsonb, deleted_at timestamptz)')
   const requests = [], refreshes = []
   const origin = 'https://store.test/revalidate'
   Object.assign(process.env,{TRACKING_CONFIG_ENCRYPTION_KEY:randomBytes(32).toString('hex'),
@@ -373,4 +374,23 @@ test('PG17 channel mutations, IAM audit, gated tests and hot Graphile configurat
   assert.doesNotMatch(JSON.stringify(audit),/sensitive-key|TEST999|v1:/)
   assert.deepEqual(refreshes,Array(3).fill({valid:true,tags:['tracking-config'],paths:[]}))
   assert.deepEqual((await call(updateSecret,{clear:true})).data,{has_secret:false,secret_hint:null})
+})
+
+test('concurrent CRM replays enqueue one Graphile job and GA-only workers claim it once',async ()=>{
+  const {enqueueCrmInquiry} = require('../.medusa/server/src/lib/tracking/crm-inquiry')
+  const body = {eventType:'inquiry.qualified',eventId:'evt',crmCustomerId:'19',workspaceId:'7',
+    dedupKey:'crm_lead_19',occurredAt:new Date().toISOString(),conversationId:'12',channel:'live_chat'}
+  const results = await Promise.all([1,2,3].map(n=>enqueueCrmInquiry(db,{...body,eventId:'evt'+n})))
+  assert.equal(results.filter(r=>r.deduplicated).length,2)
+  const saved = await row(body.dedupKey)
+  const queued = (await jobs()).filter(j=>j.key==='tracking_outbox:'+saved.id)
+  assert.equal(queued.length,1)
+  assert.match(queued[0].queue_name,/^tracking:server_[01]$/)
+  const delivered = []
+  const worker = new TrackingDispatcher(db,[{name:'ga4_mp',enabled:true,mode:'test',subscription:'ga4_conversions',
+    async deliver(event){delivered.push(event.event_id);return sent}}])
+  await running(worker,async()=>until(async()=>(await row(body.dedupKey)).status==='sent'))
+  assert.deepEqual(await enqueueCrmInquiry(db,body),{ok:true,deduplicated:true})
+  assert.deepEqual(delivered,[body.dedupKey])
+  assert.equal((await logs(body.dedupKey)).length,1)
 })

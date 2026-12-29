@@ -27,8 +27,9 @@ export function internalProduct(product: Product) {
 export async function safeCatalogWrite(req: MedusaRequest, canPublish: boolean) {
   const path = req.originalUrl.split('?')[0].replace(/\/+$/, '')
   if (!/^\/admin\/(?:products|product-options)(?:\/|$)/.test(path) || path.endsWith('/status')) return true
+  if (/^\/admin\/products\/option-governance\/(?:library|merge\/(?:preview|apply))$/.test(path)) return true
   const body = (req.body ?? {}) as Record<string, any>
-  const [, , family, id, resource, variantId] = path.split('/')
+  const [, , family, id, resource, variantId, action] = path.split('/')
   if (body.id || body.product_id || (id && body.sales_channels !== undefined && !canPublish)) return false
   if (body.variants !== undefined && (!Array.isArray(body.variants) || body.variants.some((v:any) => !v || v.id || v.product_id))) return false
   if (internalProduct(body) || (resource === 'variants' && internalProduct({ variants: [body] }))) return false
@@ -43,6 +44,9 @@ export async function safeCatalogWrite(req: MedusaRequest, canPublish: boolean) 
   if (resource === 'variants' && variantId && !product.variants?.some(v => v.id === variantId)) return false
   if (resource === 'options') {
     const ids = new Set(product.options?.map(o => o.id))
+    if (action === 'sync') {
+      return Boolean(variantId && ids.has(variantId))
+    }
     if (!Array.isArray(body.update ?? []) || !Array.isArray(body.remove ?? [])) return false
     if (body.update?.some((o:any) => !ids.has(o?.product_option_id)) || body.remove?.some((o:string) => !ids.has(o))) return false
   }

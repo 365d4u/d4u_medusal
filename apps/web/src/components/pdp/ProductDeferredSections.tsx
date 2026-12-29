@@ -207,7 +207,11 @@ export async function ProductPoliciesSection({
   }
 
   return (
-    <div data-pdp-policies-section="true" data-pdp-policies-status={result.ok ? 'ok' : 'degraded'}>
+    <div
+      data-pdp-policies-section="true"
+      data-pdp-policies-status={result.ok ? 'ok' : 'degraded'}
+      data-behavior-module="pdp_policies"
+    >
       <ProductPoliciesAccordion product={product} policies={result.policies} />
       {!result.ok ? (
         <p
@@ -302,22 +306,24 @@ export async function ProductDiscussionSection({
     : []
 
   return (
-    <ProductDiscussionClient
-      productId={productId}
-      productHandle={productHandle}
-      initialPage={discussionResult.page}
-      loadError={!discussionResult.ok}
-      initialStoreReviewsPreview={
-        storeReviewsSummary
-          ? {
-              summary: storeReviewsSummary,
-              allReviews: curatedAllReviews,
-              mediaReviews: curatedMediaReviews,
-            }
-          : undefined
-      }
-      storeReviewsLoadError={!storeReviewsResult.ok}
-    />
+    <div data-behavior-module="pdp_discussion">
+      <ProductDiscussionClient
+        productId={productId}
+        productHandle={productHandle}
+        initialPage={discussionResult.page}
+        loadError={!discussionResult.ok}
+        initialStoreReviewsPreview={
+          storeReviewsSummary
+            ? {
+                summary: storeReviewsSummary,
+                allReviews: curatedAllReviews,
+                mediaReviews: curatedMediaReviews,
+              }
+            : undefined
+        }
+        storeReviewsLoadError={!storeReviewsResult.ok}
+      />
+    </div>
   )
 }
 
@@ -460,25 +466,27 @@ export async function CustomProductCommunitySection({
     : []
 
   return (
-    <CustomProductCommunityClient
-      productId={product.id}
-      productHandle={product.handle}
-      isCustomQuote={product.isCustomQuote}
-      customPricing={product.customPricing}
-      specificationBlocks={product.specificationBlocks}
-      initialPage={discussionResult.page}
-      loadError={!discussionResult.ok}
-      initialStoreReviewsPreview={
-        storeReviewsSummary
-          ? {
-              summary: storeReviewsSummary,
-              allReviews: curatedAllReviews,
-              mediaReviews: curatedMediaReviews,
-            }
-          : undefined
-      }
-      storeReviewsLoadError={!storeReviewsResult.ok}
-      policies={policiesResult.policies}
-    />
+    <div data-behavior-module="pdp_community">
+      <CustomProductCommunityClient
+        productId={product.id}
+        productHandle={product.handle}
+        isCustomQuote={product.isCustomQuote}
+        customPricing={product.customPricing}
+        specificationBlocks={product.specificationBlocks}
+        initialPage={discussionResult.page}
+        loadError={!discussionResult.ok}
+        initialStoreReviewsPreview={
+          storeReviewsSummary
+            ? {
+                summary: storeReviewsSummary,
+                allReviews: curatedAllReviews,
+                mediaReviews: curatedMediaReviews,
+              }
+            : undefined
+        }
+        storeReviewsLoadError={!storeReviewsResult.ok}
+        policies={policiesResult.policies}
+      />
+    </div>
   )
 }

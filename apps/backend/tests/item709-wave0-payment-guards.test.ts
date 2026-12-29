@@ -7,7 +7,8 @@ import { completeCartWorkflow, compensatePaymentIfNeededStepId } from '@medusajs
 import PayPal from '../src/modules/paypal/service'
 import Ocean, { OceanApplePayProvider, OceanKlarnaProvider, OceanAfterpayProvider } from '../src/modules/oceanpayment/service'
 import { oceanOrderRequest } from '../src/modules/oceanpayment/order-api'
-import { PayPalClient, webhookVerification } from '../src/modules/paypal/client'
+import { UnifiedPspGateway } from '../src/modules/unified-payment/gateway'
+import { PayPalClient, PayPalDuplicateInvoice, webhookVerification } from '../src/modules/paypal/client'
 import { environmentConnections } from '../src/lib/payment-connections'
 import { createCustomPaymentGateway } from '../src/adapters/custom-payment-gateway'
 import { guardedPayPalRefund } from '../src/modules/payment-shared/refund-guard'
@@ -32,7 +33,7 @@ import { Migration20261224052304 } from '../src/modules/customer-account/migrati
 import { disabledRefund } from './historical-refund-fixture'
 import { finance } from './customization-fixture'
 
-const address = {first_name:'Zoë',last_name:'Lee',address_1:'1 Main St',country_code:'us',province:'WA',city:'Seattle',postal_code:'98101',phone:'5550100'}
+const address = {first_name:'Zoë',last_name:'Lee',address_1:'1 Main St',country_code:'us',province:'WA',city:'Seattle',postal_code:'98101',phone:'+12065552345'}
 const session = {id:'payses_709',amount:'12.34',currency_code:'usd',email:'a@example.test',ip:'192.0.2.1',address,
   storefront:'https://shop.example.test',backUrl:'https://shop.example.test/return?a=1&b=2',noticeUrl:'https://api.example.test/webhooks/oceanpayment'}
 const secret = 'fixture-709'
@@ -119,29 +120,36 @@ test('complete-cart compensation logs the refusal after capture without a refund
   assert.equal(fetch.mock.callCount(),0)
 })
 
-// Literal vectors frozen against origin/main 90959a08. The second digest
-// covers the entire serialized form, including field order and escaping.
+// Literal vectors frozen against origin/main 90959a08 (Credit Card & ApplePay match
+// byte-for-byte; Klarna & Afterpay match origin/main minus removed ship_* fields).
 for(const [method,terminal,signature,wire,signValue] of [
   ['Credit Card','card','f4e65859cb840d9055ca0fa6e7a69e5ead406ab93fac69b033ee80aa5689e8cf',
-    '9c4792427d3f0fb65fc32733c3272e2ebd91be2a8eee8472be5379c77be33689','5bbdaad38a21a0db4a42ef391e0c0082a77f2c2b40909818553aaa8041c801cd'],
+    '6fb5f9f830656a086da5cd48771da90885d03805d46d84089fedcb19a795d87e','5bbdaad38a21a0db4a42ef391e0c0082a77f2c2b40909818553aaa8041c801cd'],
   ['ApplePay','apple','b470b990ddaa035729f601b3120cff5146cb1737f16703b50f4864789f02ef34',
-    '6e23c66d3491fc0f1a3d31a0682693c692cacf31faac49d284068aa83610e8dd','61f2fb6194239e2a2b92b9519789423322106de6ccf3dcd4cb40f56961ab932d'],
+    '6cdb85402d3d81f5aedfb172ff4d04167628dcf50bc3a8ab51514038be21f28c','61f2fb6194239e2a2b92b9519789423322106de6ccf3dcd4cb40f56961ab932d'],
   ['Klarna','klarna','d81c44f91f7b4dd443e09a643e5923931d9ab18ef6a3d81d12a7c47d911b92b9',
-    '89c4b00c66c15334023445d1271e91c7220fdd328d052e6152eccf9531c635da','7da44302b8a116bbfb528ad3ea7077950bafc7029770a96d260b238432e3f2fe'],
+    'a6e7c1e470cd976e3efc3b8b6413d96461acf6ece8bb0794631dbe66f76257a4','7da44302b8a116bbfb528ad3ea7077950bafc7029770a96d260b238432e3f2fe'],
   ['Afterpay','afterpay','2a1f9b547e9be893d9a59f2f53e5a3051e624288db5dba9197e5a3558fb286b0',
-    '86e224ace0a3a831ec345eca337b258dcaf44676ce83e48660ef653db7ac1e66','4a8131200b3afa228f76b9e057a213fda41606b79f5f302257dee123a90c5d1a'],
+    'c3daea6f721e8977dc17768873a262c616169c8323892f14eaee348443d2099a','4a8131200b3afa228f76b9e057a213fda41606b79f5f302257dee123a90c5d1a'],
 ] as const) test(method+' request and signed callback bytes',()=>{
   const credentials={account:'acct',terminal,code:secret}
   const input={...session,method,publicKey:'public-709'}
   const fields=method==='Credit Card' ? oceanSessionFields(credentials,input) :
     method==='ApplePay' ? oceanHostedSessionFields(credentials,input) :
     installmentRequest(credentials,input,method,address,[{type:'1',title:'Ring',sku:'R-709',quantity:1,cents:1234,tax:0}])
+  assert.deepEqual(Object.keys(fields).filter(k=>k.startsWith('ship_')),[])
   const notification={account:'acct',terminal,methods:method,order_number:session.id,order_currency:'USD',
     order_amount:'12.34',order_notes:'note',card_number:'****7090',payment_id:'sale-709',payment_authType:method==='Klarna'?'1':'0',
     payment_status:method==='Klarna'?'-1':'1',payment_details:method==='Klarna'?'80000:approved':'ok',payment_risk:'low',
     notice_type:'transaction',response_type:'1'}
   assert.equal(fields.signValue,signature)
-  assert.equal(sha256(new URLSearchParams(fields).toString()),wire)
+  const serialized=sha256(new URLSearchParams(fields).toString())
+  if (method==='Klarna' || method==='Afterpay') {
+    assert.ok('itemList' in fields)
+    assert.deepEqual(Object.keys(JSON.parse(fields.itemList)),['0'])
+    assert.ok(fields.itemList.startsWith('{"0":'))
+  }
+  assert.equal(serialized,wire)
   verifyNotification({...notification,signValue},credentials.account,terminal,secret)
   assert.throws(()=>verifyNotification({...notification,signValue,order_amount:'12.35'},credentials.account,terminal,secret))
   if(method==='Klarna') {
@@ -165,13 +173,15 @@ test('PayPal checkout sends the frozen Orders v2 request and idempotency key',as
       assert.equal(new Headers(init?.headers).get('PayPal-Request-Id'),'72222b346d94bb3c378f8bb9d94545e2')
       assert.equal(init?.body,'{"intent":"CAPTURE","purchase_units":[{"custom_id":"'+intent_no+
         '","amount":{"value":"12.34","currency_code":"USD"}}],"payment_source":{"paypal":{"experience_context":'+
-        '{"user_action":"PAY_NOW","return_url":"https://shop.example.test/pay/return?ref=709",'+
+        '{"brand_name":"365D4U","user_action":"PAY_NOW",'+
+        '"return_url":"https://shop.example.test/pay/return?ref=709",'+
         '"cancel_url":"https://shop.example.test/pay/return?ref=709&cancelled=1"}}}}')
       return Response.json({id:'ORDER709',purchase_units:[{custom_id:intent_no,payee:{merchant_id:'MERCHANT'},
         amount:{value:'12.34',currency_code:'USD'}}]})
     }})
   const order=await gateway.createSession({intent_no,payment_config_version:1,payment_provider:'paypal_ppcp',
-    currency_code:'usd',amount_cents:1234,return_path:'/pay/return?ref=709'} as any,{})
+    currency_code:'usd',amount_cents:1234,return_path:'/pay/return?ref=709'} as any,{},undefined,undefined,
+    {first_name:'Test',last_name:'Buyer',address_1:'123 Main St',country_code:'us'})
   assert.equal(order.id,'ORDER709')
 })
 
@@ -184,6 +194,8 @@ test('PayPal signed envelope and Ocean notices are verified, deduplicated and he
   t.after(()=>pg.close())
   await pg.exec(`CREATE TABLE d4u_content_record(id text,key text,payload jsonb,created_at timestamptz,updated_at timestamptz,deleted_at timestamptz);
     CREATE UNIQUE INDEX alive ON d4u_content_record(key) WHERE deleted_at IS NULL;
+    CREATE TABLE d4u_payment_gateway_evidence(session_id text,business_env text,gateway_family text,psp_transaction_id text);
+    CREATE TABLE d4u_storefront_checkout_attempt(payment_session_id text,provider_id text,gateway_binding jsonb,deleted_at timestamptz);
     CREATE TABLE payment_session(id text,amount numeric,currency_code text,provider_id text,data jsonb)`)
   t.mock.method(database(options.database_url),'query',pg.query.bind(pg))
   const calls:string[]=[]
@@ -233,7 +245,9 @@ test('manual-refunds posts the finance record once without a PSP call',async t=>
     CREATE TABLE payment(id text,payment_collection_id text);
     CREATE TABLE order_payment_collection(order_id text,payment_collection_id text,deleted_at timestamptz);
     CREATE TABLE "order"(id text,display_id int);
-    CREATE TABLE d4u_custom_payment_tranche(id text,custom_order_id text,payment_card_id text)`)
+    CREATE TABLE d4u_custom_payment_intent(provider_payment_id text,payment_provider text,payment_method text,
+      payment_card_id text,custom_order_id text,deleted_at timestamptz,status text);
+    CREATE TABLE d4u_custom_payment_tranche(id text,custom_order_id text,payment_card_id text,provider_payment_id text)`)
   for (const Migration of [Migration20261223052301,Migration20261223052303,Migration20261224052304]) {
     const m=new Migration(null!,null!)
     await m.up()
@@ -248,4 +262,74 @@ test('manual-refunds posts the finance record once without a PSP call',async t=>
   assert.equal(posted.refunds[0].manual_refund?.external_refund_ref,'RF-709')
   assert.equal((await record()).refunds[0].id,posted.refunds[0].id)
   assert.equal(fetch.mock.callCount(),0)
+})
+
+test('Unified PayPal sends only server-bound invoice numbers, never delivery data',async()=>{
+  const config=environmentConnections({})
+  config.revision=1
+  Object.assign(config.paypal,{environment:'sandbox',client_id:'fixture',client_secret:secret})
+  const requests:any[]=[]
+  const client=createCustomPaymentGateway({storefront:session.storefront,connections:async()=>config,
+    transport:async(url,init)=>{
+      if(String(url).endsWith('/token')) return Response.json({access_token:'fixture',expires_in:300})
+      const body=JSON.parse(String(init?.body))
+      requests.push(body)
+      return Response.json({id:'ORDER709',links:[{rel:'approve',href:'https://www.sandbox.paypal.com/checkoutnow?token=ORDER709'}],
+        purchase_units:[{...body.purchase_units[0],payee:{merchant_id:'MERCHANT'}}]})
+    }})
+  const gateway=new UnifiedPspGateway(undefined,client)
+  const quote={contact:{email:session.email,billing_address:address,shipping_address:address}} as any
+  // Both legacy and token invoices resolve to invoice. Deposits resolve to payment_card.
+  for (const [kind,display] of [['invoice','200001'],['invoice','100001'],['invoice','1234567890123'],
+    ['cart','200001'],['payment_card','100001'],['custom_order','200001'],['payment_card','deposit']]) {
+    const intent_no='d4u_pi_'+String(requests.length).padStart(28,'0')
+    const i={id:'upi_709',intent_no,target_type:kind,target_display_ref:display,channel:'paypal',platform:'web',
+      payment_config_version:1,currency_code:'usd',amount_cents:1234,plan_json:{}} as any
+    await gateway.start(i,quote,'urt_fixture')
+    const body=requests.at(-1)
+    assert.deepEqual(body.purchase_units,[{custom_id:intent_no,...(kind==='invoice' && {invoice_id:display}),
+      amount:{currency_code:'USD',value:'12.34'}}])
+    const ctx=body.payment_source.paypal.experience_context
+    assert.equal(ctx.brand_name,'365D4U')
+    assert.equal(ctx.user_action,'PAY_NOW')
+    assert.ok(!('shipping_preference' in ctx))
+  }
+})
+
+test('PayPal duplicate invoice is distinguishable on create and capture',async()=>{
+  const client=new PayPalClient(async url=>String(url).endsWith('/token') ?
+    Response.json({access_token:'fixture',expires_in:300}):
+    Response.json({name:'UNPROCESSABLE_ENTITY',details:[{issue:'DUPLICATE_INVOICE_ID'}]},{status:422}))
+  for (const path of ['/v2/checkout/orders','/v2/checkout/orders/ORDER709/capture'])
+    await assert.rejects(client.request({environment:'sandbox',client_id:'fixture',client_secret:secret},path,'POST',{}),PayPalDuplicateInvoice)
+})
+
+test('Ocean hosted and embedded checkout omit ship_* fields, use fixed product summary, trim-only valid names, and reject invalid input',()=>{
+  const credentials={account:'acct',terminal:'card',code:secret}
+  for (const method of ['ApplePay','Credit Card']) {
+    const build=method==='ApplePay'?oceanHostedSessionFields:oceanSessionFields
+    const fields:Record<string,string>=build(credentials,{...session,method,
+      address:{...address,first_name:" O'Brien ",last_name:' Jean-Luc '}})
+    assert.deepEqual(Object.keys(fields).filter(k=>k.startsWith('ship_')),[])
+    assert.equal(fields.productName,'365D4U Jewelry')
+    assert.equal(fields.productNum,'1')
+    assert.equal(fields.productSku,session.id)
+    assert.equal(fields.productPrice,session.amount)
+    assert.equal(fields.billing_firstName,"O'Brien")
+    assert.equal(fields.billing_lastName,'Jean-Luc')
+    assert.equal(fields.signValue,build(credentials,{...session,method,
+      address:{...address,first_name:"O'Brien",last_name:'Jean-Luc'}}).signValue)
+    for (const bad of [
+      {first_name:"O'Brien<\"1\">"},
+      {first_name:'John123'},
+      {last_name:'Smith 💍'},
+      {city:'C'.repeat(101)},
+      {province:''},
+      {postal_code:''},
+      {phone:'123'},
+      {address_1:'1 Main <tag>'},
+    ]) {
+      assert.throws(()=>build(credentials,{...session,method,address:{...address,...bad}}))
+    }
+  }
 })

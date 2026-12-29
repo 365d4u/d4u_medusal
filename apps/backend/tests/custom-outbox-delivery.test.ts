@@ -62,11 +62,13 @@ test('standalone and bundled receipts include shipping without a fictitious orde
   const standalone=messages.find(m=>m.subject.includes('shipping'))!
   const mixed=messages.find(m=>m!==standalone)!
   assert.match(standalone.text,/Shipping fee SHP-/)
-  assert.doesNotMatch(standalone.text,/Stage|Progress|internal-only/)
+  assert.doesNotMatch(standalone.text,/Stage|Progress|internal-only|CO_/)
+  assert.doesNotMatch(standalone.html,/CO_/)
   assert.match(mixed.text,/Express/)
   assert.match(mixed.text,/105\.00/)
   assert.match(mixed.text,/View Order Progress/)
-  assert.doesNotMatch(mixed.text,/custom-orders\/shp_|internal-only/)
+  assert.doesNotMatch(mixed.text,/custom-orders\/shp_|internal-only|CO_/)
+  assert.doesNotMatch(mixed.html,/CO_/)
 })
 
 test('a shipping refund before dispatch suppresses the original standalone or mixed receipt',async t=>{
@@ -143,10 +145,13 @@ test('Committed payment snapshots send escaped customer mail once and isolate fa
     assert.ok(body.includes('Paid $123.45 / $1535.00'))
   }
   assert.deepEqual(mail.to, { address: order.customer_email })
-  assert.equal(mail.from.name, '365D4U')
-  for (const part of ['365D4U', order.order_no, '&lt;Ring &amp; &quot;gold&quot;&gt;', '$123.45 USD', '$1535.00',
+  assert.deepEqual(mail.from, { name: '365D4U', address: env.PAID_SMTP_FROM })
+  assert.equal(mail.replyTo, env.PAID_SMTP_FROM)
+  for (const part of ['365D4U', '&lt;Ring &amp; &quot;gold&quot;&gt;', '$123.45 USD', '$1535.00',
     'Stage 1', env.CUSTOM_STOREFRONT_URL + '/account/custom-orders/' + order.id]) assert.ok(mail.html.includes(part), part)
   assert.doesNotMatch(mail.html, /<Ring/)
+  assert.equal(mail.html.includes(order.order_no), false)
+  assert.equal(mail.text.includes(order.order_no), false)
   assert.doesNotMatch(JSON.stringify(mail), /internal-workshop|Cash register|test-password/)
   await dispatchPendingCustomOutboxEvents(rt, settings)
   const failed = await rows('amqp')
@@ -220,9 +225,10 @@ test('Card rollback creates no deliveries; a settled card produces one email wit
   assert.equal(mq.published.length, settled)
   assert.equal((await getEmail()).status, 'delivered')
   const paidDay = new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeZone: 'UTC' }).format(new Date(originalPaidAt))
-  for (const part of [a.order_no, b.order_no, '$10.02 USD', `${paidDay} · ${originalPaidAt.slice(11, 16)} UTC`])
+  for (const part of ['Ring A', 'Ring B', '$10.02 USD', `${paidDay} · ${originalPaidAt.slice(11, 16)} UTC`])
     assert.ok(html.includes(part), part)
-  for (const privateValue of [batch.access_token, c.order_no, 'ocean_over_limit', '/payment-cards/']) assert.ok(!html.includes(privateValue))
+  for (const privateValue of [batch.access_token, a.order_no, b.order_no, c.order_no, 'ocean_over_limit', '/payment-cards/'])
+    assert.ok(!html.includes(privateValue), privateValue)
 })
 
 test('A returned mandatory message stays failed after a broker ack; a missing usable email does not block ledger events', async t => {

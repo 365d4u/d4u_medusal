@@ -22,13 +22,60 @@ import {
   OTHER_COUNTRIES,
   PRIMARY_COUNTRIES,
 } from '@/lib/countries'
+import {
+  CA_PROVINCES,
+  PAYMENT_ADDRESS_MAX_LENGTHS,
+  PAYMENT_CONTACT_LIMITS,
+  codePointLength,
+  normalizeCheckoutPhoneToE164,
+  validateCheckoutAddress,
+  type CheckoutAddressErrors,
+} from '@/lib/checkout-validation'
+import { states } from '@/lib/us-states'
 import { StoreApiError } from '@/lib/store-api'
 import { AccountShell, type AccountShellContext } from './AccountShell'
+import { PhoneNumberInput } from '@/components/checkout/PhoneNumberInput'
 import { Alert } from '@/components/ui/Alert'
 import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
 import { Input, Select } from '@/components/ui/Input'
+
+type AddressFieldErrorKey =
+  | keyof CheckoutAddressErrors
+  | 'address_name'
+  | 'company'
+type AddressFieldErrors = Partial<Record<AddressFieldErrorKey, string>>
+
+const LABEL_FORBIDDEN_RE = /[\u0000-\u001f\u007f"<>]|\p{Extended_Pictographic}|[\u2600-\u27BF\uFE0F\u200D]/u
+
+function validateAddressBookForm(form: AddressFormState): AddressFieldErrors {
+  const errors: AddressFieldErrors = {
+    ...validateCheckoutAddress(
+      {
+        first_name: form.first_name,
+        last_name: form.last_name,
+        address_1: form.address_1,
+        address_2: form.address_2,
+        city: form.city,
+        province: form.province,
+        postal_code: form.postal_code,
+        country_code: form.country_code,
+        phone: form.phone,
+      },
+      { postalRequiredMode: 'us_ca', kind: 'shipping' }
+    ),
+  }
+  const cleanLabel = form.address_name.trim()
+  if (cleanLabel && (codePointLength(cleanLabel) > 100 || LABEL_FORBIDDEN_RE.test(cleanLabel))) {
+    errors.address_name = 'Enter a valid address label (100 characters or fewer).'
+  }
+  const cleanCompany = form.company.trim()
+  if (cleanCompany && (codePointLength(cleanCompany) > 100 || LABEL_FORBIDDEN_RE.test(cleanCompany))) {
+    errors.company = 'Enter a valid company name (100 characters or fewer).'
+  }
+  return errors
+}
 
 interface AddressFormState {
   address_name: string
@@ -80,7 +127,7 @@ function addressToForm(addr: AccountAddress): AddressFormState {
   }
 }
 
-function AddressesContent({ ctx }: { ctx: AccountShellContext }) {
+export function AddressesContent({ ctx }: { ctx: AccountShellContext }) {
   const { customer, redirectToLogin } = ctx
   const [addresses, setAddresses] = useState<AccountAddress[]>([])
   const [loading, setLoading] = useState(true)
@@ -93,6 +140,7 @@ function AddressesContent({ ctx }: { ctx: AccountShellContext }) {
   const [form, setForm] = useState<AddressFormState>(EMPTY_FORM)
   const [saving, setSaving] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
+  const [fieldErrors, setFieldErrors] = useState<AddressFieldErrors>({})
 
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
   const [busyAddressId, setBusyAddressId] = useState<string | null>(null)
@@ -159,6 +207,7 @@ function AddressesContent({ ctx }: { ctx: AccountShellContext }) {
     setFeedback(null)
     setError(null)
     setFormError(null)
+    setFieldErrors({})
     setConfirmDeleteId(null)
     setBusyAddressId(null)
     void loadAddresses()
@@ -176,6 +225,7 @@ function AddressesContent({ ctx }: { ctx: AccountShellContext }) {
       is_default_billing: addresses.length === 0,
     })
     setFormError(null)
+    setFieldErrors({})
     setFeedback(null)
     setFormOpen(true)
   }
@@ -185,6 +235,7 @@ function AddressesContent({ ctx }: { ctx: AccountShellContext }) {
     setEditingOriginal(addr)
     setForm(addressToForm(addr))
     setFormError(null)
+    setFieldErrors({})
     setFeedback(null)
     setFormOpen(true)
   }
@@ -194,51 +245,79 @@ function AddressesContent({ ctx }: { ctx: AccountShellContext }) {
     setEditingId(null)
     setEditingOriginal(null)
     setFormError(null)
+    setFieldErrors({})
+  }
+
+  const clearFieldError = (...keys: AddressFieldErrorKey[]) => {
+    setFieldErrors((prev) => {
+      let changed = false
+      const next = { ...prev }
+      for (const key of keys) {
+        if (next[key]) {
+          delete next[key]
+          changed = true
+        }
+      }
+      return changed ? next : prev
+    })
   }
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
     if (saving) return
 
-    if (!form.address_1.trim()) {
-      setFormError('Street address is required.')
+    const nextFieldErrors = validateAddressBookForm(form)
+    if (Object.keys(nextFieldErrors).length > 0) {
+      setFieldErrors(nextFieldErrors)
+      setFormError('Please review the highlighted fields before saving.')
       return
     }
-    if (!form.city.trim()) {
-      setFormError('City is required.')
-      return
-    }
-    if (!/^[A-Z]{2}$/.test(form.country_code.trim().toUpperCase())) {
-      setFormError('Please select a valid country or territory.')
-      return
+
+    const countryCode = form.country_code.trim().toUpperCase()
+    const normalizedPhone = normalizeCheckoutPhoneToE164(form.phone, countryCode)
+    const normalizedForm: AddressFormState = {
+      ...form,
+      country_code: countryCode,
+      phone: normalizedPhone,
     }
 
     setSaving(true)
     setFormError(null)
+    setFieldErrors({})
     setFeedback(null)
     const requestCustomerId = activeCustomerIdRef.current
 
     try {
       if (editingId && editingOriginal) {
-        const patchPayload = buildAddressEditPayload(editingOriginal, form)
+        const patchPayload = buildAddressEditPayload(editingOriginal, normalizedForm)
         await updateAccountAddress(editingId, patchPayload)
         if (!mountedRef.current || activeCustomerIdRef.current !== requestCustomerId) return
         setFeedback('Address updated.')
       } else {
         const createPayload: AccountAddressInput = {
-          address_1: form.address_1.trim(),
-          city: form.city.trim(),
-          country_code: form.country_code.trim().toUpperCase(),
-          ...(form.address_2.trim() ? { address_2: form.address_2.trim() } : {}),
-          ...(form.province.trim() ? { province: form.province.trim() } : {}),
-          ...(form.postal_code.trim() ? { postal_code: form.postal_code.trim() } : {}),
-          ...(form.first_name.trim() ? { first_name: form.first_name.trim() } : {}),
-          ...(form.last_name.trim() ? { last_name: form.last_name.trim() } : {}),
-          ...(form.phone.trim() ? { phone: form.phone.trim() } : {}),
-          ...(form.company.trim() ? { company: form.company.trim() } : {}),
-          ...(form.address_name.trim() ? { address_name: form.address_name.trim() } : {}),
-          is_default_shipping: form.is_default_shipping,
-          is_default_billing: form.is_default_billing,
+          first_name: normalizedForm.first_name.trim(),
+          last_name: normalizedForm.last_name.trim(),
+          address_1: normalizedForm.address_1.trim(),
+          city: normalizedForm.city.trim(),
+          country_code: countryCode,
+          phone: normalizedPhone,
+          ...(normalizedForm.address_2.trim()
+            ? { address_2: normalizedForm.address_2.trim() }
+            : {}),
+          ...(normalizedForm.province.trim()
+            ? { province: normalizedForm.province.trim() }
+            : {}),
+          ...(normalizedForm.postal_code.trim()
+            ? { postal_code: normalizedForm.postal_code.trim() }
+            : {}),
+          ...(normalizedForm.company.trim()
+            ? { company: normalizedForm.company.trim() }
+            : {}),
+          ...(normalizedForm.address_name.trim()
+            ? { address_name: normalizedForm.address_name.trim() }
+            : {}),
+          is_default_shipping: normalizedForm.is_default_shipping,
+          is_default_billing: normalizedForm.is_default_billing,
         }
         await createAccountAddress(createPayload)
         if (!mountedRef.current || activeCustomerIdRef.current !== requestCustomerId) return
@@ -318,12 +397,19 @@ function AddressesContent({ ctx }: { ctx: AccountShellContext }) {
     }
   }
 
-  const provinceLabel =
-    form.country_code === 'US'
-      ? 'State (e.g. NY, CA)'
-      : form.country_code === 'CA'
-        ? 'Province (e.g. ON, BC)'
-        : 'State / Province / Region (Optional)'
+  const us = form.country_code === 'US'
+  const ca = form.country_code === 'CA'
+  const regions = us ? states : ca ? CA_PROVINCES : null
+  const provinceLabel = us
+    ? 'State *'
+    : ca
+      ? 'Province *'
+      : 'State / Province / Region (Optional)'
+  const postalLabel = us
+    ? 'ZIP Code *'
+    : ca
+      ? 'Postal Code *'
+      : 'Postal Code (Optional)'
 
   return (
     <div className="space-y-6">
@@ -377,17 +463,19 @@ function AddressesContent({ ctx }: { ctx: AccountShellContext }) {
 
           {formError ? <Alert variant="danger">{formError}</Alert> : null}
 
-          <form onSubmit={handleSubmit} className="space-y-4">
+          <form onSubmit={handleSubmit} noValidate className="space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <Input
                 id="addr-label"
                 label="Address Label (Optional)"
                 placeholder="Home, Office, Atelier…"
                 maxLength={100}
+                error={fieldErrors.address_name}
                 value={form.address_name}
-                onChange={(e) =>
+                onChange={(e) => {
+                  clearFieldError('address_name')
                   setForm((f) => ({ ...f, address_name: e.target.value }))
-                }
+                }}
                 disabled={saving}
               />
               <Input
@@ -395,10 +483,12 @@ function AddressesContent({ ctx }: { ctx: AccountShellContext }) {
                 label="Company (Optional)"
                 placeholder="Optional"
                 maxLength={100}
+                error={fieldErrors.company}
                 value={form.company}
-                onChange={(e) =>
+                onChange={(e) => {
+                  clearFieldError('company')
                   setForm((f) => ({ ...f, company: e.target.value }))
-                }
+                }}
                 disabled={saving}
               />
             </div>
@@ -406,24 +496,30 @@ function AddressesContent({ ctx }: { ctx: AccountShellContext }) {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <Input
                 id="addr-first-name"
-                label="First Name"
+                label="First Name *"
+                required
                 autoComplete="given-name"
-                maxLength={100}
+                maxLength={PAYMENT_ADDRESS_MAX_LENGTHS.first_name}
+                error={fieldErrors.first_name}
                 value={form.first_name}
-                onChange={(e) =>
+                onChange={(e) => {
+                  clearFieldError('first_name')
                   setForm((f) => ({ ...f, first_name: e.target.value }))
-                }
+                }}
                 disabled={saving}
               />
               <Input
                 id="addr-last-name"
-                label="Last Name"
+                label="Last Name *"
+                required
                 autoComplete="family-name"
-                maxLength={100}
+                maxLength={PAYMENT_ADDRESS_MAX_LENGTHS.last_name}
+                error={fieldErrors.last_name}
                 value={form.last_name}
-                onChange={(e) =>
+                onChange={(e) => {
+                  clearFieldError('last_name')
                   setForm((f) => ({ ...f, last_name: e.target.value }))
-                }
+                }}
                 disabled={saving}
               />
             </div>
@@ -433,12 +529,14 @@ function AddressesContent({ ctx }: { ctx: AccountShellContext }) {
               label="Street Address *"
               required
               autoComplete="address-line1"
-              maxLength={200}
+              maxLength={PAYMENT_ADDRESS_MAX_LENGTHS.address_1}
               placeholder="725 Fifth Avenue"
+              error={fieldErrors.address_1}
               value={form.address_1}
-              onChange={(e) =>
+              onChange={(e) => {
+                clearFieldError('address_1')
                 setForm((f) => ({ ...f, address_1: e.target.value }))
-              }
+              }}
               disabled={saving}
             />
 
@@ -446,12 +544,14 @@ function AddressesContent({ ctx }: { ctx: AccountShellContext }) {
               id="addr-line2"
               label="Apartment, Suite, Unit (Optional)"
               autoComplete="address-line2"
-              maxLength={200}
+              maxLength={PAYMENT_ADDRESS_MAX_LENGTHS.address_2}
               placeholder="Suite 1400"
+              error={fieldErrors.address_2}
               value={form.address_2}
-              onChange={(e) =>
+              onChange={(e) => {
+                clearFieldError('address_2')
                 setForm((f) => ({ ...f, address_2: e.target.value }))
-              }
+              }}
               disabled={saving}
             />
 
@@ -461,46 +561,83 @@ function AddressesContent({ ctx }: { ctx: AccountShellContext }) {
                 label="City *"
                 required
                 autoComplete="address-level2"
-                maxLength={100}
+                maxLength={PAYMENT_ADDRESS_MAX_LENGTHS.city}
+                error={fieldErrors.city}
                 value={form.city}
-                onChange={(e) =>
+                onChange={(e) => {
+                  clearFieldError('city')
                   setForm((f) => ({ ...f, city: e.target.value }))
-                }
+                }}
                 disabled={saving}
               />
-              <Input
-                id="addr-province"
-                label={provinceLabel}
-                autoComplete="address-level1"
-                maxLength={100}
-                value={form.province}
-                onChange={(e) =>
-                  setForm((f) => ({ ...f, province: e.target.value }))
-                }
-                disabled={saving}
-              />
+              {regions ? (
+                <Select
+                  id="addr-province"
+                  label={provinceLabel}
+                  required
+                  autoComplete="address-level1"
+                  error={fieldErrors.province}
+                  value={form.province}
+                  onChange={(e) => {
+                    clearFieldError('province')
+                    setForm((f) => ({ ...f, province: e.target.value }))
+                  }}
+                  disabled={saving}
+                >
+                  <option value="">{us ? 'Select state' : 'Select province'}</option>
+                  {form.province && !Object.hasOwn(regions, form.province) ? (
+                    <option value={form.province}>{form.province}</option>
+                  ) : null}
+                  {Object.entries(regions).map(([code, label]) => (
+                    <option key={code} value={code}>
+                      {label}
+                    </option>
+                  ))}
+                </Select>
+              ) : (
+                <Input
+                  id="addr-province"
+                  label={provinceLabel}
+                  autoComplete="address-level1"
+                  maxLength={PAYMENT_ADDRESS_MAX_LENGTHS.province}
+                  error={fieldErrors.province}
+                  value={form.province}
+                  onChange={(e) => {
+                    clearFieldError('province')
+                    setForm((f) => ({ ...f, province: e.target.value }))
+                  }}
+                  disabled={saving}
+                />
+              )}
               <Input
                 id="addr-postal"
-                label="ZIP / Postal Code"
+                label={postalLabel}
+                required={us || ca}
                 autoComplete="postal-code"
-                maxLength={32}
+                maxLength={PAYMENT_ADDRESS_MAX_LENGTHS.postal_code}
+                placeholder={us ? '10022' : ca ? 'M5V 3L9' : ''}
+                error={fieldErrors.postal_code}
                 value={form.postal_code}
-                onChange={(e) =>
+                onChange={(e) => {
+                  clearFieldError('postal_code')
                   setForm((f) => ({ ...f, postal_code: e.target.value }))
-                }
+                }}
                 disabled={saving}
               />
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
               <Select
                 id="addr-country"
                 label="Country / Territory *"
                 required
+                error={fieldErrors.country_code}
                 value={form.country_code}
-                onChange={(e) =>
-                  setForm((f) => ({ ...f, country_code: e.target.value }))
-                }
+                onChange={(e) => {
+                  const nextCode = e.target.value.toUpperCase()
+                  clearFieldError('country_code', 'province', 'postal_code', 'phone')
+                  setForm((f) => ({ ...f, country_code: nextCode, province: '' }))
+                }}
                 disabled={saving}
               >
                 <optgroup label="Core Markets">
@@ -519,18 +656,20 @@ function AddressesContent({ ctx }: { ctx: AccountShellContext }) {
                 </optgroup>
               </Select>
 
-              <Input
+              <PhoneNumberInput
                 id="addr-phone"
-                label="Phone Number (Optional)"
-                type="tel"
-                autoComplete="tel"
-                maxLength={40}
-                placeholder="+1 (212) 555-0194"
+                label="Phone Number *"
                 value={form.phone}
-                onChange={(e) =>
-                  setForm((f) => ({ ...f, phone: e.target.value }))
-                }
+                countryCode={form.country_code}
+                required
+                maxLength={PAYMENT_CONTACT_LIMITS.phone}
+                autoComplete="tel"
+                error={fieldErrors.phone}
                 disabled={saving}
+                onChange={(nextPhone) => {
+                  clearFieldError('phone')
+                  setForm((f) => ({ ...f, phone: nextPhone }))
+                }}
               />
             </div>
 

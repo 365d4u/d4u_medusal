@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
 import {
   CATALOG_CLI_DEFAULT_MIN_VERSION, CATALOG_CLI_VERSION_HEADER, compareSemver, isCatalogCliVersion,
@@ -160,11 +161,61 @@ export function storiesPermissions(key:string, body:unknown):StaffPermission[] |
   if (/^POST \/(?:high-custom|homepage)\/(?:publish|rollback)$/.test(route)) return ['stories-publish']
 }
 
+export function payCliEnabled(env: NodeJS.ProcessEnv = process.env) {
+  return env.D4U_CLI_PAY_ENABLED !== 'false'
+}
+
+export function payPermissions(key: string, body?: unknown): StaffPermission[] | undefined {
+  const route = key.replace(/^(GET|POST) \/admin\/catalog-cli\/pay(?=\/|$)/, '$1 ')
+  if (route === key) return
+  const clean = route.replace(/\/+$/, '')
+  if (clean === 'POST /invoices') return ['pay-cli-create']
+  if (clean === 'GET /invoices') return ['pay-cli-read', 'pay-cli-create', 'pay-cli-manage']
+  if (/^GET \/invoices\/[^/]+(?:\/link)?$/.test(clean))
+    return ['pay-cli-read', 'pay-cli-create', 'pay-cli-manage']
+  if (/^POST \/invoices\/[^/]+\/link$/.test(clean))
+    return (body as { short?: unknown } | undefined)?.short === true
+      ? ['pay-cli-create']
+      : ['pay-cli-read', 'pay-cli-create', 'pay-cli-manage']
+  if (/^POST \/invoices\/[^/]+\/(?:resend|void)$/.test(clean)) return ['pay-cli-manage']
+}
+
 export function catalogAccess(req: MedusaRequest, res: MedusaResponse, next: () => void) {
-  const key = req.method + ' ' + req.originalUrl.split('?')[0]
+  const path = req.originalUrl.split('?')[0]
+  const key = req.method + ' ' + path
+  if (/^\/admin\/catalog-cli\/pay(?:\/|$)/.test(path)) {
+    const actor = cliActor(req)
+    if (!actor) return unauthorized(res)
+    const request_id = randomUUID()
+    if (!payCliEnabled()) {
+      return res.status(503).json({
+        ok: false, request_id, code: 'PAY_CLI_DISABLED',
+        message: 'd4u pay CLI is currently disabled.',
+        retryable: false, next_action: 'Use the admin console or contact an administrator.',
+      })
+    }
+    const required = payPermissions(key, req.body)
+    if (!required) {
+      return res.status(403).json({
+        ok: false, request_id, code: 'FORBIDDEN_ACTION',
+        message: 'Outside CLI pay scope',
+        retryable: false, next_action: 'Use a supported d4u pay command.',
+      })
+    }
+    if (actor.is_super_admin || required.some(p => actor.permissions.includes(p))) return next()
+    const needed = required[0]
+    return res.status(403).json({
+      ok: false, request_id, code: 'FORBIDDEN',
+      permission: needed,
+      message: 'Missing CLI pay permission: ' + needed,
+      retryable: false, next_action: `Request '${needed}' permission from an administrator.`,
+    })
+  }
   const pins = pinsPermissions(key)
   const tracking:StaffPermission[]|undefined =
-    /^GET \/admin\/catalog-cli\/tracking\/(channels|events|attributions|feeds\/(?:status|audit|sample))$/.test(key) ? ['tracking','tracking-manage'] :
+    /^POST \/admin\/catalog-cli\/tracking\/rules\/(?:validate|preview)$/.test(key) ? ['tracking','tracking-manage'] :
+    /^(?:PUT \/admin\/catalog-cli\/tracking\/rules|POST \/admin\/catalog-cli\/tracking\/rules\/(?:publish|rollback))$/.test(key) ? ['tracking-manage'] :
+    /^GET \/admin\/catalog-cli\/tracking\/(schema|audit|rules|channels|events|attributions|inquiry-summary|feeds\/(?:status|audit|sample))$/.test(key) ? ['tracking','tracking-manage'] :
     /^(?:PUT \/admin\/catalog-cli\/tracking\/channels\/[a-z0-9_]+(?:\/secret)?|POST \/admin\/catalog-cli\/tracking\/(?:feeds\/refresh|channels\/[a-z0-9_]+\/test-event|events\/[\w.:-]{1,200}\/replay))$/.test(key)
       ? ['tracking-manage'] : undefined
   const required = tracking ?? pins ?? storiesPermissions(key,req.body) ?? categoryPermissions(key) ?? landingPermissions(key)
@@ -173,6 +224,7 @@ export function catalogAccess(req: MedusaRequest, res: MedusaResponse, next: () 
     if (!actor) return unauthorized(res)
     if (req.method === 'POST' && key.startsWith('POST /admin/catalog-cli/categories/')) trackCategory(req,res,actor)
     if (actor.is_super_admin || required.some(p => actor.permissions.includes(p))) return next()
+    if (key==='GET /admin/catalog-cli/tracking/inquiry-summary') return res.status(403).json({code:'FORBIDDEN'})
     if (pins) {
       const error = PinsError.permission(pins[0])
       return res.status(error.status).json({code:error.code,...error.details})

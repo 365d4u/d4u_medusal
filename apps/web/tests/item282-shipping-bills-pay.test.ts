@@ -457,7 +457,7 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
           province: 'NY',
           country_code: 'us',
           postal_code: '10011',
-          phone: '5550199',
+          phone: '+12125552345',
         },
         billing_address: {
           first_name: 'Clara',
@@ -468,7 +468,7 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
           province: 'NY',
           country_code: 'us',
           postal_code: '10011',
-          phone: '5550199',
+          phone: '+12125552345',
         },
         items: [
           { title: 'Custom Engraving Adjustment', quantity: 1, unit_price: 120.5 },
@@ -626,6 +626,9 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
     origin = `http://${HOST}:${port}`
     await new Promise<void>((resolveClose) => probe.close(() => resolveClose()))
 
+    // Use the actual loopback origin for same-origin payment mutations.
+    env.APP_ORIGIN = origin
+    env.ALLOW_LOCAL_HTTP_AUTH_COOKIES = '1'
     const server = spawn(
       process.execPath,
       [cli, 'start', '-H', HOST, '-p', String(port)],
@@ -717,7 +720,7 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
       city: 'New York',
       province: 'NY',
       postalCode: '10022',
-      phone: '+12125550194',
+      phone: '+12125552345',
       ...overrides,
     }
     await targetPage.fill('#card-email', opts.email)
@@ -1259,6 +1262,16 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
     )
     await page.reload()
     await page.getByTestId('return-failed-notice').waitFor()
+    assert.equal(state.captureCalls.length, 0)
+
+    // Once the backend confirms no charge, a same-tab return can safely switch methods.
+    state.returnReplies.set(RETURN_REF_FAILED_REAL, {
+      status: 200, body: { status: 'failed', safe_to_retry: true, intent_id:'pi_failed_200_1' },
+    })
+    await page.reload()
+    await page.getByText(/haven’t been charged.*safely return/).waitFor()
+    assert.equal(await page.getByTestId('return-failed-notice').count(), 0)
+    assert.doesNotMatch(await page.getByRole('main').innerText(), /do not submit another payment/i)
     assert.equal(state.captureCalls.length, 0)
 
     // (4) R2 P2-2: 409 CAPTURE_REFUNDED clears the matching intent's captured-review lock
@@ -1812,7 +1825,9 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
     await page.goto(`/pay/${token}`)
     await page.getByRole('heading', { name: 'Custom Deposit', level: 1 }).waitFor()
 
-    // 1. All 5 channels render in canonical order on desktop Chromium (no native ApplePaySession)
+    assert.equal(await page.getByTestId('card-payment-method-ocean_applepay').count(), 1)
+    await page.getByTestId('card-payment-method-ocean_applepay').waitFor()
+    // All five channels render in canonical order on a capable device.
     const methodIds = await page
       .locator('[data-testid^="card-payment-method-"]')
       .evaluateAll((els) => els.map((el) => el.getAttribute('data-testid')))
@@ -1824,7 +1839,7 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
       'card-payment-method-afterpay',
     ])
 
-    // 1b. Exact 1:1 /payit-aligned single-line payment-method labels with native radio semantics (zero subtitles / Express / hosted checkout copy)
+    // 1b. Exact 1:1 /payit-aligned single-line payment-method labels with button-radio semantics (zero subtitles / Express / hosted checkout copy)
     const expectedLabels: Array<[string, string]> = [
       ['card-payment-method-paypal_ppcp', 'PayPal'],
       ['card-payment-method-ocean_card', 'Debit or Credit Card Payment'],
@@ -1833,9 +1848,11 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
       ['card-payment-method-afterpay', 'Afterpay'],
     ]
     for (const [testId, exactTitle] of expectedLabels) {
-      const label = page.locator('label').filter({ has: page.getByTestId(testId) })
+      const label = page.getByTestId(testId)
+      assert.equal(await label.getAttribute('role'), 'radio')
       const text = (await label.innerText()).trim()
-      assert.equal(text, exactTitle)
+      // Badge SVG text belongs to the same radio button, outside its title span.
+      assert.equal((await label.locator(':scope > span').nth(1).innerText()).trim(), exactTitle)
       assert.doesNotMatch(text, /hosted checkout/i)
       assert.doesNotMatch(text, /Fastest Checkout/i)
       assert.doesNotMatch(text, /\bExpress\b/i)
@@ -1845,9 +1862,9 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
       0
     )
 
-    // 2. Hosted Apple Pay is enabled on desktop Chromium without Safari-only lock copy
+    // 2. Hosted Apple Pay is enabled on a supported device
     const applePayRadio = page.getByTestId('card-payment-method-ocean_applepay')
-    const applePayLabel = page.locator('label').filter({ has: applePayRadio })
+    const applePayLabel = applePayRadio
     assert.equal(await applePayRadio.isDisabled(), false)
     assert.doesNotMatch(await applePayLabel.innerText(), /Safari \/ Apple Device Only/i)
     await applePayRadio.click()
@@ -2004,7 +2021,7 @@ describe('Item 282 · Real Next.js + Playwright Chromium E2E (/pay/[token], /pay
         methods: {
           paypal_ppcp: { enabled: false },
           ocean_card: { enabled: true },
-          ocean_applepay: { enabled: true },
+          ocean_applepay: { enabled: false },
           klarna: { enabled: false },
           afterpay: { enabled: true },
         },

@@ -429,6 +429,46 @@ function persistPurchaseMarker(key: string): void {
   } catch { /* In-memory dedup remains available. */ }
 }
 
+export function dispatchMetaRuleEvent(input: {
+  eventName: string
+  customEvent?: boolean
+  eventId: string
+  params?: Record<string, string | number | boolean>
+  value?: number
+  currency?: string
+}): boolean {
+  try {
+    const id = metaPixelId()
+    if (!id || typeof window === 'undefined' || typeof document === 'undefined') return false
+    const { pathname, search, hash } = window.location
+    if (
+      isSensitivePrivacyRoute(pathname) ||
+      hasSensitiveQueryParams(search) ||
+      hasSensitiveReferrer(document.referrer) ||
+      isSensitiveTrackingValue(hash) ||
+      isSensitiveTrackingValue(pathname)
+    ) {
+      return false
+    }
+    const pixel = publicPixel(window as PixelWindow, id)
+    const payload: Record<string, string | number | boolean> = {
+      ...(input.params ?? {}),
+      ...(input.value !== undefined
+        ? { value: input.value, currency: input.currency ?? 'USD' }
+        : {}),
+    }
+    pixel(
+      input.customEvent === false ? 'track' : 'trackCustom',
+      input.eventName,
+      payload,
+      { eventID: input.eventId }
+    )
+    return true
+  } catch {
+    return false
+  }
+}
+
 export function resetMetaPixelStateForTests(): void {
   for (const ackId of pendingAcks.keys()) settleAck(ackId, false)
   queuedPayments.length = 0

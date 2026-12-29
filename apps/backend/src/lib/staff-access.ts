@@ -16,6 +16,9 @@ export const STAFF_PAGES = [
   {id:'stories-publish',label:'Stories 发布',paths:[],api:[]},
   {id:'landing-edit',label:'落地页草稿编辑',paths:[],api:[]},
   {id:'landing-preview',label:'落地页草稿预览',paths:[],api:[]},
+  {id:'pay-cli-read',label:'收款账单 CLI 查看',paths:[],api:[]},
+  {id:'pay-cli-create',label:'收款账单 CLI 开单与分发',paths:[],api:[]},
+  {id:'pay-cli-manage',label:'收款账单 CLI 管理',paths:[],api:[]},
   {id:'store-settings-edit',label:'编辑店铺与网站设置',paths:['/settings/store'],api:['store-management/website','store-management/payments','store-management/payment-connections']},
   {id:'email-manage',label:'管理邮件模板与发信设置',paths:['/settings/store'],api:['email-management']},
   {id:'tracking-manage',label:'配置追踪渠道、派发与重放归因事件',paths:['/analytics/tracking'],api:['tracking']},
@@ -137,6 +140,8 @@ export function canPublishProducts(grant?: StaffGrant | null) {
 export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:string){
   if(!grant?.enabled)return false
   const resource=path.split('?')[0]
+  if (/^\/admin\/tracking\/inquiry-summary\/?$/.test(resource))
+    return method==='GET' && (grant.super_admin || grant.pages.some(p=>p==='tracking' || p==='tracking-manage'))
   const unified = grant.super_admin || grant.pages.includes('orders') || grant.pages.includes('custom-orders')
   if (/^\/admin\/order-progress(?:-links)?(?:\/|$)/.test(resource)) {
     return unified && (
@@ -200,6 +205,13 @@ export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:stri
     return method==='GET' ? has('email-log') || has('email-manage') :
       ['POST','PUT','DELETE'].includes(method) && has('email-manage')
   if (method==='POST' && clean==='/admin/email-management') return has('email-manage')
+  if (/^\/admin\/tracking\/(?:schema|rules|audit)(?:\/|$)/.test(clean)) {
+    const read = has('tracking') || has('tracking-manage')
+    if (method==='GET') return read && /^\/admin\/tracking\/(?:schema|rules|audit)$/.test(clean)
+    if (method==='POST' && /^\/admin\/tracking\/rules\/(?:validate|preview)$/.test(clean)) return read
+    return has('tracking-manage') && ((method==='PUT' && clean==='/admin/tracking/rules') ||
+      (method==='POST' && /^\/admin\/tracking\/rules\/(?:publish|rollback)$/.test(clean)))
+  }
   if (method==='PUT' && /^\/admin\/tracking\/channels\/[a-z0-9_]+(?:\/secret)?$/.test(clean)) return has('tracking-manage')
   if (method==='POST' && /^\/admin\/tracking\/(?:dispatch|feeds\/refresh|events\/[\w.:-]{1,200}\/replay|channels\/[a-z0-9_]+\/test-event)$/.test(clean)) return has('tracking-manage')
   if (method==='POST' && clean==='/admin/order-center/events/replay') return grant.custom_order_role==='admin'
@@ -207,10 +219,19 @@ export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:stri
   if (method==='POST' && /^\/admin\/customers\/cus_[\w-]+$/.test(clean)) return has('customers')
   if (method==='POST' && /^\/admin\/orders\/order_[\w-]+\/(?:cancel|fulfillments(?:\/[\w-]+\/(?:shipments|mark-as-delivered))?)$/.test(clean)) return has('orders')
   if (method==='GET' && clean==='/admin/stock-locations' && (has('orders') || has('products'))) return true
+  if (clean === '/admin/products/option-governance' || clean.startsWith('/admin/products/option-governance/')) {
+    if (!has('products')) return false
+    if (method === 'GET') {
+      return clean === '/admin/products/option-governance' || clean === '/admin/products/option-governance/products'
+    }
+    if (method === 'PUT') return clean === '/admin/products/option-governance/library'
+    if (method === 'POST') return /^\/admin\/products\/option-governance\/merge\/(?:preview|apply)$/.test(clean)
+    return false
+  }
   if (has('products')) {
     if (method==='GET' && /^\/admin\/sales-channels\/[\w-]+$/.test(clean)) return true
     if (method==='POST' && /^\/admin\/(?:uploads|product-tags|product-categories(?:\/pcat_[\w-]+)?|product-options\/opt_[\w-]+)$/.test(clean)) return true
-    if (method==='POST' && /^\/admin\/products(?:\/prod_[\w-]+(?:\/options\/batch|\/variants(?:\/variant_[\w-]+(?:\/inventory-items(?:\/[\w-]+)?)?)?)?)?$/.test(clean)) return true
+    if (method==='POST' && /^\/admin\/products(?:\/prod_[\w-]+(?:\/options\/(?:batch|opt_[\w-]+\/sync)|\/variants(?:\/variant_[\w-]+(?:\/inventory-items(?:\/[\w-]+)?)?)?)?)?$/.test(clean)) return true
     if (method==='DELETE' && /^\/admin\/(?:product-tags\/[\w-]+|products\/prod_[\w-]+\/variants\/variant_[\w-]+)$/.test(clean)) return true
   }
   if (/^\/admin\/custom-orders\/product-specs(?:\/[^/]+)?$/.test(clean)) {
@@ -303,6 +324,8 @@ export async function requireStaffAccess(req:any,_res:any,next:any){
   const ctx=req.auth_context
   if(ctx?.actor_type!=='user'||!ctx.actor_id)throw new MedusaError(MedusaError.Types.UNAUTHORIZED,'Administrator sign-in is required')
   const grant=await currentStaffGrant(ctx.actor_id)
+  if (/^\/admin\/tracking\/inquiry-summary\/?(?:\?|$)/.test(req.originalUrl) && !allowsStaffRequest(grant,req.method,req.originalUrl))
+    return _res.status(403).json({code:'FORBIDDEN'})
   if(!allowsStaffRequest(grant,req.method,req.originalUrl) ||
     (!grant?.super_admin && req.method==='POST' && !allowsDelegatedWrite(req.originalUrl,req.body)))throw new MedusaError(MedusaError.Types.FORBIDDEN,'This account has not been assigned access to this page or action.')
   if (!grant?.super_admin && ['POST','DELETE'].includes(req.method) && /^\/admin\/(?:products|product-options)(?:\/|\?|$)/.test(req.originalUrl)) {

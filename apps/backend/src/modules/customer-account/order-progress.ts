@@ -10,7 +10,7 @@ import { assertNoPending } from '../customization/card-recovery'
 import { sha256 } from '../payment-shared/security'
 import { issueFlowCard } from '../../workflows/customization/flow-card'
 import { assertSameOwner, checkCharge, matchNumbers, orderNumbers, manualProgressOrders, progressOwner, type ProgressOrder } from './progress-owner'
-import { confirmProgressQueue, revokeProgressNotice } from './progress-queue'
+import { assertProgressWritable, confirmProgressQueue, revokeProgressNotice } from './progress-queue'
 import { currentOrders, display, mediaGroups, readItems, readLink, repriceProgressItems } from './progress-read'
 export { resolveProgressLink, listProgressLinks, searchProgressCustomers } from './progress-read'
 
@@ -156,8 +156,8 @@ export async function issueProgressLink(db:Connection,raw:unknown,
   return transaction?transaction(activate):activate(db)
 }
 
-export async function revokeProgressLink(db:Connection,id:string):Promise<AdminOrderProgressRevokeResponse> {
-  const link=await revokeProgressNotice(db,'id',id)
+export async function revokeProgressLink(rt:CustomizationRuntime,id:string):Promise<AdminOrderProgressRevokeResponse> {
+  const link=await rt.transaction(tx=>revokeProgressNotice(tx,'id',id))
   if (!link) fail(404,'NOT_FOUND','Link not found')
   let short_link_revoked=false
   if (link.short_code) {
@@ -176,11 +176,11 @@ export async function confirmProgressLinkItems(rt:CustomizationRuntime,raw:Order
   const {token,mode,item_ids} = parsed.data
   // Policy reads use the raw pool too. Do not wait for a second connection
   // with a link lock held when many customers confirm at the same time.
-  const policy = await rt.oceanPolicy?.()
   return rt.transaction(async tx=>{
     const link = await readLink(tx,token,true)
     if (!link) fail(404,'NOT_FOUND','Link not found')
     if (link.expired) fail(410,'EXPIRED','Link expired')
+    await assertProgressWritable(tx,link.id)
     // All writers lock card -> allocation. The parent serializes confirmations
     // while gateway checkout and settlement take the card lock independently.
     const {rows:cards} = await tx.query(`SELECT id,status,paid_at,provider_payment_id FROM d4u_custom_payment_card
@@ -239,7 +239,7 @@ export async function confirmProgressLinkItems(rt:CustomizationRuntime,raw:Order
       return {item_type:'flow_order_milestone',progress_link_item_id:i.id,order_id:i.order_id,
         order_no:i.order_no,focus_stage:i.focus_stage,milestone_label:i.milestone_label,
         amount_cents:i.next_amount_cents,label:product_title+' · '+milestone,thumbnail_url}
-    }),policy)
+    }))
     if (link.expires_at.getTime()<=Date.now()) fail(410,'EXPIRED','Link expired')
     await tx.query(`INSERT INTO public.d4u_order_progress_confirm_batch
       (id,link_id,item_ids_key,payment_card_id,payment_card_token,total_amount_cents) VALUES ($1,$2,$3,$4,$5,$6)

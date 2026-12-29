@@ -1,3 +1,4 @@
+import { paymentFetch } from './payment-fetch.ts'
 import { SITE_CONTACT_CONFIG } from '../content/pages/contact-config.ts'
 import {
   ADDRESS_FIELD_ORDER,
@@ -70,16 +71,6 @@ export function checkoutAddressErrors(
   return validateCheckoutAddress(address, {
     postalRequiredMode: 'us_ca',
     allowedCountries: countries,
-    limits: {
-      first_name: 100,
-      last_name: 100,
-      address_1: 300,
-      address_2: 200,
-      city: 120,
-      province: 100,
-      postal_code: 50,
-      phone: 50,
-    },
     ...options,
   })
 }
@@ -116,6 +107,7 @@ export function hasFreeDelivery(cart: StorefrontCartView, address: DeliveryDesti
 
 export interface CheckoutAddressPayload {
   order_note?: string
+  order_notification_consent?: boolean
   email: string
   shipping_address: {
     first_name: string
@@ -184,7 +176,7 @@ export function describeCheckoutError(error: unknown): string {
       case 'PAYPAL_EVIDENCE_UNAVAILABLE':
         return 'We couldn’t verify your previous PayPal payment. Please try again in a moment. If you already paid, do not pay again.'
       case 'CANCELLATION_UNCONFIRMED':
-        return `Cancellation has not been confirmed. Please check the payment status or contact ${SITE_CONTACT_CONFIG.email.displayValue} before paying again.`
+        return 'We’re checking your previous payment. Please check its status again in a moment.'
       case 'ITEM_NOT_ELIGIBLE_FOR_STANDARD_CHECKOUT':
         return 'One or more pieces in your bag are no longer eligible for standard online checkout (out of stock or custom-quote only). Please review your bag.'
       case 'SALE_EXPIRED':
@@ -245,7 +237,7 @@ async function cartBffRequest<T>(
     ...(hasJsonBody ? { 'Content-Type': 'application/json' } : {}),
   }
 
-  const response = await fetchImpl(path, {
+  const {response,rawText} = await paymentFetch(fetchImpl,path, {
     method,
     headers,
     credentials: options.credentials ?? 'same-origin',
@@ -253,7 +245,6 @@ async function cartBffRequest<T>(
     ...(hasJsonBody ? { body: JSON.stringify(body) } : {}),
   })
 
-  const rawText = await response.text()
   let parsed: Record<string, unknown> = {}
   if (rawText) {
     try {
@@ -491,6 +482,9 @@ export async function saveCheckoutAddress(
   const body: Record<string, unknown> = {
     email: payload.email.trim(),
     ...(payload.order_note !== undefined && { order_note: payload.order_note }),
+    ...(payload.order_notification_consent !== undefined && {
+      order_notification_consent: payload.order_notification_consent,
+    }),
     shipping_address: payload.shipping_address,
     same_as_shipping: payload.same_as_shipping,
     ...(payload.same_as_shipping === false && payload.billing_address

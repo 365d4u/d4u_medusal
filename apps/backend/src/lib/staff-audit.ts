@@ -54,17 +54,21 @@ export function markAuditCommitted(req: MedusaRequest) {
   committed.add(req)
 }
 const cliPath = /^\/(admin\/catalog-cli|auth\/staff\/iam\/cli)(?:\/|$)/i
-const command = /^(?:feeds (?:status|audit|sample|refresh)|tracking (?:channels list|channel set|secret set|verify-meta (?:list|set|rm)|test-event|events list|replay|attribution show)|login|logout|whoami|pins (?:list|get|validate|set|prepend|remove|clear|diff|publish|revoke|history|rollback)|stories (?:list|get|media upload|validate|draft|prepend|diff|publish|history|rollback|revoke)|storefront config|category (?:schema|update|media upload|page (?:init|get|validate|draft|diff|revoke|publish|history|rollback|reset|revalidate))|landing (?:schema|validate|preview|get|status|refresh|revoke)|(?:catalog|product|category|reviews?|daily|customer-say) (?:get|list)|(?:catalog|reviews|daily) (?:validate|push|status)|catalog taxonomy|(?:catalog|daily) publish|daily unpublish|reviews (?:approve|hide|trash|policy))$/
-const fields = ['config','entity_patch','expected_live_version','confirm_publish','dry_run','version','slot','restore_entity','id','title','status','handle','sku','variants','items','products','images','media','price','quantity','metadata','description','options','roleIds','directGrant','revision','permissions','enabled','action','draft_id','limit','offset','q','search','sort','export','preview','from','to','category','rating','ids','handles','fields','order']
-const keys = (obj: unknown) => fields.filter(k => obj && Object.hasOwn(obj,k))
+const payCliPath = /^\/admin\/catalog-cli\/pay(?:\/|$)/i
+const command = /^(?:pay (?:create|list|get|link|resend|void|update-contact)|feeds (?:status|audit|sample|refresh)|tracking (?:schema|audit|rules (?:list|set|validate|preview|publish|rollback)|channels list|channel set|secret set|verify-meta (?:list|set|rm)|test-event|events list|summary|replay|attribution show)|login|logout|whoami|pins (?:list|get|validate|set|prepend|remove|clear|diff|publish|revoke|history|rollback)|stories (?:list|get|media upload|validate|draft|prepend|diff|publish|history|rollback|revoke)|storefront config|category (?:schema|update|media upload|page (?:init|get|validate|draft|diff|revoke|publish|history|rollback|reset|revalidate))|landing (?:schema|validate|preview|get|status|refresh|revoke)|(?:catalog|product|category|reviews?|daily|customer-say) (?:get|list)|(?:catalog|reviews|daily) (?:validate|push|status)|catalog taxonomy|(?:catalog|daily) publish|daily unpublish|reviews (?:approve|hide|trash|policy))$/
+const fields = ['rules','upsert','remove','expected_revision','target_version','restore_draft','confirm_production','hours','config','entity_patch','expected_live_version','confirm_publish','dry_run','version','slot','restore_entity','id','title','status','handle','sku','variants','items','products','images','media','price','quantity','metadata','description','options','from_values','to_value','sync_variant_titles','add_to_library','roleIds','directGrant','revision','permissions','enabled','action','draft_id','limit','offset','q','search','sort','export','preview','from','to','category','rating','ids','handles','fields','order','note','short','confirmed','contact_version']
+const payOnlyFields = ['email']
+const keys = (obj: unknown, pay = false) => (pay ? [...fields, ...payOnlyFields] : fields).filter(k => obj && Object.hasOwn(obj,k))
 // Before Express resolves a route (including early denials), retain only known literals.
-const literals = new Set(('admin tracking feeds audit sample auth staff store api internal exchange catalog-cli high-custom-pins stories prepend categories page draft diff history rollback reset revalidate category-preview iam cli start poll logout login console exchange callback whoami taxonomy products product-categories catalog media prepare complete reviews daily landing storefront schema config validate preview refresh revoke list status get upsert publish unpublish moderate orders custom-orders order-center actions invoices payment-cards order-progress order-progress-links order-progress-queue dismiss payment-bills drafts cancel refund capture customers customer-tools customer-profiles identities merge preview-codes store-management staff-access roles employees directory sync detail me users export download landing-preview storefront-preview handoff session').split(' '))
+const literals = new Set(('admin pay link resend void contact tracking rules inquiry-summary feeds audit sample auth staff store api internal exchange catalog-cli high-custom-pins stories prepend categories page draft diff history rollback reset revalidate category-preview iam cli start poll logout login console exchange callback whoami taxonomy products product-categories option-governance option-suggestions library sync apply catalog media prepare complete reviews daily landing storefront schema config validate preview refresh revoke list status get upsert publish unpublish moderate orders custom-orders order-center actions invoices payment-cards order-progress order-progress-links order-progress-queue dismiss payment-bills drafts cancel refund capture customers customer-tools customer-profiles identities merge preview-codes store-management staff-access roles employees directory sync detail me users export download landing-preview storefront-preview handoff session').split(' '))
 const internalId = /^(?:prod|order|cus|user|draft|role|review|daily|inv|pay|co|CO|pcol|variant|pcat|cpd|cpr|prv|ord|cart)_[a-zA-Z0-9_-]{1,80}$|^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i
 function target(req: MedusaRequest, path: string) {
   if (/^\/admin\/short-links(?:\/|$)/i.test(path)) {
     const template=/^\/admin\/short-links\/?$/i.test(path) ? '/admin/short-links' : '/admin/short-links/:namespace/:code/revoke'
     return {route_template:template,resource_type:'short-links',resource_id:null,action:req.method+' '+template}
   }
+  if (/^\/admin\/(?:catalog-cli\/)?tracking\/inquiry-summary\/?$/i.test(path))
+    return {route_template:path,resource_type:'tracking',resource_id:null,action:req.method+' '+path}
   const parts = path.split('/').filter(Boolean).slice(0,12)
   const route = req.route?.path
   const template = typeof route === 'string' && route.startsWith('/') && route.length > 1
@@ -101,6 +105,49 @@ export function staffAuditIdentity(req: MedusaRequest) {
   return identity(req,false)
 }
 
+export function payCliAuditRow(
+  req: MedusaRequest,
+  requestId: string,
+  start: number,
+  options: {
+    status_code: number
+    outcome: StaffAuditLog['outcome']
+    resource_id?: string | null
+    action?: string
+    summary?: Omit<StaffAuditLog['safe_summary_json'], 'body_keys' | 'query_keys'>
+  },
+): StaffAuditLog {
+  const rawPath = (req.originalUrl ?? '').split('?')[0]
+  const resolved = target(req, rawPath)
+  const version = req.get?.('x-d4u-cli-version')
+  const valid = isCatalogCliVersion(version) && version.length <= 32 ? version : null
+  const cmd = req.get?.('x-d4u-cli-command')
+  const ua = valid && req.get?.('user-agent') === 'd4u-cli/' + valid ? 'd4u-cli/' + valid : null
+  return {
+    id: randomUUID(),
+    request_id: requestId,
+    occurred_at: new Date().toISOString(),
+    ...identity(req, true),
+    http_method: req.method,
+    route_template: resolved.route_template,
+    action: options.action ?? resolved.action,
+    resource_type: 'pay',
+    resource_id: options.resource_id ?? resolved.resource_id,
+    status_code: options.status_code,
+    outcome: options.outcome,
+    cli_version: valid,
+    cli_command: cmd && cmd.length <= 64 && command.test(cmd) ? cmd : null,
+    ip_hash: null,
+    user_agent: ua,
+    duration_ms: Math.max(0, Math.round(performance.now() - start)),
+    safe_summary_json: {
+      body_keys: keys(req.body, true),
+      query_keys: keys(req.query, true),
+      ...(options.summary ?? {}),
+    },
+  }
+}
+
 function identity(req: MedusaRequest, cli: boolean) {
   if (hubPath.test(req.originalUrl?.split('?')[0] ?? '')) {
     const actor = hubActor(req)
@@ -133,7 +180,7 @@ export function staffAudit(req: MedusaRequest, res: MedusaResponse, next: () => 
   const cli = cliPath.test(path)
   const lookup = path === '/admin/staff/audit-logs'
   if (lookup) res.setHeader('Cache-Control','private, no-store')
-  const sensitive = /(?:preview|short-links|customer-tools|customer-profiles|export|download|staff-access|permissions|\/roles\b)/.test(path) ||
+  const sensitive = /(?:inquiry-summary|preview|short-links|customer-tools|customer-profiles|export|download|staff-access|permissions|\/roles\b)/.test(path) ||
     ['export','preview','download'].some(k => Object.hasOwn(req.query ?? {},k))
   if (cli || ['POST','PATCH','PUT','DELETE'].includes(req.method) || (sensitive && !lookup)) {
     const start = performance.now()
@@ -149,6 +196,7 @@ export function staffAudit(req: MedusaRequest, res: MedusaResponse, next: () => 
         const version = cli && req.get('x-d4u-cli-version')
         const cmd = cli && req.get('x-d4u-cli-command')
         const valid = isCatalogCliVersion(version) && version.length <= 32 ? version : null
+        const isPay = payCliPath.test(rawPath)
         auditQueue.add({
           id:randomUUID(), request_id:randomUUID(), occurred_at:new Date().toISOString(),
           ...identity(req,cli), ...resource, http_method:req.method,
@@ -156,7 +204,7 @@ export function staffAudit(req: MedusaRequest, res: MedusaResponse, next: () => 
           ip_hash:null, user_agent:valid && req.get('user-agent') === 'd4u-cli/'+valid ? 'd4u-cli/'+valid : null,
           duration_ms:Math.round(performance.now()-start), status_code:status,
           outcome:status === 401 || status === 403 || status === 426 ? 'denied' : status >= 400 ? 'error' : 'success',
-          safe_summary_json:{ body_keys:hub ? [] : keys(req.body), query_keys:hub ? [] : keys(req.query),
+          safe_summary_json:{ body_keys:hub ? [] : keys(req.body,isPay), query_keys:hub ? [] : keys(req.query,isPay),
             ...(hub && hubFailure(req,resource.route_template,resource.resource_id)),
             ...(status < 400 && nativeProductChanges.get(req)),
             ...(status >= 400 && {error_code:errorCode ?? (status === 426 ? 'CLI_UPGRADE_REQUIRED' : 'HTTP_'+status)}) },

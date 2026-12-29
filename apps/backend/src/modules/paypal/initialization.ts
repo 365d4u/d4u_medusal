@@ -4,7 +4,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 // request-local diagnostics, never attach them to session data or public views.
 export class CheckoutInitialization {
   constructor(readonly ref: string) {}
-  stage: 'workflow' | 'bind' | 'catalog' | 'payload' | 'oauth' | 'create_order' | 'approval_url' | 'save_action' = 'workflow'
+  stage: 'workflow' | 'bind' | 'catalog' | 'payload' | 'oauth' | 'prepare_order' | 'create_order' | 'approval_url' | 'save_action' = 'workflow'
   session?: string
   repeated = false
   status?: number
@@ -20,7 +20,7 @@ export class CheckoutInitialization {
 
   providerFailed(error: unknown) {
     this.firstError ??= error
-    if (!this.repeated && (this.rejected || ['bind','catalog','payload','oauth'].includes(this.stage))) this.unissuedSession=this.session
+    if (!this.repeated && (this.rejected || ['bind','catalog','payload','oauth','prepare_order'].includes(this.stage))) this.unissuedSession=this.session
   }
 
   // Only the individual Orders create call with this session's request ID

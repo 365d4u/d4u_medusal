@@ -99,6 +99,7 @@ import {
 
 export interface CustomProductDetailClientProps {
   product: ProductDetailView
+  unifiedDeposit?: boolean
   wishlistPending?: boolean
   children?: ReactNode
 }
@@ -284,6 +285,7 @@ function PeekFrame({
 
 export function CustomProductDetailClient({
   product,
+  unifiedDeposit = false,
   wishlistPending = false,
   children,
 }: CustomProductDetailClientProps) {
@@ -1416,6 +1418,14 @@ export function CustomProductDetailClient({
         })
       }
 
+      // The unified checkout authenticates members on /account and only
+      // issues their card when they submit the payment form.
+      if (unifiedDeposit) {
+        const cachedSnapshot = readFeedbackSessionSnapshot()
+        emitDepositStart(cachedSnapshot.status === 'authenticated' ? 'member' : 'guest')
+        openGuestDepositCheckout()
+        return
+      }
       const cached = readFeedbackSessionSnapshot()
       if (cached.status === 'authenticated') {
         emitDepositStart('member')
@@ -1461,6 +1471,7 @@ export function CustomProductDetailClient({
     },
     [
       showSelfServeDeposit,
+      unifiedDeposit,
       depositAuthBusy,
       depositRateLimitSeconds,
       closeCustomQuoteMenu,
@@ -1600,6 +1611,7 @@ export function CustomProductDetailClient({
         aria-label="Product lookbook gallery"
         tabIndex={hasMultipleSlides ? 0 : undefined}
         data-testid="custom-pdp-theater"
+        data-behavior-module="first_screen"
         data-slide-count={slides.length}
         data-active-slide={safeIndex}
         onKeyDown={handleTheaterKeyDown}
@@ -1645,6 +1657,7 @@ export function CustomProductDetailClient({
                   }
                 }}
                 data-testid="custom-pdp-theater-video"
+                data-track-id="product_video"
                 className="h-full w-full object-contain bg-[#060606] block"
               />
             ) : (
@@ -1805,6 +1818,7 @@ export function CustomProductDetailClient({
         <section
           id="pdp-buy-box"
           data-testid="custom-pdp-editorial-split"
+          data-behavior-module="pdp_editorial_details"
           className={`grid grid-cols-1 md:grid-cols-[1fr_auto] gap-3.5 md:gap-12 items-start pb-[18px] md:pb-7 border-b border-[#EAE7E1] ${
             customQuoteMenuOpen ? 'relative z-[39]' : ''
           }`}
@@ -1883,6 +1897,7 @@ export function CustomProductDetailClient({
           <div
             data-custom-pricing-kind={customPricingDisplay?.kind ?? 'quote_only'}
             data-pdp-quote-protected-zone="true"
+            data-track-id="price_section"
             className="w-full md:w-auto md:min-w-[310px] flex flex-col items-start md:items-end text-left md:text-right min-w-0"
           >
             <div
@@ -1976,6 +1991,7 @@ export function CustomProductDetailClient({
                     customQuoteMenuOpen ? customQuotePanelId : undefined
                   }
                   data-testid="pdp-custom-quote-cta"
+                  data-track-id="get_price_cta"
                   onClick={(event) => {
                     const pointerType =
                       typeof (event.nativeEvent as PointerEvent).pointerType ===

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { parseTrackingPublicConfig, type TrackingChannelKey, freshMetaFbc, isMetaClickId, isMetaFbc, META_FBC_MAX_AGE_MS, metaFbc, metaProductContentId, purchaseSignals,
+import { CrmInquiryWebhookSchema, parseTrackingPublicConfig, type TrackingChannelKey, freshMetaFbc, isMetaClickId, isMetaFbc, META_FBC_MAX_AGE_MS, metaFbc, metaProductContentId, purchaseSignals,
   parseAttributionV1, parseAttributionSnapshot, parseStoreTrackingAttribution, parseStoreTrackingEvent, SERVER_TRACKING_EVENTS,
   STORE_TRACKING_EVENTS, TRACKING_EVENTS, TrackingInputError, trackingIsoTime, trackingUnixSeconds } from '../src'
 
@@ -47,7 +47,7 @@ test('card views accept public numbers and invoice IDs but never private checkou
 })
 
 test('Store events cannot claim server identities, revenue or reserved keys',()=>{
-  assert.equal(new Set(TRACKING_EVENTS).size,15)
+  assert.equal(new Set(TRACKING_EVENTS).size,17)
   for (const event_name of STORE_TRACKING_EVENTS) {
     if (event_name==='open_contact_widget') continue // Web only, exercised separately below.
     const event = parseStoreTrackingEvent({...base,event_name,...(event_name==='contact' && {metadata:{channel:'email',placement:'faq'}}),items:[{item_id:'sku',quantity:1}]})
@@ -55,9 +55,24 @@ test('Store events cannot claim server identities, revenue or reserved keys',()=
     assert.equal(event.value_cents,null)
   }
   for (const patch of [...SERVER_TRACKING_EVENTS.map(event_name=>({event_name})),{event_name:'Purchase'},
-    {source:'server'},{event_id:'std_pay_123'},{event_id:'cust_reg_123'},{value_cents:1},{metadata:{api_key:'x'}},
+    {source:'server'},{event_id:'std_pay_123'},{event_id:'cust_reg_123'},{event_id:'crm_lead_1'},{event_id:'crm_contact_1'},{value_cents:1},{metadata:{api_key:'x'}},
     {items:[{item_id:'sku',quantity:0}]},{metadata:{search_term:'4111 1111 1111 1111'}},{event_id:'a'.repeat(201)}])
     assert.throws(()=>parseStoreTrackingEvent({...base,...patch}),TrackingInputError)
+})
+
+test('CRM inquiries accept only camelCase fields, decimal CRM IDs and UTC timestamps',()=>{
+  const body = {eventId:'evt',eventType:'inquiry.qualified',dedupKey:'crm_lead_9007199254740993',
+    occurredAt:'2026-12-22T10:45:12.123Z',workspaceId:'1',crmCustomerId:'9007199254740993',
+    conversationId:'012',messageId:null,channel:'live_chat',medusaCustomerId:null,
+    valueCents:0,currency:null,qualificationReason:'lifecycle:Price',qualificationSource:'ai',
+    attribution:{utmSource:'meta',anonymousId:'visitor'},firstTouchAttribution:{adId:'22'}}
+  assert.deepEqual(CrmInquiryWebhookSchema.parse(body),body)
+  for (const patch of [{eventId:''},{dedupKey:'x'.repeat(129)},{eventType:'inquiry.opened'},
+    {workspaceId:1},{crmCustomerId:'1e7'},{conversationId:'-1'},{channel:'x'.repeat(65)},
+    {occurredAt:'2026-12-22T09:00:00+01:00'},{qualificationSource:'other'},
+    {qualificationReason:'x'.repeat(129)},{valueCents:1.2},{valueCents:-1},{email:'a@example.org'},
+    {attribution:{utm_source:'ads'}},{firstTouchAttribution:{phone:'123'}},{attribution:{utmSource:'a@example.org'}}])
+    assert.equal(CrmInquiryWebhookSchema.safeParse({...body,...patch}).success,false)
 })
 
 test('attribution drops query strings and fragments, trims, enforces limits, and reserves trusted fields',()=>{

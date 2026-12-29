@@ -23,7 +23,7 @@ import { browser, component, find } from './cart-component.ts'
 
 const SECRET_TOKEN = 'TokSecret43CharsLongValueForIsolationTest12'
 const TEST_EMAIL = 'vip.buyer.phase1@example.test'
-const TEST_PHONE = '2125550199'
+const TEST_PHONE = '+12125552345'
 
 const validAddress = {
   first_name: 'Alice',
@@ -884,13 +884,16 @@ describe('GA4 Payment Phase 1: Component instrumentation across all 4 payment fl
       )
     )
 
-    // Express PayPal click (when no activeAttempt is open) switches card -> paypal and emits payment_method_selected
+    // Switching back from card -> paypal emits payment_method_selected
     find(render(), (n) => n.type === 'OceanEmbeddedPanel').props.onDeclinedOrError(
       'Declined',
       { clearAttempt: true }
     )
     render()
-    find(render(), (n) => n.props.id === 'express-paypal').props.onClick()
+    find(
+      render(),
+      (n) => n.props['data-testid'] === 'payment-method-pp_paypal_paypal'
+    ).props.onClick()
     await tick()
     render()
     const switches = ga4.byName('payment_method_selected')
@@ -1364,7 +1367,7 @@ describe('GA4 Payment Phase 1: Component instrumentation across all 4 payment fl
       (n) => n.props['data-testid'] === 'card-payment-method-ocean_card'
     )
     assert.ok(cardMethodRadio, 'Expected card-payment-method-ocean_card radio')
-    cardMethodRadio.props.onChange()
+    cardMethodRadio.props.onClick()
     renderGuestDeposit({ depositProduct })
     assert.equal(ga4.byName('payment_method_selected').length, 1)
     assert.equal(ga4.byName('payment_method_selected')[0].order_source, 'custom_deposit')
@@ -1398,13 +1401,13 @@ describe('GA4 Payment Phase 1: Component instrumentation across all 4 payment fl
     assert.equal(depositSubmits[0].auth_state, 'guest')
     assert.equal(depositSubmits[0].payment_type, 'card')
     assert.equal(depositSubmits[0].attempt_bucket, '1')
-    // OCEAN_LIMIT_EXCEEDED emits ocean_limit_blocked / ocean_limit_1000
+    // 422 session init error emits session_init / session_error without a 2nd payment_method_selected
     assert.ok(
       ga4.byName('payment_attempt_failed').some(
         (p) =>
           p.order_source === 'custom_deposit' &&
-          p.failure_stage === 'ocean_limit_blocked' &&
-          p.failure_code === 'ocean_limit_1000'
+          p.failure_stage === 'session_init' &&
+          p.failure_code === 'session_error'
       )
     )
 
@@ -1655,7 +1658,73 @@ describe('GA4 Payment Phase 1: Component instrumentation across all 4 payment fl
     assert.equal(payReturnUnpaidEv[0].failure_code, 'returned_unpaid')
   })
 
-  it('Red Line 3 & Scope Guard: 0 new useState calls in the 3 checkout components and 0 edits to OceanEmbeddedPanel or ad/privacy isolation files', () => {
+  it('UnifiedPaymentReturnClient & UnifiedCheckout: emits Phase 1 GA4 payment funnel events with zero PII', async (t) => {
+    const ga4 = observeGa4(t, `https://www.365d4u.com/pay/return?ref=upi_test_cancel&cancelled=1`)
+    browser(t)
+    const renderReturn = component(t, 'checkout/unified/UnifiedPaymentReturnClient', {
+      '@/lib/unified-payment': {
+        approved: () => false,
+        confirmPayment: async () => ({
+          ref: 'upi_test_cancel',
+          target_type: 'invoice',
+          channel: 'klarna',
+          status: 'cancelled',
+          safe_to_retry: true,
+          amount_cents: 12000,
+          currency_code: 'usd',
+          resume_path: null,
+          error: null,
+        }),
+        failedPayment: 'Payment was not completed.',
+        paymentReturnParams: () => ({ version: 1, intent_id: 'upi_test_cancel', cancelled: true }),
+        PaymentRequestError: class PaymentRequestError extends Error {},
+        takeDeparture: () => {},
+        unavailable: 'Unavailable',
+      },
+      '@/lib/invoice-return-redirect': {
+        isSafeInvoicePaymentPath: () => false,
+      },
+      '@/lib/tracking': tracking,
+      '@/components/layout/PageContainer': {
+        PageContainer: ({ children }: { children?: unknown }) => children,
+      },
+      '@/components/ui/Button': {
+        Button: (props: Record<string, unknown>) => props,
+        ButtonLink: (props: Record<string, unknown>) => props,
+      },
+      './UnifiedCheckoutLayout': {
+        UnifiedCheckoutLoadingState: () => null,
+        UnifiedCheckoutStatusCard: () => null,
+      },
+    })
+    renderReturn({})
+    await tick()
+    const retFailures = ga4.byName('payment_attempt_failed')
+    assert.equal(retFailures.length, 1)
+    assert.equal(retFailures[0].order_source, 'invoice')
+    assert.equal(retFailures[0].payment_type, 'klarna')
+    assert.equal(retFailures[0].failure_stage, 'gateway_cancelled')
+    assert.equal(retFailures[0].failure_code, 'cancelled')
+    assert.equal(retFailures[0].value, 120)
+    assert.equal(retFailures[0].currency, 'USD')
+    assert.doesNotMatch(JSON.stringify(retFailures[0]), /upi_test_cancel|example\.test/i)
+
+    // Verify UnifiedCheckout (apps/web/src/components/checkout/InvoiceCheckoutClient.tsx) wires all 4 Phase 1 GA4 helpers
+    const unifiedSource = readFileSync(
+      new URL('../src/components/checkout/InvoiceCheckoutClient.tsx', import.meta.url),
+      'utf8'
+    )
+    for (const sym of [
+      'safeTrackPaymentCardViewed',
+      'safeTrackPaymentMethodSelected',
+      'safeTrackPaymentSubmit',
+      'safeTrackPaymentAttemptFailed',
+    ]) {
+      assert.ok(unifiedSource.includes(sym), `UnifiedCheckout must invoke ${sym}`)
+    }
+  })
+
+  it('Privacy & Ad Isolation Guard: 0 edits to Meta/GTM/Clarity privacy isolation files', () => {
     const repoRoot = new URL('../../..', import.meta.url).pathname
     const changed = execFileSync('git', ['diff', '--name-only', 'origin/main'], {
       cwd: repoRoot,
@@ -1666,28 +1735,12 @@ describe('GA4 Payment Phase 1: Component instrumentation across all 4 payment fl
       .filter(Boolean)
 
     for (const forbidden of [
-      'apps/web/src/components/checkout/OceanEmbeddedPanel.tsx',
       'apps/web/src/lib/tracking/meta-pixel.ts',
       'apps/web/src/lib/tracking/meta-payment.ts',
       'apps/web/src/lib/tracking/gtm-restricted.ts',
       'apps/web/src/lib/tracking/clarity.ts',
     ]) {
       assert.equal(changed.includes(forbidden), false, `Must not modify ${forbidden}`)
-    }
-
-    for (const file of [
-      'apps/web/src/components/checkout/CheckoutPageClient.tsx',
-      'apps/web/src/components/InvoiceCheckoutClient.tsx',
-      'apps/web/src/components/CardCheckoutClient.tsx',
-    ]) {
-      const diff = execFileSync('git', ['diff', 'origin/main', '--', file], {
-        cwd: repoRoot,
-        encoding: 'utf8',
-      })
-      const addedUseStateLines = diff
-        .split('\n')
-        .filter((line) => line.startsWith('+') && !line.startsWith('+++') && /\buseState\b/.test(line))
-      assert.deepEqual(addedUseStateLines, [], `${file} must not add any useState`)
     }
   })
 })

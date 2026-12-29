@@ -326,7 +326,7 @@ test('overview preserves legacy fields and reports the configuration and delegat
     covers:['meta_capi_relay'],missing_env:[],note:relay.note})
   assert.match(relay.note,/Meta/)
   assert.deepEqual(ga,{key:'ga4_mp',status:'unconfigured',mode:'dry_run',implemented:true,enabled:false,
-    supported_events:['purchase','sign_up','refund'],missing_env:['ANALYTICS_GA4_MEASUREMENT_ID','ANALYTICS_GA4_API_SECRET','ANALYTICS_GA4_MP_ENABLED']})
+    supported_events:['purchase','sign_up','refund','contact','generate_lead'],missing_env:['ANALYTICS_GA4_MEASUREMENT_ID','ANALYTICS_GA4_API_SECRET','ANALYTICS_GA4_MP_ENABLED']})
   assert.deepEqual(direct,{key:'meta_capi',status:'delegated',delegated_to:'zernio',implemented:false,
     enabled:false,note:direct.note})
   assert.match(direct.note,/disabled/)
@@ -780,7 +780,7 @@ test('custom card Purchase uses the winning frozen billing identity, never owner
   const {pg,rt,draft,card} = await trackedFixture(t)
   const psp = protocolFixture()
   rt.intentGateway = psp.gateway
-  const address = {first_name:'Recipient',last_name:'Lee',address_1:'1 Ship St',phone:'2065550101',
+  const address = {first_name:'Recipient',last_name:'Lee',address_1:'1 Ship St',phone:'2065552101',
     country_code:'us',province:'WA',city:'Seattle',postal_code:'98101'}
   for (const state of ['valid','mismatch','missing']) {
     const order = await draft({attribution:{anonymous_id:'owner-id',first_touch:{fbp:'owner-cookie',landing_page:'/owner'}}})
@@ -789,7 +789,7 @@ test('custom card Purchase uses the winning frozen billing identity, never owner
       scope:{resolve:()=>rt},headers:{'x-forwarded-for':'127.0.0.1, 192.0.2.33','user-agent':'Card browser'},
       body:{payment_provider:'ocean_card',ocean_card_mode:'embedded',idempotency_key:state,terms_accepted:true,
         contact_version:1,email:'payer@example.test',shipping_address:address,same_address:false,
-        billing_address:{...address,first_name:'Pat',phone:'2065550123',city:'Boston',province:'MA',postal_code:'02110'}}})
+        billing_address:{...address,first_name:'Pat',phone:'2065552123',city:'Boston',province:'MA',postal_code:'02110'}}})
     assert.equal(response.status,201,JSON.stringify(response.data))
     const i = response.data
     assert.doesNotMatch(JSON.stringify(i),/Card browser|192\.0\.2\.33|payer_client/)
@@ -803,12 +803,12 @@ test('custom card Purchase uses the winning frozen billing identity, never owner
   assert.equal(calls.length,1)
   assert.equal(calls[0].eventName,'Purchase')
   assert.equal(calls[0].sourceUrl,'https://store.test/tracking/meta-payment')
-  assert.deepEqual(calls[0].user,{email:'payer@example.test',phone:'12065550123',firstName:'Pat',lastName:'Lee',
+  assert.deepEqual(calls[0].user,{email:'payer@example.test',phone:'12065552123',firstName:'Pat',lastName:'Lee',
     city:'Boston',state:'MA',zip:'02110',country:'us',ipAddress:'192.0.2.33',userAgent:'Card browser'})
   const results = await rows(pg)
   assert.equal(results.filter(r=>r.status==='failed' && r.last_error==='Card payer binding conflict').length,2)
   const logs = (await pg.query('SELECT * FROM d4u_tracking_delivery_log')).rows
-  assert.doesNotMatch(JSON.stringify([logs,results]),/payer@example|2065550123|1 Ship St|Boston|02110|Card browser|192\.0\.2\.33/)
+  assert.doesNotMatch(JSON.stringify([logs,results]),/payer@example|2065552123|1 Ship St|Boston|02110|Card browser|192\.0\.2\.33/)
 })
 
 test('private payment submissions keep only a page UUID and request context, never account or prior attribution',async t=>{

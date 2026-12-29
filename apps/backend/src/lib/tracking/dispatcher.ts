@@ -11,7 +11,8 @@ import { websiteTransaction } from '../../worker/enqueue'
 import { graphileTracking, queueTracking, repairTracking } from './queue'
 import { Quarantine } from '../notification-scan'
 import { purchaseEventId } from './authoritative'
-import { isGa4Conversion, MAX_TRACKING_BACKOFF_MS, type Delivery, type Identity, type TrackingDestinationAdapter } from './adapter'
+import { isCrmInquiry, isGa4Conversion, MAX_TRACKING_BACKOFF_MS, type Delivery, type Identity, type TrackingDestinationAdapter } from './adapter'
+import { verifiedInquiryEmail } from './crm-inquiry'
 import { Ga4MpTrackingAdapter } from './ga4-mp'
 import { ZernioTrackingAdapter } from './zernio'
 
@@ -101,7 +102,7 @@ export class TrackingDispatcher {
     // GA-only dispatch and replay leave Store events and manual custom
     // payments (including their refunds) available for Zernio when it resumes.
     return this.adapters.every(a=>a.subscription==='ga4_conversions')
-      ? `AND source='server' AND (event_name IN ('purchase','complete_registration')
+      ? `AND source='server' AND (event_name IN ('purchase','complete_registration','crm_inquiry_contacted','crm_inquiry_qualified')
           OR (event_name='order_refunded' AND order_type IN ('standard','invoice'))
           OR (event_name IN ('custom_payment_received','order_refunded')
             AND coalesce(payload_json->'metadata'->>'payment_card_id','')<>''))` : ''
@@ -297,6 +298,11 @@ export function trackingDispatcher(db: TrackingDatabase, readers: TrackingReader
   }
   async function identify(row:TrackingOutboxEvent):Promise<Identity> {
     // Resolve contact details just in time. They never enter the outbox.
+    if (isCrmInquiry(row.event_name)) {
+      const crm = row.payload_json.crm_customer_id
+      if (!row.customer_id || !crm || row.entity_type!=='customer' || row.entity_id!==row.customer_id) return {}
+      return {email:await verifiedInquiryEmail(db,row.customer_id,crm)}
+    }
     if (invoicePurchase(row)) return invoicePayer(readers,db,row)
     if (memberDepositRefund(row)) {
       // Partial refunds share the original tranche. Never expose the owner
