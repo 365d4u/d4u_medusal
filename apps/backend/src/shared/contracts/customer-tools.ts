@@ -115,9 +115,7 @@ export interface ChatHistoryPage {
   earlier: string | null
 }
 
-export interface PreviewChatHistoryResponse extends ChatHistoryPage {
-  empty_reason?: 'missing_customer_email'
-}
+export type PreviewChatHistoryResponse = import('./chat-preview').PreviewHistoryPage
 
 export interface PreviewStudioOrdersResponse {
   orders: StudioOrder[]

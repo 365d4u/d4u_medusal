@@ -7,7 +7,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import type { AddressInfo } from 'node:net'
 import { resolve } from 'node:path'
 import express from 'express'
-import { Pool } from 'pg'
+import { createHmac } from 'node:crypto'
 import cookies from 'cookie-parser'
 import session from 'express-session'
 import { createMedusaContainer } from '@medusajs/framework/utils'
@@ -35,7 +35,6 @@ import { auditQueue } from '../src/modules/staff-iam/audit-queue'
 import { registerWooLogRedaction } from '../src/lib/woocommerce-logging'
 import { PREVIEW_HEADERS, type StorefrontPreviewExchangeResponse } from '../src/shared/contracts'
 import { fixture } from './customization-fixture'
-import { chatFixture } from './chat-fixture'
 import { nativeReadFixture, linkPromotions } from './order-center-fixture'
 
 const issuePath = '/admin/customer-tools/preview-codes'
@@ -109,6 +108,7 @@ test('storefront preview through the Medusa file router with verified human IAM 
     IAM_REDIRECT_URI:origin+'/auth/staff/iam/callback',STAFF_IAM_TOKEN_ENCRYPTION_KEY:randomToken(),
     JWT_SECRET:randomToken(),COOKIE_SECRET:randomToken(),STOREFRONT_PREVIEW_INTERNAL_SECRET:secret,
   })
+  delete process.env.LIVE_CHAT_API_BASE_URL
   delete process.env.REDIS_URL
   await isolatedCache(t)
   const config = iamConfig()
@@ -496,7 +496,7 @@ test('storefront preview through the Medusa file router with verified human IAM 
       assert.deepEqual(await expect(studio,200,auth),{orders:[],count:0,empty_reason:'missing_customer_email'})
       assert.deepEqual(await expect(detailPath,404,auth),{code:'STUDIO_ORDER_NOT_FOUND'})
       assert.deepEqual(await expect(chat,200,auth),{
-        threads:[],selected:null,messages:[],earlier:null,empty_reason:'missing_customer_email',
+        channel:'all',messages:[],earlier:null,empty_reason:'missing_customer_email',
       })
       assert.deepEqual(await expect(media+'?key='+randomToken(),404,auth),{code:'MEDIA_UNAVAILABLE'})
     }
@@ -666,7 +666,7 @@ test('storefront preview through the Medusa file router with verified human IAM 
       await expect(path,401,{...auth,[PREVIEW_HEADERS.session]:randomToken()})
     }
     for (const suffix of ['/','/messages','/send','/media/','/media/other']) await expect(chat+suffix,403,auth)
-    for (const path of [chat+'?customer_id=cus_b',chat+'?email=b@example.test',chat+'?channel=email',chat+'?thread=1',
+    for (const path of [chat+'?customer_id=cus_b',chat+'?email=b@example.test',chat+'?channel=private',chat+'?channel=email&channel=all',chat+'?thread=1',
       chat+'?earlier='+key,chat+'?thread='+key+'&thread='+key,media,media+'?key=x',media+'?key='+key+'&key='+key,
       media+'?key='+key+'&url=https://example.test']) {
       assert.deepEqual(await expect(path,400,auth),{code:'INVALID_PREVIEW_REQUEST'})
@@ -675,32 +675,25 @@ test('storefront preview through the Medusa file router with verified human IAM 
     assert.ok(!logs.some(line => line.includes(key)))
   })
 
-  await t.test('chat preview uses the real read-only CRM queries, pagination and per-view media tickets',async t => {
+  await t.test('chat preview signs only internal reads with the current local owner and rechecks IAM before disclosure',async t => {
     const master = new Migration20261223052300(null!,null!)
     await master.up()
     for (const sql of master.getQueries()) await pg.query(String(sql))
     await pg.exec(`UPDATE d4u_flow_customer_staging SET crm_id='84001' WHERE flow_cus_id='CUS1';
       UPDATE d4u_flow_customer_email SET crm_id='84001' WHERE flow_cus_id='CUS1'`)
-    const crm = await chatFixture(t)
-    const sql: string[] = []
-    // Substitute only the CRM connection. Medusa, the Flow adapter and all visibility SQL run normally.
-    t.mock.method(Pool.prototype,'connect',async () => ({
-      async query(statement:string,params?:unknown[]) {
-        sql.push(statement)
-        return crm.query(statement,params)
-      },
-      release(){},
-    }))
-    const flowToken = randomToken()
-    Object.assign(process.env,{
-      FLOW_STUDIO_ORDERS_TOKEN:flowToken,ACCOUNT_CHAT_WORKSPACE_ID:'1',
-      ACCOUNT_CHAT_CRM_READ_URL:'postgresql://127.0.0.1:1/crm_db',ACCOUNT_CHAT_CRM_CA_BASE64:'dGVzdA==',
-      ACCOUNT_CHAT_CRM_TLS_NAME:'crm.example.test',
-    })
+    const previewSecret = randomToken()
+    const base = 'https://preview.example.test/chat-api'
+    delete process.env.LIVE_CHAT_API_BASE_URL
+    delete process.env.ACCOUNT_CHAT_CRM_READ_URL
+    process.env.LIVE_CHAT_JWT_SECRET = previewSecret
+    await pg.exec(`INSERT INTO d4u_customer_profile(customer_no,crm_id) VALUES ('CUS1','84001');
+      INSERT INTO d4u_customer_identity(id,customer_no,email_normalized,source)
+      VALUES ('CID_'||repeat('A',32),'CUS1','a@example.test','admin_manual')`)
     t.after(async () => {
       await restore()
       await mailbox('a@example.test')
-      await pg.exec("DELETE FROM customer WHERE id='cus_extra'")
+      await pg.exec("DELETE FROM customer WHERE id='cus_extra'; DELETE FROM d4u_customer_identity; DELETE FROM d4u_customer_profile")
+      delete process.env.LIVE_CHAT_API_BASE_URL
       flow.mock.mockImplementation(async () => Response.json({products:[]}))
     })
     await permissions('customers','orders')
@@ -711,7 +704,25 @@ test('storefront preview through the Medusa file router with verified human IAM 
     const other = headers(await exchange((await issue()).code))
     await mailbox(' A@Example.test ')
     await pg.exec("INSERT INTO customer(id,email,deleted_at) VALUES('cus_extra','a@example.test',now())")
-    const crmId = () => Response.json({crm_id:'84001'})
+    assert.deepEqual(await expect(chat,200,auth),{channel:'all',messages:[],earlier:null,empty_reason:'chat_not_configured'})
+    process.env.LIVE_CHAT_API_BASE_URL = base
+    const key = randomToken(), earlier = randomToken()
+    const emptyTimeline = () => Response.json({channel:'all',messages:[],earlier:null})
+    const decode = (url:unknown,init?:RequestInit)=>{
+      const headers = new Headers(init?.headers)
+      assert.equal(init?.method,'GET')
+      assert.equal(init?.redirect,'error')
+      assert.equal(headers.has('authorization') || headers.has('cookie'),false)
+      const [data,sig] = headers.get('x-chat-preview')!.split('.')
+      assert.equal(sig,createHmac('sha256',previewSecret).update('staff-preview-v1.'+data).digest('base64url'))
+      const claims = JSON.parse(Buffer.from(data,'base64url').toString())
+      assert.equal(claims.purpose,'staff_preview')
+      assert.equal(claims.exp-claims.iat,30)
+      assert.equal(claims.medusa_customer_id,'cus_a')
+      assert.equal(String(url),base+'/internal/preview/'+claims.request.resource)
+      assert.doesNotMatch(JSON.stringify(claims),/email|@|display_name|cus_code/)
+      return claims
+    }
     // A successful response must preserve both the guarded first chunk and the rest in order.
     const video = () => new Response(new ReadableStream<Uint8Array>({
       start(controller) {
@@ -722,32 +733,34 @@ test('storefront preview through the Medusa file router with verified human IAM 
     }),{status:206,headers:{
       'content-length':'4','content-range':'bytes 0-3/24','content-type':'video/mp4',
     }})
-    flow.mock.mockImplementation(async url => String(url).startsWith('https://img.3654u.top/') ? video() : crmId())
-    const start = flow.mock.callCount()
+    const calls:any[] = []
+    flow.mock.mockImplementation(async (url,init) => {
+      const a = decode(url,init)
+      calls.push(a)
+      if (a.view!==view.view_id) return new Response(null,{status:404})
+      if (a.request.resource==='media') return video()
+      return Response.json({channel:a.request.query.channel ?? 'all',messages:[{channel:'live_chat',
+        side:'customer',at:new Date().toISOString(),text:'hello',attachment:'video',
+        media:[{type:'video',key,originalUrl:'private'}],customer_id:'private'}],earlier,crm_id:'private'})
+    })
+    const auditCount = auditCapture.mock.callCount()
+    const before = db.query
+    const statements:string[] = []
+    const spy = t.mock.method(db,'query',async (sql:string,params:unknown[])=>{
+      statements.push(sql)
+      return before.call(db,sql,params)
+    })
     const page = await expect(chat,200,auth)
-    const [url,init] = flow.mock.calls[start].arguments
-    assert.equal(String(url),'https://flow.365d4u.cn/api/integrations/storefront/crm-id')
-    assert.deepEqual(JSON.parse(String(init?.body)),{email:'a@example.test'})
-    assert.equal(init?.redirect,'error')
-    assert.deepEqual(page.threads.map(row => row.channel),['instagram','whatsapp'])
-    assert.equal(page.messages.length,30)
-    assert.equal(page.messages.at(-2).side,'support')
-    assert.equal(page.selected,page.threads[0].key)
-    assert.ok(page.earlier)
-    assert.doesNotMatch(JSON.stringify(page),/private|example.test|3654u.top|crm_id|customer_id|conversation_id|originalUrl/)
-    const thread = chat+'?thread='+page.selected
-    const earlier = '&earlier='+page.earlier
-    const second = await expect(thread+earlier,200,auth)
-    assert.deepEqual(second.messages.map(row => row.text),['first','visible-1','visible-2','visible-3'])
-    assert.equal(second.earlier,null)
-    const whatsapp = chat+'?thread='+page.threads[1].key
-    assert.equal((await expect(whatsapp,200,auth)).messages[0].text,'second channel')
-    await expect(whatsapp+earlier,400,auth)
-    await expect(thread,404,other)
-    const files = page.messages.at(-1).media
-    assert.deepEqual(files.map(f => f.type),['image','video'])
-    const clip = media+'?key='+files[1].key
+    assert.equal(page.messages[0].channel,'live_chat')
+    assert.equal(calls[0].flow_crm_id,'84001')
+    assert.equal(calls[0].allow_crm_history,true)
+    assert.equal(calls[0].view,view.view_id)
+    assert.doesNotMatch(JSON.stringify(page),/private|crm_id|customer_id|originalUrl/)
+    await expect(chat+'?channel=live_chat&earlier='+page.earlier,200,auth)
+    assert.deepEqual(calls.at(-1).request.query,{channel:'live_chat',earlier})
+    const clip = media+'?key='+page.messages[0].media[0].key
     await expect(clip,404,other)
+    assert.notEqual(calls.at(-1).view,view.view_id)
     const beforeRanges = flow.mock.callCount()
     for (const range of ['bytes=-0','bytes=-000','bytes=8-5','bytes=0-4,6-7'])
       assert.deepEqual(await expect(clip,416,{...auth,range}),{code:'INVALID_RANGE'})
@@ -759,61 +772,26 @@ test('storefront preview through the Medusa file router with verified human IAM 
     assert.equal(partial.headers.get('content-range'),'bytes 0-3/24')
     assert.equal(partial.headers.get('cache-control'),'private, no-store')
     const [source,options] = flow.mock.calls.at(-1)!.arguments
-    assert.equal(String(source),'https://img.3654u.top/crm-inbox-video/video.mp4')
-    assert.deepEqual(options?.headers,{'Accept-Encoding':'identity',Range:'bytes=0-3'})
-    assert.equal(options?.redirect,'error')
-    assert.ok(sql.length > 0)
-    for (let i=0;i<sql.length;i+=3) {
-      assert.equal(sql[i],'BEGIN READ ONLY')
-      assert.match(sql[i+1],/^SELECT /)
-      assert.equal(sql[i+2],'ROLLBACK')
-    }
-    await t.test('local secondary email uses no Flow request, including media and revocation',async () => {
-      await pg.exec(`INSERT INTO d4u_customer_profile(customer_no,crm_id) VALUES ('CUS1','84001');
-        INSERT INTO d4u_customer_identity(id,customer_no,email_normalized,source)
-        VALUES ('CID_'||repeat('A',32),'CUS1','a@example.test','admin_manual')`)
-      try {
-        const local = headers(await exchange((await issue()).code))
-        const start = flow.mock.callCount()
-        const page = await expect(chat,200,local)
-        assert.equal(page.messages.length,30)
-        await expect(chat+'?thread='+page.selected+'&earlier='+page.earlier,200,local)
-        const path = media+'?key='+page.messages.at(-1).media[1].key
-        const result = await request(path,'GET',{...local,range:'bytes=0-3'})
-        assert.equal(result.text,'clip')
-        assert.equal(flow.mock.callCount(),start+1)
-        assert.match(String(flow.mock.calls[start].arguments[0]),/^https:\/\/img\./)
-        await pg.exec("UPDATE d4u_customer_identity SET status='revoked'")
-        await expect(path,401,local)
-        const blocked = headers(await exchange((await issue()).code))
-        assert.deepEqual((await expect(chat,200,blocked)).threads,[])
-        assert.equal(flow.mock.callCount(),start+1)
-      } finally {
-        await pg.exec("DELETE FROM d4u_customer_identity; DELETE FROM d4u_customer_profile")
-      }
-    })
-    await t.test('CRM absence, conflict, throttling and failure return safe results',async () => {
-      const before=sql.length
-      for (const response of [Response.json({crm_id:null}),new Response(null,{status:409}),
-        new Response(null,{status:429}),null]) {
-        flow.mock.mockImplementationOnce(async () => {
-          if (!response) throw new Error('a@example.test '+flowToken)
-          return response
-        })
-        assert.deepEqual(await expect(chat,200,auth),{threads:[],selected:null,messages:[],earlier:null})
-      }
-      assert.equal(sql.length,before, 'a prepared connection must not read data without an owner')
-    })
+    assert.equal(String(source),base+'/internal/preview/media')
+    assert.equal(new Headers(options?.headers).get('range'),'bytes=0-3')
+    assert.deepEqual(calls.at(-1).request.query,{key})
+    spy.mock.restore()
+    assert.equal(auditCapture.mock.callCount(),auditCount)
+    assert.ok(statements.length>0)
+    for (const sql of statements) assert.doesNotMatch(sql,/\b(?:INSERT|UPDATE|DELETE)\b/i)
+    flow.mock.mockImplementationOnce(async ()=>{throw Error('private')})
+    assert.deepEqual(await expect(chat,503,auth),{code:'CHAT_UNAVAILABLE'})
     await t.test('media rechecks after the first nonempty chunk and discloses zero bytes on denial',async () => {
       for (const [status,code,change] of [
         [403,'READ_ONLY_PREVIEW_FORBIDDEN',() => permissions('orders')],
         [401,'PREVIEW_EXPIRED',() => pg.exec('UPDATE d4u_staff_iam_session SET revoked_at=now()')],
         [401,'PREVIEW_EXPIRED',() => mailbox('changed@example.test')],
-        [409,'CHAT_ACCOUNT_CONFLICT',() => pg.exec("UPDATE customer SET deleted_at=NULL WHERE id='cus_extra'")],
+        // With a formal identity the scope expires before the mailbox conflict check.
+        [401,'PREVIEW_EXPIRED',() => pg.exec("UPDATE customer SET deleted_at=NULL WHERE id='cus_extra'")],
       ] as const) {
         let pulls = 0, cancelled = false
         flow.mock.mockImplementation(async url => {
-          if (!String(url).startsWith('https://img.3654u.top/')) return crmId()
+          if (!String(url).endsWith('/media')) return emptyTimeline()
           // Deliver 200 headers immediately. No prefetch: revoke only while a body read is pending.
           const body = new ReadableStream<Uint8Array>({
             async pull(controller) {
@@ -840,38 +818,49 @@ test('storefront preview through the Medusa file router with verified human IAM 
         await mailbox('a@example.test')
         await pg.exec("UPDATE customer SET deleted_at=now() WHERE id='cus_extra'")
       }
-      flow.mock.mockImplementation(async url => String(url).startsWith('https://img.3654u.top/') ? video() : crmId())
+      flow.mock.mockImplementation(async url => String(url).endsWith('/media') ? video() : emptyTimeline())
     })
     await t.test('in-flight change of live owner, mailbox or permission discards JSON and media',async () => {
       for (const path of [chat,clip]) {
         flow.mock.mockImplementationOnce(async () => {
           await pg.exec("UPDATE customer SET deleted_at=NULL WHERE id='cus_extra'")
-          return crmId()
+          return path===chat ? emptyTimeline() : new Response('clip',{headers:{'content-type':'video/mp4','content-length':'4'}})
         })
-        assert.deepEqual(await expect(path,409,auth),{code:'CHAT_ACCOUNT_CONFLICT'})
+        assert.deepEqual(await expect(path,401,auth),{code:'PREVIEW_EXPIRED'})
         await pg.exec("UPDATE customer SET deleted_at=now() WHERE id='cus_extra'")
         flow.mock.mockImplementationOnce(async () => {
           await mailbox('changed@example.test')
-          return crmId()
+          return path===chat ? emptyTimeline() : new Response('clip',{headers:{'content-type':'video/mp4','content-length':'4'}})
         })
         await expect(path,401,auth)
         await mailbox('a@example.test')
         flow.mock.mockImplementationOnce(async () => {
           await permissions('orders')
-          return crmId()
+          return path===chat ? emptyTimeline() : new Response('clip',{headers:{'content-type':'video/mp4','content-length':'4'}})
         })
         await expect(path,403,auth)
         await restore()
       }
       flow.mock.mockImplementation(async url => {
-        if (!String(url).startsWith('https://img.3654u.top/')) return crmId()
+        if (!String(url).endsWith('/media')) return emptyTimeline()
         await permissions('orders')
         return video()
       })
       assert.deepEqual(await expect(clip,403,{...auth,range:'bytes=0-3'}),{code:'READ_ONLY_PREVIEW_FORBIDDEN'})
     })
-    assert.ok(!logs.some(line => [secret,view.preview_token,view.view_id,flowToken,'a@example.test','visible-4',
-      page.selected,page.earlier,files[1].key].some(value => line.includes(value))))
+    await restore()
+    await pg.exec("UPDATE d4u_customer_identity SET status='revoked'")
+    await expect(chat,401,auth)
+    const blocked = headers(await exchange((await issue()).code))
+    flow.mock.mockImplementationOnce(async (url,init)=>{
+      const claims = decode(url,init)
+      assert.equal(claims.flow_crm_id,null)
+      assert.equal(claims.allow_crm_history,false)
+      return emptyTimeline()
+    })
+    await expect(chat,200,blocked)
+    assert.ok(!logs.some(line => [secret,view.preview_token,view.view_id,previewSecret,'a@example.test',
+      page.earlier,key].some(value => line.includes(value))))
   })
 
   await t.test('expiry, IAM revocation and Redis errors never fall back to customer credentials',async () => {

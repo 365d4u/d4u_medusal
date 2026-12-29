@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import type { Config } from '../config'
-import { crmHistoryPage } from '../contracts'
+import { crmHistoryPage, crmVisibleMessage } from '../contracts'
 
 const credentials = z.object({
   access_token:z.string().min(1),
@@ -10,7 +10,7 @@ type Grant = {bearer:string;refreshAt:number}
 
 // One cache per service instance. Concurrent imports share a grant request,
 // but a customer's pagination timeout must not cancel another customer's token.
-export function historyClient(c:Config) {
+export function historyClient(c:Config,preview=false) {
   const base = c.CRM_OPEN_API_BASE_URL
   const id = c.CRM_OPEN_API_CLIENT_ID
   const secret = c.CRM_OPEN_API_CLIENT_SECRET
@@ -54,7 +54,16 @@ export function historyClient(c:Config) {
         Authorization:'Bearer '+grant.bearer,'X-Workspace-Id':c.CRM_WORKSPACE_ID,
       }})
       if (response.ok) {
-        const page = crmHistoryPage.parse(await response.json())
+        const body = await response.json() as Record<string,unknown>
+        // Drop non-public rows individually for preview, without relaxing normal import validation.
+        if (preview) for (const key of ['messages','data']) {
+          const rows = body?.[key]
+          if (Array.isArray(rows) && rows.length<=50) body[key] = rows.filter(row=>
+            row && !row.is_deleted && !row.deleted_at && !row.recalled_at && !row.is_recalled &&
+            !row.is_internal_note && !row.customer_suppressed && !row.system_event && !row.is_test &&
+            crmVisibleMessage.safeParse(row).success)
+        }
+        const page = crmHistoryPage.parse(body)
         if ((page.canonical_crm_id && page.canonical_crm_id!==customer) ||
           page.messages.some(m=>m.workspace_id!==undefined && m.workspace_id!==c.CRM_WORKSPACE_ID))
           throw Error('CRM history scope mismatch')

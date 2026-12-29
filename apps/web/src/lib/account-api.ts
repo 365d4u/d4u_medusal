@@ -1,6 +1,7 @@
 import { setLiveChatAuthHint } from './live-chat/guards.ts'
 import { SITE_CONTACT_CONFIG } from '../content/pages/contact-config.ts'
 import { readChatWithRetry } from './chat-retry.ts'
+import { previewChannel, previewHistoryPage, type PreviewHistoryPage } from '@d4u/contracts/chat-preview'
 import type { ChatHistoryPage, PreviewStudioOrdersResponse } from '@d4u/contracts/customer-tools'
 import { studioDetailKey, studioOrderNumber } from '../../../../packages/contracts/src/studio-order.ts'
 import type { StudioOrder, StudioOrderDetail } from '@d4u/contracts/studio-order'
@@ -1388,9 +1389,13 @@ export async function fetchStudioOrder(
   return result.order
 }
 
-export type ChatThread = ChatHistoryPage['threads'][number]
-export type ChatChannel = ChatThread['channel']
+export type ChatChannel = PreviewHistoryPage['channel']
+export type ChatThread = Omit<ChatHistoryPage['threads'][number], 'channel' | 'last_at'> & {
+  channel: ChatChannel
+  last_at?: string
+}
 export type ChatEntry = {
+  channel?: Exclude<ChatChannel, 'all'>
   side: 'customer' | 'support'
   media?: { key: string; type: 'image' | 'video' }[]
   at: string
@@ -1402,7 +1407,8 @@ export type ChatHistory = {
   selected: string | null
   messages: ChatEntry[]
   earlier: string | null
-  empty_reason?: 'missing_customer_email'
+  empty_reason?: PreviewHistoryPage['empty_reason']
+  partial?: boolean
 }
 
 export function fetchChatHistory(
@@ -1413,7 +1419,7 @@ export function fetchChatHistory(
   fetchImpl?: typeof fetch
 ) {
   const params = new URLSearchParams()
-  if (thread) params.set('thread', thread)
+  if (thread) params.set(fetchImpl && previewChannel.safeParse(thread).success ? 'channel' : 'thread', thread)
   if (earlier) params.set('earlier', earlier)
   const path = '/account/api/chat-history' + (params.size ? '?' + params : '')
   return readChatWithRetry(signal, async (attemptSignal, headers) => {
@@ -1422,8 +1428,21 @@ export function fetchChatHistory(
       headers,
       fetchImpl,
     })
+    if (fetchImpl && 'channel' in page) {
+      const parsed = previewHistoryPage.safeParse(page)
+      if (!parsed.success || parsed.data.channel !== (thread ?? 'all')) {
+        throw new StoreApiError(502, 'INVALID_CHAT_RESPONSE', 'Invalid chat response')
+      }
+      // Use the same scroll anchor, transcript window and retry logic as the archived thread view.
+      const timeline: ChatHistory = {
+        ...parsed.data,
+        selected: parsed.data.channel,
+        threads: previewChannel.options.map(channel => ({ channel, key: channel, instagram_handle: null })),
+      }
+      return timeline
+    }
     if (!Array.isArray(page.threads) || !Array.isArray(page.messages) ||
-        page.threads.some(row => !row?.key || !Number.isFinite(Date.parse(row.last_at))) ||
+        page.threads.some(row => !row?.key || !Number.isFinite(Date.parse(row.last_at ?? ''))) ||
         page.messages.some(row => !Number.isFinite(Date.parse(row?.at)) ||
           (row.media != null && !Array.isArray(row.media))) ||
         (page.selected === null ? page.threads.length > 0 || page.messages.length > 0

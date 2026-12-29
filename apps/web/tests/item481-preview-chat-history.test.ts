@@ -144,7 +144,9 @@ describe('Item 481: Read-Only Preview Chat History BFF, Binary Media Proxy & Cli
       `email=elena@example.com`,
       `customer_id=cus_1`,
       `crm_id=12345`,
-      `channel=instagram`,
+      `channel=unknown`,
+      `channel=instagram&channel=all`,
+      `channel=all&thread=${VALID_THREAD_KEY}`,
       `limit=10`,
       `offset=0`,
       `thread=${VALID_THREAD_KEY}&extra=1`,
@@ -799,6 +801,35 @@ describe('Item 481: Read-Only Preview Chat History BFF, Binary Media Proxy & Cli
       isStorefrontPreviewApiPath(`/account/preview-orders/${VALID_43_VIEW}/chat-history`),
       false
     )
+  })
+
+  it('validates the all-channel timeline and forwards only scoped GET filters and opaque cursors', async () => {
+    const channels = ['live_chat','whatsapp','instagram','imessage','facebook','email','apple_messages']
+    for (const channel of ['all', ...channels]) {
+      const query = `?channel=${channel}&earlier=${VALID_EARLIER_CURSOR}`
+      const suffix = '/chat-history' + query
+      assert.equal(rewriteToPreviewApiPath(VALID_43_VIEW, '/account/api' + suffix),
+        `/account/preview-orders/${VALID_43_VIEW}/api${suffix}`)
+      const result = await handlePreviewResourceRead(
+        new Request(`https://www.365d4u.com/account/preview-orders/${VALID_43_VIEW}/api${suffix}`, {
+          headers: { cookie: `${PREVIEW_COOKIE_NAME_SECURE}=${VALID_43_TOKEN}` },
+        }),
+        { view: VALID_43_VIEW, resource: ['chat-history'] },
+        { env: PROD_ENV, fetchImpl: async (url,init) => {
+          assert.equal(init?.method, 'GET')
+          assert.equal(String(url), 'http://127.0.0.1:9000/api/internal/storefront-preview' + suffix)
+          const messages = (channel==='all' ? channels : [channel]).map(channel => ({
+            channel, side:'customer', at:'2026-01-01T00:00:00Z', text:'hello', attachment:'image',
+            media:[{type:'image',key:VALID_MEDIA_KEY,originalUrl:'PRIVATE'}], crm_message_id:'PRIVATE',
+          }))
+          return Response.json({ channel, messages, earlier:null, token:'PRIVATE' })
+        } }
+      )
+      assert.equal(result.status, 200)
+      const page = await result.json()
+      assert.doesNotMatch(JSON.stringify(page), /PRIVATE/)
+      assert.deepEqual(page.messages.map((m: {channel:string})=>m.channel), channel==='all' ? channels : [channel])
+    }
   })
 
   it('enforces CSP self media/img, zero backdrop-blur, zero /_next/image, and safe preview reuse in AccountChatHistory', async () => {

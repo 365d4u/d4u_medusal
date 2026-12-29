@@ -53,6 +53,8 @@ const OmniLiveChat = dynamic(
 )
 
 const channels: Record<ChatChannel, string> = {
+  all: 'All channels',
+  live_chat: 'Live Chat',
   instagram: 'Instagram',
   whatsapp: 'WhatsApp',
   imessage: 'iMessage',
@@ -88,6 +90,7 @@ function businessName(thread: ChatThread) {
 }
 
 function threadLabel(thread: ChatThread, index?: number) {
+  if (!thread.last_at) return channels[thread.channel]
   const day = date.format(new Date(thread.last_at))
   const name = businessName(thread)
   if (name || thread.channel === 'instagram') return `${name ?? channels.instagram} · ${day}`
@@ -114,6 +117,8 @@ function BusinessAvatar({ channel, name }: { channel: ChatChannel; name: string 
     )
   }
   const background = {
+    all: 'bg-[#0b0b0b]',
+    live_chat: 'bg-[#0b0b0b]',
     instagram: 'bg-[#AD326C]',
     whatsapp: 'bg-[#128C65]',
     facebook: 'bg-[#1877F2]',
@@ -245,7 +250,7 @@ function ChatMediaItem({
         ref={dialog}
         aria-label="Full-size photo"
         data-testid="chat-media-lightbox"
-        className="m-auto bg-transparent p-0 backdrop:bg-black/85"
+        className="m-auto min-h-14 min-w-14 bg-transparent p-0 backdrop:bg-black/85"
         onClose={() => setExpanded(false)}
         onClick={() => dialog.current?.close()}
       >
@@ -300,10 +305,15 @@ const Message = memo(function Message({
       className={`flex flex-col gap-1 ${mine ? 'items-end' : 'items-start'}`}
     >
       <div className={`flex max-w-full items-center gap-2 text-[11px] text-[#656565] ${isPreview ? '' : 'max-md:px-1 max-md:text-[#78746C]'}`}>
-        {!mine && <BusinessAvatar channel={channel} name={business} />}
+        {!mine && !isPreview && <BusinessAvatar channel={channel} name={business} />}
         <span className={mine ? 'font-medium max-md:text-[#59554E]' : 'min-w-0 text-xs font-semibold text-[#333] [overflow-wrap:anywhere]'}>
           {mine ? (isPreview ? 'Customer' : 'You') : business}
         </span>
+        {isPreview && message.channel && (
+          <span data-testid="chat-message-channel" className="rounded border border-black/20 px-1.5 py-0.5 font-medium text-[#0b0b0b]">
+            {channels[message.channel]}
+          </span>
+        )}
         <time dateTime={message.at} className="shrink-0 tabular-nums">
           {time.format(new Date(message.at))}
         </time>
@@ -311,7 +321,7 @@ const Message = memo(function Message({
       <div
         className={isPreview
           ? `max-w-[90%] sm:max-w-[78%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed space-y-1.5 ${
-              mine ? 'bg-[#111] text-white rounded-tr-sm' : 'bg-[#F4F4F4] text-[#111] rounded-tl-sm'
+              mine ? 'bg-[#0b0b0b] text-white rounded-tr-sm' : 'border border-black/15 bg-[#ffffff] text-[#0b0b0b] rounded-tl-sm'
             }`
           : `max-md:max-w-[88%] md:max-w-[78%] rounded-2xl px-4 py-2.5 max-md:text-[14px] max-md:leading-[1.5] md:text-sm md:leading-relaxed space-y-1.5 ${
               mine
@@ -541,7 +551,7 @@ export function ChatContent({ ctx }: { ctx: AccountShellContext }) {
       setWindowStart(keepTail ? page.messages.length : 0)
       setData(old =>
         earlier && old && old.selected === page.selected && page.selected === thread
-          ? { ...page, messages: [...page.messages, ...old.messages] }
+          ? { ...page, partial: old.partial || page.partial, messages: [...page.messages, ...old.messages] }
           : page
       )
     } catch (err) {
@@ -702,7 +712,7 @@ export function ChatContent({ ctx }: { ctx: AccountShellContext }) {
           message={m}
           threadKey={selected.key}
           channel={selected.channel}
-          business={business}
+          business={isPreview && m.channel ? '365D4U Support' : business}
           isPreview={isPreview}
           resolveMediaUrl={resolveMediaUrl}
         />
@@ -713,7 +723,7 @@ export function ChatContent({ ctx }: { ctx: AccountShellContext }) {
   // Keep the read-only layout independent of storefront contact actions and mobile navigation.
   if (isPreview) {
     return (
-      <div className="space-y-5 min-w-0" aria-busy={busy} data-testid="account-chat-history">
+      <div className="space-y-5 min-w-0 bg-[#ffffff] text-[#0b0b0b]" aria-busy={busy} data-testid="account-chat-history">
         <div className="flex items-center justify-between gap-2">
           <h1 className="font-serif-luxury text-3xl sm:text-4xl font-semibold">Chat History</h1>
           <Button
@@ -734,7 +744,9 @@ export function ChatContent({ ctx }: { ctx: AccountShellContext }) {
         {busy && retry > 0 && <p role="status" className="text-sm text-[#595959]">Reconnecting to chats…</p>}
         {!data ? (
           busy && !retry && <p role="status" className="text-sm text-[#595959]">Loading chats…</p>
-        ) : isPreview && data.empty_reason === 'missing_customer_email' ? (
+        ) : data.empty_reason === 'chat_not_configured' ? (
+          <p role="status" className="py-12 text-center text-sm">Chat history is unavailable because Live Chat is not configured.</p>
+        ) : data.empty_reason === 'missing_customer_email' ? (
           <div
             data-testid="preview-chat-missing-email"
             className="rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] px-5 py-10 text-center space-y-2"
@@ -755,6 +767,7 @@ export function ChatContent({ ctx }: { ctx: AccountShellContext }) {
           </div>
         ) : (
           <>
+            {data.partial && <p role="status" className="text-sm">Some channel history is unavailable. Refresh to try again.</p>}
             <div className="flex flex-wrap gap-2" role="group" aria-label="Chat channels" data-testid="chat-channels">
               {available.map(channel => (
                 <button
@@ -765,7 +778,7 @@ export function ChatContent({ ctx }: { ctx: AccountShellContext }) {
                   disabled={busy}
                   onClick={() => void load(data.threads.find(t => t.channel === channel)?.key ?? null)}
                   className={`rounded-full border px-4 py-2 text-sm font-medium transition-colors cursor-pointer ${
-                    channel === selected.channel ? 'border-[#111] bg-[#111] text-white' : 'border-[#DDD] bg-[#FFFFFF] hover:border-black'
+                    channel === selected.channel ? 'border-[#0b0b0b] bg-[#0b0b0b] text-white' : 'border-[#DDD] bg-[#FFFFFF] hover:border-black'
                   }`}
                 >
                   {channels[channel]}
@@ -810,6 +823,12 @@ export function ChatContent({ ctx }: { ctx: AccountShellContext }) {
                   >
                     <ArrowUp size={13} aria-hidden />{busy ? 'Loading…' : 'Earlier messages'}
                   </button>
+                )}
+                {!busy && !data.messages.length && !data.partial && (
+                  <p data-testid="chat-empty-state" className="py-8 text-center text-sm">
+                    {data.earlier ? 'No matches in this page. Check earlier messages.' :
+                      selected.channel === 'all' ? 'No conversations yet.' : 'No messages on this channel.'}
+                  </p>
                 )}
                 {busy && data.messages.length === 0 ? (
                   <p role="status" className="text-center text-sm text-[#595959] py-8">

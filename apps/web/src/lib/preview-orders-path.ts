@@ -34,7 +34,7 @@ export type PreviewNavigateTarget = 'products' | 'orders' | 'chat-history'
 
 export const PREVIEW_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/
 export const PREVIEW_RESOURCE_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/
-export const PREVIEW_CHAT_TOKEN_PATTERN = /^[A-Za-z0-9_-]{32,512}$/
+export const PREVIEW_CHAT_TOKEN_PATTERN = /^[A-Za-z0-9_-]{32,4096}$/
 const PREVIEW_HANDSHAKE_NONCE_PATTERN = /^[A-Za-z0-9_-]{16,128}$/
 
 export function buildPreviewChatMediaUrl(

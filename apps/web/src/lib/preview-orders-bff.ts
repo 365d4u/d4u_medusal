@@ -1,3 +1,5 @@
+import { previewChatParams } from './preview-chat-query.ts'
+import { previewHistoryPage } from '@d4u/contracts/chat-preview'
 import {
   PREVIEW_HEADERS,
   PREVIEW_SESSION_TTL_SECONDS,
@@ -776,54 +778,11 @@ export function parsePreviewCustomOrdersQuery(
 export function parsePreviewChatHistoryQuery(
   searchParams: URLSearchParams
 ): { ok: true; queryString: string } | { ok: false; response: Response } {
-  const seen = new Set<string>()
-  let thread: string | null = null
-  let earlier: string | null = null
-
-  for (const [key, value] of searchParams.entries()) {
-    if ((key !== 'thread' && key !== 'earlier') || seen.has(key)) {
-      return {
-        ok: false,
-        response: previewJsonResponse(
-          {
-            code: 'INVALID_PREVIEW_REQUEST',
-            message: `Unsupported query parameter: ${key}`,
-          },
-          { status: 400 }
-        ),
-      }
-    }
-    if (!PREVIEW_CHAT_TOKEN_PATTERN.test(value)) {
-      return {
-        ok: false,
-        response: previewJsonResponse(
-          { code: 'INVALID_PREVIEW_REQUEST', message: `Invalid ${key}` },
-          { status: 400 }
-        ),
-      }
-    }
-    seen.add(key)
-    if (key === 'thread') thread = value
-    else earlier = value
+  const qs = previewChatParams(searchParams)
+  if (qs === null) return {
+    ok: false,
+    response: previewJsonResponse({code:'INVALID_PREVIEW_REQUEST'}, {status:400}),
   }
-
-  if (earlier !== null && thread === null) {
-    return {
-      ok: false,
-      response: previewJsonResponse(
-        {
-          code: 'INVALID_PREVIEW_REQUEST',
-          message: 'The earlier cursor requires a thread parameter.',
-        },
-        { status: 400 }
-      ),
-    }
-  }
-
-  const out = new URLSearchParams()
-  if (thread !== null) out.set('thread', thread)
-  if (earlier !== null) out.set('earlier', earlier)
-  const qs = out.toString()
   return { ok: true, queryString: qs ? `?${qs}` : '' }
 }
 
@@ -1172,6 +1131,10 @@ function buildSafePreviewChatErrorResponse(
 function sanitizePreviewChatHistoryPayload(
   body: Record<string, unknown>
 ): Record<string, unknown> | null {
+  if ('channel' in body) {
+    const parsed = previewHistoryPage.safeParse(body)
+    return parsed.success ? parsed.data : null
+  }
   const threads = publicChatThreads(body.threads)
   if (!threads || !Array.isArray(body.messages)) {
     return null

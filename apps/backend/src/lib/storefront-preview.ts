@@ -3,8 +3,8 @@ import { customerOrderAccess, hasFormalDecision } from '../modules/customer-acco
 import { noteAuditActor } from '../modules/staff-iam/audit-actor'
 import type { AuthenticatedMedusaRequest, MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
 import type { RequestHandler } from 'express'
-import { createHmac } from 'node:crypto'
-import { chatHistory, chatMedia, parseChatMediaKey, parseChatQuery } from '../adapters/chat-history'
+import { previewRequest, previewService } from '../adapters/chat-preview'
+import { resolveLocalChatOwner } from '../modules/customer-account/chat-owner'
 import { chatStep, traceChat } from '../adapters/chat-diagnostics'
 import { streamChatMedia } from '../adapters/chat-media'
 import { parseChatMediaRange } from '../shared/contracts/chat-media-range'
@@ -308,35 +308,36 @@ export function previewChat(resource: 'history' | 'media') {
       chatStep('verify_account')
       const { customerId, viewId, allowed_chat_history } = await readPreviewSession(req)
       if (!allowed_chat_history) forbidden()
-      const query = resource === 'media' ? parseChatMediaKey(req.query) : parseChatQuery(req.query)
+      const request = previewRequest(resource,req.query)
       if (resource === 'media' && req.headers.range !== undefined && !parseChatMediaRange(req.headers.range))
         throw new PreviewError(416, 'INVALID_RANGE')
       const email = await previewMailbox(customerId, 'CHAT_ACCOUNT_CONFLICT')
-      if (!email) {
-        if (resource === 'media') throw new PreviewError(404, 'MEDIA_UNAVAILABLE')
+      const service = previewService()
+      if (!service) {
+        if (request.resource === 'media') throw new PreviewError(404,'MEDIA_UNAVAILABLE')
         const empty: PreviewChatHistoryResponse = {
-          threads: [], selected: null, messages: [], earlier: null, empty_reason: 'missing_customer_email',
+          channel:request.query.channel ?? 'all',messages:[],earlier:null,
+          empty_reason:email ? 'chat_not_configured' : 'missing_customer_email',
         }
         return res.json(empty)
       }
 
-      // Separate preview tickets from real account sessions and from every other view.
-      const account = {
-        id: customerId, email, family: 'storefront-preview:' + viewId, audience: 'staff-preview' as const,
-        secret: createHmac('sha256', iamConfig().key).update('d4u/storefront-preview/chat/v1:' + viewId).digest('base64url'),
-      }
+      const resolve = () => email ? resolveLocalChatOwner(accountDatabase(pool()),{id:customerId,email}) : null
+      const owner = await resolve()
+      const upstream = service(viewId,customerId,owner,request)
       async function recheck() {
         const current = await readPreviewSession(req)
         if (!current.allowed_chat_history) forbidden()
         if (current.viewId !== viewId || current.customerId !== customerId ||
             await previewMailbox(customerId, 'CHAT_ACCOUNT_CONFLICT') !== email) expired()
+        const next = await resolve()
+        if (!!owner !== !!next || owner?.crm_id !== next?.crm_id || owner?.cus_code !== next?.cus_code) expired()
       }
-      if (typeof query === 'string') {
-        const file = await chatMedia(account, query)
-        await recheck()
-        return await streamChatMedia(file, req.headers.range, res, fetch, async () => { await recheck(); await file.recheck() })
+      if (request.resource === 'media') {
+        return await streamChatMedia({type:'preview',url:upstream.endpoint},req.headers.range,res,
+          (_,init)=>upstream.get(init ?? {}),recheck)
       }
-      const page: PreviewChatHistoryResponse = await chatHistory(account, query)
+      const page = await upstream.history()
       chatStep('recheck_account')
       await recheck()
       return res.json(page)
@@ -353,7 +354,7 @@ export function previewChat(resource: 'history' | 'media') {
   }
   if (resource === 'media') return handle
   return (req:MedusaRequest,res:MedusaResponse) => traceChat(req.headers,
-    req.query.earlier ? 'earlier' : req.query.thread ? 'thread' : 'list', () => handle(req,res))
+    req.query.earlier ? 'earlier' : req.query.channel ? 'thread' : 'list', () => handle(req,res))
 }
 
 export function previewOrders(resource: 'center' | 'custom' | 'studio' | 'unified', mode: 'list' | 'detail') {

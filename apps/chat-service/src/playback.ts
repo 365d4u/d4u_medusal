@@ -22,7 +22,7 @@ const accepted = {
   video:/^video\/(mp4|quicktime|webm|ogg)$/,
   file:/^application\/(pdf|octet-stream)$/,
 }
-function origin(config:Config,file:File) {
+export function origin(config:Config,file:File) {
   if (!file || file.mediaState!=='ready' || !Object.hasOwn(accepted,file.type) || !URL.canParse(file.originalUrl)) throw missing()
   const target = new URL(file.originalUrl)
   if (target.protocol!=='https:' || target.username || target.password || !config.CRM_MEDIA_ORIGINS.includes(target.origin)) throw missing()
@@ -65,9 +65,6 @@ export async function externalGrant(config:Config,file:File,input:Omit<Ticket,'e
 
 export async function play(pool:Pool,config:Config,id:string,ticket:unknown,range:string|undefined,reply:FastifyReply) {
   const {cid,mid,idx} = verify(config,id,ticket)
-  const requested = range===undefined ? null : parseChatMediaRange(range)
-  reply.header('X-Content-Type-Options','nosniff').header('Accept-Ranges','bytes').header('Referrer-Policy','no-referrer')
-  if (range!==undefined && !requested) throw new ChatError(416,'INVALID_RANGE')
   // Recheck deletion, relinks and current attachment identity for every seek.
   const {rows:[row]} = await pool.query('SELECT m.attachments_json->$3::int AS file '+
     'FROM chat_messages m JOIN chat_customer_bindings b USING(medusa_customer_id) '+
@@ -75,6 +72,14 @@ export async function play(pool:Pool,config:Config,id:string,ticket:unknown,rang
   const file:File = row?.file
   if (file?.uploadId!==id) throw missing()
   const target = origin(config,file)
+  return streamPlayback(target,file.type,range,reply)
+}
+
+export async function streamPlayback(target:URL,type:File['type'],range:string|undefined,reply:FastifyReply,
+  cache='private, max-age=60') {
+  const requested = range===undefined ? null : parseChatMediaRange(range)
+  reply.header('X-Content-Type-Options','nosniff').header('Accept-Ranges','bytes').header('Referrer-Policy','no-referrer')
+  if (range!==undefined && !requested) throw new ChatError(416,'INVALID_RANGE')
   const controller = new AbortController()
   reply.raw.once('close',()=>controller.abort())
   const timer = setTimeout(()=>controller.abort(),15000)
@@ -85,16 +90,16 @@ export async function play(pool:Pool,config:Config,id:string,ticket:unknown,rang
   const rawLength = response.headers.get('content-length') ?? ''
   const length = Number(rawLength)
   const mime = contentType(response)
-  const limit = (file.type==='image'?32:512)*1024*1024
-  const safeBody = accepted[file.type].test(mime) && /^[1-9]\d{0,11}$/.test(rawLength) &&
+  const limit = (type==='image'?32:512)*1024*1024
+  const safeBody = accepted[type].test(mime) && /^[1-9]\d{0,11}$/.test(rawLength) &&
     length<=limit && (response.headers.get('content-encoding') ?? 'identity')==='identity'
   const unsatisfied = partial!==null && /^bytes \*\/\d{1,12}$/.test(partial)
   // Keep the 416 size hint even if the CDN sends an HTML/XML error page.
   if (response.status===416 && (!safeBody || !response.body || !unsatisfied)) {
     await response.body?.cancel()
     if (unsatisfied) reply.header('Content-Range',partial)
-    if (accepted[file.type].test(mime)) reply.type(mime)
-    return reply.code(416).header('Cache-Control','private, max-age=60').header('Content-Length',0).send()
+    if (accepted[type].test(mime)) reply.type(mime)
+    return reply.code(416).header('Cache-Control',cache).header('Content-Length',0).send()
   }
   const validRange = response.status===206
     ? matchesChatMediaRange(requested,partial,length) && Number(partial?.split('/')[1])<=limit
@@ -104,7 +109,7 @@ export async function play(pool:Pool,config:Config,id:string,ticket:unknown,rang
     throw missing()
   }
   if (partial) reply.header('Content-Range',partial)
-  if (file.type==='file') reply.header('Content-Disposition','attachment')
-  return reply.code(response.status).type(mime).header('Cache-Control','private, max-age=60')
+  if (type==='file') reply.header('Content-Disposition','attachment')
+  return reply.code(response.status).type(mime).header('Cache-Control',cache)
     .header('Content-Length',length).send(Readable.fromWeb(response.body))
 }

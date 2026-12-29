@@ -29,5 +29,32 @@ location ^~ /chat-api/v1/chat/ {
     proxy_pass http://127.0.0.1:3410/v1/chat/;
 }
 
+# Staff preview uses signed GETs only. No customer Authorization or cookies.
+location = /chat-api/internal/preview/messages {
+    if ($request_method != GET) { return 405; }
+    access_log off;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header Authorization "";
+    proxy_set_header Cookie "";
+    proxy_buffering off;
+    proxy_cache off;
+    gzip off;
+    proxy_pass http://127.0.0.1:3410/internal/preview/messages;
+}
+
+location = /chat-api/internal/preview/media {
+    if ($request_method != GET) { return 405; }
+    access_log off;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header Authorization "";
+    proxy_set_header Cookie "";
+    proxy_buffering off;
+    proxy_cache off;
+    gzip off;
+    proxy_pass http://127.0.0.1:3410/internal/preview/media;
+}
+
 # Do not expose /health, internal presence or future private routes.
 location ^~ /chat-api/ { return 404; }

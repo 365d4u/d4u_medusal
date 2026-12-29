@@ -67,6 +67,7 @@ const direction = z.enum(['inbound','outbound'])
 const kind = z.enum(['text','media'])
 const deliveryStatus = z.enum(['queued','sent','delivered','failed'])
 export const liveChatClaims = z.object({
+  purpose:z.never().optional(),
   sub:liveChatKey, flow_crm_id:crmId.nullable(), cus_code:liveChatKey.nullable(),
   display_name:z.string().max(200), verified_email:z.email().nullable(), allow_crm_history:z.boolean().default(true),
   login_email:z.string().max(320).nullish(),exp:z.int(), iat:z.int(),

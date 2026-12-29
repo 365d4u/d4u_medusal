@@ -77,6 +77,12 @@ export class Media {
       Bucket:this.config.LIVE_CHAT_R2_PRIVATE_BUCKET,Key:key,ResponseCacheControl:'private, no-store',
     }),{expiresIn})
   }
+  async previewUpload(owner:string,id:string) {
+    const {rows:[upload]} = await this.pool.query(`SELECT * FROM chat_media_uploads
+      WHERE medusa_customer_id=$1 AND id=$2 AND status='completed' AND revoked_at IS NULL`,[owner,id])
+    if (!upload) throw missing()
+    return new URL(await this.signed(playable(upload).object_key,300))
+  }
   async forCrm(owner:string,id:string) {
     const {rows:[upload]} = await this.pool.query(`SELECT * FROM chat_media_uploads
       WHERE medusa_customer_id=$1 AND id=$2 AND status='completed' AND revoked_at IS NULL`,[owner,id])

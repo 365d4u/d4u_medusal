@@ -32,7 +32,7 @@ export function chatFiles(attachments: unknown, limit:20 | 30 = 20): ChatFile[] 
   return files
 }
 
-export async function streamChatMedia(file:ChatFile, range:string | undefined, res:ServerResponse,
+export async function streamChatMedia(file:ChatFile | {type:'preview';url:string}, range:string | undefined, res:ServerResponse,
   request:typeof fetch=fetch, beforeStream?: () => Promise<void>) {
   chatStep('media_origin')
   const requested = range === undefined ? null : parseChatMediaRange(range)
@@ -72,10 +72,11 @@ export async function streamChatMedia(file:ChatFile, range:string | undefined, r
     const rawLength = upstream.headers.get('content-length') ?? ''
     const length = Number(rawLength)
     const partial = upstream.headers.get('content-range')
-    const validType = file.type === 'image' ? /^image\/(?:jpeg|png|webp|gif|avif|bmp)$/ : /^video\/(?:mp4|quicktime|webm|ogg)$/
+    const image = file.type === 'preview' ? type.startsWith('image/') : file.type === 'image'
+    const validType = image ? /^image\/(?:jpeg|png|webp|gif|avif|bmp)$/ : /^video\/(?:mp4|quicktime|webm|ogg)$/
     if (upstream.status===416) throw new AccountError(416,'INVALID_RANGE')
     if (![200,206].includes(upstream.status) || !upstream.body || !validType.test(type) ||
-        !/^[1-9]\d{0,11}$/.test(rawLength) || length>(file.type==='image'?32:512)*1024*1024 ||
+        !/^[1-9]\d{0,11}$/.test(rawLength) || length>(image?32:512)*1024*1024 ||
         (upstream.status===206 && !matchesChatMediaRange(requested,partial,length))) {
       chatFailure(null,'invalid_media',upstream.status)
       await upstream.body?.cancel()

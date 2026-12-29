@@ -2073,8 +2073,9 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
         )
       }
     }
+  })
 
-    // 5. An authorized 390px Admin preview keeps all six nav items without customer chrome or APIs.
+  it('Staff preview renders read-only Live Chat and channel history without customer chrome or APIs', async (t: TestContext) => {
     const previewViewId = 'V'.repeat(43)
     const previewCode = 'C'.repeat(43)
     const previewChatPath = `/account/preview-orders/${previewViewId}/api/chat-history`
@@ -2145,18 +2146,27 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
         if (u.pathname === previewChatPath) {
           previewState.previewChatRequests += 1
           const at = '2026-12-21T16:30:00.000Z'
-          const selected = 'T'.repeat(43)
-          return route.fulfill({
-            json: {
-              selected,
-              threads: [{ key: selected, channel: 'instagram', last_at: at }],
-              messages: [{
-                side: 'customer', at, text: 'Preview only',
-                media: [{ type: 'video', key: mediaKey }],
-              }],
-              earlier: null,
-            },
-          })
+          assert.equal(route.request().method(), 'GET')
+          const channel = u.searchParams.get('channel') ?? 'all'
+          const earlier = u.searchParams.get('earlier')
+          const messages = [
+            { side: 'support', channel: 'instagram', at, text: 'Archive', attachment: 'image',
+              media: [{ type: 'image', key: 'I'.repeat(43) }] },
+            { side: 'customer', channel: 'live_chat', at, text: 'Preview only', attachment: 'video',
+              media: [{ type: 'video', key: mediaKey }] },
+          ]
+          if (earlier) assert.equal(earlier, 'E'.repeat(43))
+          return route.fulfill({ json: {
+            channel,
+            messages: earlier
+              ? [{ side: 'support', channel: 'whatsapp', at, text: 'Older message', attachment: null, media: [] }]
+              : messages.filter(m => channel === 'all' || m.channel === channel),
+            earlier: !earlier && channel === 'all' ? 'E'.repeat(43) : null,
+          } })
+        }
+        if (u.pathname === previewChatPath + '/media' && u.searchParams.get('key') === 'I'.repeat(43)) {
+          return route.fulfill({ contentType: 'image/gif',
+            body: Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==','base64') })
         }
         if (u.pathname === previewChatPath + '/media' && u.searchParams.get('key') === mediaKey) {
           if (route.request().headers().range === 'bytes=0-0') previewState.mediaProbes += 1
@@ -2228,11 +2238,27 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
     assert.equal(await previewFrame.getByTestId('mobile-bottom-tabbar').count(), 0)
     assert.equal(await previewFrame.getByTestId('mobile-chat-contact-trigger').count(), 0)
     assert.equal(await previewFrame.getByTestId('mobile-chat-end-note').count(), 0)
-    await previewFrame.getByTestId('chat-media-video-play').click()
+    const chat = previewFrame.getByTestId('account-chat-history')
+    assert.deepEqual(await chat.getByTestId('chat-message-channel').allTextContents(), ['Instagram', 'Live Chat'])
+    assert.equal(await chat.locator('input,textarea,[contenteditable=true],form').count(), 0)
+    assert.equal(await chat.getByRole('button', { name: /send|upload|edit|recall|reaction|reply/i }).count(), 0)
+    assert.equal(await chat.getByTestId('chat-channels').getByRole('button').count(), 8)
+    await chat.getByTestId('chat-earlier-btn').press('Enter')
+    await chat.getByText('Older message').waitFor()
+    await chat.getByTestId('chat-media-photo-btn').click()
+    await chat.getByTestId('chat-media-lightbox-img').waitFor({ state: 'visible' })
+    assert.equal(await chat.getByTestId('chat-media-lightbox-img').getAttribute('src'), previewChatPath + '/media?key=' + 'I'.repeat(43))
+    await chat.getByTestId('chat-media-lightbox-close').click()
+    await chat.getByTestId('chat-channel-live_chat').click()
+    await chat.getByText('Preview only').waitFor()
+    assert.equal(await chat.getByText('Archive').count(), 0)
+    await chat.getByTestId('chat-refresh-btn').click()
+    await chat.locator('[data-testid="chat-refresh-btn"]:enabled').waitFor()
+    await chat.getByTestId('chat-media-video-play').click()
     await previewFrame.getByTestId('preview-session-expired').waitFor({ state: 'visible', timeout: 10_000 })
     assert.equal(await previewFrame.getByTestId('chat-transcript').count(), 0)
     assert.equal(await previewFrame.getByTestId('chat-media-video').count(), 0)
-    assert.equal(previewState.previewChatRequests, 1)
+    assert.equal(previewState.previewChatRequests, 4)
     assert.equal(previewState.mediaProbes, 1)
     assert.deepEqual(previewState.realAccountRequests, [])
     assert.deepEqual(previewState.errors, [])

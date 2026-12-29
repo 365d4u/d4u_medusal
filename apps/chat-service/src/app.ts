@@ -6,6 +6,7 @@ import { webhooks } from './crm-bridge/webhooks'
 import { Streams } from './stream'
 import { Media } from './media'
 import { play } from './playback'
+import { preview } from './routes/preview'
 import { client } from './routes/client'
 import { liveChatKey } from './contracts'
 import { authenticate } from './crm-bridge/signature'
@@ -27,6 +28,7 @@ export async function createApp(pool:Pool,config:Config,clock?:()=>number) {
     const ok = pg.status==='fulfilled' && redis.status==='fulfilled'
     return reply.code(ok?200:503).send({pg:pg.status==='fulfilled',redis:redis.status==='fulfilled'})
   })
+  app.register(preview,{prefix:'/internal/preview',pool,config,media})
   app.register(client,{prefix:'/v1/chat',pool,config,streams,media})
   // Native video elements cannot set a Bearer header. Only this route accepts a scoped ticket.
   app.get<{Params:{uploadId:string};Querystring:{ticket?:string}}>('/v1/chat/media/:uploadId/play',async(req,reply)=>{

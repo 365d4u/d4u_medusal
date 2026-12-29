@@ -6,7 +6,7 @@ import { type LiveChatClaims, type ChatSend, type ChatReactionRequest, type CrmM
 import { attachment, scheduleVideo, waiting } from './video-upload'
 import { ChatError, type Config } from '../config'
 import { transaction } from './migrate'
-import { inScope, replies, type ReplyTarget } from './replies'
+import { inScope, webOnly, replies, type ReplyTarget } from './replies'
 
 export type Database = Pool | PoolClient
 export async function bind(pool:Pool,a:LiveChatClaims) {
@@ -40,6 +40,10 @@ const scoped = `FROM chat_messages m JOIN chat_customer_bindings b USING(medusa_
   WHERE m.medusa_customer_id=$1 AND b.flow_crm_id IS NOT DISTINCT FROM $2
   AND b.allow_crm_history=$3 AND ${inScope('m')}`
 export const visible = scoped+' AND NOT m.is_deleted'
+// A denied or stale preview grant can only see this account's direct web conversation.
+export const previewVisible = (limited:boolean)=>(limited
+  ? `FROM chat_messages m WHERE m.medusa_customer_id=$1 AND ${webOnly('m')} AND NOT m.is_deleted`
+  : visible)+' AND m.recalled_at IS NULL'
 // Tombstones with no original (delete arrived first) have no reliable channel or sender.
 export const timeline = scoped+" AND (NOT m.is_deleted OR (m.channel='live_chat' AND m.recalled_at IS NOT NULL))"
 type Scope = Pick<LiveChatClaims,'sub'|'flow_crm_id'|'allow_crm_history'>

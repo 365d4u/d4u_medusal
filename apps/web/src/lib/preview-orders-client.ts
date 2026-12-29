@@ -1,3 +1,4 @@
+import { previewChatParams } from './preview-chat-query.ts'
 import type { StorefrontPreviewSession } from '../../../../packages/contracts/src/customer-tools.ts'
 import { studioOrderNumber } from '../../../../packages/contracts/src/studio-order.ts'
 import {
@@ -211,25 +212,8 @@ export function rewriteToPreviewApiPath(
   }
 
   if (pathname === '/account/api/chat-history') {
-    const seen = new Set<string>()
-    let thread: string | null = null
-    let earlier: string | null = null
-    for (const [key, value] of parsed.searchParams.entries()) {
-      if ((key !== 'thread' && key !== 'earlier') || seen.has(key)) {
-        return null
-      }
-      if (!PREVIEW_CHAT_TOKEN_PATTERN.test(value)) {
-        return null
-      }
-      seen.add(key)
-      if (key === 'thread') thread = value
-      else earlier = value
-    }
-    if (earlier !== null && thread === null) return null
-    const out = new URLSearchParams()
-    if (thread !== null) out.set('thread', thread)
-    if (earlier !== null) out.set('earlier', earlier)
-    const qs = out.toString()
+    const qs = previewChatParams(parsed.searchParams)
+    if (qs === null) return null
     return `${base}/chat-history${qs ? `?${qs}` : ''}`
   }
 

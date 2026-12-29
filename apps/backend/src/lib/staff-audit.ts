@@ -175,6 +175,9 @@ export function staffAudit(req: MedusaRequest, res: MedusaResponse, next: () => 
   const rawPath = req.originalUrl.split('?')[0]
   const path = rawPath.toLowerCase().replace(/\/+$/,'')
   if (seen.has(req) || !/^\/(admin|store\/staff|auth\/staff|api\/internal\/storefront-preview|store\/internal\/(?:landing|category)-preview)(?:\/|$)/.test(path)) return next()
+  // The exchange records staff and customer access. Timeline pages and video seeks
+  // are strictly read-only, including the asynchronous database audit writer.
+  if (req.method === 'GET' && /^\/api\/internal\/storefront-preview\/chat-history(?:\/media)?$/.test(rawPath)) return next()
   seen.add(req)
   const hub = hubPath.test(rawPath)
   const cli = cliPath.test(path)

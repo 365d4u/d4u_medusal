@@ -1,9 +1,15 @@
 import type { Pool } from 'pg'
-import type { LiveChatClaims } from '../contracts'
+import type { CrmVisibleMessage, LiveChatClaims } from '../contracts'
 import type { historyClient } from './history-client'
 import type { Config } from '../config'
 import { transaction } from '../db/migrate'
 import { insertVisible } from './events'
+
+export function belongsToCustomer(d:CrmVisibleMessage,crm:string,customer:string,c:Config) {
+  return d.canonical_crm_id===crm && (!d.medusa_customer_id || d.medusa_customer_id===customer) &&
+    (d.channel!=='live_chat' || (d.account_id == null
+      ? d.workspace_id===c.CRM_WORKSPACE_ID : d.account_id===c.CRM_LIVE_CHAT_ACCOUNT_ID))
+}
 
 // Only the CRM's customer-visible projection is eligible. No CRM database credentials.
 export async function backfill(pool:Pool,c:Config,a:LiveChatClaims,readPage:ReturnType<typeof historyClient>) {
@@ -20,10 +26,7 @@ export async function backfill(pool:Pool,c:Config,a:LiveChatClaims,readPage:Retu
     for (;;) {
       const page = await readPage(crm,cursor,signal)
       for (const d of page.messages) {
-        if (d.canonical_crm_id!==crm || (d.medusa_customer_id && d.medusa_customer_id!==a.sub)) continue
-        // Open API identifies the live chat account by workspace when account_id is absent.
-        if (d.channel==='live_chat' && (d.account_id == null
-          ? d.workspace_id!==c.CRM_WORKSPACE_ID : d.account_id!==c.CRM_LIVE_CHAT_ACCOUNT_ID)) continue
+        if (!belongsToCustomer(d,crm,a.sub,c)) continue
         await insertVisible(tx,b,d,true)
       }
       if (!page.next_cursor) break
