@@ -1185,70 +1185,72 @@ export function translateStageMediaBucket(
   }
 }
 
-// Keep server version history and discard obsolete bespoke stage locks on legacy payloads.
+// Older responses can contain only the finished group or locks from a previous
+// order state. Keep server history (including hidden files) wherever available.
 export function resolveAdminStageMediaGroups(
   order: Pick<UnifiedOrder, 'fulfillment_mode' | 'current_stage' | 'status'> & {
     stage_media?: UnifiedOrderStageMedia[]
     stage_media_groups?: OrderStageMediaGroup[]
   }
 ): OrderStageMediaGroup[] {
-  if (Array.isArray(order.stage_media_groups) && order.stage_media_groups.length > 0) {
-    const byBucket = new Map<OrderStageMediaBucket, OrderStageMediaGroup>()
-    for (const group of order.stage_media_groups) {
-      if (ORDER_STAGE_MEDIA_BUCKETS.includes(group.bucket)) {
-        byBucket.set(group.bucket, group)
-      }
-    }
-    const ordered: OrderStageMediaGroup[] = []
-    for (const bucket of orderMediaBuckets(order.fulfillment_mode)) {
-      const existing = byBucket.get(bucket)
-      if (!existing) continue
-      if (order.fulfillment_mode === 'bespoke' && !existing.unlocked) {
-        const latest = existing.versions.find(v => v.version_no === existing.latest_version_no)
-        ordered.push({
-          ...existing,
-          unlocked: true,
-          lock_reason_code: null,
-          lock_reason_message: null,
-          can_create_version: Boolean(latest?.media.some(file => file.is_visible)),
-        })
-      } else {
-        ordered.push(existing)
-      }
-    }
-    if (ordered.length > 0) return ordered
-  }
-
+  const groups = Array.isArray(order.stage_media_groups) ? order.stage_media_groups : []
+  const byBucket = new Map(groups.map(group => [group.bucket, group]))
   const rawMedia = Array.isArray(order.stage_media) ? order.stage_media : []
-  const normalizedMedia = rawMedia.map(item => ({
-    ...item,
-    version_no:
-      typeof item.version_no === 'number' && Number.isSafeInteger(item.version_no) && item.version_no > 0
-        ? item.version_no
-        : 1,
-    stage_version_id: item.stage_version_id ?? null,
-    is_visible: item.is_visible ?? true,
-    uploaded_by: item.uploaded_by ?? null,
-  }))
-  const accessList = evaluateOrderStageMediaAccess(order, normalizedMedia, [])
+  const fallback: OrderStageMediaResponse['media'][] = []
+  for (const item of rawMedia) {
+    const bucket = ORDER_STAGE_MEDIA_BUCKETS.find(key => key === item.gallery_kind)
+    if (!bucket || byBucket.has(bucket)) continue
+    fallback.push({
+      ...item,
+      gallery_kind: bucket,
+      version_no:
+        typeof item.version_no === 'number' && Number.isSafeInteger(item.version_no) && item.version_no > 0
+          ? item.version_no
+          : 1,
+      stage_version_id: item.stage_version_id ?? null,
+      is_visible: item.is_visible ?? true,
+      uploaded_by: item.uploaded_by ?? null,
+    })
+  }
+  const accessList = evaluateOrderStageMediaAccess(
+    order,
+    fallback,
+    fallback.map(file => ({ stage_bucket: file.gallery_kind, version_no: file.version_no }))
+  )
   return accessList.map(access => {
     const bucket = access.bucket
-    const bucketMedia = normalizedMedia
-      .filter(item => item.gallery_kind === bucket)
-      .map(item => ({ ...item, gallery_kind: bucket }))
+    const existing = byBucket.get(bucket)
+    if (existing) {
+      if (access.unlocked && existing.unlocked && !existing.lock_reason_code && !existing.lock_reason_message) return existing
+      const latest = existing.versions.find(v => v.version_no === existing.latest_version_no)
+      return {
+        ...existing,
+        unlocked: access.unlocked,
+        lock_reason_code: access.lock_reason_code,
+        lock_reason_message: access.lock_reason_message,
+        can_create_version: access.unlocked && Boolean(latest?.media.some(file => file.is_visible)),
+      }
+    }
+    const byVersion = new Map<number, OrderStageMediaResponse['media'][]>([[1, []]])
+    for (const file of fallback) {
+      if (file.gallery_kind !== bucket) continue
+      const media = byVersion.get(file.version_no) ?? []
+      media.push(file)
+      byVersion.set(file.version_no, media)
+    }
     return {
       ...access,
-      versions: [
-        {
-          id: null,
+      versions: [...byVersion.entries()]
+        .sort(([a], [b]) => b - a)
+        .map(([version_no, media]) => ({
+          id: media[0]?.stage_version_id ?? null,
           stage_bucket: bucket,
-          version_no: 1,
+          version_no,
           revision_note: null,
           created_by: null,
           created_at: null,
-          media: bucketMedia,
-        },
-      ],
+          media,
+        })),
     }
   })
 }

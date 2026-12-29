@@ -208,14 +208,59 @@ test('SHA-256 helpers (WebCrypto and pure-JS fallback) match standard SHA-256 ac
   }
 })
 
-test('standard details expose all stage media, even with legacy groups', () => {
-  const standard = makeOrder({ fulfillment_mode: 'standard', current_stage: null })
-  const groups = resolveAdminStageMediaGroups(standard)
+test('standard Flow orders recover missing stages from finished-only groups and flat media', () => {
+  const order = makeOrder({ origin: 'legacy_flow', fulfillment_mode: 'standard', current_stage: 'production' })
+  const finished = resolveAdminStageMediaGroups(order).find(g => g.bucket === 'finished')!
+  const sketch: OrderStageMediaResponse['media'] = {
+    id: VALID_MEDIA_ID, gallery_kind: 'sketch', media_type: 'image', media_role: 'orig',
+    media_url: 'https://img.3654u.top/sketch.webp', crop_index: null, sort_order: 0,
+    captured_at: null, snapshot_at: order.updated_at, version_no: 2, stage_version_id: 'OSV_2',
+    uploaded_by: 'staff-1', is_visible: true,
+  }
+  const groups = resolveAdminStageMediaGroups({
+    ...order, stage_media_groups: [finished], stage_media: [sketch],
+  })
   assert.deepEqual(groups.map(g => g.bucket), [...ORDER_STAGE_MEDIA_BUCKETS])
-  assert.ok(groups.every(g => g.unlocked))
-  const legacy = resolveAdminStageMediaGroups(makeOrder({ current_stage: 'production' }))
-  const actual = resolveAdminStageMediaGroups({ ...standard, stage_media_groups: [...legacy, ...groups] })
-  assert.deepEqual(actual, groups)
+  assert.ok(groups.every(g => g.unlocked && !g.lock_reason_code && !g.lock_reason_message))
+  assert.deepEqual(groups[4], finished)
+  assert.deepEqual(groups[0].versions.map(v => v.version_no), [2, 1])
+  assert.deepEqual(groups[0].versions[0].media, [sketch])
+  assert.equal(groups[0].latest_version_no, 2)
+  assert.deepEqual(groups.map(g => g.can_create_version), [true, false, false, false, false])
+  assert.equal(groups[1].versions[0].version_no, 1)
+
+  const stale = {
+    ...groups[0],
+    unlocked: false,
+    lock_reason_code: 'PREVIOUS_PRODUCTION_STEP_REQUIRED' as const,
+    lock_reason_message: 'Legacy lock',
+    can_create_version: false,
+  }
+  const restored = resolveAdminStageMediaGroups({ ...order, stage_media_groups: [stale] })
+  assert.deepEqual(restored[0], groups[0])
+  const hidden = { ...sketch, is_visible: false }
+  const versions = [{ ...stale.versions[0], media: [hidden] }, stale.versions[1]]
+  const result = resolveAdminStageMediaGroups({
+    ...order, stage_media_groups: [{ ...stale, versions, media_count: 0 }], stage_media: [sketch],
+  })
+  assert.deepEqual(result[0].versions, versions)
+  assert.equal(result[0].unlocked, true)
+  assert.equal(result[0].can_create_version, false)
+})
+
+test('standard stage locks follow order status even when the server groups are stale', () => {
+  const order = makeOrder({ origin: 'legacy_flow', fulfillment_mode: 'standard', current_stage: 'shipping' })
+  const locked = resolveAdminStageMediaGroups({ ...order, status: 'cancelled' })
+  for (const status of ['active', 'shipping', 'shipped', 'completed', 'delivered']) {
+    const groups = resolveAdminStageMediaGroups({ ...order, status, stage_media_groups: locked })
+    assert.ok(groups.every(g => g.unlocked && !g.lock_reason_code && !g.lock_reason_message))
+    assert.ok(groups.every(g => !g.can_create_version))
+  }
+  const unlocked = resolveAdminStageMediaGroups(order)
+  for (const status of ['cancelled', ' CANCELED ']) {
+    const groups = resolveAdminStageMediaGroups({ ...order, status, stage_media_groups: unlocked })
+    assert.deepEqual(groups, locked)
+  }
 })
 
 test('both modes support all media buckets independently of progress', () => {
@@ -281,13 +326,13 @@ test('legacy bespoke locks are ignored while version history and capacity are pr
   })
   assert.deepEqual(
     resolved.map(g => g.bucket),
-    ['sketch', 'finished']
+    [...ORDER_STAGE_MEDIA_BUCKETS]
   )
   assert.equal(resolved[0].latest_version_no, 2)
   assert.equal(resolved[0].versions[0].revision_note, '收窄戒臂 0.5mm')
-  assert.equal(resolved[1].unlocked, true)
-  assert.equal(resolved[1].lock_reason_message, null)
-  assert.equal(resolved[1].can_create_version, false)
+  assert.equal(resolved[4].unlocked, true)
+  assert.equal(resolved[4].lock_reason_message, null)
+  assert.equal(resolved[4].can_create_version, false)
 
   for (const mode of ['bespoke', 'standard'] as const) {
     const finished = resolveAdminStageMediaGroups(makeOrder({ fulfillment_mode: mode })).find(g => g.bucket === 'finished')!
