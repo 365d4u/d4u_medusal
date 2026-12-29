@@ -1,8 +1,8 @@
 /// <reference lib="es2022.intl" />
 import { createHash } from 'node:crypto'
-import { isGaClientId, isGaSessionId, TRACKING_MODES,
+import { CONTACT_CHANNELS, isGaClientId, isGaSessionId, TRACKING_MODES,
   type StandardTrackingEvent, type TrackingAdapterCard, type TrackingMode } from '../../shared/contracts'
-import { isGa4Conversion, prodAllowed, retryAfter, storefrontOrigin,
+import { isCrmInquiry, isGa4Conversion, prodAllowed, retryAfter, storefrontOrigin,
   type Delivery, type Identity, type TrackingDestinationAdapter } from './adapter'
 import { amountParam, paymentMethod, promotionCode } from './purchase-dimensions'
 import { purchasePrefixes } from './authoritative'
@@ -74,21 +74,22 @@ function purchasePaymentStage(value: unknown) {
 
 function clientContext(event: StandardTrackingEvent, identity: Identity, receipt: string) {
   const {order_type,attribution} = event
-  const registration = event.event_name==='complete_registration'
+  const accountOrInquiry = event.event_name==='complete_registration' || isCrmInquiry(event.event_name)
   const refund = event.event_name==='order_refunded'
   // Invoice recipients and card owners may be different from the payer. Never
   // stitch their browser or customer identifiers onto a payment link receipt.
   const memberDeposit = orderSource(event)==='custom_deposit' && event.metadata.payment_card_id?.startsWith('cc_ss_')
-  const isolated = !registration && (identity.verifiedCardPayer || identity.differentPayer || event.payment_stage==='invoice_full' ||
+  const isolated = !accountOrInquiry && (identity.verifiedCardPayer || identity.differentPayer || event.payment_stage==='invoice_full' ||
     (order_type!=='standard' && !memberDeposit))
   const touches = isolated ? [] : [attribution.last_touch,attribution.first_touch]
   const touch = touches.find(t=>isGaClientId(t?.ga_client_id))
-  const seed = !isolated && (attribution.anonymous_id || identity.externalId)
+  const seed = !isolated && (attribution.anonymous_id || identity.externalId ||
+    (isCrmInquiry(event.event_name) && event.external_id))
   const hash = digest(seed || receipt)
   const client_id = touch?.ga_client_id ?? (hash.readUInt32BE(0)+'.'+hash.readUInt32BE(4))
   // Registration requires a matching client. Retain the legacy session-only
   // purchase fallback. Refunds require a matching client and session.
-  const session = !touch && !registration && !refund
+  const session = !touch && !accountOrInquiry && !refund
     ? touches.find(t=>isGaSessionId(t?.ga_session_id))?.ga_session_id : touch?.ga_session_id
   const time = Date.parse(event.event_time)
   const age = Date.now()-time
@@ -108,6 +109,16 @@ function conversionBody(event: StandardTrackingEvent, identity: Identity) {
     if (!prefix || typeof receipt!=='string' || !receipt.startsWith(prefix) || !receipt.slice(prefix.length).trim()) return
   }
   const {body,engagement} = clientContext(event,identity,receipt)
+  if (isCrmInquiry(event.event_name)) {
+    const qualified = event.event_name==='crm_inquiry_qualified'
+    const channel = CONTACT_CHANNELS.find(c=>c===metadata.channel)
+    const source = metadata.qualification_source
+    const amount = qualified && currency && currencies.has(currency.toUpperCase()) &&
+      value_cents!=null && Number.isSafeInteger(value_cents) && value_cents>0
+      ? {value:value_cents/100,currency:currency.toUpperCase()} : {}
+    return {...body,events:[{name:qualified ? 'generate_lead' : 'contact',params:{...engagement,...amount,
+      ...(channel && {channel}),...(qualified && (source==='agent' || source==='ai') && {qualification_source:source})}}]}
+  }
   if (event.event_name==='complete_registration') {
     const method = ['email_otp','google','apple','password'].includes(metadata.method) ? metadata.method : 'unknown'
     return {...body,events:[{name:'sign_up',params:{...engagement,method}}]}
@@ -151,7 +162,7 @@ export class Ga4MpTrackingAdapter implements TrackingDestinationAdapter {
     const {enabled,mode,measurementId,missingEnv,errors} = this.config
     const status = !enabled ? (missingEnv.length>1 ? 'unconfigured' : 'disabled') :
       errors.length ? 'unconfigured' : mode==='production' ? 'active' : mode
-    return {key:this.name,enabled,mode,status,implemented:true,missing_env:missingEnv,supported_events:['purchase','sign_up','refund'],
+    return {key:this.name,enabled,mode,status,implemented:true,missing_env:missingEnv,supported_events:['purchase','sign_up','refund','contact','generate_lead'],
       ...(measurementId && {measurement_id:measurementId})}
   }
   constructor(private readonly config = ga4MpConfig(), private readonly send: typeof fetch = fetch) {

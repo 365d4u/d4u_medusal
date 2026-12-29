@@ -1,0 +1,111 @@
+name: Deploy production chat-service
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Verify the prebuilt bundle or release chat-service on 165
+        type: choice
+        required: true
+        default: verify
+        options: [verify, chat-service]
+      expected_sha:
+        description: Full 40-character commit on main
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-production-365d-medusa
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  deploy-chat-service:
+    if: github.repository == '365d4u/d4u_medusal' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Lock dispatch to the current main commit
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_SHA" == "$GITHUB_SHA" ]]
+          python3 -B -c 'import sys; from scripts.production_guard import check_main; check_main(sys.argv[1])' "$GITHUB_SHA"
+          python3 -B -m unittest scripts/test_chat_service_deploy.py
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.22.2'
+
+      - name: Compile contracts and chat on the runner and smoke test the extracted production bundle
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/runner/apps/backend"
+          git archive HEAD apps/chat-service packages/contracts | tar -x -C "$RUNNER_TEMP/runner"
+          cd "$RUNNER_TEMP/runner"
+          npm --prefix apps/chat-service ci --no-audit
+          # contracts resolves tsc and @types via this path. Reuse chat's locked toolchain on a fresh runner.
+          ln -s ../chat-service/node_modules apps/backend/node_modules
+          npm --prefix packages/contracts ci --no-audit
+          npm --prefix packages/contracts run build
+          cd apps/chat-service
+          npm run build
+          npm prune --omit=dev --no-audit
+          tar -czf "$RUNNER_TEMP/chat-service.tar.gz" dist node_modules package.json package-lock.json
+          mkdir "$RUNNER_TEMP/check"
+          cd "$RUNNER_TEMP/check"
+          tar -xzf ../chat-service.tar.gz
+          test -s dist/apps/chat-service/src/index.js
+          test -s dist/apps/chat-service/src/db/schema.sql
+          test -s dist/apps/chat-service/src/db/migrations/video-transcode.sql
+          node -e "for (const m of ['app','db/migrate','worker/deliver','crm-bridge/mq-consumer']) require('./dist/apps/chat-service/src/'+m)"
+
+      - name: Recheck main before transfer
+        if: inputs.target == 'chat-service'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B -c 'import sys; from scripts.production_guard import check_main; check_main(sys.argv[1])' "$GITHUB_SHA"
+
+      - name: Transfer and activate the independent chat release
+        if: inputs.target == 'chat-service'
+        env:
+          PROD_SSH_HOST: ${{ secrets.PROD_SSH_HOST }}
+          PROD_SSH_PORT: ${{ secrets.PROD_SSH_PORT }}
+          PROD_SSH_USER: ${{ secrets.PROD_SSH_USER }}
+          PROD_SSH_KEY: ${{ secrets.PROD_SSH_KEY }}
+          PROD_SSH_KNOWN_HOSTS: ${{ secrets.PROD_SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          key="$RUNNER_TEMP/deploy_key"
+          known="$RUNNER_TEMP/known_hosts"
+          trap 'rm -f "$key" "$known"' EXIT
+          printf '%s\n' "${PROD_SSH_KEY:?}" > "$key"
+          printf '%s\n' "${PROD_SSH_KNOWN_HOSTS:?}" > "$known"
+          unset PROD_SSH_KEY PROD_SSH_KNOWN_HOSTS
+          options=(-i "$key" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known"
+            -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=15)
+          remote="${PROD_SSH_USER:?}@${PROD_SSH_HOST:?}"
+          run_remote() { ssh "${options[@]}" -p "${PROD_SSH_PORT:?}" "$remote" "$@"; }
+          release="$(date -u +%Y%m%d)-${GITHUB_SHA:0:12}-r${GITHUB_RUN_ID}a${GITHUB_RUN_ATTEMPT}"
+          stage="/data/d4u_medusal/actions-stage/chat-$release"
+          bundle="$RUNNER_TEMP/chat-service.tar.gz"
+          digest=$(sha256sum "$bundle" | cut -d' ' -f1)
+          run_remote mkdir -m 700 "$stage"
+          scp "${options[@]}" -P "$PROD_SSH_PORT" "$bundle" "$remote:$stage/"
+          run_remote python3 - "$release" "$digest" < deploy/scripts/chat_service_deploy.py
+          echo "### chat-service $release at $GITHUB_SHA ($digest)" >> "$GITHUB_STEP_SUMMARY"

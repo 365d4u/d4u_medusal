@@ -7,6 +7,7 @@ import { LiveChatMessageSkeleton } from '@/components/live-chat/LiveChatMessageS
 import { useOptionalLiveChat } from '@/components/live-chat/LiveChatProvider'
 import {
   LiveChatTokenManager,
+  isLiveChatFeatureEnabled,
   parseProductContextFromSearchParams,
   type LiveChatProductContext,
 } from '@/lib/live-chat'
@@ -30,8 +31,10 @@ function MessagesContentInner({ ctx }: { ctx: AccountShellContext }) {
   const [consumedProductContext, setConsumedProductContext] = useState(false)
   const probedCustomerIdRef = useRef<string | null>(null)
 
+  const liveChatFeatureEnabled = isLiveChatFeatureEnabled()
+
   useEffect(() => {
-    if (!liveChat) return
+    if (!liveChatFeatureEnabled || !liveChat) return
     if (probedCustomerIdRef.current === ctx.customer.id) return
     if (liveChat.availability === 'idle') {
       probedCustomerIdRef.current = ctx.customer.id
@@ -39,13 +42,13 @@ function MessagesContentInner({ ctx }: { ctx: AccountShellContext }) {
     } else if (liveChat.availability !== 'loading') {
       probedCustomerIdRef.current = ctx.customer.id
     }
-  }, [ctx.customer.id, liveChat])
+  }, [ctx.customer.id, liveChat, liveChatFeatureEnabled])
 
   const initialProductContext = consumedProductContext
     ? null
     : queryProductContext ?? liveChat?.pendingProductContext ?? null
 
-  if (liveChat?.availability === 'disabled') {
+  if (!liveChatFeatureEnabled || liveChat?.availability === 'disabled') {
     return <AccountChatHistory ctx={ctx} />
   }
 

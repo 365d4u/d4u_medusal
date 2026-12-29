@@ -337,6 +337,12 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
 
     medusa = createServer((req, res) => {
       const url = new URL(req.url || '/', `http://${host}`)
+      if (req.method === 'POST' && url.pathname === '/store/tracking/behavior') {
+        req.resume()
+        res.writeHead(202, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ ignored: true }))
+        return
+      }
 
       if (url.pathname === '/store/contact-channels') {
         res.writeHead(200, {
@@ -475,6 +481,9 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
       env: {
         ...process.env,
         NODE_ENV: 'production',
+        // next start -p 0 uses an ephemeral loopback port for the tracking BFF.
+        APP_ORIGIN: `http://${host}`,
+        ALLOW_LOCAL_HTTP_AUTH_COOKIES: '1',
         NEXT_TELEMETRY_DISABLED: '1',
         MEDUSA_BACKEND_URL: medusaUrl,
         MEDUSA_PUBLISHABLE_KEY: 'pk_item460_e2e',

@@ -10,7 +10,7 @@ import { emailLocalPart } from './customer-name'
 import { inspectFlowEmail } from './flow-customer-candidates'
 import { reconcileFlowConflicts } from './flow-sync-conflicts'
 import { blockedImportEmails } from './flow-customer-import'
-import { insertSilentCustomers, lockAccountOwners, silentOwner, type SilentCustomer } from './silent-accounts'
+import { insertSilentCustomers, lockAccountOwners, lockNativeOwners, silentOwner, type SilentCustomer } from './silent-accounts'
 
 export async function syncFlowCustomers(db:Connection, customers:FlowBatch['customers'],snapshot?:FlowBatch['conflict_snapshot']) {
   if (!snapshot && !customers.length) return
@@ -23,7 +23,6 @@ export async function syncFlowCustomers(db:Connection, customers:FlowBatch['cust
     // Never turn an ambiguous snapshot into a single-owner grant by dropping a peer.
     snapshot={...snapshot,owners:snapshot.owners.filter(o=>!o.customer_nos.some(n=>blocked.numbers.has(n)))}
     const {affected,preferred}=await reconcileFlowConflicts(db,snapshot)
-    await lockNativeOwners(db,preferred)
     await refreshPrimary(db,affected,preferred)
     await attachFlowOrders(db,affected)
     return attachWebsiteOrders(db,preferred)
@@ -149,12 +148,6 @@ export async function syncFlowCustomers(db:Connection, customers:FlowBatch['cust
   await attachWebsiteOrders(db,ownersToAttach)
 }
 
-async function lockNativeOwners(db:Connection,ids:string[]) {
-  if (!ids.length) return
-  await db.query(`SELECT pg_advisory_xact_lock(hashtextextended('d4u-account:customer:'||id,0))
-    FROM unnest($1::text[]) id ORDER BY id`,[ids])
-}
-
 // Only accounts with pending orders need the full formal-order denial checks.
 async function attachWebsiteOrders(db:Connection,ids:string[]) {
   if (!ids.length) return
@@ -197,7 +190,9 @@ async function refreshPrimary(db:Connection,numbers:string[],preferred:string[]=
         AND (p.primary_medusa_customer_id IS NULL OR EXISTS (SELECT 1 FROM public.d4u_customer_identity old
           WHERE old.customer_no=p.customer_no AND old.source IN ('flow','flow_reconciled','legacy_flow_migration')
             AND old.verified_at IS NULL AND old.status<>'active'
-            AND old.medusa_customer_id=p.primary_medusa_customer_id)))
+            AND old.medusa_customer_id=p.primary_medusa_customer_id
+            AND NOT EXISTS (SELECT 1 FROM public.d4u_customer_identity pending
+              WHERE pending.email_normalized=old.email_normalized AND pending.status='conflict'))))
     UPDATE public.d4u_customer_profile p SET primary_medusa_customer_id=c.owner,updated_at=now(),version=version+1
     FROM choice c WHERE p.customer_no=c.customer_no AND p.primary_medusa_customer_id IS DISTINCT FROM c.owner`,
     [numbers])

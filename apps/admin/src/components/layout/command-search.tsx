@@ -4,6 +4,7 @@ import * as React from 'react'
 import { useRouter } from 'next/navigation'
 import { toast } from 'sonner'
 import {
+  FolderSync,
   Headset,
   LayoutDashboard,
   Link2,
@@ -213,6 +214,14 @@ export function CommandSearch({
         keywords: 'comms sms email templates telnyx opt out stop delivery logs 短信 邮件 消息中心 模板 退订 发送记录',
         href: '/settings/comms',
         icon: <Mail className="h-4 w-4 text-muted-foreground" />,
+      })
+    }
+    if (permissions.canReadMediaSyncLogs) {
+      items.push({
+        label: t('素材同步日志', 'Media Sync Logs'),
+        keywords: 'media sync logs drive design finished 素材同步日志 同步日志 网盘 设计稿 成品',
+        href: '/settings/media-sync',
+        icon: <FolderSync className="h-4 w-4 text-muted-foreground" />,
       })
     }
     if (!trimmedQuery) return items

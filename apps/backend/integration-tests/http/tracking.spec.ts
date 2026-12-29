@@ -78,7 +78,7 @@ medusaIntegrationTestRunner({
       expect(overview.data).toMatchObject({mode:'dry_run',enabled_adapters:['ga4_mp'],counts:{pending:4},
         success_rate_24h:null,adapter_cards:[
           {key:'zernio',status:'dry_run',enabled:false},
-          {key:'ga4_mp',status:'dry_run',measurement_id:'G-TEST402',supported_events:['purchase','sign_up','refund'],missing_env:[]},
+          {key:'ga4_mp',status:'dry_run',measurement_id:'G-TEST402',supported_events:['purchase','sign_up','refund','contact','generate_lead'],missing_env:[]},
           {key:'meta_capi',status:'delegated',delegated_to:'zernio'},
         ]})
       expect(JSON.stringify(overview.data)).not.toContain('ga-private-fixture')

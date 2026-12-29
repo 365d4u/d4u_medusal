@@ -46,7 +46,7 @@ function warnDeadLetter(routingKey:string,error:unknown) {
 
 export async function consume(config:Config,pool:Pool,streams:Streams) {
   if (!config.CRM_MQ_SYNC_ENABLED) return async()=>{}
-  const {CRM_MQ_QUEUE:queue,CRM_MQ_EXCHANGE:exchange} = config
+  const {CRM_MQ_QUEUE:queue,CRM_MQ_EXCHANGE:exchange,CRM_MQ_INSTANCE_ID:crmMqInstanceId} = config
   let closing = false
   async function setup(model:ChannelModel) {
     const channel = await model.createChannel()
@@ -91,9 +91,16 @@ export async function consume(config:Config,pool:Pool,streams:Streams) {
     channel.on('close',reconnect)
   }
 
-  const connection = await connect(config.CRM_MQ_URL!,{timeout:10000,recovery:{
-    waitForConnect:false,initialDelay:1000,maxDelay:30000,factor:2,jitter:0.2,setup,
-  }})
+  const connection = await connect(config.CRM_MQ_URL!,{
+    timeout:10000,
+    ...(crmMqInstanceId ? {clientProperties:{
+      aliyun_rabbitmq_instance_id:crmMqInstanceId,
+      connection_name:`{__${crmMqInstanceId}__}`,
+      d4u_connection_name:'d4u-chat-service',
+    }} : {}),
+    recovery:{waitForConnect:false,initialDelay:1000,maxDelay:30000,factor:2,jitter:0.2,setup},
+  })
+  // Broker errors can contain the authenticated URL. Log only fixed text and retry counters.
   connection.on('error',()=>console.warn('Chat RabbitMQ connection error'))
   connection.on('reconnect-scheduled',({attempt,delay})=>
     console.warn('Chat RabbitMQ retry scheduled',attempt,delay))

@@ -1,0 +1,90 @@
+{
+  "schema": "d4u-tracking-request/v1",
+  "mode": "review_only",
+  "items": [
+    {
+      "page_path": "/custom365d",
+      "event_name": "inquiry_click",
+      "conditions": "仅从明确直达聊天的点击派生，排除面板、复制、主页、直播和未知去向，同一逻辑操作只记一次",
+      "purpose": "按所选范围跨渠道、页面和广告去重，返回询盘点击访客及首次点击路径",
+      "ad_count": 2
+    },
+    {
+      "page_path": "/custom365d",
+      "event_name": "module_view",
+      "conditions": "同页后续模块可见面积达到 50% 且连续可见 1 秒，排除后台挂起",
+      "purpose": "核对同页持续浏览及后续询盘点击",
+      "ad_count": 2
+    },
+    {
+      "page_path": "/custom365d",
+      "event_name": "next_page",
+      "conditions": "同次访问打开第二个不同的有效页面，排除刷新、重定向与自动跳转",
+      "purpose": "核对跨页浏览及后续询盘点击",
+      "ad_count": 2
+    },
+    {
+      "page_path": "/custom365d",
+      "event_name": "page_view",
+      "conditions": "到站时记录规范落地页、页面版本与发生时广告来源，跨页保留会话来源",
+      "purpose": "按所选广告范围核对去重到站访客与来源覆盖",
+      "ad_count": 2
+    },
+    {
+      "page_path": "/product-category/high-custom/pendant",
+      "event_name": "inquiry_click",
+      "conditions": "仅从明确直达聊天的点击派生，排除面板、复制、主页、直播和未知去向，同一逻辑操作只记一次",
+      "purpose": "按所选范围跨渠道、页面和广告去重，返回询盘点击访客及首次点击路径",
+      "ad_count": 13
+    },
+    {
+      "page_path": "/product-category/high-custom/pendant",
+      "event_name": "module_view",
+      "conditions": "同页后续模块可见面积达到 50% 且连续可见 1 秒，排除后台挂起",
+      "purpose": "核对同页持续浏览及后续询盘点击",
+      "ad_count": 13
+    },
+    {
+      "page_path": "/product-category/high-custom/pendant",
+      "event_name": "next_page",
+      "conditions": "同次访问打开第二个不同的有效页面，排除刷新、重定向与自动跳转",
+      "purpose": "核对跨页浏览及后续询盘点击",
+      "ad_count": 13
+    },
+    {
+      "page_path": "/product-category/high-custom/pendant",
+      "event_name": "page_view",
+      "conditions": "到站时记录规范落地页、页面版本与发生时广告来源，跨页保留会话来源",
+      "purpose": "按所选广告范围核对去重到站访客与来源覆盖",
+      "ad_count": 13
+    },
+    {
+      "page_path": "/product-category/high-custom",
+      "event_name": "inquiry_click",
+      "conditions": "仅从明确直达聊天的点击派生，排除面板、复制、主页、直播和未知去向，同一逻辑操作只记一次",
+      "purpose": "按所选范围跨渠道、页面和广告去重，返回询盘点击访客及首次点击路径",
+      "ad_count": 45
+    },
+    {
+      "page_path": "/product-category/high-custom",
+      "event_name": "module_view",
+      "conditions": "同页后续模块可见面积达到 50% 且连续可见 1 秒，排除后台挂起",
+      "purpose": "核对同页持续浏览及后续询盘点击",
+      "ad_count": 45
+    },
+    {
+      "page_path": "/product-category/high-custom",
+      "event_name": "next_page",
+      "conditions": "同次访问打开第二个不同的有效页面，排除刷新、重定向与自动跳转",
+      "purpose": "核对跨页浏览及后续询盘点击",
+      "ad_count": 45
+    },
+    {
+      "page_path": "/product-category/high-custom",
+      "event_name": "page_view",
+      "conditions": "到站时记录规范落地页、页面版本与发生时广告来源，跨页保留会话来源",
+      "purpose": "按所选广告范围核对去重到站访客与来源覆盖",
+      "ad_count": 45
+    }
+  ]
+}

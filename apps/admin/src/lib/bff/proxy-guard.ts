@@ -8,6 +8,7 @@ export const ALLOWED_ADMIN_PROXY_PREFIXES = [
   'custom-orders',
   'order-progress-links',
   'order-progress-queue',
+  'order-media',
   'short-links',
   'payment-cards',
   'order-center',
@@ -575,6 +576,7 @@ export function validateAdminProxySegments(
   if (prefix === 'tracking') {
     const len = normalized.length
     const isOverview = len === 2 && normalized[1] === 'overview'
+    const isInquirySummary = len === 2 && normalized[1] === 'inquiry-summary'
     const isEventsList = len === 2 && normalized[1] === 'events'
     const isEventDetail =
       len === 3 && normalized[1] === 'events' && TRACKING_EVENT_ID_SEGMENT_RE.test(normalized[2])
@@ -610,6 +612,7 @@ export function validateAdminProxySegments(
 
     if (
       !isOverview &&
+      !isInquirySummary &&
       !isEventsList &&
       !isEventDetail &&
       !isEventReplay &&
@@ -701,6 +704,26 @@ export function validateAdminProxySegments(
         status: 405,
         code: 'METHOD_NOT_ALLOWED',
         message: 'Only GET staff/audit-logs is allowlisted.',
+        allow: 'GET',
+      }
+    }
+  }
+
+  if (prefix === 'order-media') {
+    if (normalized.length !== 2 || normalized[1] !== 'pds-logs') {
+      return {
+        ok: false,
+        status: 403,
+        code: 'PROXY_PREFIX_FORBIDDEN',
+        message: 'Only GET order-media/pds-logs is allowlisted.',
+      }
+    }
+    if (method !== undefined && method.trim().toUpperCase() !== 'GET') {
+      return {
+        ok: false,
+        status: 405,
+        code: 'METHOD_NOT_ALLOWED',
+        message: 'Only GET order-media/pds-logs is allowlisted.',
         allow: 'GET',
       }
     }
@@ -1102,6 +1125,7 @@ export function validateAdminProxyMethod(
     }
     if (
       rest === '/overview' ||
+      rest === '/inquiry-summary' ||
       rest === '/events' ||
       rest === '/attributions' ||
       rest === '/channels' ||
@@ -1260,6 +1284,19 @@ export function validateAdminProxyMethod(
 
   if (adminPath === '/admin/staff/audit-logs') {
     if (method !== 'GET') {
+      return {
+        ok: false,
+        status: 405,
+        code: 'METHOD_NOT_ALLOWED',
+        allow: 'GET',
+        message: '仅支持 GET 请求 / Only GET is allowed.',
+      }
+    }
+    return { ok: true }
+  }
+
+  if (prefix === 'order-media') {
+    if (adminPath !== '/admin/order-media/pds-logs' || method !== 'GET') {
       return {
         ok: false,
         status: 405,

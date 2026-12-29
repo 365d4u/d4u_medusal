@@ -38,6 +38,7 @@ test('isolated PG17 PDS Graphile pipeline',async t=>{
   assert.equal(parseCronItems(pdsCron())[0].options.priority,80)
   const digest = (s,alg='sha256')=>createHash(alg).update(s).digest('hex')
   const files = [], jobs = new Map(), dirs = new Map(), searches = new Set()
+  const forbidden = new Map(), downloads = []
   let filterWindow=false
   let polls=0,heads=0,submitError=0,requests=0
   const main = 'CD26DEC0983'
@@ -78,6 +79,8 @@ test('isolated PG17 PDS Graphile pipeline',async t=>{
       if (url.pathname.endsWith('/get')) return Response.json(dirs.get(data.file_id) || files.find(f=>f.file_id===data.file_id))
       assert.ok(url.pathname.endsWith('/get_download_url'))
       assert.equal(data.expire_sec,900)
+      downloads.push(data.file_id)
+      if (forbidden.has(data.file_id)) return Response.json({code:forbidden.get(data.file_id),url:'private'},{status:403})
       return Response.json({url:'https://a.data.aliyunfile.com/'+data.file_id})
     }
     assert.equal(url.hostname,'processor.test')
@@ -89,7 +92,7 @@ test('isolated PG17 PDS Graphile pipeline',async t=>{
       const file = files.find(f=>data.download_url.endsWith('/'+f.file_id))
       if (file.file_id==='down') return new Response('private',{status:500})
       const job_id=randomUUID()
-      const sha256=digest(file.content_hash)
+      const sha256=digest(file.outputAlias ?? file.content_hash)
       jobs.set(job_id,{invalid:file.file_id==='bad',slow:file.file_id==='slow',count:0,result:{sha256,r2_key:[data.key_prefix,data.stage,sha256.slice(0,2),sha256+'.webp'].join('/'),
         bytes:100,width:60,height:50,duration_ms:0}})
       return Response.json({ok:true,slot:1,job_id,status:'running'},{status:202})
@@ -387,6 +390,77 @@ test('isolated PG17 PDS Graphile pipeline',async t=>{
     const rows=await sql("SELECT status,last_error FROM d4u_pds_media_file WHERE order_no='TE16'")
     assert.equal(rows.length,10)
     assert.ok(rows.every(r=>r.status==='needs_review' && r.last_error==='needs_review_capacity'))
+  })
+  files.splice(moveStart)
+  await t.test('recycle bin is terminal and releases the stage, other 403s still retry',async()=>{
+    await order('TE17')
+    for (const id of ['trashed','recycled','allowed','denied']) add('TE17',id)
+    files.find(f=>f.file_id==='trashed').trashed=true
+    forbidden.set('recycled','ForbiddenFileInTheRecycleBin')
+    forbidden.set('denied','AccessDenied')
+    await runTask('scan_recent')
+    assert.equal(await receipt('trashed'),undefined)
+    const processFile=async id=>runTask('process_file',{drive:'1070',id,generation:(await receipt(id)).generation})
+    await assert.rejects(processFile('denied'),/PDS task failed/)
+    assert.equal((await receipt('denied')).status,'pending')
+    forbidden.delete('denied')
+    await processFile('recycled')
+    const row=await receipt('recycled')
+    assert.deepEqual([row.status,row.last_error,row.retries,row.processor_slot],
+      ['skipped_ineligible','pds_recycle_bin',0,null])
+    assert.equal((await sql("SELECT * FROM graphile_worker.jobs WHERE key='pds_commit:TE17:sketch'")).length,1)
+    await cycle()
+    assert.equal((await media('TE17')).length,2)
+    assert.equal(downloads.filter(id=>id==='recycled').length,1)
+  })
+  await t.test('concurrent scans admit one source per stage, cross-order SHA1 and output collisions stay blocked',async()=>{
+    await order('TE18')
+    await order('TE19')
+    add('TE18','original')
+    const original=files.at(-1)
+    add('TE18','duplicate')
+    files.at(-1).content_hash=original.content_hash
+    await Promise.all([runTask('scan_recent'),runTask('scan_recent')])
+    assert.equal((await queued()).length,1)
+    await cycle()
+    const [published]=await media('TE18')
+    add('TE18','duplicate2')
+    files.at(-1).content_hash=original.content_hash
+    add('TE19','foreign')
+    files.at(-1).content_hash=original.content_hash
+    add('TE19','foreign-output')
+    files.at(-1).outputAlias=original.content_hash
+    await cycle()
+    for (const id of ['duplicate','duplicate2','foreign','foreign-output']) {
+      const row=await receipt(id)
+      assert.deepEqual([row.status,row.last_error],id.startsWith('foreign')
+        ? ['needs_review','shared_content'] : ['skipped_ineligible','same_order_duplicate'])
+      assert.equal(downloads.includes(id),id==='foreign-output')
+    }
+    assert.deepEqual(await media('TE19'),[])
+    assert.deepEqual(await media('TE18'),[published])
+    files.splice(files.indexOf(original)+1)
+    original.content_hash=digest('overwrite','sha1')
+    await cycle()
+    const [updated]=await media('TE18')
+    assert.equal(updated.id,published.id)
+    assert.notEqual(updated.media_url,published.media_url)
+  })
+  await t.test('orphaned linked and shared receipts do not inflate 4 + 4, real 8 + 4 still fails',async()=>{
+    await order('TE20')
+    for (let i=0;i<6;i++) add('TE20','capacity'+i)
+    await cycle()
+    const old=await media('TE20')
+    assert.equal(old.length,6)
+    await sql('DELETE FROM d4u_order_stage_media WHERE id=ANY($1::text[])',[[old[0].id,old[1].id]])
+    await sql('UPDATE d4u_pds_media_file SET stage_media_id=NULL WHERE stage_media_id=$1',[old[1].id])
+    for (let i=6;i<10;i++) add('TE20','capacity'+i)
+    await cycle()
+    assert.equal((await media('TE20')).length,8)
+    for (let i=10;i<14;i++) add('TE20','capacity'+i)
+    await cycle()
+    assert.equal((await media('TE20')).length,8)
+    for (let i=10;i<14;i++) assert.equal((await receipt('capacity'+i)).last_error,'needs_review_capacity')
   })
   files.splice(moveStart)
   await t.test('500 consumes real attempts and fails the pending row on attempt ten',async()=>{

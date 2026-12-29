@@ -10,7 +10,9 @@ import { installmentItems, installmentProvider, plans } from '../modules/oceanpa
 import { cancelOceanCheckout, retiredOcean } from '../modules/oceanpayment/cancel-checkout'
 import { readStorefrontPayPalEvidence } from '../modules/paypal/service'
 import { PayPalAuthenticationError, PayPalOrderRequestError, PayPalRequestError } from '../modules/paypal/client'
+import type { PoolClient } from 'pg'
 import type { Connection } from '../modules/customization/store'
+import { websiteTransaction } from '../worker/enqueue'
 import { requireOrdinary } from './native-order-boundary'
 import { businessEnvironment } from '../modules/payment-shared/environment'
 import { oceanFinality } from '../modules/payment-shared/ocean-finality'
@@ -171,7 +173,14 @@ export function invoiceView(record:any,order:any,admin=false){
   if(admin)Object.assign(view,{target_order_id:record.target_order_id??null,payment_url:(process.env.STOREFRONT_URL||'').replace(/\/+$/,'')+invoiceSharePath(record),note:record.note,invoice_email:record.email||'',contact_version:Number(record.contact_version||0),created_by:record.created_by,no_ocean_limit:order.metadata?.no_ocean_limit===true})
   return view
 }
-export async function createInvoice(scope:any,input:any,actor:string,requestId:string,options:{metadata?:Record<string,any>,suppressEmail?:boolean,legacy?:InvoiceLink}={}){
+export async function createInvoice(scope:any,input:any,actor:string,requestId:string,options:{
+  metadata?:Record<string,any>
+  suppressEmail?:boolean
+  legacy?:InvoiceLink
+  onRecordTx?:(tx:PoolClient,info:{orderId:string;displayId:string;replayed:boolean})=>Promise<void>
+  onEmailTx?:(tx:PoolClient,info:{orderId:string;displayId:string})=>Promise<void>
+  onEmailResult?:(result:{queued:boolean;error?:unknown})=>void
+}={}){
   const validated=validateInvoice(input)
   const legacy=options.legacy
   if(legacy && (actor!=='api:woo-bill'||!/^1\d{5}$/.test(String(legacy.display_id))||!/^([a-f0-9]{64})$/.test(legacy.token)))
@@ -197,11 +206,26 @@ export async function createInvoice(scope:any,input:any,actor:string,requestId:s
     if(!collection){const {result}=await createOrderPaymentCollectionWorkflow(scope).run({input:{order_id:orderId,amount:validated.amount}});collection=result[0]}
     const record={order_id:orderId,target_order_id:validated.target_order_id??null,owner_id:order.customer_id??null,display_id:order.display_id,token:randomBytes(32).toString("hex"),payment_collection_id:collection.id,amount:validated.amount,currency_code:"usd",created_by:actor,note:validated.note,customer_note:validated.note,email:validated.email,invoice_email_recipient:validated.email,invoice_email_enabled:!options.suppressEmail&&process.env.INVOICE_EMAIL_ENABLED==='true',items:validated.items.map(({title,quantity,unit_price}:any)=>({title,quantity,unit_price})),created_at:new Date().toISOString()}
     if(legacy)record.token=legacy.token
-    await db().query(`INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at) VALUES($1,$2,$3,now(),now()) ON CONFLICT(key) WHERE deleted_at IS NULL DO NOTHING`,["invoice_"+randomUUID(),"invoice:"+order.display_id,JSON.stringify(record)])
+    if(options.onRecordTx){
+      await websiteTransaction(db(),async tx=>{
+        const inserted=await tx.query(`INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at) VALUES($1,$2,$3,now(),now()) ON CONFLICT(key) WHERE deleted_at IS NULL DO NOTHING RETURNING key`,["invoice_"+randomUUID(),"invoice:"+order.display_id,JSON.stringify(record)])
+        await options.onRecordTx!(tx,{orderId,displayId:String(order.display_id),replayed:!!existing && inserted.rows.length===0})
+      })
+    }else{
+      await db().query(`INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at) VALUES($1,$2,$3,now(),now()) ON CONFLICT(key) WHERE deleted_at IS NULL DO NOTHING`,["invoice_"+randomUUID(),"invoice:"+order.display_id,JSON.stringify(record)])
+    }
     const saved=await invoiceRecord(String(order.display_id)),view=invoiceView(saved,await invoiceOrder(scope,record),true)
     // Creation succeeds even if the outbox is temporarily unavailable; the
     // scheduled reconciler retries only explicitly opted-in new records.
-    try{await enqueueInvoiceEmail(saved,view)}catch{scope.resolve('logger').warn('Invoice email queue will be reconciled')}
+    try{
+      const queued=await enqueueInvoiceEmail(saved,view,undefined,options.onEmailTx
+        ? {onTx:tx=>options.onEmailTx!(tx,{orderId,displayId:String(order.display_id)})}
+        : undefined)
+      options.onEmailResult?.({queued:Boolean(queued)})
+    }catch(error){
+      options.onEmailResult?.({queued:false,error})
+      scope.resolve('logger').warn('Invoice email queue will be reconciled')
+    }
     return view
   },{timeout:30})
 }

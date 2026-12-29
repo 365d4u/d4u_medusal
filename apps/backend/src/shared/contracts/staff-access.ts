@@ -15,6 +15,7 @@ export const STAFF_PERMISSION_CODES = [
   'stories-read', 'stories-edit', 'stories-publish',
   'catalog-read', 'landing-edit', 'landing-preview', 'promotions',
   'store-settings-edit', 'email-manage', 'tracking-manage',
+  'pay-cli-read', 'pay-cli-create', 'pay-cli-manage',
 ] as const
 export type StaffPermission = typeof STAFF_PERMISSION_CODES[number]
 // Duties are independent of page entry and of one another, even when IAM projects a single role.

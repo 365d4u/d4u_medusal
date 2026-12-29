@@ -9,8 +9,10 @@ import {
   installPrivacyNavigationBoundaryGuard,
   mountTrackingRulesEngine,
   processDocumentNavigation,
+  recordBehaviorNavigation,
   sanitizeStoreTrackingPublicConfig,
   setRuntimeTrackingConfig,
+  startDomModuleViewObserver,
   subscribeRuntimeTrackingConfig,
   trackingRuleContext,
   type StoreTrackingPublicConfig,
@@ -108,10 +110,28 @@ function SearchParamsRouteObserver() {
         origin: window.location.origin,
         isHistoryTraversal,
       })
+
+      recordBehaviorNavigation?.({
+        pathname: currentPath,
+        search: rawSearch,
+        referrer: typeof document !== 'undefined' ? document.referrer : '',
+        origin: window.location.origin,
+        isHistoryTraversal,
+      })
     } catch {
       // Never allow telemetry errors to bubble to page ErrorBoundary (P1-06).
     }
   }, [pathname, searchKey])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    try {
+      const currentPath = window.location.pathname || pathname || '/'
+      return startDomModuleViewObserver?.(currentPath)
+    } catch {
+      return undefined
+    }
+  }, [pathname])
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof mountTrackingRulesEngine !== 'function') return

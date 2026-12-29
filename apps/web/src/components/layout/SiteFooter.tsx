@@ -112,6 +112,7 @@ export function SiteFooter({ previewMode = false }: SiteFooterProps = {}) {
   return (
     <footer
       role="contentinfo"
+      data-behavior-module={previewMode ? undefined : 'site_footer'}
       data-mobile-tabbar-clearance={showMobileTabBar ? 'true' : 'false'}
       className={`bg-[#0f1014] text-white pt-[48px] px-[14px] sm:pt-[64px] sm:px-[18px] lg:pt-[96px] lg:px-[24px] ${
         showMobileTabBar

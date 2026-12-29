@@ -35,6 +35,7 @@ import {
   type OrderSummary,
 } from '@/lib/order-center-api'
 import { StoreApiError } from '@/lib/store-api'
+import { isLiveChatFeatureEnabled } from '@/lib/live-chat'
 import { AccountShell, type AccountShellContext } from './AccountShell'
 import { Alert } from '@/components/ui/Alert'
 import { Badge } from '@/components/ui/Badge'
@@ -43,12 +44,16 @@ import { Card } from '@/components/ui/Card'
 
 const RECENT_ORDERS_LIMIT = 5
 
-const QUICK_LINKS = [
-  { title: 'Product Orders', href: '/account/orders' },
-  { title: 'Messages', href: '/account/messages' },
-  { title: 'Address Book', href: '/account/addresses' },
-  { title: 'Profile & Security', href: '/account/profile' },
-] as const
+function getQuickLinks() {
+  return [
+    { title: 'Product Orders', href: '/account/orders' },
+    isLiveChatFeatureEnabled()
+      ? { title: 'Messages', href: '/account/messages' }
+      : { title: 'Chat History', href: '/account/chat-history' },
+    { title: 'Address Book', href: '/account/addresses' },
+    { title: 'Profile & Security', href: '/account/profile' },
+  ] as const
+}
 
 const MOBILE_PERSONAL_MENU_ITEMS = [
   {
@@ -738,7 +743,7 @@ function OverviewContent({ ctx }: { ctx: AccountShellContext }) {
           Quick Access
         </h2>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {QUICK_LINKS.map((item) => (
+          {getQuickLinks().map((item) => (
             <Link
               key={item.href}
               href={item.href}

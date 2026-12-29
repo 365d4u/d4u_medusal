@@ -1611,6 +1611,7 @@ export function CustomProductDetailClient({
         aria-label="Product lookbook gallery"
         tabIndex={hasMultipleSlides ? 0 : undefined}
         data-testid="custom-pdp-theater"
+        data-behavior-module="first_screen"
         data-slide-count={slides.length}
         data-active-slide={safeIndex}
         onKeyDown={handleTheaterKeyDown}
@@ -1817,6 +1818,7 @@ export function CustomProductDetailClient({
         <section
           id="pdp-buy-box"
           data-testid="custom-pdp-editorial-split"
+          data-behavior-module="pdp_editorial_details"
           className={`grid grid-cols-1 md:grid-cols-[1fr_auto] gap-3.5 md:gap-12 items-start pb-[18px] md:pb-7 border-b border-[#EAE7E1] ${
             customQuoteMenuOpen ? 'relative z-[39]' : ''
           }`}

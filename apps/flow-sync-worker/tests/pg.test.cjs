@@ -311,6 +311,30 @@ test('PG17 Flow to real Medusa routes and local object storage',{skip:!process.e
     assert.equal((await one("SELECT count(*)::int n FROM customer WHERE email LIKE 'batch%@example.test'")).n,46)
     assert.equal(await one("SELECT 1 FROM d4u_customer_auth_mail_outbox"),undefined)
   })
+  await t.test('an ordinary poll heals a revoked shell and clean unowned order without source deltas',async()=>{
+    await flow.query(`INSERT INTO new_customers(customer_no,email,updated_at) VALUES
+      ('CUS014481',NULL,now()-interval '30 days'),('CUS014495','shell@example.test',now()-interval '30 days'),
+      ('CUS000529','clean@example.test',now()-interval '30 days')`)
+    const {insertSilentCustomers}=require('../../backend/src/modules/customer-account/silent-accounts.ts')
+    await insertSilentCustomers(db,[{id:'shell',email:'shell@example.test',cus:'CUS014481'}],'fixture','flow-sync-v1')
+    await db.query(`INSERT INTO d4u_customer_profile(customer_no,source,audit_status) VALUES
+        ('CUS014481','legacy_flow_migration','no_email'),('CUS014495','legacy_flow_migration','conflict_multi_cus'),
+        ('CUS000529','legacy_flow_migration','clean');
+      INSERT INTO d4u_customer_identity(id,customer_no,email_normalized,source,status,medusa_customer_id) VALUES
+        ('CID_'||upper(md5('old-shell')),'CUS014481','shell@example.test','flow','revoked','shell'),
+        ('CID_'||upper(md5('winner')),'CUS014495','shell@example.test','flow','conflict',NULL);
+      INSERT INTO d4u_order(id,order_no,origin,title,status,detail_json) VALUES
+        ('historical','CD26APR1177','legacy_flow','Old','active','{"flow_customer_no":"CUS000529"}'),
+        ('repaired','CD26DEC1649','legacy_flow','Shell','active','{"flow_customer_no":"CUS014495"}')`)
+    for (let i=0;i<2;i++) {
+      assert.equal((await syncOnce()).counts.customers,0)
+      assert.deepEqual((await db.query(`SELECT customer_no,version FROM d4u_order
+        WHERE id IN ('historical','repaired') ORDER BY id`)).rows,
+        [{customer_no:'CUS000529',version:2},{customer_no:'CUS014495',version:2}])
+      assert.equal((await one("SELECT metadata->>'flow_cus_id' no FROM customer WHERE id='shell'")).no,'CUS014495')
+      assert.equal(await one('SELECT 1 FROM d4u_customer_auth_mail_outbox'),undefined)
+    }
+  })
   await request('apply-batch',{customers:[{customer_no:'C1',emails:['owner@example.test']}]})
   assert.deepEqual(await protectedValues(),before)
   assert.deepEqual(await one("SELECT notify_bucket,status FROM d4u_order_progress_queue WHERE order_id='o'"),

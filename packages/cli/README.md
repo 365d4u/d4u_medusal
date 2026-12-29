@@ -1,8 +1,46 @@
-# d4u 0.14.0 埋点规则、Stories、分类页、广告落地页、商品、店铺评价与每日出货 CLI
+# d4u 0.16.0 收款账单、埋点规则、询盘汇总、Stories、分类页、广告落地页、商品、店铺评价与每日出货 CLI
+
+## 收款账单
+
+使用 `d4u pay` 开具本人手工美元收款账单、查询状态与实付、获取付款长链/短链、重发邮件邀请或作废未付账单，详见 [d4u-pay 操作指南](skills/d4u-pay/SKILL.md)。权限为 CLI-only（`pay-cli-read`、`pay-cli-create`、`pay-cli-manage`，不开放运营台网页登录）。
+
+```sh
+d4u pay create --title "Custom Pendant Deposit" --amount 100.00 --email a@b.com --short --json
+d4u pay create --file items.json --email a@b.com --dry-run
+d4u pay list --status unpaid --limit 20
+d4u pay get INV-123456
+d4u pay link INV-123456 --short
+d4u pay resend INV-123456
+d4u pay void INV-123456 --yes
+```
+
+- 金额统一 USD 十进制文本（`100` 与 `100.00` 均为 `10000` 分）；总额严格超过 USD `2,000.00` 或作废需显式 `--yes`（或 `--confirm`），禁止自动补确认。
+- `--title` / `--note` 客户可见，勿写入 `CO_`/`CC_`/`UUID` 等内部单号。邮件返回 `queued` 仅表示已入队，实际投递受 Comms Center `invoice` 模板开关约束。
+- `--short` 默认关（可在 `~/.d4u/config.json` 配置 `{"pay":{"short":true}}`，`--no-short` 覆盖）。开单成功但短链降级返回 `SHORT_UNAVAILABLE` 时退出码为 `0`，补跑 `d4u pay link <bill_no> --short`，勿换键重开。`void` 绝不自动重试。
 
 ## 埋点规则
 
 使用 `d4u tracking schema` 查询组件、触发器和安全占位符。先运行 `d4u tracking rules validate --file rules.json` 做本地校验，再按[埋点指南](skills/d4u-tracking/SKILL.md)模拟广告来源、保存草稿和检查渠道。仅允许公开页面，禁止在支付页和 `/sms-consent` 下发规则。发布和回滚需人工确认。
+
+## 网站询盘点击
+
+用 `npm run build` 构建本地 CLI，工作树内可用 `node dist/bin.js` 替代下列 `d4u`。线上版本号和发布清单保持原状。在线查询需要已有的 tracking 只读或管理权限和目标环境的 IAM 登录。AI 操作设置 `D4U_ACTOR_MODE=ai`。
+
+```sh
+export D4U_ACTOR_MODE=ai
+d4u tracking summary --environment test \
+  --from 2026-12-21T00:00:00+08:00 --until 2026-12-28T00:00:00+08:00 \
+  --account 10001 --ads 20001,20002 --group-by ad --check --json
+d4u tracking preview --file examples/inquiry-tracking-v2.json --offline --json
+```
+
+- `--environment test|production` 必须匹配 API 的业务环境。按到站时间取左闭右开区间，日期或未带偏移的时间默认北京时间，响应时间为 UTC ISO。广告编号以字符串传入，`--ads` 需配套 `--account`，最多 500 条。可加 `--landing-page /custom365d`。
+- `--group-by` 可取 `ad`（默认）、`account`、`landing_page`、`channel`、`component`。`--channel sms`、`--component floating_contact_widget` 只筛点击。用 `total.click_visitors / total.visitors` 算点击转化率，分母为零或覆盖不完整时不计算。总计独立去重，禁止累加分组人数。
+- `d4u-inquiry-summary/v1` 的 `total` 含到站人数、持续浏览人数、有效点击次数、点击人数。`paths` 和 `revisit_groups` 按人互斥，`other_actions` 和 `unidentified_actions` 按次。`--check` 增加来源、冲突、去向、缺键、重复、路径与覆盖诊断。仅 `coverage.status=complete` 使用主值，其他状态看 `known` 和 `coverage.gaps`。路径、复访和诊断始终显示已知部分。
+- `preview` 要求 `--offline`，仅本地核验 `d4u-tracking-request/v1` 的 `review_only` 清单。无须登录，不更新、不发布、不投递。示例含三页十二项。实际采集、模块可见性和链接去向需要前端联调。
+- 错误均非零退出。400 `UNSUPPORTED_FILTER` 表示筛选非法，`SUMMARY_LIMIT` 表示超过 1,000 组或 200,000 行，需缩小范围。401 `AUTH_REQUIRED` 需要登录，403 `FORBIDDEN` 要检查权限和环境。`INVALID_PREVIEW` 表示文件或预览参数无效，`SUMMARY_UNAVAILABLE` 表示读取失败，`CLI_UPGRADE_REQUIRED` 退出码为 42。
+
+详见[采集契约和验收记录](../../docs/inquiry-tracking-v2.md)。原有 `tracking events list` 等命令不变。
 
 ## Pins
 
@@ -113,7 +151,7 @@ d4u skill sync
 - **软提示**。已满足最低版本时可继续操作。交互命令每 12 小时最多在后台检查一次，发现新版会在标准错误流提示一行。检查结果保存在 `~/.d4u/update-check.json`。`--json`、版本查询、升级和离线校验不会触发后台检查。
 - **强制升级**。全局最低版本为 `0.13.0`，分类页写接口要求 `0.13.0`。本地已知版本过低时，业务命令（含离线校验）退出码为 42，`--json` 返回 `CLI_UPGRADE_REQUIRED`。服务端也会实时检查版本，缺失或过低时返回 HTTP 426，CLI 会清除更新缓存并停止。仍可用 `upgrade`、版本查询、`config`、`logout` 和 `skill sync`。先运行 `d4u upgrade`，核对 `d4u --version` 后重试。老版本若没有升级命令，请重跑上方安装脚本。
 - `d4u skill sync` 将包内的 `d4u-*` 目录同步到 `~/.codex/skills/`，若 `~/.agents/skills/` 已存在也同步一份。只替换包内技能的同名目录，请将个人修改另存。`d4u skill sync --target <dir> --json` 只写入指定目录并列出技能路径。
-- 已有安装包可运行 `npm install -g ./365d4u-cli-0.14.0.tgz`，再运行 `d4u skill sync`。npm 需能安装对应平台的 `sharp` 及其原生依赖。
+- 已有安装包可运行 `npm install -g ./365d4u-cli-0.16.0.tgz`，再运行 `d4u skill sync`。npm 需能安装对应平台的 `sharp` 及其原生依赖。
 
 同步 [d4u-catalog](skills/d4u-catalog/SKILL.md) 后，可直接对 Codex 说「用 $d4u-catalog 把这个文件夹整理成草稿，发我预览，等我确认上架」。
 
@@ -258,7 +296,7 @@ d4u catalog publish --from .d4u-last-push.json
 
 `/admin/catalog-cli/*` 和 `/auth/staff/iam/cli/start`、`poll` 检查 `X-D4U-CLI-Version`。缺失、非法或低于最低版本时返回 426，请运行 `d4u upgrade`。登出和静态分发通道保持可用。业务请求通过 `X-D4U-CLI-Command` 发送命令名，不含参数。后端根据实际路由记录操作。
 
-发布时先上传 0.14.0 安装包、安装脚本及 `min_version=0.13.0` 的 manifest.json，验证下载和升级成功，再切换后端。检查环境变量 `D4U_CLI_MIN_VERSION` 和 `D4U_CLI_LATEST_VERSION`，两者默认分别为 `0.13.0` 和 `0.14.0`，环境配置只能提高最低版本。
+发布时先上传 0.16.0 安装包、安装脚本及 `min_version=0.13.0` 的 manifest.json，验证下载和升级成功，再切换后端。检查环境变量 `D4U_CLI_MIN_VERSION` 和 `D4U_CLI_LATEST_VERSION`，两者默认分别为 `0.13.0` 和 `0.16.0`，环境配置只能提高最低版本。
 
 复用运营台现有的 IAM、Redis、员工目录和会话。沿用原 `IAM_REDIRECT_URI`，无需新增环境变量、数据库迁移或 IAM 回调。生产环境通过 Redis 保存登录事务，浏览器回调完成后只有原终端可以在 2 分钟内领取一次。每次目录操作都读取本地会话与最新有效权限。上传仍使用现有 R2，商品使用默认仓位及唯一有效的 `365D4U Storefront` 销售渠道。
 

@@ -18,7 +18,7 @@ async function fixture(t) {
     const chunks = []
     for await (const chunk of req) chunks.push(chunk)
     assert.equal(req.headers.authorization,'Bearer local-test')
-    assert.equal(req.headers['x-d4u-cli-version'],'0.14.0')
+    assert.equal(req.headers['x-d4u-cli-version'],'0.16.0')
     const body = chunks.length ? JSON.parse(Buffer.concat(chunks)) : undefined
     const path = req.url.replace('/admin/catalog-cli/high-custom-pins','')
     requests.push({ path,body,method:req.method,command:req.headers['x-d4u-cli-command'] })

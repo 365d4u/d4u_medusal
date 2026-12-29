@@ -44,6 +44,7 @@ export interface NavPermissions {
   canAccessAnalytics: boolean
   canAccessSettingsStaff: boolean
   canAccessSettingsStore: boolean
+  canReadMediaSyncLogs: boolean
   canReadContactChannels: boolean
   canWriteContactChannels: boolean
   canOverrideStage1To3: boolean
@@ -101,6 +102,14 @@ export function canReadContactChannels(input: StaffGrantOrSession): boolean {
   return pages.includes('store-settings-edit') || pages.includes('store-settings') || pages.includes('contact-channels-edit')
 }
 
+export function canReadMediaSyncLogs(input: StaffGrantOrSession): boolean {
+  const grant = extractActiveGrant(input)
+  if (!grant) return false
+  if (grant.super_admin === true) return true
+  const pages = grant.pages || []
+  return pages.includes('store-settings') || pages.includes('store-settings-edit')
+}
+
 export function canWriteContactChannels(input: StaffGrantOrSession): boolean {
   const grant = extractActiveGrant(input)
   if (!grant) return false
@@ -128,7 +137,10 @@ export function canAccessSettings(grant: StaffGrant | null | undefined): boolean
   )
 }
 
-const nonConsolePages = new Set(['catalog-read', 'content-read', 'stories-read', 'stories-edit', 'stories-publish', 'for-you-select', 'for-you-manage'])
+const nonConsolePages = new Set([
+  'catalog-read', 'content-read', 'stories-read', 'stories-edit', 'stories-publish',
+  'for-you-select', 'for-you-manage', 'pay-cli-read', 'pay-cli-create', 'pay-cli-manage',
+])
 
 export function hasConsoleAccess(grant: StaffGrant | null | undefined): grant is StaffGrant {
   if (grant?.enabled !== true) return false
@@ -180,6 +192,7 @@ export function resolveNavPermissions(grant: StaffGrant | null | undefined): Nav
       canAccessAnalytics: false,
       canAccessSettingsStaff: false,
       canAccessSettingsStore: false,
+      canReadMediaSyncLogs: false,
       canReadContactChannels: false,
       canWriteContactChannels: false,
       canOverrideStage1To3: false,
@@ -218,6 +231,7 @@ export function resolveNavPermissions(grant: StaffGrant | null | undefined): Nav
   const customers = superAdmin || pages.has('customers')
   const reviews = superAdmin || pages.has('reviews') || pages.has('product-reviews')
   const settingsStore = finance || pages.has('email-manage') || pages.has('store-settings-edit') || pages.has('store-settings') || pages.has('email-log')
+  const readMediaSyncLogs = canReadMediaSyncLogs(grant)
   const readContactChannels = canReadContactChannels(grant)
   const writeContactChannels = superAdmin || pages.has('contact-channels-edit')
 
@@ -261,6 +275,7 @@ export function resolveNavPermissions(grant: StaffGrant | null | undefined): Nav
     canAccessAnalytics: analytics,
     canAccessSettingsStaff: superAdmin,
     canAccessSettingsStore: settingsStore,
+    canReadMediaSyncLogs: readMediaSyncLogs,
     canReadContactChannels: readContactChannels,
     canWriteContactChannels: writeContactChannels,
     canOverrideStage1To3: duties.can_override_stage_1_to_3,
@@ -279,6 +294,7 @@ export function getVisibleNavSections(grant: StaffGrant | null | undefined): Nav
   if (
     perms.canAccessSettingsStaff ||
     perms.canAccessSettingsStore ||
+    perms.canReadMediaSyncLogs ||
     perms.canAccessComms ||
     perms.canReadContactChannels
   ) {

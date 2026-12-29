@@ -1,11 +1,11 @@
 const {test} = require('node:test')
 const assert = require('node:assert/strict')
-const {once} = require('node:events')
+const {EventEmitter,once} = require('node:events')
 const {createServer} = require('node:net')
 const {server,pause} = require('./local.cjs')
 const {config} = require('../dist/apps/chat-service/src/config')
 const {historyClient} = require('../dist/apps/chat-service/src/crm-bridge/history-client')
-const {consume} = require('../dist/apps/chat-service/src/crm-bridge/mq-consumer')
+const {consume,decodeEvent} = require('../dist/apps/chat-service/src/crm-bridge/mq-consumer')
 
 const env = {
   LIVE_CHAT_JWT_SECRET:'s'.repeat(32),CRM_LIVE_CHAT_WEBHOOK_SECRET:'t'.repeat(32),
@@ -13,6 +13,33 @@ const env = {
   CRM_LIVE_CHAT_INBOUND_WEBHOOK_URL:'https://example.test/inbox',
 }
 const oauth = {CRM_OPEN_API_CLIENT_ID:'id+1',CRM_OPEN_API_CLIENT_SECRET:'secret&=2'}
+
+test('workspace 1 MQ keeps provider message and reply IDs but rejects control characters',()=>{
+  const c = config({...env,CRM_WORKSPACE_ID:'1',CRM_LIVE_CHAT_ACCOUNT_ID:'365d4u.com'})
+  const event_type = 'customer.visible_message.upserted'
+  const decode = fields=>decodeEvent(c,'workspace.1.'+event_type,Buffer.from(JSON.stringify({
+    schema_version:1,event_type,workspace_id:1,revision:3,canonical_crm_id:'11',crm_message_id:22,
+    crm_conversation_id:33,channel:'whatsapp',direction:'inbound',kind:'text',text:'hello',
+    occurred_at:'2026-12-29T03:00:00Z',provider_account_id:'ignored@provider.test',...fields,
+  })))
+  for (const [channel,id,reply] of [
+    ['whatsapp','wamid.HBgM+/_-123==','wamid.HBgM+/_-456=='],
+    ['email','<id+tag@domain.com>','<abc+123.def@mail.gmail.com>'],
+    ['facebook','mid.$cAA.x-1','mid.$cAA.x-2'],
+    ['instagram','aWdfZAG1_-=','aWdfZAG2_-='],
+    ['imessage','p:0/12345678-abcd-1234-abcd-123456789abc','p:0/guid;1'],
+  ]) {
+    const {data} = decode({channel,external_message_id:id,reply_to_external_message_id:reply})
+    assert.equal(data.external_message_id,id)
+    assert.equal(data.reply_to_external_message_id,reply)
+    assert.equal(data.crm_message_id,'22')
+    assert.equal(data.crm_conversation_id,'33')
+    assert.equal(Object.hasOwn(data,'provider_account_id'),false)
+  }
+  for (const field of ['external_message_id','reply_to_external_message_id'])
+    for (const invalid of ['wamid.A==\r\n','bad\0id','\tbad','bad\x7f'])
+      assert.throws(()=>decode({[field]:invalid}),error=>error.issues[0].path.join('.')==='data.'+field)
+})
 
 test('history normalizes CRM data and nextCursor, strips sender details and checks the response scope',async t=>{
   const row = {
@@ -111,6 +138,64 @@ test('invalid client credentials, insecure endpoints and active production decla
   assert.throws(()=>config({...env,...oauth,CRM_OPEN_API_TOKEN_URL:'http://example.test/token'}),/HTTPS/)
   assert.throws(()=>config({...env,NODE_ENV:'production',CRM_MQ_SYNC_ENABLED:'true',CRM_MQ_PASSIVE_QUEUE:'false',
     CRM_MQ_URL:'amqps://example.test'}),/preconfigured/)
+})
+
+test('ordinary RabbitMQ omits custom client properties for absent or blank instance IDs',async t=>{
+  const url = 'amqp://localhost'
+  const connect = t.mock.method(require('amqplib'),'connect',async()=>({on(){},async close(){}}))
+  for (const id of [undefined,'  ']) {
+    const c = config({...env,CRM_MQ_SYNC_ENABLED:'true',CRM_MQ_URL:url,CRM_MQ_INSTANCE_ID:id})
+    assert.equal(c.CRM_MQ_INSTANCE_ID,null)
+    const close = await consume(c,{},{})
+    await close()
+    const [target,options] = connect.mock.calls.at(-1).arguments
+    assert.equal(target,url)
+    assert.equal(Object.hasOwn(options,'clientProperties'),false)
+  }
+})
+
+test('shared instance requires AMQPS even for a staged URL with sync disabled',()=>{
+  const settings = {...env,CRM_MQ_INSTANCE_ID:'rabbitmq-example'}
+  assert.equal(config(settings).CRM_MQ_INSTANCE_ID,'rabbitmq-example')
+  assert.throws(()=>config({...settings,CRM_MQ_SYNC_ENABLED:'true'}),/Missing RabbitMQ URL/)
+  for (const enabled of ['true','false']) {
+    assert.throws(()=>config({...settings,CRM_MQ_SYNC_ENABLED:enabled,CRM_MQ_URL:'amqp://user:private@example.test'}),
+      error=>error.message.includes('amqps://') && !error.message.includes('private'))
+  }
+})
+
+test('shared broker handshake selects the instance, passively consumes and logs no credentials',async t=>{
+  const url = 'amqps://user:private@example.test:5671/crm_customer_events'
+  const c = config({...env,CRM_MQ_SYNC_ENABLED:'true',CRM_MQ_URL:url,CRM_MQ_INSTANCE_ID:'  rabbitmq-example  '})
+  const warnings = []
+  t.mock.method(require('node:console'),'warn',(...args)=>warnings.push(args))
+  const connection = new EventEmitter()
+  connection.close = async()=>{}
+  const channel = new EventEmitter()
+  const calls = []
+  channel.checkQueue = async name=>calls.push(['check',name])
+  channel.prefetch = async n=>calls.push(['prefetch',n])
+  channel.consume = async name=>calls.push(['consume',name])
+  t.mock.method(require('amqplib'),'connect',async(target,{clientProperties,recovery})=>{
+    assert.equal(target,url)
+    assert.deepEqual(clientProperties,{
+      aliyun_rabbitmq_instance_id:'rabbitmq-example',
+      connection_name:'{__rabbitmq-example__}',
+      d4u_connection_name:'d4u-chat-service',
+    })
+    await recovery.setup({createChannel:async()=>channel})
+    return connection
+  })
+  const close = await consume(c,{},{})
+  t.after(close)
+  assert.deepEqual(calls,[['check',c.CRM_MQ_QUEUE],['prefetch',1],['consume',c.CRM_MQ_QUEUE]])
+  const error = Error('Connection failed: '+url)
+  connection.emit('error',error)
+  connection.emit('reconnect-scheduled',{attempt:1,delay:1000,error})
+  channel.emit('error',error)
+  assert.deepEqual(warnings,[
+    ['Chat RabbitMQ connection error'],['Chat RabbitMQ retry scheduled',1,1000],['Chat queue unavailable'],
+  ])
 })
 
 test('local opt-in declares topology and transient storage failures requeue only once',async t=>{

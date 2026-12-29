@@ -1557,7 +1557,10 @@ export function ProductDetailClient({
   )
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-7 lg:gap-10 xl:gap-12 items-start">
+    <div
+      data-behavior-module="first_screen"
+      className="grid grid-cols-1 lg:grid-cols-12 gap-7 lg:gap-10 xl:gap-12 items-start"
+    >
       {/* Left Column (~58%): Desktop Vertical Left-Rail Thumbnails + Larger Hero Stage */}
       <div
         className={`lg:col-span-7 relative ${hasMultiMedia ? 'lg:pl-[96px]' : ''}`}
@@ -2005,6 +2008,7 @@ export function ProductDetailClient({
               aria-label="How custom orders work"
               data-testid="pdp-custom-process-strip"
               data-track-id="custom_process_section"
+              data-behavior-module="pdp_custom_process"
               className="bg-[#F7F6F3] border border-[#E5E2DC] rounded-xl px-4 py-3.5 sm:px-5 sm:py-4 flex flex-col gap-3 sm:gap-3.5"
             >
               <div className="flex items-center justify-between gap-3">

@@ -26,6 +26,12 @@ export interface StaffAuditLog {
     action_kind?:PinActionKind, actor_mode?:'human'|'ai_assisted', ai_task_id?:string, request_id?:string
     target_version?:number, changes?:PinChanges
     product_id?: string, before_status?: string, after_status?: string
+    pay_phase?: 'intent' | 'committed' | 'replayed' | 'dry_run' | 'read' | 'link' | 'short_intent' | 'short_result' | 'denied' | 'error' | 'uncertain'
+    bill_no?: string | null, idempotency_key_hash?: string, gross_cents?: number, item_count?: number
+    short_requested?: boolean, short_status?: 'issued' | 'reused' | 'unavailable' | 'not_requested'
+    mail_status?: 'not_requested' | 'disabled' | 'pending_confirm' | 'queued' | 'failed'
+    confirm_required?: boolean, contact_version?: number, row_count?: number, link_shared?: boolean
+    order_status?: string | null, payment_status?: string | null
   }
   ip_hash: string | null
   user_agent: string | null

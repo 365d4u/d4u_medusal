@@ -41,6 +41,7 @@ import { StoreApiError } from '@/lib/store-api'
 import { trackOpenContactWidget } from '@/lib/tracking'
 import { ChannelGlyph, ContactChannelMenuPanel } from '@/components/storefront/ContactChannelMenuPanel'
 import { useOptionalLiveChat } from '@/components/live-chat/LiveChatProvider'
+import { isLiveChatFeatureEnabled } from '@/lib/live-chat'
 import { Alert } from '@/components/ui/Alert'
 import { Button } from '@/components/ui/Button'
 import { AccountShell, type AccountShellContext } from './AccountShell'
@@ -1088,9 +1089,10 @@ export function ChatContent({ ctx }: { ctx: AccountShellContext }) {
 
 export function AccountChatHistory({ ctx }: { ctx?: AccountShellContext } = {}) {
   const readCtx = useOrderReadContext()
-  const liveChat = useOptionalLiveChat()
+  const rawLiveChat = useOptionalLiveChat()
+  const liveChat = isLiveChatFeatureEnabled() ? rawLiveChat : null
 
-  // Strictly isolate read-only staff preview from Live Chat.
+  // Strictly isolate read-only staff preview and default-off feature flag from Live Chat.
   const renderLiveOrHistory = (shellCtx: AccountShellContext) => {
     if (!readCtx.readOnlyPreview && liveChat?.enabled) {
       return (

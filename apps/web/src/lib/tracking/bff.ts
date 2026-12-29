@@ -137,7 +137,7 @@ function previewIgnoredTrackingResponse(): Response {
   )
 }
 
-function validateTrackingMutationRequest(
+export function validateTrackingMutationRequest(
   request: Request,
   env: Record<string, string | undefined> = process.env
 ): Response | null {

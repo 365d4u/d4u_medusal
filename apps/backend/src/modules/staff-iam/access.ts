@@ -157,6 +157,9 @@ export function effective(directory: Directory, person: Person): StaffEffectiveA
   // add() shares one source object across all permissions from the same grant.
   if (!isSuperAdmin && sources['for-you-manage'])
     sources['for-you-select'] = [...new Set([...(sources['for-you-select'] ?? []), ...sources['for-you-manage']])]
+  if (!isSuperAdmin && (sources['pay-cli-create'] || sources['pay-cli-manage']))
+    sources['pay-cli-read'] = [...new Set([...(sources['pay-cli-read'] ?? []), ...(sources['pay-cli-create'] ?? []),
+      ...(sources['pay-cli-manage'] ?? [])])]
   const permissions = STAFF_PERMISSION_CODES.filter(code => sources[code])
   return { enabled:!!permissions.length,isSuperAdmin,permissions,sources }
 }
@@ -165,6 +168,7 @@ export function effective(directory: Directory, person: Person): StaffEffectiveA
 const cliOnlyPermissions = new Set<StaffPermission>([
   'for-you-select', 'for-you-manage',
   'content-read', 'catalog-read', 'stories-read', 'stories-edit', 'stories-publish',
+  'pay-cli-read', 'pay-cli-create', 'pay-cli-manage',
 ])
 
 export function hasAdminAccess(access: StaffEffectiveAccess) {

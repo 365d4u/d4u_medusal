@@ -16,6 +16,9 @@ export const STAFF_PAGES = [
   {id:'stories-publish',label:'Stories 发布',paths:[],api:[]},
   {id:'landing-edit',label:'落地页草稿编辑',paths:[],api:[]},
   {id:'landing-preview',label:'落地页草稿预览',paths:[],api:[]},
+  {id:'pay-cli-read',label:'收款账单 CLI 查看',paths:[],api:[]},
+  {id:'pay-cli-create',label:'收款账单 CLI 开单与分发',paths:[],api:[]},
+  {id:'pay-cli-manage',label:'收款账单 CLI 管理',paths:[],api:[]},
   {id:'store-settings-edit',label:'编辑店铺与网站设置',paths:['/settings/store'],api:['store-management/website','store-management/payments','store-management/payment-connections']},
   {id:'email-manage',label:'管理邮件模板与发信设置',paths:['/settings/store'],api:['email-management']},
   {id:'tracking-manage',label:'配置追踪渠道、派发与重放归因事件',paths:['/analytics/tracking'],api:['tracking']},
@@ -134,9 +137,15 @@ export function canPublishProducts(grant?: StaffGrant | null) {
   return grant?.enabled === true && (grant.super_admin === true || grant.pages.includes('products-publish'))
 }
 
+const pdsLogsPath = /^\/admin\/order-media\/pds-logs\/?$/i
+
 export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:string){
   if(!grant?.enabled)return false
   const resource=path.split('?')[0]
+  if (pdsLogsPath.test(resource))
+    return method==='GET' && (grant.super_admin || grant.pages.some(p=>p==='store-settings' || p==='store-settings-edit'))
+  if (/^\/admin\/tracking\/inquiry-summary\/?$/.test(resource))
+    return method==='GET' && (grant.super_admin || grant.pages.some(p=>p==='tracking' || p==='tracking-manage'))
   const unified = grant.super_admin || grant.pages.includes('orders') || grant.pages.includes('custom-orders')
   if (/^\/admin\/order-progress(?:-links)?(?:\/|$)/.test(resource)) {
     return unified && (
@@ -315,10 +324,12 @@ export function allowsDelegatedWrite(path:string, body:any) {
 }
 
 export async function requireStaffAccess(req:any,_res:any,next:any){
-  if(!staffAccessEnabled())return next()
+  if(!staffAccessEnabled() && !pdsLogsPath.test(req.originalUrl?.split('?')[0]))return next()
   const ctx=req.auth_context
   if(ctx?.actor_type!=='user'||!ctx.actor_id)throw new MedusaError(MedusaError.Types.UNAUTHORIZED,'Administrator sign-in is required')
   const grant=await currentStaffGrant(ctx.actor_id)
+  if (/^\/admin\/tracking\/inquiry-summary\/?(?:\?|$)/.test(req.originalUrl) && !allowsStaffRequest(grant,req.method,req.originalUrl))
+    return _res.status(403).json({code:'FORBIDDEN'})
   if(!allowsStaffRequest(grant,req.method,req.originalUrl) ||
     (!grant?.super_admin && req.method==='POST' && !allowsDelegatedWrite(req.originalUrl,req.body)))throw new MedusaError(MedusaError.Types.FORBIDDEN,'This account has not been assigned access to this page or action.')
   if (!grant?.super_admin && ['POST','DELETE'].includes(req.method) && /^\/admin\/(?:products|product-options)(?:\/|\?|$)/.test(req.originalUrl)) {

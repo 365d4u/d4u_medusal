@@ -1,4 +1,5 @@
 import { validateTrackingRules, trackingRuleContext, TRACKING_AD_KEYS, type AdminTrackingRulesResponse } from '../../../contracts/src/tracking-rules'
+import { parseInquirySummaryResponse, parseInquirySummaryQuery, previewInquiryTracking } from '../../../contracts/src/inquiry-tracking'
 import { createInterface } from 'node:readline/promises'
 import { Writable } from 'node:stream'
 import { TRACKING_CHANNELS, TRACKING_DELIVERY_MODES, TRACKING_ENGINES, TRACKING_STATUSES,
@@ -11,6 +12,8 @@ export const trackingFlags = {
   'tracking rules set':['file','rule-id','expected-revision'], 'tracking rules validate':['file'],
   'tracking rules preview':['url','utm-campaign','ad-id','campaign-id','file'],
   'tracking rules publish':['note','confirm-production'], 'tracking rules rollback':['release-version','confirm-production'],
+  'tracking summary':['environment','from','until','account','ads','landing-page','channel','component','group-by','check'],
+  'tracking preview':['file','offline'],
   'tracking channels list':[], 'tracking channel set':['public-json','mode','engine','test-code','expected-version','confirm-production'],
   'tracking secret set':['stdin'], 'tracking verify-meta list':[], 'tracking verify-meta set':[], 'tracking verify-meta rm':[],
   'tracking test-event':['event'], 'tracking events list':['channel','status','limit'],
@@ -129,6 +132,24 @@ export async function trackingCommand(key:string,args:string[],opts:Record<strin
   if (key.startsWith('tracking rules ') || key==='tracking schema' || key==='tracking audit') {
     if (args.length) throw Error('Unexpected arguments. Run d4u --help')
     return ruleCommand(key,opts)
+  }
+  if (key==='tracking preview') {
+    if (args.length || opts.offline!==true || typeof opts.file!=='string') throw Error('INVALID_PREVIEW')
+    return output(previewInquiryTracking(readJson(opts.file)))
+  }
+  if (key==='tracking summary') {
+    if (args.length) throw Error('UNSUPPORTED_FILTER')
+    const query = parseInquirySummaryQuery(Object.fromEntries(Object.entries(opts)
+      .filter(([flag])=>flag!=='json').map(([flag,value])=>[flag.replace('-','_'),value])))
+    const search = new URLSearchParams()
+    for (const [name,value] of Object.entries(query)) search.set(name,String(value))
+    try {
+      const result = await api().get('tracking/inquiry-summary?'+search)
+      return output(parseInquirySummaryResponse(result))
+    } catch (error) {
+      if (error instanceof ApiError || error instanceof UpgradeRequired) throw error
+      throw new ApiError(503,'SUMMARY_UNAVAILABLE')
+    }
   }
   const count = key.endsWith(' list') ? 0 : key==='tracking verify-meta set' ? 2 : 1
   if (args.length!==count) throw Error('Unexpected arguments. Run d4u --help')

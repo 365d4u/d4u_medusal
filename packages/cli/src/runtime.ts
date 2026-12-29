@@ -30,10 +30,24 @@ function baseUrl(value: string) {
   return url.href.replace(/\/+$/, '')
 }
 
+export function readConfig(): Record<string, unknown> {
+  if (!existsSync(configFile)) return {}
+  const data = readJson(configFile)
+  return data && typeof data === 'object' && !Array.isArray(data) ? data as Record<string, unknown> : {}
+}
+
+export function payShortDefault(): boolean {
+  const cfg = readConfig()
+  if (cfg['pay.short'] === true) return true
+  const pay = cfg.pay
+  return Boolean(pay && typeof pay === 'object' && !Array.isArray(pay) && (pay as Record<string, unknown>).short === true)
+}
+
 export function configure(url?: string) {
   if (!url) throw new Error('Provide --url')
   mkdirSync(home, { mode: 0o700, recursive: true })
-  saveJson(configFile, { url: baseUrl(url) })
+  const existing = existsSync(configFile) ? readConfig() : {}
+  saveJson(configFile, { ...existing, url: baseUrl(url) })
 }
 
 export function apiUrl(override?: string): string {
@@ -66,6 +80,32 @@ export function showConfig() {
   output({ url, token_configured: Boolean(token), config_file: configFile })
 }
 
+export function sanitizeDiagnostic(text: string, token?: string): string {
+  let result = text
+  if (token) result = result.replaceAll(token, '[redacted]')
+  return result
+    .replace(/\bBearer\s+\S+/gi, 'Bearer [redacted]')
+    .replace(/\bAuthorization\s*:\s*[^\r\n]+/gi, 'Authorization: [redacted]')
+    .replace(/pt_[A-Za-z0-9_-]{43}/g, '[redacted]')
+    .replace(/(\/pay\/)[^/?#\s"'`]+/gi, '$1[redacted]')
+    .replace(/(\/payit\/\d+\/)[^/?#\s"'`]+/gi, '$1[redacted]')
+    .replace(/([?&])(email|token|access_token|card_token|provider_token|ref|rt|return_ref)=([^&#\s"'`]*)/gi, '$1$2=[redacted]')
+}
+
+function payPermissionFallback(path: string, data?: unknown): string {
+  const clean = path.split('?')[0].replace(/\/+$/, '')
+  if (clean === '/admin/catalog-cli/pay/invoices') {
+    return data !== undefined ? 'pay-cli-create' : 'pay-cli-read'
+  }
+  if (/^\/admin\/catalog-cli\/pay\/invoices\/[^/]+\/(?:resend|void)$/.test(clean)) {
+    return 'pay-cli-manage'
+  }
+  if (/^\/admin\/catalog-cli\/pay\/invoices\/[^/]+\/link$/.test(clean)) {
+    return (data as { short?: unknown } | undefined)?.short === true ? 'pay-cli-create' : 'pay-cli-read'
+  }
+  return 'pay-cli-read'
+}
+
 const loginHint = '请运行 d4u login 登录 365D IAM'
 let command: string
 // bin.ts calls this only after an exact match against the command registry.
@@ -75,12 +115,33 @@ export class ApiError extends Error {
   constructor(readonly status: number, message: string, readonly details: Record<string, unknown> = {}) { super(message) }
 }
 
-async function request<T>(url: string, path: string, data?: unknown, token?: string, timeout = 120000, signal?: AbortSignal, readOnly = false, method?: 'PUT'|'DELETE'): Promise<T> {
+export interface RequestExtraOptions {
+  idempotencyKey?: string
+}
+
+async function request<T>(
+  url: string,
+  path: string,
+  data?: unknown,
+  token?: string,
+  timeout = 120000,
+  signal?: AbortSignal,
+  readOnly = false,
+  method?: 'GET'|'POST'|'PUT'|'DELETE',
+  extra?: RequestExtraOptions,
+): Promise<T> {
   const deadline = AbortSignal.timeout(timeout)
+  const actorModePath = path.startsWith('/admin/catalog-cli/tracking/') || path.startsWith('/admin/catalog-cli/pay/')
   const response = await fetch(url + path, {
     method: method ?? (data === undefined ? 'GET' : 'POST'),
-    headers: { ...cliHeaders, 'X-D4U-CLI-Command': command,
-      ...(path.startsWith('/admin/catalog-cli/tracking/') && process.env.D4U_ACTOR_MODE==='ai' && {'x-d4u-actor-mode':'ai'}), ...(token && { Authorization: 'Bearer ' + token }), 'Content-Type': 'application/json' },
+    headers: {
+      ...cliHeaders,
+      'X-D4U-CLI-Command': command,
+      ...(actorModePath && process.env.D4U_ACTOR_MODE === 'ai' && { 'x-d4u-actor-mode': 'ai' }),
+      ...(extra?.idempotencyKey && { 'Idempotency-Key': extra.idempotencyKey }),
+      ...(token && { Authorization: 'Bearer ' + token }),
+      'Content-Type': 'application/json',
+    },
     body: data === undefined ? undefined : JSON.stringify(data),
     redirect: 'error', signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
   })
@@ -90,6 +151,7 @@ async function request<T>(url: string, path: string, data?: unknown, token?: str
   if (!response.ok || !payload) {
     const domain = path.split('/')[3]
     const fallback = ['landing','storefront','catalog'].includes(domain) ? ''
+      : domain === 'pay' ? payPermissionFallback(path, data)
       : domain === 'tracking' ? 'tracking / tracking-manage'
       : domain === 'high-custom-pins' ? 'content-read / category-edit / category-publish'
       : domain === 'reviews' ? 'reviews'
@@ -102,10 +164,10 @@ async function request<T>(url: string, path: string, data?: unknown, token?: str
       const permission = payload?.permission || (path.startsWith('/admin/catalog-cli/') && domain !== 'whoami' ? fallback : '')
       if (permission && !message.includes(permission)) message += ' (缺少权限 ' + permission + ')'
     }
-    if (token) message = message.replaceAll(token, '[redacted]')
+    message = sanitizeDiagnostic(message, token)
     const details = payload && typeof payload === 'object' ? JSON.parse(JSON.stringify(payload), (_, value) =>
       token && typeof value === 'string' ? value.replaceAll(token, '[redacted]') : value) : {}
-    throw new ApiError(response.status, path.split('?')[0] + ' HTTP ' + response.status + ' ' + message, details)
+    throw new ApiError(response.status, sanitizeDiagnostic(path.split('?')[0], token) + ' HTTP ' + response.status + ' ' + message, details)
   }
   return payload as T
 }
@@ -156,10 +218,10 @@ export function api(optional = false) {
       if (!token) throw new Error(loginHint)
       return request<T>(url, '/admin/catalog-cli/' + path, undefined, token, undefined, batch.signal, true)
     },
-    async request<T>(path: string, data?: unknown, method?: 'PUT'|'DELETE') {
+    async request<T>(path: string, data?: unknown, method?: 'GET'|'POST'|'PUT'|'DELETE', extra?: RequestExtraOptions) {
       batch.signal.throwIfAborted()
       try {
-        return await request<T>(url, '/admin/catalog-cli/' + path, data, token, undefined, batch.signal, false, method)
+        return await request<T>(url, '/admin/catalog-cli/' + path, data, token, undefined, batch.signal, false, method, extra)
       } catch (error) {
         if (error instanceof UpgradeRequired) batch.abort(error)
         throw error

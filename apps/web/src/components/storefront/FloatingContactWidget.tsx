@@ -16,6 +16,7 @@ import { usePathname } from 'next/navigation'
 import { ChevronDown, ChevronUp } from 'lucide-react'
 import { useContactChannels } from '@/components/contact/ContactChannelsProvider'
 import { useOptionalLiveChat } from '@/components/live-chat/LiveChatProvider'
+import { shouldShowDesktopAccountLiveChatLauncher } from '@/lib/live-chat'
 import { BRAND_LOGO_INTRINSIC_SIZE } from '@/components/layout/BrandLogo'
 import {
   ChatBubbleDotsGlyph,
@@ -255,6 +256,13 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
       ? 'hidden'
       : routeLayoutMode
 
+  const liveChatActiveDesktop =
+    Boolean(liveChat?.enabled && liveChat.isAuthenticated && !isMobileViewport)
+  const showDesktopAccountLiveChat =
+    mounted &&
+    liveChatActiveDesktop &&
+    shouldShowDesktopAccountLiveChatLauncher(pathname, browserPathname)
+
   // Order lookup is available even if the shop has disabled the contact menu.
   const dockMode = isHardIsolatedPath ? 'hidden' : routeLayoutMode
   const mobileTabBarRoute = hasConcreteRouterPathname
@@ -321,7 +329,7 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
 
   // Allow external triggers to open or re-focus the floating widget when explicitly requested
   useEffect(() => {
-    if (layoutMode === 'hidden') return
+    if (layoutMode === 'hidden' && !showDesktopAccountLiveChat) return
     const handleExternalOpen = (event: Event) => {
       event.preventDefault()
       const detail =
@@ -363,7 +371,7 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
     return () => {
       window.removeEventListener(FLOATING_CONTACT_OPEN_EVENT, handleExternalOpen)
     }
-  }, [isMobileViewport, layoutMode, liveChat])
+  }, [isMobileViewport, layoutMode, liveChat, showDesktopAccountLiveChat])
 
   // Reset panel body scroll position to top and move focus to the first channel row inside the panel
   useEffect(() => {
@@ -633,7 +641,7 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
     }
   }, [dockMode, hideTriggerForMobileTabBar, pathname])
 
-  const showContact = layoutMode !== 'hidden'
+  const showContact = layoutMode !== 'hidden' || showDesktopAccountLiveChat
   const showOrderHelp =
     dockMode !== 'hidden' &&
     !hideOrderHelpForMobileTabBar
@@ -658,9 +666,10 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
         : hideTriggerForMobileTabBar
           ? 'right-3 md:right-6 bottom-[calc(env(safe-area-inset-bottom,0px)+88px)] md:bottom-6'
           : 'right-3 md:right-6 bottom-[calc(env(safe-area-inset-bottom,0px)+12px)] md:bottom-6'
-  const panelMaxHeightClasses = showContact
-    ? getPanelMaxHeightClasses(layoutMode, hideTriggerForMobileTabBar)
-    : ''
+  const panelMaxHeightClasses =
+    layoutMode !== 'hidden'
+      ? getPanelMaxHeightClasses(layoutMode, hideTriggerForMobileTabBar)
+      : ''
   const hideForMobileProtectedZone =
     dockMode === 'pdp' && pdpMobileZoneHidden && !open
   const dynamicBottomStyle =
@@ -676,20 +685,24 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
         }
       : undefined
 
-  const liveChatActiveDesktop =
-    Boolean(liveChat?.enabled && liveChat.isAuthenticated && !isMobileViewport)
   const liveChatUnread =
     liveChat?.enabled && liveChat.isAuthenticated ? liveChat.unreadCount : 0
   const hideTriggerForLiveChatDrawer =
     liveChatActiveDesktop && Boolean(liveChat?.drawerOpen)
+  const accountDesktopOnlyLauncher =
+    layoutMode === 'hidden' && showDesktopAccountLiveChat
 
   const contact = showContact && (
     <aside
       ref={rootRef}
-      aria-label="365D4U direct contact concierge"
+      aria-label={
+        accountDesktopOnlyLauncher
+          ? '365D4U Support Live Chat launcher'
+          : '365D4U direct contact concierge'
+      }
       aria-hidden={hideForMobileProtectedZone || hideTriggerForLiveChatDrawer || undefined}
       data-testid="floating-contact-widget"
-      data-layout-mode={layoutMode}
+      data-layout-mode={accountDesktopOnlyLauncher ? 'account-live-chat' : layoutMode}
       data-open={open ? 'true' : 'false'}
       data-mobile-tabbar-suppressed={hideTriggerForMobileTabBar ? 'true' : 'false'}
       data-pdp-mobile-avoidance={hideForMobileProtectedZone ? 'hidden' : 'visible'}
@@ -699,7 +712,7 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
       } ${
         hideTriggerForLiveChatDrawer
           ? 'hidden'
-          : hideTriggerForMobileTabBar && !open
+          : (hideTriggerForMobileTabBar && !open) || accountDesktopOnlyLauncher
             ? 'hidden md:flex'
             : 'flex'
       } flex-col items-end gap-3 transition-opacity duration-150 motion-reduce:transition-none ${

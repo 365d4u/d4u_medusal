@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { hubPath, requireMarketingHubAuth } from '../lib/marketing-hub/auth'
 import { errorHandler } from '@medusajs/framework/http'
 import { withGatewayBudget } from '../modules/payment-shared/gateway-budget'
@@ -88,6 +89,29 @@ const protectCustomOrderFields: express.RequestHandler = (req, res, next) => {
 const defaultError = errorHandler()
 export default defineMiddlewares({
   errorHandler(error,req,res,next) {
+    // JSON parser errors can include fragments of the unsigned request.
+    if (/^\/webhooks\/tracking\/crm-inquiry\/?$/i.test(req.originalUrl.split('?')[0])) {
+      res.status(!process.env.MEDUSA_TRACKING_WEBHOOK_SECRET?.trim() ? 401 : error.status===413 ? 413 : 400).json({ok:false})
+      return
+    }
+    if (/^\/(?:store\/tracking\/behavior|admin\/(?:catalog-cli\/)?tracking\/inquiry-summary)\/?(?:\?|$)/i.test(req.originalUrl)) {
+      const status = error.status>=400 && error.status<500 ? error.status : 500
+      res.status(status).json({code:status===403 ? 'FORBIDDEN' : status===401 ? 'AUTH_REQUIRED' :
+        status===500 ? 'TRACKING_UNAVAILABLE' : req.method==='GET' ? 'UNSUPPORTED_FILTER' : 'INVALID_BEHAVIOR'})
+      return
+    }
+    if (/^\/admin\/catalog-cli\/pay(?:\/|$)/i.test(req.originalUrl.split('?')[0])) {
+      staffAudit(req,res,()=>{})
+      const status = error.status===413 ? 413 : error.status>=400 && error.status<500 ? 400 : 500
+      res.status(status).json({
+        ok:false, request_id:randomUUID(),
+        code:status===413 ? 'PAYLOAD_TOO_LARGE' : status===500 ? 'INTERNAL_ERROR' : 'INVALID_BODY',
+        message:status===413 ? 'Request payload exceeds 64kb limit.' : status===500 ? 'Pay CLI request failed.' : 'Invalid JSON request body.',
+        retryable:status===500,
+        next_action:status===500 ? 'Retry or verify state with d4u pay get.' : 'Fix the request payload and retry.',
+      })
+      return
+    }
     if (!hubPath.test(req.originalUrl.split('?')[0])) return void defaultError(error,req,res,next)
     // Parser errors precede route middleware and may carry the entire original body.
     staffAudit(req,res,()=>{})
@@ -100,6 +124,7 @@ export default defineMiddlewares({
   },
   routes: [
   { matcher: '/webhooks/comms/telnyx', method:'POST', bodyParser:{preserveRawBody:true,sizeLimit:'128kb'} },
+  { matcher: '/webhooks/tracking/crm-inquiry', method:'POST', bodyParser:{preserveRawBody:true,sizeLimit:'128kb'} },
   { matcher: hubPath, method:['POST','PUT','DELETE','GET'], bodyParser:{preserveRawBody:true,sizeLimit:'1mb'} },
   { matcher: hubPath, middlewares:[requireMarketingHubAuth] },
   { matcher: /^\/(?:store\/(?:payment-cards|custom-orders|invoices|checkout|payment-collections)|hooks\/payment|webhooks)(?:\/|$)/i,
@@ -133,6 +158,7 @@ export default defineMiddlewares({
     middlewares: [privateStoreHeaders, express.json({ limit: '8kb', inflate: false })] },
   { matcher: '/store/sms-consent', method: 'POST', bodyParser: false, middlewares: [privateStoreHeaders, readSmsConsent] },
   { matcher: '/admin/sms-consent-submissions', method: 'GET', middlewares: [privateStoreHeaders] },
+  { matcher: /^\/admin\/(?:catalog-cli\/)?tracking\/inquiry-summary\/?$/i, method:'GET', middlewares:[privateStoreHeaders] },
   { matcher: '/store/tracking/*', method:'POST', bodyParser:{sizeLimit:'32kb'}, middlewares:[privateStoreHeaders,limitTrackingIp,validateCartBearer] },
   { matcher: '/store/carts', middlewares: [validateCartBearer] },
   { matcher: '/store/carts/:id', middlewares: [requireCartAccess('path')] },
@@ -206,6 +232,7 @@ export default defineMiddlewares({
   ] },
   { matcher: '/store/staff/*', middlewares: [authenticate('invoice_staff',['bearer']),requireFeishuAccess] },
   { matcher: '/admin/catalog-cli/*', middlewares: [requireCliStaffAuth, catalogAccess] },
+  { matcher: '/admin/catalog-cli/pay/*', method: ['POST'], bodyParser: { sizeLimit: '64kb' } },
   { matcher: /^\/admin\/(?:catalog-cli\/)?tracking\/rules(?:\/(?:validate|preview|publish|rollback))?\/?$/,
     method: ['PUT','POST'], bodyParser: { sizeLimit: '256kb' } },
   { matcher: '/admin/catalog-cli/high-custom-pins/*', method: ['POST','PUT'], bodyParser: { sizeLimit: '1mb' } },
@@ -220,6 +247,8 @@ export default defineMiddlewares({
   { matcher: /^\/admin\/unified-orders(?:\/|$)/i, middlewares: [privateAccountHeaders] },
   { matcher: /^\/admin\/customer-profiles(?:\/|$)/i, middlewares: [privateAccountHeaders] },
   { matcher: '/admin/internal/flow-sync/apply-batch', method:'POST', bodyParser:{sizeLimit:'2mb'} },
+  // Keep logs under the standard admin IAM + staff grant chain below.
+  { matcher: '/admin/order-media/pds-logs', method:'GET', middlewares:[privateAccountHeaders] },
   { matcher: '/admin/order-media/pds-import/*', method:'POST', bodyParser:{sizeLimit:'2mb'},
     middlewares:[authenticateStaffIam,requirePdsOrderMedia] },
   { matcher: /^\/admin(?!\/marketing-hub(?:\/|$)|\/catalog-cli(?:\/|$)|\/order-media\/pds-import\/(?:plan|presign|commit)\/?$|\/internal\/flow-sync\/(?:state|apply-batch|media-transferred)\/?$)(?=\/|$)/i, middlewares: [authenticateStaffIam, adminIntegrationAccess] },

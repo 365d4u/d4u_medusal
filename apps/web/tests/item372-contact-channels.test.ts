@@ -518,6 +518,12 @@ describe('Item 372 E2E: Production Storefront Unified Contact Channels, Dual Sti
 
     medusa = createServer((req, res) => {
       const url = new URL(req.url || '/', `http://${host}`)
+      if (req.method === 'POST' && url.pathname === '/store/tracking/behavior') {
+        req.resume()
+        res.writeHead(202, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ ignored: true }))
+        return
+      }
       if (url.pathname === '/store/contact-channels') {
         res.writeHead(200, {
           'content-type': 'application/json',
@@ -603,6 +609,9 @@ describe('Item 372 E2E: Production Storefront Unified Contact Channels, Dual Sti
       env: {
         ...process.env,
         NODE_ENV: 'production',
+        // next start -p 0 uses an ephemeral loopback port for the tracking BFF.
+        APP_ORIGIN: `http://${host}`,
+        ALLOW_LOCAL_HTTP_AUTH_COOKIES: '1',
         MEDUSA_BACKEND_URL: medusaUrl,
         MEDUSA_PUBLISHABLE_KEY: 'pk_item372_e2e',
       },

@@ -34,6 +34,8 @@ import {
   getWarmChannelSnapshot,
   isAccountProtectedLiveChatPath,
   isIncomingSupportMessage,
+  isLiveChatFeatureEnabled,
+  isLiveChatFullScreenMessagesRoute,
   isLiveChatPaymentRoute,
   isTrackOrIsolatedNoAuthProbePath,
   maybeShowDesktopChatNotification,
@@ -145,6 +147,13 @@ export function useLiveChat(): LiveChatContextValue {
 }
 
 export function LiveChatProvider({ children }: { children: ReactNode }) {
+  if (!isLiveChatFeatureEnabled()) {
+    return <>{children}</>
+  }
+  return <LiveChatProviderInner>{children}</LiveChatProviderInner>
+}
+
+function LiveChatProviderInner({ children }: { children: ReactNode }) {
   const pathname = usePathname()
   const router = useRouter()
 
@@ -223,9 +232,10 @@ export function LiveChatProvider({ children }: { children: ReactNode }) {
     pathname,
     browserPathname
   )
-  const onFullScreenMessagesRoute =
-    pathname === '/account/messages' ||
-    pathname === '/account/chat-history'
+  const onFullScreenMessagesRoute = isLiveChatFullScreenMessagesRoute(
+    pathname,
+    browserPathname
+  )
 
   const onPaymentRouteRef = useRef(onPaymentRoute)
   onPaymentRouteRef.current = onPaymentRoute

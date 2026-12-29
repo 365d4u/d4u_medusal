@@ -2,8 +2,7 @@ const {test} = require('node:test')
 const assert = require('node:assert/strict')
 const {createHmac} = require('node:crypto')
 const jwt = require('jsonwebtoken')
-const {runOnce} = require('graphile-worker')
-const {local,server,pause} = require('./local.cjs')
+const {local,server,pause,runAndSettle} = require('./local.cjs')
 const {createApp} = require('../dist/apps/chat-service/src/app')
 const {config} = require('../dist/apps/chat-service/src/config')
 const {database,migrate} = require('../dist/apps/chat-service/src/db/migrate')
@@ -113,7 +112,7 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
   const {app,streams,media} = await createApp(pool,c)
   t.after(async()=>app.close())
   const base = await app.listen({host:'127.0.0.1',port:0})
-  const run = (settings=c)=>runOnce({pgPool:pool,taskList:tasks(pool,settings,media,streams),noHandleSignals:true})
+  const run = (settings=c)=>runAndSettle(pool,tasks(pool,settings,media,streams))
   const token = (sub,flow_crm_id=null,expiresIn=600)=>'Bearer '+jwt.sign({
     sub,flow_crm_id,cus_code:null,display_name:'Customer',verified_email:sub+'@example.test',
   },c.LIVE_CHAT_JWT_SECRET,{expiresIn})
@@ -986,7 +985,7 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
     await react(auth,m.id,'add','🎉')
     const count = reactionsSent.length
     const {deliver_reaction_to_crm} = tasks(pool,c,media,streams)
-    await runOnce({pgPool:pool,taskList:{deliver_reaction_to_crm},noHandleSignals:true})
+    await runAndSettle(pool,{deliver_reaction_to_crm})
     const [delayed] = await reactionJobs()
     assert.equal(delayed.attempts,1)
     assert.equal(reactionsSent.length,count)

@@ -298,6 +298,7 @@ jobs:
           NEXT_PUBLIC_R2_UPLOAD_ORIGIN: ${{ secrets.NEXT_PUBLIC_R2_UPLOAD_ORIGIN }}
           NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY: ${{ secrets.WEB_NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY }}
           NEXT_PUBLIC_CRISP_WEBSITE_ID: ${{ secrets.WEB_NEXT_PUBLIC_CRISP_WEBSITE_ID }}
+          NEXT_PUBLIC_LIVE_CHAT_ENABLED: ${{ vars.NEXT_PUBLIC_LIVE_CHAT_ENABLED || 'false' }}
         run: |
           set -euo pipefail
           node -e '
