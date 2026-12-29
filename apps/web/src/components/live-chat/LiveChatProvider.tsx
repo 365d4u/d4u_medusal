@@ -35,6 +35,7 @@ import {
   isAccountProtectedLiveChatPath,
   isIncomingSupportMessage,
   isLiveChatFeatureEnabled,
+  isLiveChatFullScreenMessagesRoute,
   isLiveChatPaymentRoute,
   isTrackOrIsolatedNoAuthProbePath,
   maybeShowDesktopChatNotification,
@@ -231,9 +232,10 @@ function LiveChatProviderInner({ children }: { children: ReactNode }) {
     pathname,
     browserPathname
   )
-  const onFullScreenMessagesRoute =
-    pathname === '/account/messages' ||
-    pathname === '/account/chat-history'
+  const onFullScreenMessagesRoute = isLiveChatFullScreenMessagesRoute(
+    pathname,
+    browserPathname
+  )
 
   const onPaymentRouteRef = useRef(onPaymentRoute)
   onPaymentRouteRef.current = onPaymentRoute

@@ -75,6 +75,7 @@ import {
   isEligibleLiveChatReadReceiptTarget,
   isIncomingSupportMessage,
   isLiveChatFeatureEnabled,
+  isLiveChatFullScreenMessagesRoute,
   isLiveChatPaymentRoute,
   markChatRead,
   markOptimisticFailed,
@@ -104,6 +105,7 @@ import {
   setWarmBootstrapSnapshot,
   setWarmChannelSnapshot,
   shouldGroupChatMessages,
+  shouldShowDesktopAccountLiveChatLauncher,
   stripUnreadTitlePrefix,
   updateChatMessageReaction,
   upsertOptimisticMessage,
@@ -4794,5 +4796,120 @@ describe('Item 915 Master Switch: NEXT_PUBLIC_LIVE_CHAT_ENABLED (default false)'
         "NEXT_PUBLIC_LIVE_CHAT_ENABLED: ${{ vars.NEXT_PUBLIC_LIVE_CHAT_ENABLED || 'false' }}"
       )
     )
+  })
+
+  it('shows desktop bottom-right Live Chat launcher on /account/* subpages when enabled, hides on /account/messages, /account/chat-history, /checkout, payment routes, and when flag is false', () => {
+    // 1. Enabled desktop /account/* routes show Live Chat launcher
+    for (const route of [
+      '/account',
+      '/account/orders',
+      '/account/orders/ord_01JXYZ',
+      '/account/addresses',
+      '/account/favorites',
+      '/account/wishlist',
+      '/account/settings',
+      '/account/profile',
+    ]) {
+      assert.equal(
+        shouldShowDesktopAccountLiveChatLauncher(route, route, { featureEnabled: true }),
+        true,
+        `Expected desktop account Live Chat launcher ON for ${route}`
+      )
+      // Strict OFF when NEXT_PUBLIC_LIVE_CHAT_ENABLED !== 'true'
+      assert.equal(
+        shouldShowDesktopAccountLiveChatLauncher(route, route, { featureEnabled: false }),
+        false,
+        `Expected desktop account Live Chat launcher OFF when flag=false for ${route}`
+      )
+    }
+
+    // 2. Full-screen chat routes MUST NOT show duplicate floating launcher or drawer
+    for (const fullScreenRoute of [
+      '/account/messages',
+      '/account/messages?productId=prod_1',
+      '/account/chat-history',
+    ]) {
+      assert.equal(isLiveChatFullScreenMessagesRoute(fullScreenRoute), true)
+      assert.equal(
+        shouldShowDesktopAccountLiveChatLauncher(fullScreenRoute, fullScreenRoute, {
+          featureEnabled: true,
+        }),
+        false,
+        `Must suppress duplicate floating launcher on ${fullScreenRoute}`
+      )
+    }
+
+    // 3. Payment, checkout, auth, preview, and non-account routes MUST stay false
+    for (const blockedRoute of [
+      '/checkout',
+      '/pay/token_123',
+      '/pay/deposit/custom-cuban',
+      '/payit/42/secret',
+      '/account/checkout-resume',
+      '/account/preview-orders/view_1',
+      '/preview/landing/1',
+      '/account/login',
+      '/account/reset-password',
+      '/',
+      '/shop',
+    ]) {
+      assert.equal(
+        shouldShowDesktopAccountLiveChatLauncher(blockedRoute, blockedRoute, {
+          featureEnabled: true,
+        }),
+        false,
+        `Must stay false on ${blockedRoute}`
+      )
+    }
+
+    // 4. Dual-source safety: browserPathname overrides stale routerPathname
+    assert.equal(
+      shouldShowDesktopAccountLiveChatLauncher('/account', '/account/messages', {
+        featureEnabled: true,
+      }),
+      false
+    )
+    assert.equal(
+      shouldShowDesktopAccountLiveChatLauncher('/account/orders', '/checkout', {
+        featureEnabled: true,
+      }),
+      false
+    )
+    assert.equal(
+      shouldShowDesktopAccountLiveChatLauncher('/_not-found', '/account/orders', {
+        featureEnabled: true,
+      }),
+      true
+    )
+
+    // 5. Default unset env returns false
+    const prevEnv = process.env.NEXT_PUBLIC_LIVE_CHAT_ENABLED
+    try {
+      delete process.env.NEXT_PUBLIC_LIVE_CHAT_ENABLED
+      assert.equal(shouldShowDesktopAccountLiveChatLauncher('/account', '/account'), false)
+      assert.equal(shouldShowDesktopAccountLiveChatLauncher('/account/orders', '/account/orders'), false)
+    } finally {
+      if (prevEnv === undefined) {
+        delete process.env.NEXT_PUBLIC_LIVE_CHAT_ENABLED
+      } else {
+        process.env.NEXT_PUBLIC_LIVE_CHAT_ENABLED = prevEnv
+      }
+    }
+
+    // 6. FloatingContactWidget & LiveChatProvider source wiring verification (zero backdrop-blur, desktop-only after mount -> 0 hydration mismatch)
+    const widgetSrc = readFileSync(
+      path.join(WEB_SRC, 'components/storefront/FloatingContactWidget.tsx'),
+      'utf8'
+    )
+    const providerSrc = readFileSync(
+      path.join(WEB_SRC, 'components/live-chat/LiveChatProvider.tsx'),
+      'utf8'
+    )
+    assert.ok(widgetSrc.includes('shouldShowDesktopAccountLiveChatLauncher(pathname, browserPathname)'))
+    assert.ok(widgetSrc.includes('const showContact = layoutMode !== \'hidden\' || showDesktopAccountLiveChat'))
+    assert.ok(widgetSrc.includes('if (layoutMode === \'hidden\' && !showDesktopAccountLiveChat) return'))
+    assert.ok(widgetSrc.includes('accountDesktopOnlyLauncher'))
+    assert.ok(providerSrc.includes('isLiveChatFullScreenMessagesRoute('))
+    assert.equal(/backdrop-blur|backdrop-filter/i.test(widgetSrc), false)
   })
 })

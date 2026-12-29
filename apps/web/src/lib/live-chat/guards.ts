@@ -7,6 +7,7 @@ import {
   liveChatMaxVideoBytes,
   liveChatVideoMime,
 } from '@d4u/contracts/live-chat'
+import { isLiveChatFeatureEnabled } from './feature-flag'
 import type {
   AggregatedReactionPill,
   ChatReaction,
@@ -96,6 +97,66 @@ export function isAccountProtectedLiveChatPath(
     return false
   }
   return matchesPrefix(normalized, '/account')
+}
+
+export function isLiveChatFullScreenMessagesRoute(
+  pathname: string | null | undefined,
+  browserPathname?: string | null | undefined
+): boolean {
+  const candidates = [
+    normalizeLiveChatPathname(pathname),
+    normalizeLiveChatPathname(browserPathname),
+  ].filter(Boolean)
+  return candidates.some(
+    (path) =>
+      matchesPrefix(path, '/account/messages') ||
+      matchesPrefix(path, '/account/chat-history')
+  )
+}
+
+/**
+ * Determines whether the desktop bottom-right Live Chat floating launcher
+ * should render on private `/account/*` pages (`/account`, `/account/orders`,
+ * `/account/orders/[id]`, `/account/addresses`, `/account/wishlist`, `/account/profile`, etc.).
+ *
+ * Strictly returns `false` when:
+ * - `NEXT_PUBLIC_LIVE_CHAT_ENABLED !== 'true'`
+ * - On payment/checkout/preview/isolated routes (`/checkout`, `/pay/*`, `/payit/*`,
+ *   `/account/checkout-resume`, `/account/preview-orders`, `/preview/*`)
+ * - On full-screen chat routes (`/account/messages`, `/account/chat-history`) to prevent
+ *   duplicate launchers or stacked drawers
+ * - On auth/login routes (`/account/login`, `/account/reset-password`)
+ * - On non-account routes (handled by storefront FloatingContactWidget layout rules)
+ */
+export function shouldShowDesktopAccountLiveChatLauncher(
+  pathname: string | null | undefined,
+  browserPathname?: string | null | undefined,
+  options?: { featureEnabled?: boolean }
+): boolean {
+  const enabled =
+    options?.featureEnabled !== undefined
+      ? options.featureEnabled
+      : isLiveChatFeatureEnabled()
+  if (!enabled) return false
+  if (isLiveChatPaymentRoute(pathname, browserPathname)) return false
+  if (isLiveChatFullScreenMessagesRoute(pathname, browserPathname)) return false
+
+  const routerNorm = normalizeLiveChatPathname(pathname)
+  const browserNorm = normalizeLiveChatPathname(browserPathname)
+  const candidates = [routerNorm, browserNorm].filter(
+    (p) => Boolean(p) && p !== '/_not-found'
+  )
+  if (candidates.length === 0) return false
+  if (
+    candidates.some(
+      (p) =>
+        matchesPrefix(p, '/account/login') ||
+        matchesPrefix(p, '/account/reset-password')
+    )
+  ) {
+    return false
+  }
+  return candidates.every((p) => isAccountProtectedLiveChatPath(p))
 }
 
 export function isTrackOrIsolatedNoAuthProbePath(
