@@ -8,6 +8,7 @@ import { inScope } from '../db/replies'
 import type { Media } from '../media'
 import type { Streams } from '../stream'
 import { readReceiptTask } from './read-receipt'
+import { mirrorOrderNotice } from './mirror'
 import { transcodeTask } from './transcode'
 
 async function post(config:Config,input:CrmInbound) {
@@ -93,6 +94,7 @@ export function tasks(pool:Pool,config:Config,media:Media,streams:Streams):TaskL
       throw Error('CRM delivery failed')
     }
   }}
+  if (config.CRM_LIVE_CHAT_MIRROR_OUTBOUND_ENABLED) list.mirror_order_notice = mirrorOrderNotice(pool,config)
   list.transcode_chat_video = transcodeTask(pool,config,media,streams)
   list.delete_revoked_chat_media = async payload=>{
     const {id} = z.object({id:z.string()}).parse(payload)

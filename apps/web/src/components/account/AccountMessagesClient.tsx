@@ -11,6 +11,7 @@ import {
   parseProductContextFromSearchParams,
   type LiveChatProductContext,
 } from '@/lib/live-chat'
+import { consumeChatFocus } from '@/lib/chat-notice'
 import { AccountChatHistory } from './AccountChatHistory'
 import { AccountShell, type AccountShellContext } from './AccountShell'
 
@@ -30,6 +31,12 @@ function MessagesContentInner({ ctx }: { ctx: AccountShellContext }) {
   )
   const [consumedProductContext, setConsumedProductContext] = useState(false)
   const probedCustomerIdRef = useRef<string | null>(null)
+
+  const [focusMessageId, setFocusMessageId] = useState<string | null>(null)
+  useEffect(() => {
+    const id = consumeChatFocus()
+    if (id) setFocusMessageId(id)
+  }, [])
 
   const liveChatFeatureEnabled = isLiveChatFeatureEnabled()
 
@@ -102,6 +109,7 @@ function MessagesContentInner({ ctx }: { ctx: AccountShellContext }) {
       </div>
       <OmniLiveChat
         variant="page"
+        focusMessageId={focusMessageId}
         tokenManager={liveChat.tokenManager ?? fallbackTokenManager}
         enabled={liveChat.enabled}
         customerDisplayName={[ctx.customer.first_name, ctx.customer.last_name]

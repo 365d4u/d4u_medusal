@@ -112,9 +112,11 @@ export const chatBootstrap = z.strictObject({
 })
 export const chatPageQuery = z.strictObject({
   channel:z.union([liveChatChannel,z.literal('all')]).default('all'),
+  around_message_id:liveChatKey.optional(),newer_than_seq:chatSequence.optional(),
   before_seq:chatSequence.optional(),after_seq:chatSequence.optional(),limit:z.coerce.number().int().min(1).max(50).default(30),
-}).refine(v => !(v.before_seq && v.after_seq))
-export const chatPage = z.strictObject({ messages:z.array(omniChatMessage),hasMore:z.boolean() })
+}).refine(v => [v.before_seq,v.after_seq,v.around_message_id,v.newer_than_seq].filter(Boolean).length<=1)
+export const chatPage = z.strictObject({ messages:z.array(omniChatMessage),hasMore:z.boolean(),
+  target_found:z.boolean().optional(),before_seq:chatSequence.nullish(),newer_than_seq:chatSequence.nullish() })
 export const chatSend = z.strictObject({
   client_message_id:liveChatKey,replyToMessageId:liveChatKey.optional(),text:z.string().trim().min(1).max(8000).optional(),
   upload_ids:z.array(liveChatKey).max(5).default([]),context:sendContext.default(null),

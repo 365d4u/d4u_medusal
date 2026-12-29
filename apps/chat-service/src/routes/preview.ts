@@ -192,6 +192,7 @@ export async function preview(app:FastifyInstance,{pool,config,media}:Dependenci
     const ref = tickets(config,a,owner.crm).open<FileRef>('media',a.request.query.key)
     let file:Attachment|undefined
     let local = false
+    let notice = false
     if (ref.cursor!==undefined) {
       if (!owner.crm) throw missing()
       const page = await remote(a,owner.crm,ref.cursor,AbortSignal.timeout(6000))
@@ -199,15 +200,16 @@ export async function preview(app:FastifyInstance,{pool,config,media}:Dependenci
       if (m) file = crmFiles(m)[ref.index]
     } else {
       const n = owner.args.length
-      const {rows:[row]} = await pool.query(`SELECT m.is_local,m.attachments_json->$${n+2}::int AS file
+      const {rows:[row]} = await pool.query(`SELECT m.is_local,m.message_source,m.attachments_json->$${n+2}::int AS file
         ${owner.sql} AND m.sequence_id=$${n+1}`,[...owner.args,ref.id,ref.index])
-      local = row?.is_local
+      notice = row?.message_source==='medusa_outbound'
+      local = row?.is_local && !notice
       file = row?.file
     }
     if (!file || (file.type!=='image' && file.type!=='video') || fingerprint(file)!==ref.fingerprint ||
         (file.mediaState && file.mediaState!=='ready')) throw missing()
     const target = local ? await media.previewUpload(a.medusa_customer_id,file.uploadId)
-      : origin(config,{...file,type:file.type,originalUrl:file.originalUrl ?? '',mediaState:file.mediaState ?? 'ready'})
+      : origin(config,{...file,type:file.type,originalUrl:file.originalUrl ?? '',mediaState:file.mediaState ?? 'ready'},notice)
     if ((await binding(pool,a)).identity!==owner.identity) throw missing()
     return streamPlayback(target,file.type,req.headers.range,reply,'private, no-store')
   })

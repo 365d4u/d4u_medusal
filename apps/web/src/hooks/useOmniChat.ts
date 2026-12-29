@@ -125,6 +125,8 @@ export interface UseOmniChatResult {
   toggleReaction: (messageId: string, emoji: string) => Promise<boolean>
   reactionError: string | null
   clearReactionError: () => void
+  loadContext: (target: { aroundMessageId: string } | { newerThanSeq: string }) => Promise<void>
+  newerCursor: string | null
   loadOlder: () => Promise<number>
   refresh: () => Promise<void>
   markVisibleRead: (visibleMessages: readonly ClientChatMessage[]) => Promise<void>
@@ -195,6 +197,9 @@ export function useOmniChat({
   const [loading, setLoading] = useState(
     () => enabled && initialChannelSnap === null
   )
+  const [newerCursor, setNewerCursor] = useState<string | null>(null)
+  const contextBusy = useRef(false)
+  const contextActive = useRef(false)
   const [loadingOlder, setLoadingOlder] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [connectionState, setConnectionState] =
@@ -371,7 +376,7 @@ export function useOmniChat({
         setUploadLimits(boot.uploads)
         setEditRecall(boot.editRecall ?? DEFAULT_EDIT_RECALL_CONFIG)
         updateUnread(boot.unreadCount, boot.version)
-        setHasMore(page.hasMore)
+        if (!contextActive.current) setHasMore(page.hasMore)
         if (page.messages.length > 0) {
           onKnownMessagesLoadedRef.current?.(page.messages.map((m) => m.id))
         }
@@ -380,7 +385,7 @@ export function useOmniChat({
           const base = silent ? prev : prev.filter((m) => Boolean(m.localStatus))
           const merged = mergeMessages(base, page.messages)
           syncMaxSeq(merged)
-          setWarmChannelSnapshot(
+          if (!contextActive.current) setWarmChannelSnapshot(
             tokenManager,
             targetChannel,
             {
@@ -450,6 +455,8 @@ export function useOmniChat({
   const setChannel = useCallback(
     (next: LiveChatChannelFilter) => {
       if (next === channelRef.current) return
+      contextActive.current = false
+      setNewerCursor(null)
       setChannelState(next)
       const cached = getWarmChannelSnapshot(tokenManager, next)
       if (cached) {
@@ -469,7 +476,7 @@ export function useOmniChat({
   // reopening the drawer renders history instantaneously (0ms) with zero skeleton flash.
   useEffect(() => {
     if (!enabled) return
-    if (loading && messages.length === 0) return
+    if (contextActive.current || (loading && messages.length === 0)) return
     setWarmChannelSnapshot(tokenManager, channel, {
       messages,
       hasMore,
@@ -705,6 +712,34 @@ export function useOmniChat({
     tokenManager,
     updateUnread,
   ])
+
+  // Merge the target window with the live tail. A gap has its own event-time
+  // cursor and must never be persisted as a contiguous warm snapshot.
+  const loadContext = useCallback(async (target: { aroundMessageId: string } | { newerThanSeq: string }) => {
+    if (!enabled || contextBusy.current) return
+    const generation = tokenManager.currentGeneration
+    const current = channelRef.current
+    contextBusy.current = true
+    try {
+      const page = await fetchChatMessages(tokenManager, { channel: current, ...target, limit: PAGE_LIMIT })
+      if (!mountedRef.current || generation !== tokenManager.currentGeneration || current !== channelRef.current) return
+      if (page.target_found === false) return
+      if ('aroundMessageId' in target) setHasMore(page.hasMore)
+      const known = new Set(messagesRef.current.map(m => m.id))
+      const cursor = page.messages.some(m => known.has(m.id)) ? null : page.newer_than_seq ?? null
+      contextActive.current = Boolean(cursor)
+      setNewerCursor(cursor)
+      onKnownMessagesLoadedRef.current?.(page.messages.map(m => m.id))
+      setMessages(prev => mergeMessages(prev, page.messages))
+      setError(null)
+    } catch (err) {
+      if (!mountedRef.current) return
+      if (err instanceof LiveChatApiError && err.status === 401) onSessionInvalidRef.current?.()
+      else setError(getFriendlyChatError(err))
+    } finally {
+      contextBusy.current = false
+    }
+  }, [enabled, tokenManager])
 
   const loadOlder = useCallback(async (): Promise<number> => {
     if (!enabled || loadingOlder || !hasMore) return 0
@@ -1461,6 +1496,8 @@ export function useOmniChat({
   )
 
   const refresh = useCallback(async () => {
+    contextActive.current = false
+    setNewerCursor(null)
     await loadInitial(channelRef.current, false)
   }, [loadInitial])
 
@@ -1489,6 +1526,8 @@ export function useOmniChat({
     reactionError,
     clearReactionError,
     loadOlder,
+    loadContext,
+    newerCursor,
     refresh,
     markVisibleRead,
     addUploadFiles,

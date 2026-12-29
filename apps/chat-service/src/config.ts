@@ -7,6 +7,9 @@ const settings = z.object({
   LIVE_CHAT_EDIT_RECALL_ENABLED:enabled,
   LIVE_CHAT_EDIT_WINDOW_SECONDS:z.coerce.number().int().min(0).max(2147483647).default(900),
   LIVE_CHAT_RECALL_WINDOW_SECONDS:z.coerce.number().int().min(0).max(2147483647).default(120),
+  MEDUSA_INTERNAL_WEBHOOK_SECRET:z.preprocess(v=>v===''?undefined:v,z.string().refine(s=>s.trim().length>=32).optional()),
+  CRM_LIVE_CHAT_MIRROR_OUTBOUND_ENABLED:enabled,
+  CRM_LIVE_CHAT_WEBHOOK_URL:z.preprocess(v=>v===''?undefined:v,z.url({protocol:/^https?$/}).optional()),
   CRM_LIVE_CHAT_WEBHOOK_SECRET:z.string().min(32),
   CRM_LIVE_CHAT_INBOUND_WEBHOOK_URL:z.url({protocol:/^https?$/}).optional(),
   CRM_LIVE_CHAT_DRY_RUN:enabled,
@@ -61,6 +64,10 @@ export function config(env:NodeJS.ProcessEnv=process.env):Config {
     } else c.CHAT_VIDEO_TRANSCODE_PROCESSOR_URL = url.origin
   }
   if (c.CRM_LIVE_CHAT_WEBHOOK_SECRET===c.LIVE_CHAT_JWT_SECRET) throw Error('Provide independent secrets')
+  if (c.MEDUSA_INTERNAL_WEBHOOK_SECRET && [c.CRM_LIVE_CHAT_WEBHOOK_SECRET,c.LIVE_CHAT_JWT_SECRET].includes(c.MEDUSA_INTERNAL_WEBHOOK_SECRET))
+    throw Error('Provide an independent Medusa webhook secret')
+  if (c.CRM_LIVE_CHAT_MIRROR_OUTBOUND_ENABLED && (c.CRM_LIVE_CHAT_DRY_RUN ||
+      !(c.CRM_LIVE_CHAT_WEBHOOK_URL ?? c.CRM_LIVE_CHAT_INBOUND_WEBHOOK_URL))) throw Error('Mirror requires a live CRM endpoint')
   const official = c.CRM_LIVE_CHAT_ACCOUNT_ID==='365d4u.com' || c.CRM_LIVE_CHAT_ACCOUNT_ID==='live_chat_official'
   if ((c.CRM_WORKSPACE_ID==='1')!==official) throw Error('Workspace/account mismatch')
   if (!!c.CRM_OPEN_API_CLIENT_ID!==!!c.CRM_OPEN_API_CLIENT_SECRET)
@@ -70,7 +77,9 @@ export function config(env:NodeJS.ProcessEnv=process.env):Config {
     console.warn(JSON.stringify({event:'chat.presence.disabled',reason:'missing_presence_webhook_url'}))
   if (c.CRM_LIVE_CHAT_SEND_READ_RECEIPTS && !c.CRM_LIVE_CHAT_READ_RECEIPT_WEBHOOK_URL)
     console.warn(JSON.stringify({event:'chat.read_receipt.disabled',reason:'missing_read_receipt_webhook_url'}))
-  for (const endpoint of [c.CRM_OPEN_API_BASE_URL,c.CRM_OPEN_API_TOKEN_URL,c.CRM_LIVE_CHAT_PRESENCE_WEBHOOK_URL,
+  for (const endpoint of [c.CRM_LIVE_CHAT_WEBHOOK_URL,
+    c.CRM_LIVE_CHAT_MIRROR_OUTBOUND_ENABLED && c.CRM_LIVE_CHAT_INBOUND_WEBHOOK_URL,
+    c.CRM_OPEN_API_BASE_URL,c.CRM_OPEN_API_TOKEN_URL,c.CRM_LIVE_CHAT_PRESENCE_WEBHOOK_URL,
     c.CRM_LIVE_CHAT_READ_RECEIPT_WEBHOOK_URL]) {
     if (!endpoint) continue
     const url = new URL(endpoint)

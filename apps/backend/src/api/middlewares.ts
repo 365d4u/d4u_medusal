@@ -295,6 +295,9 @@ export default defineMiddlewares({
   { matcher: /^\/store\/customers\/me(?:\/.*)?$/i, middlewares: [validateAccountAccess()] },
   { matcher: /^\/store\/orders(?:\/.*)?$/i, middlewares: [validateAccountAccess()] },
   { matcher: /^\/store\/account\/(?:profile|password|addresses|orders|products|chat-history|chat-session)(?:\/.*)?$/i, middlewares: [authenticate('customer',['bearer']),validateAccountAccess()] },
+  { matcher: '/store/account/chat-notice/:token', method:'GET', middlewares: [
+    authenticate('customer',['bearer'],{allowUnauthenticated:true}),validateAccountAccess(),
+  ] },
   { matcher: '/store/account/studio-orders/:orderNo', method: 'GET', middlewares: [authenticate('customer',['bearer']),validateAccountAccess()] },
   // Delegated refunds must retain the native route's RBAC policies.
   { matcher: /^\/admin\/payments\/[^/]+\/refund\/?$/i, method:'POST', middlewares: [

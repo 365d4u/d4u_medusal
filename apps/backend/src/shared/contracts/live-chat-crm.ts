@@ -25,7 +25,7 @@ const uploadedFile = z.discriminatedUnion('type',[
   }),
   namedGrant.extend({type:z.literal('video'),mime_type:liveChatVideoMime,size_bytes:z.int().positive().max(liveChatMaxVideoBytes)}),
 ])
-const inboundIdentity = {
+export const inboundIdentity = {
   schema_version:z.literal(1),medusa_customer_id:liveChatKey,crm_id:crmId.nullable(),cus_code:liveChatKey.nullable(),
   external_event_id:crmReference,account_id:crmLiveChatAccount,external_conversation_id:crmReference,
 }
@@ -85,6 +85,8 @@ const target = {
   external_message_id:externalMessageId.nullish(),external_conversation_id:crmReference.nullish(),
   revision:z.union([chatSequence,numeric]).default('0'),
 }
+export const crmChatCards = z.array(z.object({type:z.string().max(80).optional(),title:z.string().max(500).optional(),
+    description:z.string().max(2000).optional()})).max(20)
 const content = {
   crm_conversation_id:reference,channel:liveChatChannel,kind,text:z.string().max(64000).nullish(),
   occurred_at:instant,media_state:mediaState.optional(),
@@ -92,8 +94,7 @@ const content = {
     type:z.enum(['image','video','audio','file']),url:z.url().max(8192).nullish(),
     originalUrl:z.url().max(8192).nullish(),media_state:mediaState.optional(),
   })).max(30).default([]),
-  cards:z.array(z.object({type:z.string().max(80).optional(),title:z.string().max(500).optional(),
-    description:z.string().max(2000).optional()})).max(20).default([]),
+  cards:crmChatCards.default([]),
   reply_to_external_message_id:externalMessageId.nullish(),reply_to_crm_message_id:reference.nullish(),
 }
 // Only the customer-visible feeds accept provider-specific kinds. Never map private records to text.

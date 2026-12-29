@@ -55,6 +55,31 @@ export async function client(app:FastifyInstance,{pool,config,streams,media}:Dep
     const q = chatPageQuery.parse(req.query)
     const a = req.customer
     if (a.allow_crm_history) await backfill(pool,config,a,readHistory)
+    if (q.around_message_id || q.newer_than_seq) {
+      // Keep both sides on one snapshot. Compare PostgreSQL timestamps in the
+      // database so sub-millisecond ties and late history imports stay ordered.
+      const {rows} = await pool.query(`WITH target AS (
+        SELECT m.occurred_at,m.sequence_id ${timeline} AND ($4='all' OR m.channel=$4)
+        AND (m.id=$5 OR m.sequence_id=$6::bigint) AND ($5::text IS NULL OR NOT m.is_deleted)
+      ) (SELECT m.*,true AS prior ${timeline} AND ($4='all' OR m.channel=$4)
+        AND $5::text IS NOT NULL AND (m.occurred_at,m.sequence_id)<(SELECT * FROM target)
+        ORDER BY m.occurred_at DESC,m.sequence_id DESC LIMIT $7)
+      UNION ALL
+      (SELECT m.*,false AS prior ${timeline} AND ($4='all' OR m.channel=$4)
+        AND (m.occurred_at,m.sequence_id)>=(SELECT * FROM target)
+        AND ($6::bigint IS NULL OR m.sequence_id<>$6)
+        ORDER BY m.occurred_at,m.sequence_id LIMIT $7)
+      ORDER BY occurred_at,sequence_id`,[...scope(a),q.channel,q.around_message_id,q.newer_than_seq,q.limit+1])
+      if (q.around_message_id && !rows.length) return {messages:[],target_found:false,hasMore:false}
+      const split = rows.filter(m=>m.prior).length
+      const start = Math.max(0,Math.min(split-Math.floor(q.limit/2),rows.length-q.limit))
+      const page = rows.slice(start,start+q.limit)
+      const more = start+page.length<rows.length
+      return {messages:await publicMessages(pool,a,page),target_found:!!q.around_message_id || undefined,
+        hasMore:q.around_message_id ? start>0 : more,
+        before_seq:start>0 ? page[0].sequence_id : null,
+        newer_than_seq:more ? page.at(-1)!.sequence_id : null}
+    }
     // Timeline pagination follows event time, including older messages imported after live sends.
     // after_seq is the monotonic catch-up feed, like SSE.
     const {rows} = await pool.query(`SELECT m.* ${timeline} AND ($4='all' OR m.channel=$4)

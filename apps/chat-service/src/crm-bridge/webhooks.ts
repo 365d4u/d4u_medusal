@@ -10,7 +10,7 @@ import { outbound } from './events'
 import { authenticate } from './signature'
 
 // Key order and insignificant whitespace don't change the semantic request.
-function canonical(value:unknown):string {
+export function canonical(value:unknown):string {
   if (Array.isArray(value)) return '['+value.map(canonical).join(',')+']'
   if (value && typeof value==='object') return '{'+Object.keys(value).sort()
     .map(k=>JSON.stringify(k)+':'+canonical((value as Record<string,unknown>)[k])).join(',')+'}'
@@ -37,7 +37,7 @@ export async function webhooks(app:FastifyInstance,{pool,config,streams,media}:D
   app.get('/outbound/:idempotencyKey',async(req,reply)=>{
     const {idempotencyKey} = z.object({idempotencyKey:crmReference}).parse(req.params)
     const {rows:[row]} = await pool.query(`SELECT external_message_id,crm_message_id,occurred_at
-      FROM chat_messages WHERE outbound_idempotency_key=$1`,[idempotencyKey])
+      FROM chat_messages WHERE outbound_idempotency_key=$1 AND message_source='standard'`,[idempotencyKey])
     if (!row) return reply.code(404).send({ok:false,found:false})
     return {ok:true,found:true,...row}
   })

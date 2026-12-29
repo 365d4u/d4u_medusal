@@ -1,3 +1,4 @@
+import { dispatchLiveChatOutbound, outboundTask } from '../modules/customer-account/live-chat-outbound'
 import { CUSTOM_TASK, ORDER_TASK, customId, deliveryId, deliveryRuntime, graphileCustom, graphileOrders } from '../modules/customization/outbox-queue'
 import { graphileInvoice, INVOICE_TASK } from '../lib/invoice-email-queue'
 import { graphilePaid, paidId, PAID_TASK } from '../lib/paid-notifications-queue'
@@ -23,6 +24,13 @@ export function commsTasks(db:Pool):TaskList {
 
 export function websiteTasks(db: Pool, tracking?: ReturnType<typeof trackingDispatcher>): TaskList {
   const tasks: TaskList = pdsTasks(db)
+  // Leave jobs pending on instances which have not received the dedicated secret.
+  if (process.env.MEDUSA_INTERNAL_WEBHOOK_SECRET && process.env.LIVE_CHAT_API_BASE_URL) {
+    tasks[outboundTask] = async (payload,{job})=>{
+      try { await dispatchLiveChatOutbound(db,payload,job.attempts>=job.max_attempts) }
+      catch { throw Error('Live chat dispatch failed') }
+    }
+  }
   // An accidentally started legacy instance must not acknowledge tracking jobs.
   if (graphileTracking()) {
     const dispatcher = tracking ?? trackingDispatcher(db,workerReaders(db))

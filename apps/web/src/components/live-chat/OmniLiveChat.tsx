@@ -116,6 +116,7 @@ import { subscribeSessionChanges } from '@/lib/store-api'
 import { navigateRespectingPrivacyBoundary } from '@/lib/tracking'
 
 export interface OmniLiveChatProps {
+  focusMessageId?: string | null
   variant: 'drawer' | 'page'
   tokenManager: LiveChatTokenManager
   enabled: boolean
@@ -1311,7 +1312,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
         mine ? 'items-end' : 'items-start'
       } ${
         isHighlighted
-          ? 'bg-[#faf6ee] ring-1 ring-[#b89b67]/60 p-1.5 -m-1.5'
+          ? 'bg-white ring-1 ring-[#bdb5a9] p-1.5 -m-1.5'
           : ''
       }`}
     >
@@ -2483,6 +2484,7 @@ const LiveChatComposer = memo(function LiveChatComposer({
 })
 
 export function OmniLiveChat({
+  focusMessageId,
   variant,
   tokenManager,
   enabled,
@@ -3142,13 +3144,27 @@ export function OmniLiveChat({
             `[data-message-id="${safeSelectorId}"]`
           )
           if (mountedEl) {
-            mountedEl.scrollIntoView({ behavior: 'auto', block: 'center' })
+            mountedEl.scrollIntoView({ behavior: 'smooth', block: 'center' })
           }
         })
       }
     },
     [triggerHighlight]
   )
+
+  const requestedFocus = useRef<string | null>(null)
+  const completedFocus = useRef<string | null>(null)
+  useEffect(() => {
+    if (!focusMessageId || !enabled || chat.loading || chat.channel !== 'all' ||
+        completedFocus.current === focusMessageId) return
+    if (chat.messages.some(m => m.id === focusMessageId && !m.isDeleted)) {
+      completedFocus.current = focusMessageId
+      handleJumpToMessage(focusMessageId)
+    } else if (requestedFocus.current !== focusMessageId) {
+      requestedFocus.current = focusMessageId
+      void chat.loadContext({ aroundMessageId: focusMessageId })
+    }
+  }, [focusMessageId, enabled, chat.loading, chat.channel, chat.messages, chat.loadContext, handleJumpToMessage])
 
   const scrollToBottom = useCallback((smooth = false) => {
     const box = scrollerRef.current
@@ -3878,6 +3894,14 @@ export function OmniLiveChat({
                             resolveVideoPlaybackUrl={chat.resolveVideoPlaybackUrl}
                             registerReadNode={registerReadNode}
                           />
+                          {chat.newerCursor && msg.sequenceId === chat.newerCursor && (
+                            <div className="flex justify-center py-3">
+                              <button type="button" className="rounded-full border border-[#dfd9cf] bg-white px-4 py-2 text-xs text-[#0b0b0b]"
+                                onClick={() => void chat.loadContext({ newerThanSeq: msg.sequenceId })}>
+                                More recent messages
+                              </button>
+                            </div>
+                          )}
                         </VirtualRowMeasureWrapper>
                       )
                     })

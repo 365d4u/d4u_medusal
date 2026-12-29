@@ -2994,3 +2994,16 @@ export async function replayPendingWishlistSave(
     }
   }
 }
+
+export async function requestChatNoticeCode(token: string) {
+  return bffRequest<AccountOtpReceipt>('/account/api/chat-notice/otp/request', {
+    method: 'POST', body: { token },
+  })
+}
+
+export async function verifyChatNoticeCode(token: string, code: string) {
+  const result = await bffRequest<AccountAuthSuccessResponse>('/account/api/chat-notice/otp/verify', {
+    method: 'POST', body: { token, code: normalizeOtpCode(code) },
+  })
+  onAccountAuthSuccess(result)
+}

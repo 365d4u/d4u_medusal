@@ -9,6 +9,7 @@ import { transaction } from './migrate'
 import { inScope, webOnly, replies, type ReplyTarget } from './replies'
 
 export type Database = Pool | PoolClient
+export const conversationId = (id:string)=>'wlc_conv_'+createHash('sha256').update(id).digest('hex')
 export async function bind(pool:Pool,a:LiveChatClaims) {
   // Fast path for an already-bound token. Do not take a write lock on every read.
   const active = async()=> (await pool.query(`SELECT 1 FROM chat_customer_bindings WHERE medusa_customer_id=$1
@@ -17,7 +18,7 @@ export async function bind(pool:Pool,a:LiveChatClaims) {
     AND external_conversation_id IS NOT NULL`,[a.sub,a.flow_crm_id,a.verified_email,a.iat,a.allow_crm_history])).rowCount
   if (await active()) return
   const values = [a.sub,a.flow_crm_id,a.cus_code,a.display_name,a.verified_email,a.iat,
-    'wlc_conv_'+createHash('sha256').update(a.sub).digest('hex'),a.allow_crm_history,a.login_email ?? null]
+    conversationId(a.sub),a.allow_crm_history,a.login_email ?? null]
   // A concurrent first request can hit either unique index. Resolve both conflicts
   // and read the winning commit in a fresh statement before accepting this token.
   const inserted = await pool.query(`INSERT INTO chat_customer_bindings
@@ -81,7 +82,7 @@ export function publicMessage(m:QueryResultRow,r?:ReplyTarget) {
     kind:m.kind,text:m.text,attachments:m.attachments_json.map(({uploadId,type,mimeType,sizeBytes,mediaState}:QueryResultRow)=>
       chatAttachment.parse({uploadId,type,mimeType,sizeBytes,mediaState})),
     isEdited:m.is_edited,editedAt:m.edited_at?.toISOString() ?? null,cards:m.cards_json,
-    context:m.is_local ? publicContext(m.context_json) : m.context_json,
+    context:m.message_source==='medusa_outbound' ? null : m.is_local ? publicContext(m.context_json) : m.context_json,
     deliveryStatus:m.delivery_status,occurredAt:m.occurred_at.toISOString(),sequenceId:m.sequence_id,
   })
 }

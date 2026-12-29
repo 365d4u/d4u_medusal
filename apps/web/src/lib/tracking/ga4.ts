@@ -408,6 +408,9 @@ function normalizeRouteTemplate(rawPath: string): {
       isPrivateRoute: true,
     }
   }
+  if (/^\/account\/messages\/notice\//i.test(normalized)) {
+    return { page_path: '/account/messages/notice/[redacted]', isPayRoute: false, isPrivateRoute: true }
+  }
   if (ACCOUNT_CUSTOM_ORDER_DETAIL_PATTERN.test(normalized)) {
     return {
       page_path: GA4_REDACTED_CUSTOM_ORDER_PATH,

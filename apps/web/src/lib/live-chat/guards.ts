@@ -89,6 +89,7 @@ export function isAccountProtectedLiveChatPath(
   const normalized = normalizeLiveChatPathname(pathname)
   if (!normalized) return false
   if (
+    matchesPrefix(normalized, '/account/messages/notice') ||
     matchesPrefix(normalized, '/account/login') ||
     matchesPrefix(normalized, '/account/reset-password') ||
     matchesPrefix(normalized, '/account/checkout-resume') ||
@@ -172,6 +173,7 @@ export function isTrackOrIsolatedNoAuthProbePath(
     (path) =>
       matchesPrefix(path, '/track') ||
       matchesPrefix(path, '/tracking') ||
+      matchesPrefix(path, '/account/messages/notice') ||
       matchesPrefix(path, '/account/login')
   )
 }

@@ -27,6 +27,9 @@ export async function backfill(pool:Pool,c:Config,a:LiveChatClaims,readPage:Retu
       const page = await readPage(crm,cursor,signal)
       for (const d of page.messages) {
         if (!belongsToCustomer(d,crm,a.sub,c)) continue
+        // System notices originate exclusively in the local timeline. A history
+        // projection must never resurrect a deleted notice or create an alias.
+        if (d.external_message_id?.startsWith('wlc_sys_')) continue
         await insertVisible(tx,b,d,true)
       }
       if (!page.next_cursor) break

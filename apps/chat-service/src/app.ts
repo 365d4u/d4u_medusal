@@ -7,6 +7,7 @@ import { Streams } from './stream'
 import { Media } from './media'
 import { play } from './playback'
 import { preview } from './routes/preview'
+import { medusa } from './routes/medusa'
 import { client } from './routes/client'
 import { liveChatKey } from './contracts'
 import { authenticate } from './crm-bridge/signature'
@@ -43,6 +44,7 @@ export async function createApp(pool:Pool,config:Config,clock?:()=>number) {
       Buffer.from('/internal/presence/'+id))
     return streams.presence.snapshot(id)
   })
+  app.register(medusa,{prefix:'/internal/medusa',pool,config,streams})
   app.register(webhooks,{prefix:'/internal/webhooks/crm',pool,config,streams,media})
   app.addHook('preClose',async()=>streams.disconnect())
   app.addHook('onClose',async()=>{

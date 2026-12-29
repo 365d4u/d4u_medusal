@@ -7,7 +7,7 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { liveChatUploadType, type ChatUploadPrepare, type LiveChatClaims, type ChatMediaUrlResponse } from './contracts'
 import { fastVideo, verifyVideo } from './video'
 import { outputKey, playable } from './db/video-upload'
-import { externalGrant } from './playback'
+import { externalGrant, origin, streamPlayback } from './playback'
 import { ChatError, type Config } from './config'
 import { scope, visible } from './db/messages'
 
@@ -107,13 +107,15 @@ export class Media {
     const {rows:[m]} = await this.pool.query(`SELECT * FROM chat_media_uploads
       WHERE medusa_customer_id=$1 AND id=$2 AND status='completed' AND revoked_at IS NULL`,[a.sub,id])
     if (m) return {local:true as const,m:playable(m)}
-    const {rows:[history]} = await this.pool.query(`SELECT m.id,m.attachments_json ${visible}
-      AND NOT m.is_local AND m.attachments_json @> $4::jsonb LIMIT 1`,[...scope(a),JSON.stringify([{uploadId:id}])])
+    const {rows:[history]} = await this.pool.query(`SELECT m.id,m.message_source,m.attachments_json ${visible}
+      AND m.recalled_at IS NULL AND (NOT m.is_local OR m.message_source='medusa_outbound') AND m.attachments_json @> $4::jsonb LIMIT 1`,[...scope(a),JSON.stringify([{uploadId:id}])])
     if (!history) throw missing()
     const idx = history.attachments_json.findIndex((v:{uploadId:string})=>v.uploadId===id)
     const file = history.attachments_json[idx]
     if (!file || file.mediaState!=='ready' || !file.originalUrl) throw missing()
-    return {local:false as const,file,mid:history.id,idx}
+    const notice = history.message_source==='medusa_outbound'
+    if (notice) origin(this.config,file,true)
+    return {notice,local:false as const,file,mid:history.id,idx}
   }
   async url(a:LiveChatClaims,id:string):Promise<ChatMediaUrlResponse> {
     const record = await this.lookup(a,id)
@@ -127,6 +129,7 @@ export class Media {
     reply.header('Referrer-Policy','no-referrer')
     if (record.local) return reply.redirect(await this.signed(record.m.object_key,300),302)
     const {file} = record
+    if (record.notice) return streamPlayback(origin(this.config,file,true),file.type,reply.request.headers.range,reply,'private, no-store')
     const target = new URL(file.originalUrl)
     if (target.username || target.password || target.protocol!=='https:') throw missing()
     if (!this.config.CRM_MEDIA_ORIGINS.includes(target.origin) && !allowedFile(file)) throw missing()

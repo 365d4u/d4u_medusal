@@ -20,6 +20,7 @@ import { drainAuthMailOutbox, outboxBatchSize, scheduleMailCleanup, scheduleOutb
 import { purgeExpiredAccountRecords } from './maintenance'
 import { activeFamily, checkAccess, deviceHash, logout, newSession, revokeCustomer, revokeFamily, rotate, scheduleReceiptCleanup, tokenHash, type AccountClaims } from './sessions'
 import { chatHistory, chatMedia, type ChatQuery } from '../../adapters/chat-history'
+import { noticeLoginEmail, resolveChatNotice } from './live-chat-outbound'
 import { issueChatSession } from './chat-session'
 import { chatStep } from '../../adapters/chat-diagnostics'
 import { paymentRequests } from './payment-requests'
@@ -335,6 +336,8 @@ export function accountService({ db, native, secret, mailer, google, onRegistere
     deleteAddress: (id: string,addressId: string) => owner(id,async () => { await native.deleteAddress(id,addressId); return { ok: true } }),
     orders: (id: string, input: Input<'orders'>) => db.run(work => standardOrders(work,id,input.limit,input.offset)),
     paymentRequests: (id: string, input: Input<'orders'>) => db.run(work => paymentRequests(work,id,input.limit,input.offset)),
+    chatNotice: (token:string,id?:string)=>db.run(work=>resolveChatNotice(work,token,id)),
+    noticeLoginEmail: (token:unknown)=>db.run(work=>noticeLoginEmail(work,token)),
     async chatSession(id:string, family:unknown) {
       const email = await chatMailbox(id,family)
       const customer = await native.get(id)

@@ -4,7 +4,7 @@ import type { FastifyReply } from 'fastify'
 import type { Pool } from 'pg'
 import { z } from 'zod'
 import { ChatError, type Config } from './config'
-import { liveChatKey, matchesChatMediaRange, parseChatMediaRange, type ChatMediaUrlResponse } from './contracts'
+import { chatOrderMediaUrl, liveChatKey, matchesChatMediaRange, parseChatMediaRange, type ChatMediaUrlResponse } from './contracts'
 import { inScope } from './db/replies'
 
 const missing = ()=>new ChatError(404,'MEDIA_UNAVAILABLE')
@@ -22,7 +22,8 @@ const accepted = {
   video:/^video\/(mp4|quicktime|webm|ogg)$/,
   file:/^application\/(pdf|octet-stream)$/,
 }
-export function origin(config:Config,file:File) {
+export function origin(config:Config,file:File,notice=false) {
+  if (notice && (!chatOrderMediaUrl.safeParse(file?.originalUrl).success || !['image','video'].includes(file.type))) throw missing()
   if (!file || file.mediaState!=='ready' || !Object.hasOwn(accepted,file.type) || !URL.canParse(file.originalUrl)) throw missing()
   const target = new URL(file.originalUrl)
   if (target.protocol!=='https:' || target.username || target.password || !config.CRM_MEDIA_ORIGINS.includes(target.origin)) throw missing()
@@ -66,12 +67,13 @@ export async function externalGrant(config:Config,file:File,input:Omit<Ticket,'e
 export async function play(pool:Pool,config:Config,id:string,ticket:unknown,range:string|undefined,reply:FastifyReply) {
   const {cid,mid,idx} = verify(config,id,ticket)
   // Recheck deletion, relinks and current attachment identity for every seek.
-  const {rows:[row]} = await pool.query('SELECT m.attachments_json->$3::int AS file '+
+  const {rows:[row]} = await pool.query('SELECT m.message_source,m.attachments_json->$3::int AS file '+
     'FROM chat_messages m JOIN chat_customer_bindings b USING(medusa_customer_id) '+
-    'WHERE m.id=$1 AND m.medusa_customer_id=$2 AND NOT m.is_deleted AND NOT m.is_local AND '+inScope('m'),[mid,cid,idx])
+    "WHERE m.id=$1 AND m.medusa_customer_id=$2 AND NOT m.is_deleted AND m.recalled_at IS NULL AND "+
+    "(NOT m.is_local OR m.message_source='medusa_outbound') AND "+inScope('m'),[mid,cid,idx])
   const file:File = row?.file
   if (file?.uploadId!==id) throw missing()
-  const target = origin(config,file)
+  const target = origin(config,file,row.message_source==='medusa_outbound')
   return streamPlayback(target,file.type,range,reply)
 }
 

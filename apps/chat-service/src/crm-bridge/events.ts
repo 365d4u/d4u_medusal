@@ -18,6 +18,7 @@ type Binding = {medusa_customer_id:string;merged_flow_crm_id:string|null;flow_cr
 async function resolve(tx:PoolClient,d:MessageEvent['data']) {
   const {rows:[match]} = await tx.query(`SELECT * FROM chat_messages WHERE external_message_id=$1 OR crm_message_id=$2 LIMIT 1`,
     [d.external_message_id,d.crm_message_id])
+  if (d.external_message_id?.startsWith('wlc_sys_') && match?.message_source!=='medusa_outbound') throw mismatch()
   const id = d.medusa_customer_id ?? match?.medusa_customer_id
   const crm = d.canonical_crm_id ?? match?.crm_id
   if (!crm || (id && match && id!==match.medusa_customer_id)) throw mismatch()
@@ -31,6 +32,13 @@ async function resolve(tx:PoolClient,d:MessageEvent['data']) {
   const b = rows[0]
   if (!b) return
   if (conversation && conversation!==b.external_conversation_id) throw mismatch()
+  if (match?.message_source==='medusa_outbound') {
+    // A mirror receipt is never evidence for an identity link, even after login.
+    if (!d.external_message_id || d.external_message_id!==match.external_message_id ||
+        ('direction' in d && (d.direction!=='outbound' || d.channel!=='live_chat' ||
+          (!conversation && !d.medusa_customer_id)))) throw mismatch()
+    return b
+  }
   // Web-only replies must name this account, its conversation or a known local message.
   // Never derive ownership from a previous CRM binding or attach a new one here.
   if (!b.allow_crm_history) {
@@ -91,6 +99,15 @@ async function apply(tx:PoolClient,b:Binding,event:MessageEvent,fromWebhook=fals
   if (rows.length>1 || (old && (old.medusa_customer_id!==b.medusa_customer_id ||
     (old.crm_message_id && old.crm_message_id!==d.crm_message_id) ||
     (d.external_message_id && old.external_message_id && d.external_message_id!==old.external_message_id)))) throw mismatch()
+  if (old?.message_source==='medusa_outbound') {
+    if (fromWebhook || d.external_message_id!==old.external_message_id) throw mismatch()
+    if (event.type==='customer.visible_message.upserted') {
+      if (event.data.direction!=='outbound' || event.data.channel!=='live_chat' ||
+          (event.data.external_conversation_id && event.data.external_conversation_id!==b.external_conversation_id)) throw mismatch()
+      if (!old.crm_message_id) await tx.query('UPDATE chat_messages SET crm_message_id=$2 WHERE id=$1',[old.id,d.crm_message_id])
+      return
+    }
+  }
   const stale = old && d.revision!==undefined && BigInt(d.revision)<BigInt(old.crm_revision)
   if (old?.is_deleted || (stale && !fromWebhook)) return
   if (event.type==='customer.visible_message.deleted') {
@@ -146,7 +163,7 @@ async function apply(tx:PoolClient,b:Binding,event:MessageEvent,fromWebhook=fals
   return {message:publicMessage(m,target)}
 }
 
-async function notify(pool:Pool,streams:Streams,b:Binding,change:Change|undefined) {
+export async function notify(pool:Pool,streams:Streams,b:Binding,change:Change|undefined) {
   if (!change) return
   const id = b.medusa_customer_id
   if ('message' in change && change.message.channel==='live_chat' &&
@@ -205,7 +222,7 @@ export async function outbound(pool:Pool,streams:Streams,input:CrmOutbound,hash:
     await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[key])
     const {rows:[prior]} = await tx.query('SELECT * FROM chat_messages WHERE outbound_idempotency_key=$1',[key])
     if (prior) {
-      if (prior.payload_hash!==hash) throw new ChatError(409,'IDEMPOTENCY_CONFLICT')
+      if (prior.message_source!=='standard' || prior.payload_hash!==hash) throw new ChatError(409,'IDEMPOTENCY_CONFLICT')
       // Pre-migration callbacks retained the signed payload hash but lost the references.
       if (missingReply(prior,input)) {
         const {rows:[owner]} = await tx.query<Binding>(`SELECT * FROM chat_customer_bindings

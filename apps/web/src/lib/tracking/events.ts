@@ -157,6 +157,7 @@ export function trackPageView(
 ): DispatchedWebEvent | null {
   const pageType = input.pageType ?? inferStorefrontPageType(input.pathname)
   const cleanPath = (input.pathname || '/').split(/[?#]/, 1)[0] || '/'
+  if (cleanPath.startsWith('/account/messages/notice/')) return null
   if (cleanPath === '/track' || cleanPath.startsWith('/track/')) {
     return null
   }

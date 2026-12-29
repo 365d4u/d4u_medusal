@@ -365,6 +365,8 @@ export async function fetchChatMessages(
   manager: LiveChatTokenManager,
   options: {
     channel?: LiveChatChannelFilter
+    aroundMessageId?: string
+    newerThanSeq?: string
     beforeSeq?: string
     afterSeq?: string
     limit?: number
@@ -375,6 +377,8 @@ export async function fetchChatMessages(
   if (options.channel && options.channel !== 'all') {
     params.set('channel', options.channel)
   }
+  if (options.aroundMessageId) params.set('around_message_id', options.aroundMessageId)
+  if (options.newerThanSeq) params.set('newer_than_seq', options.newerThanSeq)
   if (options.beforeSeq) {
     params.set('before_seq', options.beforeSeq)
   }
