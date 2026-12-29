@@ -215,7 +215,7 @@ describe('Item 712 Lane B1: Dynamic Storefront Stories API, Revalidation, Dual P
     assert.deepEqual(resolveHighCustomStories(publishedEmptyRes), [])
     assert.deepEqual(resolveHomepageStories(publishedEmptyRes), [])
 
-    // 3. Uninitialized: high-custom falls back to 53 static items; homepage resolves to []
+    // 3. Uninitialized: high-custom falls back to 53 static items; homepage inherits high-custom baseline (or published high-custom items)
     const uninitHc = await fetchStoreStories('high-custom', {
       env: BASE_ENV,
       fetchImpl: async () =>
@@ -248,7 +248,12 @@ describe('Item 712 Lane B1: Dynamic Storefront Stories API, Revalidation, Dual P
     })
     assert.equal(uninitHome.status, 'uninitialized')
     assert.equal(uninitHome.fallback, true)
-    assert.deepEqual(resolveHomepageStories(uninitHome), [])
+    assert.equal(resolveHomepageStories(uninitHome, uninitHc).length, 53)
+    assert.deepEqual(
+      resolveHomepageStories(uninitHome, publishedRes).map((v) => v.id),
+      ['hot-03', 'new-bench-drop', 'hot-40']
+    )
+    assert.deepEqual(resolveHomepageStories(uninitHome, publishedEmptyRes), [])
 
     // 4. Timeout, 500, malformed JSON, duplicate IDs, and missing config degrade cleanly to fallback
     const slowFetch: typeof fetch = (_url, init) =>
@@ -306,7 +311,7 @@ describe('Item 712 Lane B1: Dynamic Storefront Stories API, Revalidation, Dual P
     })
     assert.equal(missingKey.status, 'fallback')
     assert.equal(missingKey.reason, 'config_missing')
-    assert.deepEqual(resolveHomepageStories(missingKey), [])
+    assert.equal(resolveHomepageStories(missingKey).length, 53)
   })
 
   it('precisely allowlists stories:high-custom, stories:homepage, and / in revalidate-internal.ts while blocking wildcards and tampered requests', async () => {
@@ -718,22 +723,27 @@ describe('Item 712 Lane B1: Dynamic Storefront Stories API, Revalidation, Dual P
     assert.match(categoryRouteSrc, /<HighCustomHotCatalogView[\s\S]*stories=\{highCustomStories\}/)
   })
 
-  it('keeps homepage / 100% zero-regression on uninitialized or empty stories and mounts cleanly when published non-empty', () => {
+  it('renders HomepageStoriesSection in the Fresh Drops slot, hides on published empty [], and inherits high-custom stories on uninitialized', () => {
     const HighCustomHotStoriesRail = loadStoriesRailComponent()
     const { HomepageStoriesSection } = loadTsxModule<{
       HomepageStoriesSection: React.ComponentType<{ videos: readonly HotStoryVideoItem[] }>
     }>('components/storefront/HomepageStoriesSection.tsx', {
       react: React,
+      'next/link': {
+        __esModule: true,
+        default: ({ href, children, ...rest }: Record<string, unknown>) =>
+          React.createElement('a', { href: String(href), ...rest }, children as React.ReactNode),
+      },
       '@/components/hot/HighCustomHotStoriesRail': { HighCustomHotStoriesRail },
     })
 
-    // 1. Uninitialized / fallback / published empty -> renders nothing (zero DOM delta)
+    // 1. Explicitly empty list -> renders nothing
     assert.equal(
       renderToStaticMarkup(React.createElement(HomepageStoriesSection, { videos: [] })),
       ''
     )
 
-    // 2. Published non-empty -> renders pure-white section with exact returned order and h2 heading
+    // 2. Non-empty -> renders pure-white editorial section with exact returned order, h2 heading, and View All link to /product-category/high-custom
     const homeItems = [
       makeStory({ id: 'home-story-a', shortTitle: 'Home Story A' }),
       makeStory({ id: 'home-story-b', shortTitle: 'Home Story B' }),
@@ -743,6 +753,7 @@ describe('Item 712 Lane B1: Dynamic Storefront Stories API, Revalidation, Dual P
     )
     assert.ok(homeHtml.includes('data-home-stories-section="true"'))
     assert.ok(homeHtml.includes('data-testid="homepage-stories-section"'))
+    assert.ok(homeHtml.includes('href="/product-category/high-custom"'))
     assert.deepEqual(
       Array.from(homeHtml.matchAll(/data-video-id="([^"]+)"/g), (m) => m[1]),
       ['home-story-a', 'home-story-b']
@@ -750,10 +761,11 @@ describe('Item 712 Lane B1: Dynamic Storefront Stories API, Revalidation, Dual P
     assert.equal((homeHtml.match(/<h1\b/g) ?? []).length, 0)
     assert.ok(homeHtml.includes('<h2 id="homepage-stories-section-title"'))
 
-    // 3. Homepage page.tsx fetches stories:homepage in parallel and gates rendering on length > 0
+    // 3. Homepage page.tsx fetches both stories:homepage and stories:high-custom in parallel and resolves via resolveHomepageStories
     const homePageSrc = readWebFile('src/app/page.tsx')
     assert.match(homePageSrc, /fetchStoreStories\('homepage'\)/)
-    assert.match(homePageSrc, /resolveHomepageStories\(homepageStoriesResult\)/)
+    assert.match(homePageSrc, /fetchStoreStories\('high-custom'\)/)
+    assert.match(homePageSrc, /resolveHomepageStories\(\s*homepageStoriesResult,\s*highCustomStoriesResult\s*\)/)
     assert.match(homePageSrc, /homepageStories\.length > 0 \?[\s\S]*<HomepageStoriesSection videos=\{homepageStories\} \/>[\s\S]*: null/)
 
     // 4. Redline audit across all new and modified Lane B1 files: zero backdrop-blur & zero technical UI copy

@@ -291,11 +291,11 @@ describe('Item 159: Unified Pure-White Editorial Homepage Showcase helpers & inv
     assert.doesNotMatch(cleanShelf, /View More/)
     assert.doesNotMatch(cleanReviews, /View More/)
 
-    // 3. Exact eyebrows & titles wired on homepage
-    assert.ok(cleanHome.includes('sectionKey="fresh-drops"'))
-    assert.ok(cleanHome.includes('eyebrow="JUST LANDED"'))
-    assert.ok(cleanHome.includes('title="Fresh Drops"'))
-    assert.ok(cleanHome.includes('defaultMoreHref="/shop?feed=fresh"'))
+    // 3. Exact eyebrows & titles wired on homepage (Item 1026 replaced Fresh Drops with HomepageStoriesSection)
+    assert.equal(cleanHome.includes('sectionKey="fresh-drops"'), false)
+    assert.equal(cleanHome.includes('eyebrow="JUST LANDED"'), false)
+    assert.equal(cleanHome.includes('title="Fresh Drops"'), false)
+    assert.ok(cleanHome.includes('<HomepageStoriesSection'))
     assert.ok(cleanHome.includes('<WhatsHotShowcase'))
     assert.ok(cleanWhatsHot.includes('eyebrow="FEATURED SELECTION"'))
     assert.ok(cleanHome.includes('sectionKey="collections"'))

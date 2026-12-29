@@ -27,11 +27,10 @@ function mockCatalog() {
   return { requests, fetchImpl, env }
 }
 
-test('homepage SSR requests the first hot tag and collection newest first and keeps Fresh Drops on its feed', async () => {
+test('homepage SSR requests the first hot tag and collection newest first and skips removed Fresh Drops feed', async () => {
   const mock = mockCatalog()
   await fetchHomepageData(mock)
   assert.deepEqual(mock.requests.map((params) => params.toString()).sort(), [
-    'feed=fresh&limit=12',
     'feed=live&limit=12',
     'legacy_collection=3d-twine&sort=date&limit=12',
     'tag=new-arrival-2026&sort=date&limit=12',

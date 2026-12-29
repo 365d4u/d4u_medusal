@@ -271,15 +271,17 @@ export function resolveHighCustomStories(
 }
 
 /**
- * Resolves the story list for the homepage `/` reserved slot.
- * - `published`: preserves exact returned order (empty `[]` hides the slot).
- * - `uninitialized` or error `fallback`: returns `[]` so the homepage remains 100% unchanged.
+ * Resolves the story list for the homepage `/` Hot Stories section (replacing Fresh Drops).
+ * - If `homepage` placement is explicitly `published`: preserves exact returned order (empty `[]` hides the section).
+ * - Otherwise (`uninitialized` or error `fallback`): inherits `/product-category/high-custom`'s resolved Hot Stories
+ *   (published `high-custom` items if available, otherwise the 53-item static `HOT_STORY_VIDEOS` baseline).
  */
 export function resolveHomepageStories(
-  result: StoreStoriesFetchResult | null | undefined
+  result: StoreStoriesFetchResult | null | undefined,
+  highCustomResult?: StoreStoriesFetchResult | null | undefined
 ): readonly HotStoryVideoItem[] {
   if (result && result.status === 'published' && !result.fallback) {
     return result.items
   }
-  return []
+  return resolveHighCustomStories(highCustomResult)
 }

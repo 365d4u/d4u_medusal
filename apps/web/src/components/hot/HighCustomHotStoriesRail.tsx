@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
+  type ReactNode,
 } from 'react'
 import { HOT_STORY_VIDEOS, type HotStoryVideoItem } from '@/content/pages/hot'
 import {
@@ -20,8 +21,11 @@ const EAGER_POSTER_COUNT = 8
 
 export interface HighCustomHotStoriesRailProps {
   videos?: readonly HotStoryVideoItem[]
+  eyebrow?: string
   heading?: string
   headingLevel?: 'h1' | 'h2'
+  headerVariant?: 'default' | 'editorial'
+  headerAction?: ReactNode
   ariaLabel?: string
   sectionTestId?: string
   onStoryOpenChange?: (open: boolean) => void
@@ -29,8 +33,11 @@ export interface HighCustomHotStoriesRailProps {
 
 export function HighCustomHotStoriesRail({
   videos = HOT_STORY_VIDEOS,
+  eyebrow,
   heading = 'Hot',
   headingLevel = 'h1',
+  headerVariant = 'default',
+  headerAction,
   ariaLabel = 'Hot custom jewelry videos',
   sectionTestId = 'high-custom-hot-section',
   onStoryOpenChange,
@@ -178,6 +185,10 @@ export function HighCustomHotStoriesRail({
   const HeadingTag = headingLevel === 'h2' ? 'h2' : 'h1'
   const headingId =
     headingLevel === 'h2' ? `${sectionTestId}-title` : 'hc-hot-title'
+  const isEditorial = headerVariant === 'editorial'
+  const headingClassName = isEditorial
+    ? 'hc-heading hc-heading-editorial'
+    : 'hc-heading'
 
   return (
     <section
@@ -186,11 +197,27 @@ export function HighCustomHotStoriesRail({
       data-testid={sectionTestId}
       data-track-id="case_gallery"
     >
-      <div className="hc-section-line">
-        <HeadingTag id={headingId} className="hc-heading">
-          {heading}
-        </HeadingTag>
+      <div
+        className={
+          isEditorial
+            ? 'hc-section-line hc-section-line-editorial'
+            : 'hc-section-line'
+        }
+      >
+        {eyebrow ? (
+          <div className="min-w-0">
+            <p className="hc-eyebrow">{eyebrow}</p>
+            <HeadingTag id={headingId} className={headingClassName}>
+              {heading}
+            </HeadingTag>
+          </div>
+        ) : (
+          <HeadingTag id={headingId} className={headingClassName}>
+            {heading}
+          </HeadingTag>
+        )}
         <div className="hc-controls">
+          {headerAction}
           <button
             type="button"
             className="hc-circle"

@@ -1531,14 +1531,14 @@ describe('Item 636 Playwright E2E: /product-category/high-custom (hc-photo), Wis
 
     // 1. Homepage: 9:16 cover video product MUST remain locked 1:1
     await page.goto(`${webOrigin}/`, { waitUntil: 'load' })
-    await page.waitForSelector('[data-home-unified-section="fresh-drops"] [data-editorial-media="fresh-drops"]')
+    await page.waitForSelector('[data-home-unified-section="whats-hot"] [data-editorial-media="whats-hot"]')
     const homeRatios = await page.evaluate(() => {
       return Array.from(document.querySelectorAll('[data-editorial-media]')).map((el) => {
         const r = el.getBoundingClientRect()
         return r.height > 0 ? r.width / r.height : 0
       })
     })
-    assert.ok(homeRatios.length >= 3)
+    assert.ok(homeRatios.length >= 2)
     for (const r of homeRatios) {
       assert.ok(Math.abs(r - 1.0) < 0.02, `Homepage editorial media drifted from 1:1: ${r}`)
     }

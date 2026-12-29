@@ -211,7 +211,6 @@ export interface HomepageData {
   statementVideo: HomepageStatementVideo | null
   liveAd: HomepageLiveAd | null
   liveSaleProducts: CatalogProductCard[]
-  freshDrops: CatalogProductCard[]
   flashSale: CatalogProductCard[]
   bestSellers: CatalogProductCard[]
   collections: CuratedCollectionLink[]
@@ -1974,7 +1973,6 @@ export async function fetchHomepageData(
       videos: [],
       liveAd: null,
       liveSaleProducts: [],
-      freshDrops: [],
       flashSale: [],
       bestSellers: [],
       collections: [],
@@ -1991,16 +1989,11 @@ export async function fetchHomepageData(
   const fetchImpl = options.fetchImpl ?? fetch
   const timeoutMs = options.timeoutMs ?? 30000
 
-  const [settingsRaw, freshRaw, liveSaleRaw] = await Promise.all([
+  const [settingsRaw, liveSaleRaw] = await Promise.all([
     fetchStoreJson(config, '/store/legacy?action=homepage_settings&is_mobile=0', {
       fetchImpl,
       timeoutMs,
       revalidate: 120,
-    }),
-    fetchStoreJson(config, '/store/catalog/products?feed=fresh&limit=12', {
-      fetchImpl,
-      timeoutMs,
-      revalidate: 60,
     }),
     fetchStoreJson(config, '/store/catalog/products?feed=live&limit=12', {
       fetchImpl,
@@ -2040,12 +2033,6 @@ export async function fetchHomepageData(
       : Promise.resolve(null),
   ])
 
-  const freshExtracted = extractProductsArray(freshRaw)
-  const freshDrops = freshExtracted.items
-    .map((item) => projectProductCard(item, { isFreshDrop: true }))
-    .filter((card): card is CatalogProductCard => card !== null)
-    .slice(0, 12)
-
   const liveSaleExtracted = extractProductsArray(liveSaleRaw)
   const liveSaleProducts = liveSaleExtracted.items
     .map((item) => projectProductCard(item, { isFlashSale: true }))
@@ -2065,7 +2052,7 @@ export async function fetchHomepageData(
     .slice(0, 12)
 
   const allLoadedProducts = [
-    ...freshDrops,
+    ...liveSaleProducts,
     ...initialHotTagProducts,
     ...initialCollectionProducts,
   ]
@@ -2085,7 +2072,6 @@ export async function fetchHomepageData(
     statementVideo: settings.statementVideo,
     liveAd: settings.liveAd,
     liveSaleProducts,
-    freshDrops,
     flashSale: liveSaleProducts,
     bestSellers: initialHotTagProducts.slice(0, 8),
     collections: settings.collections,
@@ -2094,7 +2080,11 @@ export async function fetchHomepageData(
     initialHotTagProducts,
     initialCollectionId,
     initialCollectionProducts,
-    totalCatalogCount: freshExtracted.total,
+    totalCatalogCount:
+      hotTagExtracted.total ||
+      collectionExtracted.total ||
+      liveSaleExtracted.total ||
+      0,
     smsRotation: settings.smsRotation,
   }
 }

@@ -414,17 +414,17 @@ describe('Step 2B-1 Storefront homepage DTO projection & fault-tolerant degradat
     assert.equal(noKeyData.announcement.text, DEFAULT_TOP_ANNOUNCEMENT)
     assert.equal(noKeyData.announcement.href, DEFAULT_TOP_ANNOUNCEMENT_HREF)
     assert.deepEqual(noKeyData.slides, [])
-    assert.deepEqual(noKeyData.freshDrops, [])
+    assert.deepEqual(noKeyData.liveSaleProducts, [])
     assert.deepEqual(noKeyData.flashSale, [])
     assert.deepEqual(noKeyData.bestSellers, [])
 
     const noKeyReviews = await fetchHomeReviews({ env: {} })
     assert.deepEqual(noKeyReviews, [])
 
-    // Partial failure: live sale & homepage_settings fail, Step 2A fresh drops succeeds
+    // Partial failure: homepage_settings fails, Step 2A live sale feed succeeds
     const partialFetch: typeof fetch = async (input) => {
       const url = String(input)
-      if (url.includes('/store/catalog/products?feed=fresh')) {
+      if (url.includes('/store/catalog/products?feed=live')) {
         return new Response(
           JSON.stringify({
             products: [
@@ -466,9 +466,9 @@ describe('Step 2B-1 Storefront homepage DTO projection & fault-tolerant degradat
       },
       fetchImpl: partialFetch,
     })
-    assert.equal(partialData.freshDrops.length, 1)
-    assert.equal(partialData.freshDrops[0].title, 'Resilient Pendant')
-    assert.deepEqual(partialData.flashSale, [])
+    assert.equal(partialData.liveSaleProducts.length, 1)
+    assert.equal(partialData.liveSaleProducts[0].title, 'Resilient Pendant')
+    assert.equal(partialData.flashSale.length, 1)
     assert.deepEqual(partialData.slides, [])
   })
 })

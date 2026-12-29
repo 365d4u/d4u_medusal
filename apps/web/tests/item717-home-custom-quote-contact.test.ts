@@ -685,8 +685,9 @@ describe('Item 717: Homepage & storefront Custom Quote card trigger opens Contac
       'utf8'
     )
 
-    // All 3 homepage custom-quote shelves delegate to EditorialShowcaseCard
-    assert.ok(homeSrc.includes('sectionKey="fresh-drops"'))
+    // Homepage custom-quote shelves delegate to EditorialShowcaseCard (Fresh Drops replaced by Hot Stories in Item 1026)
+    assert.equal(homeSrc.includes('sectionKey="fresh-drops"'), false)
+    assert.ok(homeSrc.includes('<HomepageStoriesSection'))
     assert.ok(homeSrc.includes('<WhatsHotShowcase'))
     assert.ok(homeSrc.includes('sectionKey="collections"'))
     assert.ok(shelfSrc.includes('<EditorialShowcaseCard'))

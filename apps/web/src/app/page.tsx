@@ -70,11 +70,16 @@ function ReviewsSkeleton() {
 }
 
 export default async function StorefrontHomePage() {
-  const [data, homepageStoriesResult] = await Promise.all([
-    fetchHomepageData(),
-    fetchStoreStories('homepage'),
-  ])
-  const homepageStories = resolveHomepageStories(homepageStoriesResult)
+  const [data, homepageStoriesResult, highCustomStoriesResult] =
+    await Promise.all([
+      fetchHomepageData(),
+      fetchStoreStories('homepage'),
+      fetchStoreStories('high-custom'),
+    ])
+  const homepageStories = resolveHomepageStories(
+    homepageStoriesResult,
+    highCustomStoriesResult
+  )
   const hasLiveSaleProducts = data.liveSaleProducts.length > 0
   const heroSlides = composeHomepageHeroSlides(data.slides, {
     hasLiveSaleProducts,
@@ -101,10 +106,6 @@ export default async function StorefrontHomePage() {
       {/* 2. Scrolling Craftsmanship / Setting Styles Marquee */}
       {!hasLiveSaleProducts ? <BrandScrollMarquee /> : null}
 
-      {homepageStories.length > 0 ? (
-        <HomepageStoriesSection videos={homepageStories} />
-      ) : null}
-
       <WaterfallVideoProvider>
         {/* 3. Live Ad & Live Sale Picks (conditional when active) */}
         <LiveSaleSection
@@ -112,15 +113,10 @@ export default async function StorefrontHomePage() {
           products={data.liveSaleProducts}
         />
 
-        {/* 4. Fresh Drops (Unified Pure-White Editorial Showcase) */}
-        <ProductShelfCarousel
-          sectionKey="fresh-drops"
-          eyebrow="JUST LANDED"
-          title="Fresh Drops"
-          defaultMoreHref="/shop?feed=fresh"
-          initialProducts={data.freshDrops}
-          fallbackMicroTag="NEW ARRIVAL"
-        />
+        {/* 4. Hot Stories (Reused from /product-category/high-custom, replacing Fresh Drops) */}
+        {homepageStories.length > 0 ? (
+          <HomepageStoriesSection videos={homepageStories} />
+        ) : null}
 
         {/* 5. What's Hot (Unified Pure-White Editorial Showcase) */}
         {hotTagTabs.length > 0 ? (

@@ -782,7 +782,7 @@ describe('Item 319 Playwright E2E: Home, Catalog Waterfall, Wishlist, Share Coll
     })
 
     await page.goto(`${webOrigin}/`, { waitUntil: 'domcontentloaded' })
-    await page.waitForSelector('[data-home-unified-section="fresh-drops"]')
+    await page.waitForSelector('[data-home-unified-section="whats-hot"]')
 
     // 1. LiveSaleSection: cover card renders permanent poster underlay + frame-gated cover video (zero hover swap), photo card keeps image
     const liveCoverCard = page.locator(`[data-live-sale-card="${CARD_COVER_AND_DETAIL.id}"]`)
@@ -819,8 +819,8 @@ describe('Item 319 Playwright E2E: Home, Catalog Waterfall, Wishlist, Share Coll
     assert.equal(await livePhotoCard.locator('video[data-cover-video="true"]').count(), 0)
     assert.equal(await livePhotoCard.locator('img').count(), 1)
 
-    // 2. Fresh Drops, What's Hot, Collections: EditorialShowcaseCard with cover_video_url keeps permanent poster underlay (zero hover swap) and hides video until decoded
-    for (const section of ['fresh-drops', 'whats-hot', 'collections'] as const) {
+    // 2. What's Hot, Collections: EditorialShowcaseCard with cover_video_url keeps permanent poster underlay (zero hover swap) and hides video until decoded
+    for (const section of ['whats-hot', 'collections'] as const) {
       const coverCard = page
         .locator(`[data-home-unified-section="${section}"] [data-editorial-card="${section}"][data-has-cover-video="true"]`)
         .first()
@@ -1071,7 +1071,7 @@ describe('Item 319 Playwright E2E: Home, Catalog Waterfall, Wishlist, Share Coll
     await context.close()
   })
 
-  it('prevents Fresh Drops black screen across scroll-down (>240px) -> scroll-up, stalled reload, and mid-load pause', async () => {
+  it('prevents homepage shelf black screen across scroll-down (>240px) -> scroll-up, stalled reload, and mid-load pause', async () => {
     const mp4Bytes = readFileSync(FIXTURE_MP4_PATH)
     const context = await browser!.newContext({ viewport: { width: 1440, height: 900 } })
     const page = await context.newPage()
@@ -1145,26 +1145,26 @@ describe('Item 319 Playwright E2E: Home, Catalog Waterfall, Wishlist, Share Coll
     })
 
     await page.goto(`${webOrigin}/`, { waitUntil: 'load' })
-    await page.waitForSelector('[data-home-unified-section="fresh-drops"]')
+    await page.waitForSelector('[data-home-unified-section="collections"]')
 
-    // Ensure enough vertical travel so Fresh Drops scrolls >600px (>240px mount buffer) above the viewport
+    // Ensure enough vertical travel so Collections scrolls >600px (>240px mount buffer) above the viewport
     await page.evaluate(() => {
       const main = document.querySelector('main')
       if (main) main.style.paddingBottom = '2600px'
     })
 
     const freshCard = page
-      .locator('[data-home-unified-section="fresh-drops"] [data-editorial-card="fresh-drops"][data-has-cover-video="true"]')
+      .locator('[data-home-unified-section="collections"] [data-editorial-card="collections"][data-has-cover-video="true"]')
       .first()
     const posterImg = freshCard.locator('img[data-cover-video-poster="true"]')
     const coverVideo = freshCard.locator('video[data-cover-video="true"]')
 
-    // 1. Scroll Fresh Drops into view and verify real decoded playback reveals <video> while poster stays opacity: 1 underneath
+    // 1. Scroll Collections into view and verify real decoded playback reveals <video> while poster stays opacity: 1 underneath
     await freshCard.evaluate((el) => el.scrollIntoView({ behavior: 'instant', block: 'center' }))
     await page.waitForFunction(
       () => {
         const v = document.querySelector(
-          '[data-home-unified-section="fresh-drops"] video[data-cover-video="true"]'
+          '[data-home-unified-section="collections"] video[data-cover-video="true"]'
         ) as HTMLVideoElement | null
         return Boolean(
           v &&
@@ -1204,7 +1204,7 @@ describe('Item 319 Playwright E2E: Home, Catalog Waterfall, Wishlist, Share Coll
     await page.waitForFunction(
       () => {
         const v = document.querySelector(
-          '[data-home-unified-section="fresh-drops"] video[data-cover-video="true"]'
+          '[data-home-unified-section="collections"] video[data-cover-video="true"]'
         ) as HTMLVideoElement | null
         return Boolean(
           v &&
@@ -1223,7 +1223,7 @@ describe('Item 319 Playwright E2E: Home, Catalog Waterfall, Wishlist, Share Coll
     await page.waitForFunction(
       () => {
         const v = document.querySelector(
-          '[data-home-unified-section="fresh-drops"] video[data-cover-video="true"]'
+          '[data-home-unified-section="collections"] video[data-cover-video="true"]'
         ) as HTMLVideoElement | null
         return Boolean(
           v &&
@@ -1276,7 +1276,7 @@ describe('Item 319 Playwright E2E: Home, Catalog Waterfall, Wishlist, Share Coll
     await page.waitForFunction(
       () => {
         const v = document.querySelector(
-          '[data-home-unified-section="fresh-drops"] video[data-cover-video="true"]'
+          '[data-home-unified-section="collections"] video[data-cover-video="true"]'
         ) as HTMLVideoElement | null
         return Boolean(
           v &&

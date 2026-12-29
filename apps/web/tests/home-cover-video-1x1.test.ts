@@ -265,10 +265,9 @@ describe('Homepage 1:1 cover video crop & Fresh Drops 9:16 dual-mode alignment',
     }
 
     const homepage = await fetchHomepageData({ env: TEST_ENV, fetchImpl: fakeFetch })
-    assert.equal(homepage.freshDrops[0]?.cover_video_url, COVER_VIDEO_9X16)
-    assert.equal(homepage.freshDrops[0]?.cover_video_width, 720)
-    assert.equal(homepage.freshDrops[0]?.cover_video_height, 1280)
     assert.equal(homepage.liveSaleProducts[0]?.cover_video_url, COVER_VIDEO_9X16)
+    assert.equal(homepage.liveSaleProducts[0]?.cover_video_width, 720)
+    assert.equal(homepage.liveSaleProducts[0]?.cover_video_height, 1280)
     assert.equal(homepage.initialHotTagProducts[0]?.cover_video_url, COVER_VIDEO_9X16)
     assert.equal(homepage.initialCollectionProducts[0]?.cover_video_url, COVER_VIDEO_9X16)
 
@@ -505,7 +504,8 @@ describe('Homepage 1:1 cover video crop & Fresh Drops 9:16 dual-mode alignment',
     assert.ok(providerStart >= 0 && providerEnd > providerStart)
     const providerBody = homeSrc.slice(providerStart, providerEnd)
     assert.ok(providerBody.includes('<LiveSaleSection'))
-    assert.ok(providerBody.includes('sectionKey="fresh-drops"'))
+    assert.ok(providerBody.includes('<HomepageStoriesSection'))
+    assert.equal(providerBody.includes('sectionKey="fresh-drops"'), false)
     assert.ok(providerBody.includes('<WhatsHotShowcase'))
     assert.ok(providerBody.includes('sectionKey="collections"'))
 
