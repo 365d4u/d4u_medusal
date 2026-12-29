@@ -208,16 +208,17 @@ test('SHA-256 helpers (WebCrypto and pure-JS fallback) match standard SHA-256 ac
   }
 })
 
-test('standard details expose only finished media, even with legacy groups', () => {
+test('standard details expose all stage media, even with legacy groups', () => {
   const standard = makeOrder({ fulfillment_mode: 'standard', current_stage: null })
   const groups = resolveAdminStageMediaGroups(standard)
-  assert.deepEqual(groups.map(g => [g.bucket, g.unlocked]), [['finished', true]])
+  assert.deepEqual(groups.map(g => g.bucket), [...ORDER_STAGE_MEDIA_BUCKETS])
+  assert.ok(groups.every(g => g.unlocked))
   const legacy = resolveAdminStageMediaGroups(makeOrder({ current_stage: 'production' }))
   const actual = resolveAdminStageMediaGroups({ ...standard, stage_media_groups: [...legacy, ...groups] })
   assert.deepEqual(actual, groups)
 })
 
-test('bespoke buckets are independent of progress and standard orders remain finished-only', () => {
+test('both modes support all media buckets independently of progress', () => {
   for (const current_stage of [null, 'sketch', 'cad', 'production', 'ready', 'shipping', 'delivered'] as const) {
     const order = makeOrder({ current_stage })
     const groups = resolveAdminStageMediaGroups({ ...order, stage_media: [] })
@@ -225,7 +226,7 @@ test('bespoke buckets are independent of progress and standard orders remain fin
     assert.ok(groups.every(g => g.unlocked && !g.lock_reason_code && !g.lock_reason_message))
     assert.ok(groups.every(g => !g.can_create_version && g.max_items_per_version === (g.bucket === 'finished' ? 15 : MAX_STAGE_MEDIA_PER_VERSION)))
     const standard = resolveAdminStageMediaGroups({ ...order, fulfillment_mode: 'standard', stage_media_groups: groups })
-    assert.deepEqual(standard.map(g => g.bucket), ['finished'])
+    assert.deepEqual(standard.map(g => g.bucket), [...ORDER_STAGE_MEDIA_BUCKETS])
   }
 })
 
@@ -818,7 +819,7 @@ test('StageMediaManager UI enforces solid surfaces, zero technical jargon, exact
     )
   }
 
-  assert.equal(managerSrc.includes('!finishedOnly || group.unlocked'), true)
+  assert.equal(managerSrc.includes('const unlocked = group.unlocked'), true)
   assert.equal(managerSrc.includes('stage-locked-badge-'), false)
   assert.equal(managerSrc.includes('stage-media-delete-btn-'), true)
   assert.equal(managerSrc.includes('group.lock_reason_message'), true)

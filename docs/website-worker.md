@@ -50,6 +50,44 @@ Graphile 用结构化 crontab 注册带点任务名。四项优先级均为 80�
 
 巡检 `d4u_pds_sync_state` 的水位、计数和错误码，按 `d4u_pds_media_file.status` 汇总失败、卡住和复核数量。文件名可能包含客户信息，避免打印整行或任务请求。仅在新建的空白本机 PG17 库 `media_809` 完成上述迁移及后台构建后，以 `BUSINESS_ENVIRONMENT=test`、`DATABASE_URL` 指向 127.0.0.1 高端口、`PDS_MEDIA_TEST_PG_DIR` 指向该实例数据目录运行 `node --test tests/pds-auto-sync.pg.cjs`。测试使用真实 Graphile 和模拟远端服务，完成后销毁临时实例。
 
+### 标品历史阶段素材补导
+
+标品与定制单均支持五个素材阶段。增量任务重新发现 `skipped_ineligible` 文件时会重评资格，即使内容哈希未变。搜索只覆盖创建或更新时间落在回看窗口内的文件。窗口外的文件不会因为订单资格变化自动重新出现。无需重置扫描水位，也不要批量修改回执状态。
+
+上线后先在授权环境只读核查。按实际单号和阶段替换示例值，保留查询结果作前后对照。单号需唯一，订单必须是未删除、未取消、非测试标品。核实 `1070` 上待恢复的两条回执均为 `skipped_ineligible / stage_guard`，没有已发布关联。仅凭旧原因码无法证明当时被拦的原因。
+
+```sql
+BEGIN TRANSACTION READ ONLY;
+SELECT o.id, o.fulfillment_mode, o.is_test, o.deleted_at, o.status,
+       q.status AS queue_status, q.notify_bucket, q.updated_at AS queue_updated_at
+FROM d4u_order o LEFT JOIN d4u_order_progress_queue q ON q.order_id = o.id
+WHERE upper(btrim(o.order_no)) = 'CD26DEC1667';
+
+SELECT f.pds_file_id, f.generation, f.status, f.last_error, f.source_updated_at,
+       f.stage_media_id, f.committed_url IS NOT NULL AS published,
+       m.source_system, m.gallery_kind, m.is_visible
+FROM d4u_pds_media_file f LEFT JOIN d4u_order_stage_media m ON m.id = f.stage_media_id
+WHERE f.drive_id = '1070' AND f.order_no = 'CD26DEC1667' AND f.stage_bucket = 'sketch'
+ORDER BY f.pds_file_id;
+
+SELECT source_system, is_visible, count(*)
+FROM d4u_order_stage_media
+WHERE gallery_kind = 'sketch' AND (upper(btrim(order_no)) = 'CD26DEC1667'
+  OR order_id IN (SELECT id FROM d4u_order WHERE upper(btrim(order_no)) = 'CD26DEC1667'))
+GROUP BY source_system, is_visible;
+COMMIT;
+```
+
+在已构建的同版本 `apps/backend` 目录中使用现有 PDS 回填环境变量。月份以盘上实际目录为准。以下示例假设目录在 2026 年 12 月。先运行只读预检，核对 `preflight` 的 `files=2`、`pending=2`、`stages=1` 且无跳过项。若数量或来源有差异，先核对增量任务是否已完成、文件是否移动或存在同阶段其他素材。
+
+```sh
+node scripts/pds-cloud-backfill.mjs --months 2026-12 --kinds stages --recover-standard CD26DEC1667:sketch --dry-run
+```
+
+仅在预检与只读核查一致且获准写入后，将末尾的 `--dry-run` 换成 `--apply`。留存执行时间、版本和两轮 JSON 摘要。定向模式只处理指定单号和阶段，要求待加工集合与未发布的历史回执按文件 ID 和内容哈希完全匹配。提交时在锁内复查订单归属、回执和保护条件。人工上传、隐藏及旧版发货素材会阻止该阶段写入，已有可见 Croper 素材仍按原整阶段替换规则处理。出现 `recovery_mismatch`、复核或失败结果时停止并核查，切勿移除定向参数扩大范围。
+
+执行后重跑只读 SQL，确认两条回执已提交、可见素材来源为 `pds_order_media` 且推进队列未因导入变化。重复预检应为 `pending=0`。补导不改变增量水位，不发送邮件或客户通知。
+
 ## 账单邮件（P20）
 
 后端与 Worker 的 `INVOICE_EMAIL_DELIVERY_ENGINE` 默认均为 `legacy`，只有精确值 `graphile_worker` 启用新链路。两端都必须设置 `INVOICE_EMAIL_ENABLED=true` 并核对 `BUSINESS_ENVIRONMENT`、`STOREFRONT_URL` 与 SMTP 配置。默认由分钟任务直接投递，Worker 不注册账单任务。使用既有任务 Schema，无需新增迁移。

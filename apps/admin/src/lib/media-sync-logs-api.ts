@@ -148,7 +148,7 @@ export const MEDIA_SYNC_REASON_LABELS: Record<MediaSyncReasonCode, string> = {
   admin_protected: '该阶段已有人工上传素材，未覆盖',
   legacy_shipping_media: '已有老发货图，待人工确认',
   source_moved: '已入库文件在网盘中被移动目录',
-  stage_guard: '命中阶段保护规则未覆盖',
+  stage_guard: '订单未通过导入资格检查',
   remote_failed: '素材转码处理失败，待重新同步',
   download_forbidden: '网盘文件无下载权限，已拦截',
   version_conflict: '文件名含多个版本标识，待确认',

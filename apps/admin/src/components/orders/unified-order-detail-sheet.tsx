@@ -2177,7 +2177,6 @@ export function UnifiedOrderDetailSheet({
                   {showStageMedia ? (
                     <StageMediaManager
                       orderId={detail.id}
-                      finishedOnly={isStandard}
                       groups={stageMediaGroups}
                       onRefreshOrder={loadDetail}
                       onOpenLightbox={media => setLightboxMedia(media)}

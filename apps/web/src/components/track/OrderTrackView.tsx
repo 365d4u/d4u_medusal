@@ -470,7 +470,7 @@ export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
     ? studioStages.indexOf(activeItem.current_stage)
     : -1
   const orderedGalleries = orderGalleriesWithFocus(
-    activeItem.media_groups.filter(group => !isStandard || group.kind === 'finished'),
+    activeItem.media_groups,
     activeItem.focus_stage
   )
   const stageBadgeLabel = isStandard

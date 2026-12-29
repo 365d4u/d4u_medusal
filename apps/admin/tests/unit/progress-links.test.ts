@@ -505,7 +505,12 @@ test('UnifiedOrderDetailSheet quick progress link eligibility & Caliber B preset
     ...baseOrder, fulfillment_mode: 'standard',
     stage_media: [{ gallery_kind: 'sketch', is_visible: true }, { gallery_kind: 'finished', is_visible: true }],
   }, true, false)
-  assert.deepEqual([standard.activeBucket, standard.visibleMediaCount, standard.draft.amount_input], ['finished', 1, '0'])
+  assert.deepEqual([standard.activeBucket, standard.visibleMediaCount, standard.draft.amount_input], ['finished', 2, '0'])
+  const sketchOnly = computeQuickProgressPresetFromOrder({
+    ...baseOrder, fulfillment_mode: 'standard',
+    stage_media: [{ gallery_kind: 'sketch', is_visible: true }, { gallery_kind: 'finished', is_visible: false }],
+  }, false)
+  assert.deepEqual([sketchOnly.draft.notify_bucket, sketchOnly.visibleMediaCount], ['sketch', 1])
   const message = buildCustomerProgressMessage({
     includesStandard: true, itemCount: 1, totalAmountCents: 0,
     orderNumbers: ['#687'], url: 'https://example.test/p/687',

@@ -15,7 +15,14 @@ type Source = {
   drive:string, order:string, stage:OrderStageMediaBucket, kind:'image'|'video',
   file:z.infer<typeof fileSchema>, hint:string|null, review:boolean
 }
-type Options = {months:string[], kinds:Kind[], concurrency:number, limitOrders?:number, apply:boolean}
+type Options = {months:string[], kinds:Kind[], concurrency:number, limitOrders?:number, recover?:string, apply:boolean}
+// The CLI must call this export before recovery so an older build cannot silently run a whole month.
+export function parseStandardRecovery(value:string) {
+  const [order,stage,...rest] = value.split(':')
+  if (rest.length || orderNumber(order)!==order || !['sketch','cad','wax','casting'].includes(stage)) throw Error('Invalid recovery target')
+  return value
+}
+
 type Pause = (ms:number)=>Promise<void>
 type Log = (data:Record<string,unknown>)=>void
 
@@ -41,7 +48,7 @@ const entry = z.object({name:z.string().min(1).regex(/^[^/\\]+$/),file_id:z.stri
 const pageSchema = z.object({items:z.array(entry),next_marker:z.string().nullish()})
 const months = 'JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC'.split(' ')
 
-async function scan(month:string,kind:Kind,selected:Set<string>,limit:number,pause:Pause) {
+async function scan(month:string,kind:Kind,selected:Set<string>,limit:number,pause:Pause,recover?:string) {
   const finished = kind==='finished'
   const drive = finished?'1040':'1070'
   const [year,mm] = month.split('-')
@@ -93,6 +100,7 @@ async function scan(month:string,kind:Kind,selected:Set<string>,limit:number,pau
             continue
           }
           if (finished && !/^CD\d{2,4}[A-Z]{3}\d{3,6}$/.test(no)) continue
+          if (recover && !recover.startsWith(no+':')) continue
           if (!selected.has(no) && selected.size>=limit) continue
           selected.add(no)
           next.push({id:file_id,order:no,dirs:[],review:finished && /返|重做|补发|rework/i.test(name)})
@@ -109,6 +117,7 @@ async function scan(month:string,kind:Kind,selected:Set<string>,limit:number,pau
           : result.decision!=='include' || result.stage==='finished') continue
         const file = fileSchema.parse(row)
         if (files.has(file_id)) throw Error('Repeated source')
+        if (recover && order+':'+result.stage!==recover) continue
         files.set(file_id,{drive,order,file,kind:media,review:!!review,hint:finished?null:result.version_hint,
           stage:(finished?'finished':result.stage) as OrderStageMediaBucket})
       }
@@ -152,7 +161,7 @@ async function processFile({drive,file,stage,kind}:Source,pause:Pause) {
 
 type Receipt = {
   drive_id:string,pds_file_id:string,pds_sha1:string,order_no:string,stage_bucket:string,
-  media_kind:'image'|'video',status:string,stage_media_id:string|null,committed_url:string|null,
+  media_kind:'image'|'video',status:string,last_error:string|null,stage_media_id:string|null,committed_url:string|null,
   committed_stamp:string|null,generation:string,source_created_at:Date|null,source_updated_at:Date|null,
   version_hint:string|null,r2_sha256:string|null,bytes:string|null
 }
@@ -175,14 +184,11 @@ function groupBy<T>(items:T[],key:(item:T)=>string) {
 const key = ({order,stage}:Source)=>order+':'+stage
 
 // One set of queries per month, repeated for just one stage under the order lock.
-async function inspect(db:Pool|PoolClient,files:Source[],lock=false) {
+async function inspect(db:Pool|PoolClient,files:Source[],lock=false,recover?:string) {
   const numbers = [...new Set(files.map(f=>f.order))]
-  const test = await db.query(`SELECT upper(btrim(order_no)) no FROM d4u_order
-    WHERE upper(btrim(order_no))=ANY($1::text[]) AND is_test`,[numbers])
-  const excluded = new Set(test.rows.map(r=>r.no))
   const lookup = await loadStages(db,numbers)
   const {rows} = await db.query<Receipt>(`SELECT drive_id,pds_file_id,pds_sha1,order_no,stage_bucket,
-    media_kind,status,stage_media_id,committed_url,committed_stamp,generation,source_created_at,
+    media_kind,status,last_error,stage_media_id,committed_url,committed_stamp,generation,source_created_at,
     source_updated_at,version_hint,r2_sha256,bytes FROM d4u_pds_media_file
     WHERE order_no=ANY($1::text[]) OR pds_file_id=ANY($2::text[])
     ORDER BY drive_id,pds_file_id`+(lock?' FOR UPDATE':''),[numbers,files.map(f=>f.file.file_id)])
@@ -192,7 +198,7 @@ async function inspect(db:Pool|PoolClient,files:Source[],lock=false) {
     const {order,stage} = group[0]
     const state = lookup(order,stage)
     const skip = (reason:string)=>({reason,pending:[] as Source[],stamp:''})
-    if (!state || excluded.has(order)) return skip('ineligible_order')
+    if (!state || (recover && (state.order.fulfillment_mode!=='standard' || key(group[0])!==recover))) return skip('ineligible_order')
     const guard = protection(state)
     if (guard==='skipped_existing_other_source' && stage==='finished' &&
       state.media.some(m=>m.source_system==='legacy_shipping_media')) return skip('skipped_existing_legacy_media')
@@ -219,6 +225,13 @@ async function inspect(db:Pool|PoolClient,files:Source[],lock=false) {
       covered.add(f.file.content_hash)
     }
     if (!pending.length) return skip('already_committed')
+    if (recover) {
+      // Require the complete, unchanged set of previously blocked files, also under the order lock.
+      const blocked = new Map(prior.filter(r=>r.drive_id==='1070' && r.status==='skipped_ineligible' &&
+        r.last_error==='stage_guard' && !r.stage_media_id && !r.committed_url).map(r=>[r.pds_file_id,r.pds_sha1]))
+      if (blocked.size!==pending.length || pending.some(f=>blocked.get(f.file.file_id)!==f.file.content_hash))
+        return skip('recovery_mismatch')
+    }
     // Before conversion the output digest is unknown. Count distinct additions conservatively,
     // projecting linked overwrites as retained. commitVerified repeats decide with actual digests.
     const changed = new Set(pending.map(f=>f.drive+':'+f.file.file_id))
@@ -251,13 +264,13 @@ async function inspect(db:Pool|PoolClient,files:Source[],lock=false) {
   }
 }
 
-async function publish(db:Pool,group:Source[],stamp:string,outputs:Map<Source,Output>) {
+async function publish(db:Pool,group:Source[],stamp:string,outputs:Map<Source,Output>,recover?:string) {
   const {order,stage} = group[0]
   return websiteTransaction(db,async tx=>{
     await tx.query('SELECT id FROM d4u_order WHERE upper(btrim(order_no))=$1 ORDER BY id FOR UPDATE',[order])
     await tx.query(`SELECT id FROM d4u_order_stage_media WHERE upper(btrim(order_no))=$1
       AND gallery_kind=$2 ORDER BY id FOR UPDATE`,[order,stage])
-    const current = (await inspect(tx,group,true))(group)
+    const current = (await inspect(tx,group,true,recover))(group)
     if (current.reason!=='ready') return current.reason
     if (current.stamp!==stamp) return 'stage_changed'
     const verified = new Set<string>()
@@ -295,15 +308,15 @@ async function publish(db:Pool,group:Source[],stamp:string,outputs:Map<Source,Ou
 }
 
 export async function runBackfill(db:Pool,options:Options,log:Log,pause:Pause=sleep) {
-  const {months,kinds,concurrency,limitOrders,apply} = options
+  const {months,kinds,concurrency,limitOrders,recover,apply} = options
   if (apply && prefix()!=='c365/order-media') throw Error('Invalid prefix')
   const selected = new Set<string>()
   let failures = 0
   for (const month of months) {
     const files:Source[] = []
-    for (const kind of kinds) files.push(...await scan(month,kind,selected,limitOrders??Infinity,pause))
+    for (const kind of kinds) files.push(...await scan(month,kind,selected,limitOrders??Infinity,pause,recover))
     const start = Date.now()
-    const check = await inspect(db,files)
+    const check = await inspect(db,files,false,recover)
     const counts:Record<string,number> = {}
     const count = (reason:string,n:number)=>{ counts[reason]=(counts[reason]??0)+n }
     const work = [...groupBy(files,key).values()].flatMap(group=>{
@@ -324,7 +337,7 @@ export async function runBackfill(db:Pool,options:Options,log:Log,pause:Pause=sl
       if (--stage.remaining) return
       let status = 'incomplete_stage'
       if (stage.outputs.size===stage.pending.length) {
-        try { status = await publish(db,stage.group,stage.stamp,stage.outputs) }
+        try { status = await publish(db,stage.group,stage.stamp,stage.outputs,recover) }
         catch { status = 'commit_failed' }
       }
       if (status==='incomplete_stage' || status==='commit_failed') failures++

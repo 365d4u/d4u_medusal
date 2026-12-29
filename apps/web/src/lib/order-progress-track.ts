@@ -359,7 +359,7 @@ function sanitizeTrackItem(raw: unknown): OrderProgressTrackItem | null {
     product_title: productTitle,
     thumbnail_url: thumbnailUrl,
     current_stage: !standard || currentStage === 'shipping' || currentStage === 'delivered' ? currentStage : null,
-    focus_stage: standard ? 'finished' : focusStage,
+    focus_stage: focusStage,
     milestone_label: standard ? null : milestoneLabel,
     amount_cents: rawAmount,
     next_amount_cents: rawAmount,
@@ -368,7 +368,7 @@ function sanitizeTrackItem(raw: unknown): OrderProgressTrackItem | null {
     paid_at: paidAt,
     payment_url: paymentUrl,
     timeline: standard ? [] : sanitizeTimeline(raw.timeline),
-    media_groups: sanitizeMediaGroups(raw.media_groups).filter(group => !standard || group.kind === 'finished'),
+    media_groups: sanitizeMediaGroups(raw.media_groups),
   }
 }
 

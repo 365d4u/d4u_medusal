@@ -2,7 +2,7 @@
 
 ## 统一订单阶段素材
 
-浏览器先压缩图片或处理视频，再为最终 Blob 请求签名。共享类型和 Zod 校验见 `packages/contracts/src/order-master.ts`，客户侧类型见 `store-unified-orders.ts`。五个桶按 `sketch`、`cad`、`wax`、`casting`、`finished` 排列。Admin BFF 的 `apps/admin/src/lib/bff/proxy-guard.ts` 需要同时放行路径和方法两处检查，只新增以下规则。写请求均为 JSON，员工身份取自 IAM，成功均返回 HTTP 200。
+浏览器先压缩图片或处理视频，再为最终 Blob 请求签名。共享类型和 Zod 校验见 `packages/contracts/src/order-master.ts`，客户侧类型见 `store-unified-orders.ts`。标品与定制订单均开放五个素材阶段，按 `sketch`、`cad`、`wax`、`casting`、`finished` 排列。Admin BFF 的 `apps/admin/src/lib/bff/proxy-guard.ts` 需要同时放行路径和方法两处检查，只新增以下规则。写请求均为 JSON，员工身份取自 IAM，成功均返回 HTTP 200。
 
 | 方法和路径 | 请求字段 | 返回 |
 | --- | --- | --- |
@@ -12,8 +12,8 @@
 | PATCH `/admin/unified-orders/:id/stage-media/:mediaId` | `is_visible` | `{media}` |
 
 - `GET /admin/unified-orders/:id` 的 `order.stage_media_groups[]` 含 `bucket, unlocked, lock_reason_code, lock_reason_message, latest_version_no, can_create_version, media_count, max_items_per_version, versions`。版本降序，含未发布版本、修改备注、操作人和隐藏文件。每个版本的 `media[]` 使用 `is_visible` 标识可见性。历史 v1 的版本 ID 可为空。旧 `stage_media` 仍只列可见文件。
-- `GET /store/account/orders/unified/:id` 的定制订单保留原四组 `stage_media`，新增五组 `stage_media_groups[]`，每组为 `{bucket, max_items_per_version, versions: [{version_no, media: [{type, url, version_no}]}]}`。仅返回有可见素材的版本，不公开修改备注或员工信息。
-- 首次用 v1。按钮状态取自服务端，写成功或收到 HTTP 409 后刷新详情。阶段未到、前置生产素材缺失、最新版本为空、指定版本不存在分别返回 `STAGE_NOT_REACHED`、`PREVIOUS_PRODUCTION_STEP_REQUIRED`、`CURRENT_VERSION_EMPTY`、`STAGE_VERSION_NOT_FOUND`。
+- `GET /store/account/orders/unified/:id` 的 `stage_media_groups[]` 支持全部五个阶段。标品单仅返回有可见素材的组，无可见素材时省略该字段。定制单保留原四组 `stage_media` 和五个阶段组。每个阶段组为 `{bucket, max_items_per_version, versions: [{version_no, media: [{type, url, version_no}]}]}`。仅返回有可见素材的版本，不公开修改备注或员工信息。
+- 首次用 v1。按钮状态取自服务端，写成功或收到 HTTP 409 后刷新详情。各阶段可独立上传。标品单已取消时仍禁止上传和恢复可见。最新版本没有可见素材时新建版本返回 `CURRENT_VERSION_EMPTY`，指定版本不存在时返回 `STAGE_VERSION_NOT_FOUND`。
 - 定制单和标品单的成品阶段（`finished`）每个版本最多登记 15 个素材，其余阶段每个版本最多 9 个。隐藏素材仍占用名额。Admin 使用所选版本的 `media.length` 和 `max_items_per_version` 展示 N / 15 或 N / 9，不能用跨版本可见数 `media_count`。共享契约提供 `stageMediaLimit(bucket)` 和 `remainingStageMediaSlots(registered, limit)`。可一次选择剩余名额内的多个文件，逐个签名、上传和登记。签名不预占名额，签名及登记均可能返回 `409 VERSION_MEDIA_LIMIT_REACHED`，此时刷新详情并提示新建版本。
 - 图片支持 JPEG、PNG、WebP，最多 15 MiB。视频支持 MP4、QuickTime、WebM，最多 100 MiB。对最终上传的 Blob 调用 `crypto.subtle.digest('SHA-256', await blob.arrayBuffer())`，将结果转为 64 位小写十六进制 `content_sha256`。缺失或格式非法返回 HTTP 400。可用共享函数 `orderStageMediaKey(input)` 核对签名返回的 Key。
 - 签名有效 300 秒。用 `fetch(upload_url, {method, headers, body: blob, credentials: 'omit'})` 原样直传，保留全部签名查询参数和 `If-None-Match: *`，浏览器自动提供长度。不用 FormData，不经 BFF 转发文件。**PUT 成功或返回 HTTP 412 都继续登记**，其他失败不登记。同一操作人使用该订单、阶段和版本签名返回的 `media_url` 和 `r2_key` 登记，登记请求字段保持不变。后端核对本次签发记录与 HEAD 的大小、类型、缓存及可用的校验和。不同订单或版本可复用同一对象，同一版本重复登记返回 `409 MEDIA_ALREADY_REGISTERED`。

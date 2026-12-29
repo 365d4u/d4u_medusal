@@ -88,7 +88,7 @@ const fields=`${paymentStatusSql},${productFields},
   o.current_stage,o.sketch_at,o.cad_at,o.production_at,o.ready_at,o.shipping_at,o.delivered_at,
   o.shipping_carrier,o.tracking_number,CASE WHEN NOT EXISTS (
     SELECT 1 FROM d4u_order_stage_media m WHERE m.order_id=o.id AND m.media_url=o.preview_url
-      AND (NOT m.is_visible OR (o.fulfillment_mode='standard' AND m.gallery_kind<>'finished'))
+      AND NOT m.is_visible
   ) THEN coalesce(o.preview_url,(
     SELECT l.thumbnail FROM public."order" n JOIN public.order_item i ON i.order_id=n.id AND i.version=n.version
     JOIN public.order_line_item l ON l.id=i.item_id AND l.deleted_at IS NULL
@@ -215,14 +215,14 @@ async function detail(db:Connection,r:Row,root:CustomerRoot|null,preview:boolean
       case 'finished': case 'additional': stage_media.finished.push(media)
     }
   }
-  const group=<T extends StoreStageMediaGroup['bucket']>(bucket:T):StoreStageMediaGroup & {bucket:T}=>({
+  const group=(bucket:StoreStageMediaGroup['bucket']):StoreStageMediaGroup=>({
     bucket,max_items_per_version:stageMediaLimit(bucket),
     versions:Array.from(buckets.get(bucket) ?? [],([version_no,media])=>({version_no,media}))
       .sort((a,b)=>b.version_no-a.version_no),
   })
   if (base.fulfillment_mode==='standard') {
-    const finished=group('finished')
-    return {...base,...extras,...(finished.versions.length ? {stage_media_groups:[finished]} : {})}
+    const stage_media_groups=ORDER_STAGE_MEDIA_BUCKETS.map(group).filter(g=>g.versions.length)
+    return {...base,...extras,...(stage_media_groups.length ? {stage_media_groups} : {})}
   }
   return {...base,...extras,stage_media,stage_media_groups:ORDER_STAGE_MEDIA_BUCKETS.map(group)}
 }

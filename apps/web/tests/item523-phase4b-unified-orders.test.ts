@@ -436,7 +436,7 @@ function renderDetail(order: StoreUnifiedOrderDetail) {
   return renderToStaticMarkup(React.createElement(UnifiedOrderDetailView, { order }))
 }
 
-test('standard orders show only published finished versions without bespoke steps or payments', () => {
+test('standard orders show published stage versions without bespoke steps or payments', () => {
   const order = makeStandardDetail({
     stage_media_groups: [{
       bucket: 'finished',
@@ -446,20 +446,22 @@ test('standard orders show only published finished versions without bespoke step
       })),
     }],
   })
-  // A stale upstream response must not reintroduce studio galleries.
-  const extra = { ...order.stage_media_groups![0], bucket: 'cad' }
-  const mixed = { ...order, stage_media_groups: [extra, ...order.stage_media_groups!] } as typeof order
+  const extra = { ...order.stage_media_groups![0], bucket: 'cad' as const }
+  const mixed = { ...order, stage_media_groups: [extra, ...order.stage_media_groups!] }
+  const preview = sanitizePreviewPayloadMedia({ order: mixed }) as { order: typeof mixed }
+  assert.equal(preview.order.stage_media_groups.find(g => g.bucket === 'cad')?.versions.length, 2)
   const html = renderDetail(mixed)
   assert.match(html, /unified-standard-stage-media/)
   assert.match(html, /Finished Piece/)
   assert.match(html, /finished-v2.jpg/)
   assert.match(html, /unified-media-version-tab-finished-v1/)
-  assert.doesNotMatch(html, /unified-bespoke|unified-media-group-(sketch|cad|wax|casting)|Deposit/)
+  assert.match(html, /unified-media-group-cad/)
+  assert.doesNotMatch(html, /unified-bespoke|unified-media-group-(sketch|wax|casting)|Deposit/)
   assert.doesNotMatch(renderDetail(makeStandardDetail()), /unified-standard-stage-media/)
   for (const readOnlyPreview of [true, false]) {
     const display = projectUnifiedOrderDisplay(mixed, { readOnlyPreview })
     assert.equal(display.showStageMedia, true)
-    assert.deepEqual(display.stageMediaGroups.map(g => g.label), ['Finished Piece'])
+    assert.deepEqual(display.stageMediaGroups.map(g => g.label), ['3D Design', 'Finished Piece'])
     assert.deepEqual(display.stageMediaGroups[0].versions.map(v => v.versionNo), [2, 1])
     assert.equal(display.showMilestones || display.showThresholds || display.showBespokeProgress, false)
   }

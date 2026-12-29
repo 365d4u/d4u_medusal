@@ -551,10 +551,7 @@ export function sanitizePreviewPayloadMedia(
       next.stage_media = sanitizeStageMedia(obj.stage_media)
     }
     if ('stage_media_groups' in obj) {
-      const groups = sanitizeStageMediaGroups(obj.stage_media_groups)
-      next.stage_media_groups = obj.fulfillment_mode === 'standard'
-        ? groups.filter(group => group.bucket === 'finished')
-        : groups
+      next.stage_media_groups = sanitizeStageMediaGroups(obj.stage_media_groups)
     }
     // Defense-in-depth: read-only preview must never expose payment links.
     if ('pending_payments' in obj) {

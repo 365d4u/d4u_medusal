@@ -151,19 +151,21 @@ if (process.env.STORE_ORDERS_TEST_PG_DIR) test('PG17 Store order master and read
     assert.equal(standard.paid_ratio_bps,10000)
     assert.equal(standard.balance_cents,'500')
     assert.equal(standard.preview_url,null)
-    for (const key of ['thresholds','current_stage','milestones','stage_media','stage_media_groups']) assert.ok(!(key in standard))
+    assert.deepEqual(standard.stage_media_groups.map(g=>g.bucket),['cad'])
+    for (const key of ['thresholds','current_stage','milestones','stage_media']) assert.ok(!(key in standard))
   })
-  await t.test('standard detail publishes only visible finished versions',async()=>{
+  await t.test('standard detail publishes visible versions across stages',async()=>{
     await pg.query(`INSERT INTO d4u_order_stage_media
       (id,order_id,order_no,source_system,source_report_id,gallery_kind,media_type,media_url,snapshot_at,is_visible,version_no)
       SELECT 'std'||n,'sku','CD26DEC0124','website_admin','std'||n,'finished','image',
         'https://img.3654u.top/std'||n||'.jpg',now(),n<>3,least(n,2) FROM generate_series(1,17) n`)
     const {order}=await get('a','/sku')
-    assert.deepEqual(order.stage_media_groups.map(g=>g.bucket),['finished'])
-    assert.deepEqual(order.stage_media_groups[0].versions.map(v=>v.version_no),[2,1])
-    assert.equal(order.stage_media_groups[0].max_items_per_version,15)
-    assert.equal(order.stage_media_groups[0].versions[0].media.length,15)
-    assert.doesNotMatch(JSON.stringify(order),/std3|standard\.jpg|milestones|thresholds/)
+    assert.deepEqual(order.stage_media_groups.map(g=>g.bucket),['cad','finished'])
+    assert.equal(order.stage_media_groups[0].versions[0].media[0].url,'https://img.3654u.top/standard.jpg')
+    assert.deepEqual(order.stage_media_groups[1].versions.map(v=>v.version_no),[2,1])
+    assert.equal(order.stage_media_groups[1].max_items_per_version,15)
+    assert.equal(order.stage_media_groups[1].versions[0].media.length,15)
+    assert.doesNotMatch(JSON.stringify(order),/std3|milestones|thresholds/)
   })
   await t.test('versioned public media retain v1 and exclude staff metadata, hidden and unpublished revisions',async()=>{
     await pg.query(`INSERT INTO d4u_order_stage_version(id,order_id,stage_bucket,version_no,created_by,revision_note)

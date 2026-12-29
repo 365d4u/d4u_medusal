@@ -219,6 +219,38 @@ test('cloud backfill against isolated PG17 and JSON-only fake endpoints',async t
     assert.equal(logs.at(-1).skipped.needs_review_capacity,30)
   })
   assert.deepEqual(await sql('SELECT * FROM d4u_order_progress_queue'),[])
+  await t.test('targeted recovery rechecks old standard stage_guard receipts only, then becomes a no-op',async()=>{
+    const order=no(15)
+    tree.stages.push(folder(order,order))
+    tree[order]=[]
+    await sql(`INSERT INTO d4u_order(id,order_no,title,origin,fulfillment_mode)
+      VALUES ($1,$1,'private','website_admin','standard')`,[order])
+    for (const id of ['view1','view2']) {
+      add(15,id)
+      await sql(`INSERT INTO d4u_pds_media_file(drive_id,pds_file_id,order_no,stage_bucket,original_name,
+        pds_sha1,media_kind,status,last_error)
+        VALUES ('1070',$1,$2,'sketch','初稿_01.jpg',$3,'image','skipped_ineligible','stage_guard')`,
+        [id,order,digest(id,'sha1')])
+    }
+    add(15,'unrelated','出蜡.jpg')
+    const recover=apply=>runBackfill(db,{apply,kinds:['stages'],months:['2025-09'],concurrency:2,
+      recover:order+':sketch'},data=>logs.push(data),async()=>{})
+    downloads.length=0
+    await recover(false)
+    assert.equal(logs.at(-1).pending,2)
+    assert.deepEqual(downloads,[])
+    await sql("UPDATE d4u_pds_media_file SET last_error='pds_recycle_bin' WHERE pds_file_id='view1'")
+    await recover(true)
+    assert.equal(logs.at(-2).skipped.recovery_mismatch,2)
+    assert.deepEqual(downloads,[])
+    await sql("UPDATE d4u_pds_media_file SET last_error='stage_guard' WHERE pds_file_id='view1'")
+    assert.equal(await recover(true),0)
+    assert.deepEqual((await media(15)).map(m=>m.gallery_kind),['sketch','sketch'])
+    assert.equal(await recover(true),0)
+    assert.deepEqual(downloads.sort(),['view1','view2'])
+    assert.equal(logs.at(-2).skipped.already_committed,2)
+    assert.deepEqual(await sql('SELECT * FROM d4u_order_progress_queue'),[])
+  })
   assert.deepEqual(await sql('SELECT * FROM d4u_pds_sync_state'),[])
   assert.doesNotMatch(JSON.stringify(logs),new RegExp(secret+'|private|CD25SEP|https:|初稿|id[0-9]'))
 })

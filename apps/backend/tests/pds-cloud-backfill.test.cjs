@@ -1,7 +1,13 @@
 const {test} = require('node:test')
 const assert = require('node:assert/strict')
 const {spawnSync} = require('node:child_process')
-const {runBackfill} = require('../.medusa/server/src/lib/pds-media/cloud-backfill')
+const {runBackfill,parseStandardRecovery} = require('../.medusa/server/src/lib/pds-media/cloud-backfill')
+
+test('recovery targets one exact 1070 order and stage',()=>{
+  assert.equal(parseStandardRecovery('CD26DEC1667:sketch'),'CD26DEC1667:sketch')
+  for (const value of ['','CD26DEC1667','CD26DEC1667:finished','CD26DEC1667:cad:extra','CD26DEC1667*.jpg:wax'])
+    assert.throws(()=>parseStandardRecovery(value))
+})
 
 test('CLI requires an explicit mode and bounded options, redacts bad values',()=>{
   for (const args of [[],['--months','2026-08'],['--months','2026-08','--dry-run','--apply'],

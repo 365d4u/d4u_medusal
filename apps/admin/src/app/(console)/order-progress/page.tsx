@@ -2312,7 +2312,10 @@ function OrderProgressWorkbenchInner() {
                                 </span>
                                 {order.fulfillment_mode === 'standard' ? (
                                   <span className="text-xs text-[#0B0B0B]">
-                                    {t('标品 · 成品', 'Standard · Finished Piece')}
+                                    {t('标品', 'Standard')}
+                                    {draft.notify_bucket ? ' · ' + formatNotifyBucketBadge(
+                                      draft.notify_bucket, null, locale === 'en' ? 'en' : 'zh'
+                                    ) : null}
                                   </span>
                                 ) : null}
                               </div>

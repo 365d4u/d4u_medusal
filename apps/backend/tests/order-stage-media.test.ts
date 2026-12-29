@@ -9,7 +9,7 @@ import { accountDatabase } from '../src/modules/customer-account/database'
 import { commitOrderStageMedia, createOrderStageMediaVersion } from '../src/modules/customer-account/order-stage-media-actions'
 import { Migration20261224052305 } from '../src/modules/customer-account/migrations/Migration20261224052305'
 import {
-  DIRECT_UPLOAD_CACHE_CONTROL, orderStageMediaPresignResponse, orderStageMediaResponse,
+  DIRECT_UPLOAD_CACHE_CONTROL, ORDER_STAGE_MEDIA_BUCKETS, orderStageMediaPresignResponse, orderStageMediaResponse,
   orderStageMediaVersionResponse, type OrderStageMediaBucket, type OrderStageMediaPresignResponse,
 } from '../src/shared/contracts'
 import { masterRouter } from './master-iam-fixture'
@@ -134,15 +134,7 @@ if (process.env.STAGE_MEDIA_TEST_PG_DIR) test('PG17 version history, IAM and sta
     await api(path+'/presign',400,{...prepare('sketch'),...actor})
     for (const content_sha256 of [undefined,digest.toUpperCase(),digest.slice(1),digest+'a','z'.repeat(64)])
       assert.equal((await api(path+'/presign',400,{...prepare('sketch'),content_sha256})).code,'INVALID_STAGE_MEDIA_REQUEST')
-    for (const bucket of ['sketch','cad','wax','casting'] as const) {
-      const root='/other/stage-media'
-      const key='c365/order-media/'+bucket+'/a1/'+digest+'.webp'
-      for (const response of [
-        await api(root+'/presign',400,prepare(bucket)),
-        await api(root+'/versions',400,{stage_bucket:bucket}),
-        await api(root,400,{...target(bucket),r2_key:key,media_url:'https://img.3654u.top/'+key,is_visible:true}),
-      ]) assert.equal(response.code,'INVALID_STAGE_MEDIA_BUCKET')
-    }
+    await api('/other/stage-media/presign',400,{...prepare('sketch'),stage_bucket:'production'})
     const legacy = (await api('/old',200)).order
     assert.equal(legacy.stage_media.length,7)
     assert.ok(legacy.stage_media.every((m:any)=>m.version_no===1 && m.stage_version_id===null))
@@ -278,26 +270,26 @@ if (process.env.STAGE_MEDIA_TEST_PG_DIR) test('PG17 version history, IAM and sta
     await pg.query("UPDATE d4u_order SET deleted_at=now() WHERE id='early'")
     await api(root+'/presign',404,prepare('finished'))
   })
-  await t.test('standard finished media alone supports versioning, notification, visibility and deletion',async()=>{
+  await t.test('all standard media buckets support versioning, notification, visibility and deletion',async()=>{
     const root='/other/stage-media'
     const read=async()=> (await api('/other',200)).order
-    assert.deepEqual((await read()).stage_media_groups.map(g=>g.bucket),['finished'])
-    for (const n of [1,2]) {
-      if (n===2) await api(root+'/versions',200,{stage_bucket:'finished'})
-      const signed=await api(root+'/presign',200,prepare('finished',n))
-      assert.equal(signed.r2_key,'c365/order-media/finished/a1/'+digest+'.webp')
+    assert.deepEqual((await read()).stage_media_groups.map(g=>g.bucket),ORDER_STAGE_MEDIA_BUCKETS)
+    for (const [i,bucket] of ORDER_STAGE_MEDIA_BUCKETS.entries()) for (const n of [1,2]) {
+      if (n===2) await api(root+'/versions',200,{stage_bucket:bucket})
+      const signed=await api(root+'/presign',200,prepare(bucket,n))
+      assert.equal(signed.r2_key,'c365/order-media/'+bucket+'/a1/'+digest+'.webp')
       files.set(signed.r2_key,head(signed))
-      const {media}=await api(root,200,{...target('finished',n),is_visible:true,
+      const {media}=await api(root,200,{...target(bucket,n),is_visible:true,
         r2_key:signed.r2_key,media_url:signed.media_url})
       const status=(await read()).latest_progress_status
-      assert.deepEqual([status.queue_status,status.notify_bucket,status.version_no],['pending','finished',n])
+      assert.deepEqual([status.queue_status,status.notify_bucket,status.version_no],['pending',bucket,n])
       for (const is_visible of [false,true])
         assert.equal((await api(root+'/'+media.id,200,{is_visible},true,'PATCH')).media.is_visible,is_visible)
       if (n===2) {
         await api(path+'/'+media.id,404,undefined,true,'DELETE')
         await api(root+'/'+media.id,200,undefined,true,'DELETE')
-        assert.equal((await read()).stage_media.length,1)
-        assert.equal((await read()).stage_media_groups[0].versions[0].media.length,0)
+        assert.equal((await read()).stage_media.length,i+1)
+        assert.equal((await read()).stage_media_groups[i].versions[0].media.length,0)
       }
     }
   })
@@ -308,7 +300,6 @@ if (process.env.STAGE_MEDIA_TEST_PG_DIR) test('PG17 version history, IAM and sta
         VALUES ($1,$2,'website_admin',$3,'active','Ring',10000,'CUS648')`,[id,mode==='standard'?'CD6':'CD5',mode])
       const root='/'+id+'/stage-media'
       for (const bucket of ['finished','sketch','cad','wax','casting'] as const) {
-        if (mode==='standard' && bucket!=='finished') continue
         const limit=bucket==='finished'?15:9
         const request=(n:number)=>({...prepare(bucket),content_sha256:n.toString(16).padStart(64,'0')})
         const sign=async(n:number)=>{

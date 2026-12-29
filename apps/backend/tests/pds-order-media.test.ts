@@ -115,7 +115,7 @@ if (process.env.PDS_MEDIA_TEST_PG_DIR) test('PDS order media through the Medusa 
         ('1070','c','CD9','cad','Test_03.jpg','skipped_ineligible','same_order_duplicate',now()),
         ('1040','d','CD3','finished','movie.mp4','skipped_protected',NULL,now()),
         ('1070','e','CD4','wax','private@example.com.jpg','failed','secret-error',now()),
-        ('1070','f','CD5','wax','张三_出蜡.jpg','committed',NULL,date_trunc('day',now(),'Asia/Shanghai')-interval '1 second'),
+        ('1070','f','CD5','wax','首稿_出蜡.jpg','committed',NULL,date_trunc('day',now(),'Asia/Shanghai')-interval '1 second'),
         ('1070','g','CD6','cad','7.jpg','skipped_ineligible','pds_recycle_bin',now()-interval '8 days'),
         ('1040','h','CD7','finished','8.jpg','failed','remote_failed',now()-interval '31 days')
       ) AS v(drive,id,no,stage,name,status,err,stamp)`)
@@ -123,7 +123,7 @@ if (process.env.PDS_MEDIA_TEST_PG_DIR) test('PDS order media through the Medusa 
     assert.deepEqual(page.drives.map(d=>[d.drive_id,d.status,d.scanned_count,d.committed_count,d.last_error]),
       [['1040','failed',3,0,'unknown'],['1070','idle',9,2,null]])
     assert.deepEqual([page.total,page.limit,page.offset],[6,30,0])
-    assert.deepEqual(page.rows.map(r=>r.original_name),['Test_01.jpg','Test_02.jpg','Test_03.jpg','movie.mp4','[redacted]','[redacted]'])
+    assert.deepEqual(page.rows.map(r=>r.original_name),['Test_01.jpg','Test_02.jpg','Test_03.jpg','movie.mp4','[redacted]','首稿_出蜡.jpg'])
     assert.deepEqual(page.summary,{needs_review:1,failed:1,skipped:2,committed_today:1,committed_in_range:2,total:6})
     assert.deepEqual(page.rows.map(r=>[r.pds_file_id,r.order_id,r.reason_code]),[
       ['a','id1','unknown'],['b',null,'capacity_limit'],['c',null,'same_order_duplicate'],
@@ -182,7 +182,7 @@ if (process.env.PDS_MEDIA_TEST_PG_DIR) test('PDS order media through the Medusa 
     const {details,summary} = await api('/plan',200,{items})
     assert.deepEqual(details.map(d=>d.status),['skipped_protected_admin_stage','skipped_protected_admin_stage',
       'needs_review_hidden_stage','skipped_existing_other_source','skipped_existing_other_source','already_committed',
-      ...Array(5).fill('skipped_ineligible_order'),'needs_review_existing_legacy_media','ready','ready',
+      'ready',...Array(4).fill('skipped_ineligible_order'),'needs_review_existing_legacy_media','ready','ready',
       'needs_review_capacity','needs_review_capacity','needs_review_version','ready'])
     assert.deepEqual(summary.other_source_stages,{flow:2})
     assert.equal(summary.duplicates,2)
@@ -546,6 +546,24 @@ if (process.env.PDS_MEDIA_TEST_PG_DIR) test('PDS order media through the Medusa 
     await apply([draft(36,'base',null,'2026-12-23T00:10:00Z',late),revision,
       draft(36,'final','终稿',late)],'insert_empty',[1,2,3],3)
     assert.equal((await files(36))[0].captured_at.toISOString(),new Date(late).toISOString())
+  })
+  await t.test('standard orders accept all stages silently, including on replay and queue backfill',async()=>{
+    const buckets=['sketch','cad','wax','casting','finished']
+    for (const stage of buckets) {
+      const data='standard-'+stage
+      const object=key(data).replace('/cad/','/'+stage+'/')
+      objects.set(object,{...head,ContentLength:Buffer.byteLength(data),ChecksumSHA256:checksum(data)})
+      await apply([{...draft(7,data,null),stage}],'insert_empty',[1],1)
+    }
+    const visible=await visibleOrderMediaBatch(pg,['id7'])
+    assert.deepEqual(visible.map(m=>m.gallery_kind).sort(),buckets.sort())
+    await backfillOrderProgressQueue(pg,true)
+    assert.deepEqual((await pg.query("SELECT * FROM d4u_order_progress_queue WHERE order_id='id7'")).rows,[])
+    for (const table of ['d4u_customer_auth_mail_outbox','d4u_custom_outbox_event','d4u_tracking_outbox_event'])
+      assert.equal((await pg.query('SELECT 1 FROM '+table+' LIMIT 1')).rowCount,0)
+    await pg.query("UPDATE d4u_order SET is_test=true WHERE id='id40'")
+    const {details}=await api('/plan',200,{items:[item('CD40'),item('CD404')]})
+    assert.deepEqual(details.map(d=>d.status),['skipped_ineligible_order','skipped_ineligible_order'])
   })
   await t.test('capacity applies separately to each version and blocks the entire stage on overflow',async()=>{
     for (const [stage,limit] of [['cad',9],['finished',15]] as const) {

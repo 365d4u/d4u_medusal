@@ -282,7 +282,7 @@ export function computeQuickProgressPresetFromOrder(
 
   if (Array.isArray(order.stage_media) && order.stage_media.length > 0) {
     for (const m of order.stage_media) {
-      if (!m.is_visible || (order.fulfillment_mode === 'standard' && m.gallery_kind !== 'finished')) continue
+      if (!m.is_visible) continue
       if (m.gallery_kind in counts) {
         counts[m.gallery_kind as OrderProgressFocusStage] += 1
         visibleMediaCount += 1
@@ -290,7 +290,6 @@ export function computeQuickProgressPresetFromOrder(
     }
   } else if (order.stage_media_groups) {
     for (const group of order.stage_media_groups) {
-      if (order.fulfillment_mode === 'standard' && group.bucket !== 'finished') continue
       const bucket = group.bucket
       for (const version of group.versions) {
         for (const item of version.media) {
@@ -304,11 +303,12 @@ export function computeQuickProgressPresetFromOrder(
   }
 
   const activeBucket: OrderProgressNotifyBucket | null =
-    order.fulfillment_mode === 'standard'
-      ? 'finished'
-      : inferDefaultFocusStage(counts) ??
-        order.latest_progress_status?.notify_bucket ??
-        mapStageToFallbackBucket(order.current_stage)
+    inferDefaultFocusStage(counts) ??
+    order.latest_progress_status?.notify_bucket ??
+    (order.fulfillment_mode === 'standard' ? 'finished' : mapStageToFallbackBucket(order.current_stage))
+
+  // Standard collection suggestions stay tied to the balance, independent of the media stage.
+  const paymentBucket = order.fulfillment_mode === 'standard' ? 'finished' : activeBucket
 
   const isUnpriced = order.grand_total_cents === null
   let remainingBig: bigint | null = null
@@ -329,9 +329,9 @@ export function computeQuickProgressPresetFromOrder(
     remainingBig !== null &&
     order.currency_code === 'usd' &&
     order.minor_digits === 2 &&
-    activeBucket !== null &&
-    activeBucket !== 'wax' &&
-    activeBucket !== 'casting'
+    paymentBucket !== null &&
+    paymentBucket !== 'wax' &&
+    paymentBucket !== 'casting'
   ) {
     // Always use Policy B for suggested amounts (same as queue backend)
     const plan = computeUnifiedOrderStageThresholds({
@@ -344,9 +344,9 @@ export function computeQuickProgressPresetFromOrder(
       threshold_policy_snapshot_json: null,
     })
     const targetRaw =
-      activeBucket === 'finished'
+      paymentBucket === 'finished'
         ? order.grand_total_cents
-        : plan?.stages[activeBucket === 'sketch' ? 1 : 2]?.threshold_cents ?? null
+        : plan?.stages[paymentBucket === 'sketch' ? 1 : 2]?.threshold_cents ?? null
     if (targetRaw !== null) {
       try {
         const due = BigInt(targetRaw) - BigInt(order.total_paid_cents || '0')
@@ -433,7 +433,7 @@ export function createInitialOrderDraft(
     order_id: order.order_id,
     order_no: order.order_no,
     ...(order.fulfillment_mode && { fulfillment_mode: order.fulfillment_mode }),
-    notify_bucket: order.fulfillment_mode === 'standard' ? 'finished' : inferredBucket,
+    notify_bucket: inferredBucket,
     amount_input: suggested,
     suggested_amount_input: suggested,
     remaining_cents: order.remaining_cents ?? null,

@@ -509,8 +509,8 @@ if (process.env.ORDER_MASTER_TEST_PG_DIR) test('PG17 unified orders',async t=>{
     assert.equal((await api('/'+orderId,200)).order.stage_media.length,2)
     assert.equal(await scalar("SELECT order_no n FROM d4u_order_stage_media WHERE source_report_id='linked'"),'CT-old')
     await post({items:[{...item,source_report_id:'standard-flat',product_no:first.order_no}]})
-    assert.equal(await scalar("SELECT order_id n FROM d4u_order_stage_media WHERE source_report_id='standard-flat'"),null)
-    assert.equal((await api('/'+first.id,200)).order.stage_media.length,0)
+    assert.equal(await scalar("SELECT order_id n FROM d4u_order_stage_media WHERE source_report_id='standard-flat'"),first.id)
+    assert.equal((await api('/'+first.id,200)).order.stage_media[0].gallery_kind,'sketch')
     // An unambiguous live association must disappear when new evidence conflicts.
     const late = {...item,source_report_id:'late',product_no:generic.order_no}
     await post({items:[late]})

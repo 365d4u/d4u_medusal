@@ -711,7 +711,7 @@ test('standard orders expose media and suppress bespoke stages and progress bar'
   assert.equal(detailSrc.includes('shouldShowStageMediaSection(detail.fulfillment_mode)'), true)
   assert.equal(detailSrc.includes('getVisibleMilestonesForOrder(detail.fulfillment_mode)'), true)
   assert.equal(detailSrc.includes('detail-standard-payment-status'), true)
-  assert.ok(detailSrc.includes('finishedOnly={isStandard}'))
+  assert.ok(!detailSrc.includes('finishedOnly'))
   assert.ok(detailSrc.includes('detail-toggle-quick-progress-btn'))
   assert.match(detailSrc, /if \(isStandard\) \{\s*void handleSubmitQuickProgress\(\)/)
   assert.equal(detailSrc.includes('detail-bespoke-stage-thresholds'), true)
