@@ -41,6 +41,8 @@ import {
   type OrderStageMediaVersion,
   type OrderStageMediaVersionRequest,
   type OrderStageMediaVersionResponse,
+  type OrderStageMediaVersionVisibilityRequest,
+  type OrderStageMediaVersionVisibilityResponse,
   type OrderStageMediaVisibilityRequest,
   type PaymentLinkClaimRequest,
   type PaymentLinkClaimResponse,
@@ -1291,6 +1293,66 @@ export function computeStageVersionCapacity(
   }
 }
 
+export type StageVersionVisibilityState = 'empty' | 'all_visible' | 'all_hidden' | 'mixed'
+
+export interface StageVersionVisibilitySummary {
+  state: StageVersionVisibilityState
+  totalCount: number
+  visibleCount: number
+  hiddenCount: number
+  showShowAll: boolean
+  showHideAll: boolean
+}
+
+export function resolveStageVersionVisibility(
+  media: readonly Pick<OrderStageMediaResponse['media'], 'is_visible'>[]
+): StageVersionVisibilitySummary {
+  const totalCount = media.length
+  if (totalCount === 0) {
+    return {
+      state: 'empty',
+      totalCount: 0,
+      visibleCount: 0,
+      hiddenCount: 0,
+      showShowAll: false,
+      showHideAll: false,
+    }
+  }
+  let visibleCount = 0
+  for (const item of media) {
+    if (item.is_visible) visibleCount += 1
+  }
+  const hiddenCount = totalCount - visibleCount
+  if (hiddenCount === 0) {
+    return {
+      state: 'all_visible',
+      totalCount,
+      visibleCount,
+      hiddenCount: 0,
+      showShowAll: false,
+      showHideAll: true,
+    }
+  }
+  if (visibleCount === 0) {
+    return {
+      state: 'all_hidden',
+      totalCount,
+      visibleCount: 0,
+      hiddenCount,
+      showShowAll: true,
+      showHideAll: false,
+    }
+  }
+  return {
+    state: 'mixed',
+    totalCount,
+    visibleCount,
+    hiddenCount,
+    showShowAll: true,
+    showHideAll: true,
+  }
+}
+
 export function isStageMediaConflictError(err: unknown): boolean {
   if (!(err instanceof AdminApiError)) return false
   return (
@@ -2464,5 +2526,11 @@ export const unifiedOrdersApi = {
     body: OrderStageMediaVisibilityRequest
   ): Promise<OrderStageMediaResponse> {
     return adminApi.updateUnifiedOrderStageMediaVisibility(id, mediaId, body)
+  },
+  updateStageMediaVersionVisibility(
+    id: string,
+    body: OrderStageMediaVersionVisibilityRequest
+  ): Promise<OrderStageMediaVersionVisibilityResponse> {
+    return adminApi.updateUnifiedOrderStageMediaVersionVisibility(id, body)
   },
 }

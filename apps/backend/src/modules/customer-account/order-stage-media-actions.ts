@@ -4,8 +4,9 @@ import { signStageUpload, stageUploadBinding, verifyStageUpload, type StageUploa
 import {
   remainingStageMediaSlots,
   orderStageMediaCommitRequest, orderStageMediaPresignRequest, orderStageMediaVersionRequest,
-  orderStageMediaVisibilityRequest, type OrderStageMediaBucket, type OrderStageMediaResponse,
-  type OrderStageMediaVersion, type StageMediaOrder, type StaffAuditLog,
+  orderStageMediaVisibilityRequest, orderStageMediaVersionVisibilityRequest,
+  type OrderStageMediaBucket, type OrderStageMediaResponse, type OrderStageMediaVersion,
+  type OrderStageMediaVersionVisibilityResponse, type StageMediaOrder, type StaffAuditLog,
 } from '../../shared/contracts'
 import type { Connection } from '../customization/store'
 import type { AccountWork } from './database'
@@ -60,9 +61,9 @@ async function requireUploadSlot(db:Connection,id:string,bucket:OrderStageMediaB
   return {order:current.order,version:group.versions.find(v=>v.version_no===version)!}
 }
 
-async function audit(db:Connection,id:string,actor:Actor,suffix:''|'/versions'|'/presign'|'/:mediaId',
-  details:{stage_bucket:string,version_no:number,media_id?:string,is_visible?:boolean,upload_binding?:string},deleting=false) {
-  const method = deleting?'DELETE':suffix==='/:mediaId'?'PATCH':'POST'
+async function audit(db:Connection,id:string,actor:Actor,suffix:''|'/versions'|'/versions/visibility'|'/presign'|'/:mediaId',
+  details:{stage_bucket:string,version_no:number,media_id?:string,is_visible?:boolean,upload_binding?:string,updated_count?:number,total_count?:number},deleting=false) {
+  const method = deleting?'DELETE':suffix==='/:mediaId'||suffix==='/versions/visibility'?'PATCH':'POST'
   const route = '/admin/unified-orders/:id/stage-media'+suffix
   await db.query(`INSERT INTO public.d4u_staff_audit_log
     (id,request_id,actor_type,actor_id,source_channel,http_method,route_template,action,resource_type,
@@ -151,6 +152,30 @@ export async function updateOrderStageMediaVisibility(work:AccountWork,id:string
     if (!media) throw new AccountError(404,'STAGE_MEDIA_NOT_FOUND')
     await audit(db,id,actor,'/:mediaId',{stage_bucket:group.bucket,version_no:media.version_no,media_id:mediaId,is_visible})
     return {media}
+  })
+}
+
+export async function updateOrderStageMediaVersionVisibility(
+  work:AccountWork,id:string,body:unknown,actor:Actor
+):Promise<OrderStageMediaVersionVisibilityResponse> {
+  const {stage_bucket,version_no,is_visible} = validate(orderStageMediaVersionVisibilityRequest,body)
+  return work.transaction(async db=>{
+    const current = await state(db,id)
+    const group = requireGroup(current,stage_bucket,version_no)
+    const version = group.versions.find(v=>v.version_no===version_no)!
+    if (!version.media.length) throw new AccountError(404,'STAGE_MEDIA_NOT_FOUND')
+    const ids = version.media.map(m=>m.id)
+    const {rows} = await db.query<{id:string}>(`UPDATE public.d4u_order_stage_media
+      SET is_visible=$3,updated_at=now()
+      WHERE order_id=$1 AND gallery_kind=$2 AND version_no=$4 AND id=ANY($5::text[])
+        AND is_visible IS DISTINCT FROM $3
+      RETURNING id`,[id,group.bucket,is_visible,version_no,ids])
+    const updated_count = rows.length
+    const total_count = ids.length
+    await audit(db,id,actor,'/versions/visibility',{
+      stage_bucket:group.bucket,version_no,is_visible,updated_count,total_count,
+    })
+    return {stage_bucket:group.bucket,version_no,is_visible,updated_count,total_count}
   })
 }
 

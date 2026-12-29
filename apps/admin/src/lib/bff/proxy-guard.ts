@@ -537,6 +537,12 @@ export function validateAdminProxySegments(
       isValidOrderId &&
       normalized[2] === 'stage-media' &&
       normalized[3] === 'versions'
+    const isStageMediaVersionVisibility =
+      len === 5 &&
+      isValidOrderId &&
+      normalized[2] === 'stage-media' &&
+      normalized[3] === 'versions' &&
+      normalized[4] === 'visibility'
     const isStageMediaPresign =
       len === 4 &&
       isValidOrderId &&
@@ -559,6 +565,7 @@ export function validateAdminProxySegments(
       !isManualRefunds &&
       !isStageMediaCommit &&
       !isStageMediaVersions &&
+      !isStageMediaVersionVisibility &&
       !isStageMediaPresign &&
       !isStageMediaItem &&
       !isPaymentLinkClaim
@@ -913,6 +920,9 @@ export function validateAdminProxyMethod(
     const isStageMediaPost =
       /^\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}\/stage-media(?:\/(?:versions|presign))?$/.test(rest) &&
       !hasReservedOrderId
+    const isStageMediaVersionVisibility =
+      /^\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}\/stage-media\/versions\/visibility$/.test(rest) &&
+      !hasReservedOrderId
     const isStageMediaItem =
       /^\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}\/stage-media\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(
         rest
@@ -964,6 +974,18 @@ export function validateAdminProxyMethod(
           code: 'METHOD_NOT_ALLOWED',
           allow: 'GET',
           message: '仅支持 GET 请求 / Only GET is allowed.',
+        }
+      }
+      return { ok: true }
+    }
+    if (isStageMediaVersionVisibility) {
+      if (method !== 'PATCH') {
+        return {
+          ok: false,
+          status: 405,
+          code: 'METHOD_NOT_ALLOWED',
+          allow: 'PATCH',
+          message: '仅支持 PATCH 请求 / Only PATCH is allowed.',
         }
       }
       return { ok: true }

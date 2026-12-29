@@ -37,6 +37,7 @@ import {
   formatUnifiedOrderError,
   isStageMediaConflictError,
   resolveAdminStageMediaGroups,
+  resolveStageVersionVisibility,
   translateStageMediaBucket,
 } from '../../src/lib/unified-orders-api.ts'
 
@@ -110,35 +111,49 @@ function makeOrder(overrides: Partial<UnifiedOrder> = {}): UnifiedOrder {
   }
 }
 
-test('proxy-guard strictly allowlists the 4 stage-media routes and rejects extra segments, traversal, and disallowed methods', () => {
+test('proxy-guard strictly allowlists the 5 stage-media routes and rejects extra segments, traversal, and disallowed methods', () => {
   const validRoutes: Array<{
     segments: string[]
     expectedPath: string
     allowedMethod: 'POST' | 'PATCH'
+    allowHeader: string
+    allowDelete?: boolean
     rejectedMethods: string[]
   }> = [
     {
       segments: ['unified-orders', VALID_ORD_ID, 'stage-media', 'versions'],
       expectedPath: `/admin/unified-orders/${VALID_ORD_ID}/stage-media/versions`,
       allowedMethod: 'POST',
+      allowHeader: 'POST',
       rejectedMethods: ['GET', 'PATCH', 'PUT', 'DELETE'],
+    },
+    {
+      segments: ['unified-orders', VALID_ORD_ID, 'stage-media', 'versions', 'visibility'],
+      expectedPath: `/admin/unified-orders/${VALID_ORD_ID}/stage-media/versions/visibility`,
+      allowedMethod: 'PATCH',
+      allowHeader: 'PATCH',
+      rejectedMethods: ['GET', 'POST', 'PUT', 'DELETE'],
     },
     {
       segments: ['unified-orders', VALID_ORD_ID, 'stage-media', 'presign'],
       expectedPath: `/admin/unified-orders/${VALID_ORD_ID}/stage-media/presign`,
       allowedMethod: 'POST',
+      allowHeader: 'POST',
       rejectedMethods: ['GET', 'PATCH', 'PUT', 'DELETE'],
     },
     {
       segments: ['unified-orders', VALID_ORD_ID, 'stage-media'],
       expectedPath: `/admin/unified-orders/${VALID_ORD_ID}/stage-media`,
       allowedMethod: 'POST',
+      allowHeader: 'POST',
       rejectedMethods: ['GET', 'PATCH', 'PUT', 'DELETE'],
     },
     {
       segments: ['unified-orders', VALID_ORD_ID, 'stage-media', VALID_MEDIA_ID],
       expectedPath: `/admin/unified-orders/${VALID_ORD_ID}/stage-media/${VALID_MEDIA_ID}`,
       allowedMethod: 'PATCH',
+      allowHeader: 'PATCH, DELETE',
+      allowDelete: true,
       rejectedMethods: ['GET', 'POST', 'PUT'],
     },
   ]
@@ -152,7 +167,7 @@ test('proxy-guard strictly allowlists the 4 stage-media routes and rejects extra
     const okMethod = validateAdminProxyMethod('unified-orders', segRes.adminPath, route.allowedMethod)
     assert.equal(okMethod.ok, true, `Expected ${route.allowedMethod} ${segRes.adminPath} to pass`)
 
-    if (route.allowedMethod === 'PATCH') {
+    if (route.allowDelete) {
       assert.ok(validateAdminProxyMethod('unified-orders', segRes.adminPath, 'DELETE').ok)
     }
     for (const badMethod of route.rejectedMethods) {
@@ -164,7 +179,7 @@ test('proxy-guard strictly allowlists the 4 stage-media routes and rejects extra
       )
       if (!badRes.ok) {
         assert.equal(badRes.status, 405)
-        assert.equal(badRes.allow, route.allowedMethod === 'PATCH' ? 'PATCH, DELETE' : route.allowedMethod)
+        assert.equal(badRes.allow, route.allowHeader)
       }
     }
   }
@@ -172,11 +187,14 @@ test('proxy-guard strictly allowlists the 4 stage-media routes and rejects extra
   const blockedSegments: string[][] = [
     ['unified-orders', 'stage-media'],
     ['unified-orders', 'stage-media', 'versions'],
+    ['unified-orders', 'stage-media', 'versions', 'visibility'],
     ['unified-orders', 'stage-media', 'presign'],
     ['unified-orders', 'pricing', 'stage-media'],
+    ['unified-orders', 'pricing', 'stage-media', 'versions', 'visibility'],
     ['unified-orders', 'products', 'stage-media', 'presign'],
     ['unified-orders', 'manual-refunds', 'stage-media', VALID_MEDIA_ID],
     ['unified-orders', VALID_ORD_ID, 'stage-media', 'versions', 'extra'],
+    ['unified-orders', VALID_ORD_ID, 'stage-media', 'versions', 'visibility', 'extra'],
     ['unified-orders', VALID_ORD_ID, 'stage-media', 'presign', 'extra'],
     ['unified-orders', VALID_ORD_ID, 'stage-media', VALID_MEDIA_ID, 'extra'],
     ['unified-orders', VALID_ORD_ID, 'stage-media', '..'],
@@ -879,6 +897,12 @@ test('StageMediaManager UI enforces solid surfaces, zero technical jargon, alway
   assert.equal(managerSrc.includes('capacity.countLabel'), true)
   assert.equal(managerSrc.includes('multiple'), true)
   assert.equal(managerSrc.includes('stage-media-visibility-btn-'), true)
+  assert.equal(managerSrc.includes('stage-version-show-all-btn-'), true)
+  assert.equal(managerSrc.includes('stage-version-hide-all-btn-'), true)
+  assert.equal(managerSrc.includes('resolveStageVersionVisibility'), true)
+  assert.equal(managerSrc.includes('updateStageMediaVersionVisibility'), true)
+  assert.equal(managerSrc.includes("t('全部公开', 'Show all')"), true)
+  assert.equal(managerSrc.includes("t('全部隐藏', 'Hide all')"), true)
   assert.equal(managerSrc.includes('stage-new-version-dialog'), true)
   assert.equal(detailSrc.includes('<StageMediaManager'), true)
 
@@ -897,4 +921,52 @@ test('StageMediaManager UI enforces solid surfaces, zero technical jargon, alway
   assert.equal(forbiddenBackdropRe.test(orderProgressSrc), false)
   assert.equal(orderProgressSrc.includes('object-contain'), true)
   assert.equal(orderProgressSrc.includes('object-cover'), false)
+})
+
+test('resolveStageVersionVisibility classifies empty, all_visible, all_hidden, and mixed versions for bulk toolbar buttons', () => {
+  assert.deepEqual(resolveStageVersionVisibility([]), {
+    state: 'empty',
+    totalCount: 0,
+    visibleCount: 0,
+    hiddenCount: 0,
+    showShowAll: false,
+    showHideAll: false,
+  })
+
+  assert.deepEqual(
+    resolveStageVersionVisibility([{ is_visible: true }, { is_visible: true }, { is_visible: true }]),
+    {
+      state: 'all_visible',
+      totalCount: 3,
+      visibleCount: 3,
+      hiddenCount: 0,
+      showShowAll: false,
+      showHideAll: true,
+    }
+  )
+
+  assert.deepEqual(resolveStageVersionVisibility([{ is_visible: false }, { is_visible: false }]), {
+    state: 'all_hidden',
+    totalCount: 2,
+    visibleCount: 0,
+    hiddenCount: 2,
+    showShowAll: true,
+    showHideAll: false,
+  })
+
+  assert.deepEqual(
+    resolveStageVersionVisibility([
+      { is_visible: true },
+      { is_visible: false },
+      { is_visible: true },
+    ]),
+    {
+      state: 'mixed',
+      totalCount: 3,
+      visibleCount: 2,
+      hiddenCount: 1,
+      showShowAll: true,
+      showHideAll: true,
+    }
+  )
 })

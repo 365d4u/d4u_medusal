@@ -49,6 +49,8 @@ import {
   type OrderStageMediaResponse,
   type OrderStageMediaVersionRequest,
   type OrderStageMediaVersionResponse,
+  type OrderStageMediaVersionVisibilityRequest,
+  type OrderStageMediaVersionVisibilityResponse,
   type OrderStageMediaVisibilityRequest,
   type PaymentBillAddress,
   type PaymentBillDetail,
@@ -1338,6 +1340,19 @@ export const adminApi = {
   ): Promise<OrderStageMediaResponse> {
     return requestJson<OrderStageMediaResponse>(
       `/api/admin/unified-orders/${encodeURIComponent(id)}/stage-media/${encodeURIComponent(mediaId)}`,
+      {
+        method: 'PATCH',
+        body: body as unknown as Record<string, unknown>,
+        strictJson: true,
+      }
+    )
+  },
+  updateUnifiedOrderStageMediaVersionVisibility(
+    id: string,
+    body: OrderStageMediaVersionVisibilityRequest
+  ): Promise<OrderStageMediaVersionVisibilityResponse> {
+    return requestJson<OrderStageMediaVersionVisibilityResponse>(
+      `/api/admin/unified-orders/${encodeURIComponent(id)}/stage-media/versions/visibility`,
       {
         method: 'PATCH',
         body: body as unknown as Record<string, unknown>,

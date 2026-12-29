@@ -193,6 +193,13 @@ export const orderStageMediaCommitRequest = z.strictObject({
   v.r2_key.startsWith(orderStageMediaPrefix+v.stage_bucket+'/') &&
   (v.media_type === 'video') === /\.(mp4|mov|webm)$/.test(v.r2_key))
 export const orderStageMediaVisibilityRequest = z.strictObject({is_visible:z.boolean()})
+export const orderStageMediaVersionVisibilityRequest = z.strictObject({
+  stage_bucket:stageBucket, version_no:versionNo, is_visible:z.boolean(),
+})
+export const orderStageMediaVersionVisibilityResponse = z.strictObject({
+  stage_bucket:stageBucket, version_no:versionNo, is_visible:z.boolean(),
+  updated_count:z.int().nonnegative(), total_count:z.int().nonnegative(),
+})
 export const orderStageMediaPresignResponse = z.strictObject({
   method:z.literal('PUT'), upload_url:z.url({protocol:/^https$/,hostname:/^[a-f0-9]{32}\.r2\.cloudflarestorage\.com$/}),
   expires_in_seconds:z.int().positive(),
@@ -216,6 +223,8 @@ export type OrderStageMediaVersionRequest = z.infer<typeof orderStageMediaVersio
 export type OrderStageMediaPresignRequest = z.infer<typeof orderStageMediaPresignRequest>
 export type OrderStageMediaCommitRequest = z.infer<typeof orderStageMediaCommitRequest>
 export type OrderStageMediaVisibilityRequest = z.infer<typeof orderStageMediaVisibilityRequest>
+export type OrderStageMediaVersionVisibilityRequest = z.infer<typeof orderStageMediaVersionVisibilityRequest>
+export type OrderStageMediaVersionVisibilityResponse = z.infer<typeof orderStageMediaVersionVisibilityResponse>
 export type OrderStageMediaPresignResponse = z.infer<typeof orderStageMediaPresignResponse>
 export type OrderStageMediaVersionResponse = z.infer<typeof orderStageMediaVersionResponse>
 export type OrderStageMediaResponse = z.infer<typeof orderStageMediaResponse>

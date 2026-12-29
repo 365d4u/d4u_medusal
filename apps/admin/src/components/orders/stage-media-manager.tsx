@@ -19,6 +19,7 @@ import {
   computeStageVersionCapacity,
   formatUnifiedOrderError,
   isStageMediaConflictError,
+  resolveStageVersionVisibility,
   translateStageMediaBucket,
   unifiedOrdersApi,
   type OrderStageMediaBucket,
@@ -81,6 +82,11 @@ export function StageMediaManager({
     Partial<Record<OrderStageMediaBucket, string>>
   >({})
   const [togglingMediaId, setTogglingMediaId] = React.useState<string | null>(null)
+  const [togglingVersion, setTogglingVersion] = React.useState<{
+    bucket: OrderStageMediaBucket
+    versionNo: number
+    targetVisible: boolean
+  } | null>(null)
 
   // New Version solid dialog state
   const [newVersionTarget, setNewVersionTarget] = React.useState<OrderStageMediaGroup | null>(null)
@@ -97,6 +103,7 @@ export function StageMediaManager({
     setSelectedVersions({})
     setUploadStateByBucket({})
     setBucketErrors({})
+    setTogglingVersion(null)
     setNewVersionTarget(null)
     setRevisionNoteInput('')
     setNewVersionError(null)
@@ -288,7 +295,7 @@ export function StageMediaManager({
   }
 
   const handleDelete = async (media: StageMediaItem) => {
-    if (togglingMediaId || !window.confirm(t('删除这份素材？', 'Delete this file?'))) return
+    if (togglingMediaId || togglingVersion || !window.confirm(t('删除这份素材？', 'Delete this file?'))) return
     setTogglingMediaId(media.id)
     try {
       await unifiedOrdersApi.deleteStageMedia(orderId, media.id)
@@ -304,7 +311,7 @@ export function StageMediaManager({
     bucket: OrderStageMediaBucket,
     media: StageMediaItem
   ) => {
-    if (togglingMediaId) return
+    if (togglingMediaId || togglingVersion) return
     setTogglingMediaId(media.id)
     setBucketErrors(prev => ({ ...prev, [bucket]: undefined }))
     const nextVisible = !media.is_visible
@@ -327,6 +334,52 @@ export function StageMediaManager({
       }
     } finally {
       setTogglingMediaId(null)
+    }
+  }
+
+  const handleToggleVersionVisibility = async (
+    bucket: OrderStageMediaBucket,
+    versionNo: number,
+    nextVisible: boolean
+  ) => {
+    if (togglingMediaId || togglingVersion) return
+    setTogglingVersion({ bucket, versionNo, targetVisible: nextVisible })
+    setBucketErrors(prev => ({ ...prev, [bucket]: undefined }))
+    try {
+      const res = await unifiedOrdersApi.updateStageMediaVersionVisibility(orderId, {
+        stage_bucket: bucket,
+        version_no: versionNo,
+        is_visible: nextVisible,
+      })
+      if (res.updated_count === 0) {
+        toast.success(
+          nextVisible
+            ? t(`v${versionNo} 素材已全部公开`, `All v${versionNo} media are already visible`)
+            : t(`v${versionNo} 素材已全部隐藏`, `All v${versionNo} media are already hidden`)
+        )
+      } else {
+        toast.success(
+          nextVisible
+            ? t(
+                `已公开 v${versionNo} 共 ${res.updated_count} 个素材`,
+                `Shown ${res.updated_count} item(s) in v${versionNo}`
+              )
+            : t(
+                `已隐藏 v${versionNo} 共 ${res.updated_count} 个素材`,
+                `Hidden ${res.updated_count} item(s) in v${versionNo}`
+              )
+        )
+      }
+      await onRefreshOrder()
+    } catch (err) {
+      const msg = formatUnifiedOrderError(err, locale)
+      setBucketErrors(prev => ({ ...prev, [bucket]: msg }))
+      toast.error(msg)
+      if (isStageMediaConflictError(err)) {
+        await onRefreshOrder()
+      }
+    } finally {
+      setTogglingVersion(null)
     }
   }
 
@@ -353,6 +406,16 @@ export function StageMediaManager({
               activeVersion.media.length,
               group.max_items_per_version
             )
+            const versionVisibility = resolveStageVersionVisibility(activeVersion.media)
+            const isBulkShowing =
+              togglingVersion?.bucket === group.bucket &&
+              togglingVersion.versionNo === activeVersion.version_no &&
+              togglingVersion.targetVisible === true
+            const isBulkHiding =
+              togglingVersion?.bucket === group.bucket &&
+              togglingVersion.versionNo === activeVersion.version_no &&
+              togglingVersion.targetVisible === false
+            const isAnyVisibilityBusy = Boolean(togglingVersion) || Boolean(togglingMediaId)
             const uploadState = uploadStateByBucket[group.bucket]
             const isUploading = Boolean(uploadState)
             const bucketError = bucketErrors[group.bucket]
@@ -520,16 +583,64 @@ export function StageMediaManager({
                       })}
                     </div>
 
-                    <span
-                      data-testid={`stage-version-capacity-${group.bucket}`}
-                      className={
-                        capacity.isFull
-                          ? 'inline-flex items-center rounded border border-[#0B0B0B] bg-[#F7F6F3] px-1.5 py-0.5 font-mono text-[11px] font-semibold text-foreground tabular-nums dark:border-border dark:bg-muted'
-                          : 'inline-flex items-center rounded border border-[#E5E2DC] bg-background px-1.5 py-0.5 font-mono text-[11px] font-medium text-muted-foreground tabular-nums dark:border-border'
-                      }
-                    >
-                      {capacity.countLabel}
-                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {versionVisibility.showShowAll ? (
+                        <button
+                          type="button"
+                          disabled={isAnyVisibilityBusy || isUploading}
+                          onClick={() =>
+                            void handleToggleVersionVisibility(
+                              group.bucket,
+                              activeVersion.version_no,
+                              true
+                            )
+                          }
+                          data-testid={`stage-version-show-all-btn-${group.bucket}`}
+                          className="inline-flex items-center gap-1 rounded border border-[#E5E2DC] bg-[#FFFFFF] px-2 py-0.5 text-[11px] font-medium text-[#0B0B0B] hover:border-[#0B0B0B] disabled:opacity-50 cursor-pointer dark:border-border dark:bg-background dark:text-foreground dark:hover:border-foreground"
+                        >
+                          {isBulkShowing ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <Eye className="h-3 w-3" />
+                          )}
+                          {t('全部公开', 'Show all')}
+                        </button>
+                      ) : null}
+
+                      {versionVisibility.showHideAll ? (
+                        <button
+                          type="button"
+                          disabled={isAnyVisibilityBusy || isUploading}
+                          onClick={() =>
+                            void handleToggleVersionVisibility(
+                              group.bucket,
+                              activeVersion.version_no,
+                              false
+                            )
+                          }
+                          data-testid={`stage-version-hide-all-btn-${group.bucket}`}
+                          className="inline-flex items-center gap-1 rounded border border-[#E5E2DC] bg-[#FFFFFF] px-2 py-0.5 text-[11px] font-medium text-[#0B0B0B] hover:border-[#0B0B0B] disabled:opacity-50 cursor-pointer dark:border-border dark:bg-background dark:text-foreground dark:hover:border-foreground"
+                        >
+                          {isBulkHiding ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <EyeOff className="h-3 w-3" />
+                          )}
+                          {t('全部隐藏', 'Hide all')}
+                        </button>
+                      ) : null}
+
+                      <span
+                        data-testid={`stage-version-capacity-${group.bucket}`}
+                        className={
+                          capacity.isFull
+                            ? 'inline-flex items-center rounded border border-[#0B0B0B] bg-[#F7F6F3] px-1.5 py-0.5 font-mono text-[11px] font-semibold text-foreground tabular-nums dark:border-border dark:bg-muted'
+                            : 'inline-flex items-center rounded border border-[#E5E2DC] bg-background px-1.5 py-0.5 font-mono text-[11px] font-medium text-muted-foreground tabular-nums dark:border-border'
+                        }
+                      >
+                        {capacity.countLabel}
+                      </span>
+                    </div>
                   </div>
 
                   {/* Gentle Cap Notice when Active Version Is Full */}
@@ -655,7 +766,7 @@ export function StageMediaManager({
                               <button
                                 type="button"
                                 aria-label={t('删除素材', 'Delete media')}
-                                disabled={Boolean(togglingMediaId) || isUploading}
+                                disabled={isAnyVisibilityBusy || isUploading}
                                 onClick={() => void handleDelete(media)}
                                 data-testid={`stage-media-delete-btn-${media.id}`}
                                 className="rounded border border-[#E5E2DC] bg-white p-1.5 text-[#0B0B0B] disabled:opacity-50"
@@ -664,7 +775,7 @@ export function StageMediaManager({
                               </button>
                               <button
                                 type="button"
-                                disabled={Boolean(togglingMediaId) || isUploading}
+                                disabled={isAnyVisibilityBusy || isUploading}
                                 onClick={() => void handleToggleVisibility(group.bucket, media)}
                                 data-testid={`stage-media-visibility-btn-${media.id}`}
                                 className="inline-flex items-center gap-1 rounded border border-[#E5E2DC] bg-[#F7F6F3] px-1.5 py-0.5 text-[11px] font-medium text-foreground hover:border-[#0B0B0B] disabled:opacity-50 cursor-pointer dark:border-border dark:bg-muted"

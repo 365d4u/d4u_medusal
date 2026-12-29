@@ -7,10 +7,13 @@ import { allowsStaffRequest } from '../src/lib/staff-access'
 import { signStageUpload, verifyStageUpload } from '../src/lib/order-stage-media-upload'
 import { accountDatabase } from '../src/modules/customer-account/database'
 import { commitOrderStageMedia, createOrderStageMediaVersion } from '../src/modules/customer-account/order-stage-media-actions'
+import { mirrorOrderMedia } from '../src/modules/customer-account/order-stage-media'
+import { commitPdsMedia, planPdsMedia } from '../src/modules/customer-account/pds-order-media'
 import { Migration20261224052305 } from '../src/modules/customer-account/migrations/Migration20261224052305'
 import {
   DIRECT_UPLOAD_CACHE_CONTROL, ORDER_STAGE_MEDIA_BUCKETS, orderStageMediaPresignResponse, orderStageMediaResponse,
-  orderStageMediaVersionResponse, type OrderStageMediaBucket, type OrderStageMediaPresignResponse,
+  orderStageMediaVersionResponse, orderStageMediaVersionVisibilityResponse,
+  type OrderStageMediaBucket, type OrderStageMediaPresignResponse,
 } from '../src/shared/contracts'
 import { masterRouter } from './master-iam-fixture'
 
@@ -34,15 +37,17 @@ const head = (result:OrderStageMediaPresignResponse)=>({
 
 test('IAM allows only the permitted methods and paths for order staff',()=>{
   const grant = {enabled:true,super_admin:false,pages:['orders'],create_invoices:false,manage_payment_limit:false}
-  for (const [method,suffix] of [['POST',''],['POST','/versions'],['POST','/presign'],['PATCH','/OSM_1']]) {
+  for (const [method,suffix] of [['POST',''],['POST','/versions'],['POST','/presign'],['PATCH','/OSM_1'],['PATCH','/versions/visibility']]) {
     const url = base+path+suffix
     assert.ok(allowsStaffRequest(grant,method,url))
     assert.ok(allowsStaffRequest({...grant,pages:['custom-orders']},method,url))
     assert.ok(!allowsStaffRequest({...grant,pages:['customers']},method,url))
     assert.ok(!allowsStaffRequest({...grant,enabled:false},method,url))
     assert.ok(!allowsStaffRequest(grant,method==='PATCH'?'POST':'PATCH',url))
-    assert.equal(allowsStaffRequest(grant,'DELETE',url),method==='PATCH')
+    assert.equal(allowsStaffRequest(grant,'DELETE',url),suffix==='/OSM_1')
     assert.ok(!allowsStaffRequest({...grant,pages:['customers']},'DELETE',url))
+    assert.ok(!allowsStaffRequest(grant,'GET',url))
+    assert.ok(!allowsStaffRequest(grant,'PUT',url))
     assert.ok(!allowsStaffRequest(grant,method,url+'/extra/path'))
   }
 })
@@ -339,5 +344,171 @@ if (process.env.STAGE_MEDIA_TEST_PG_DIR) test('PG17 version history, IAM and sta
     assert.deepEqual((await detail()).stage_media_groups,before.stage_media_groups)
     await migrate('down')
     assert.deepEqual((await detail()).stage_media_groups,before.stage_media_groups)
+  })
+  await t.test('single-transaction version batch visibility, idempotency, guards, rollback and PDS protection',async()=>{
+    await pg.query('ALTER TABLE d4u_staff_audit_log DROP CONSTRAINT IF EXISTS reject_media_audit')
+    const id = 'batch-vis'
+    const root = '/'+id+'/stage-media'
+    const endpoint = root+'/versions/visibility'
+    await pg.query(`INSERT INTO d4u_order(id,order_no,origin,fulfillment_mode,status,current_stage,title,product_total_cents,customer_no)
+      VALUES ($1,'CD8','website_admin','bespoke','active','sketch','Batch Visibility Ring',50000,'CUS648')`,[id])
+    const uploadItem = async (bucket:OrderStageMediaBucket,versionNo:number,hex:string)=>{
+      const req = {...prepare(bucket,versionNo),content_sha256:hex.repeat(64)}
+      const signed = await api(root+'/presign',200,req)
+      files.set(signed.r2_key,head(signed))
+      return (await api(root,200,{...target(bucket,versionNo),is_visible:true,
+        r2_key:signed.r2_key,media_url:signed.media_url})).media
+    }
+    const s1 = await uploadItem('sketch',1,'1')
+    const s2 = await uploadItem('sketch',1,'2')
+    const s3 = await uploadItem('sketch',1,'3')
+    await api(root+'/versions',200,{stage_bucket:'sketch'})
+    const s2v2 = await uploadItem('sketch',2,'4')
+    const cad1 = await uploadItem('cad',1,'5')
+    const queueBefore = (await pg.query('SELECT * FROM d4u_order_progress_queue WHERE order_id=$1',[id])).rows
+
+    const batchPatch = (body:unknown,status=200,login=true)=>api(endpoint,status,body,login,'PATCH')
+    const readBatch = async()=> (await api('/'+id,200)).order
+
+    // 1. Auth & permission rejections
+    await batchPatch({stage_bucket:'sketch',version_no:1,is_visible:false},401,false)
+    await pg.query("UPDATE d4u_staff_direct_grant SET permissions='{customers}'")
+    await batchPatch({stage_bucket:'sketch',version_no:1,is_visible:false},403)
+    await pg.query("UPDATE d4u_staff_direct_grant SET permissions='{custom-orders}'")
+
+    // 2. Validation, missing order, missing version, empty version rejections
+    for (const bad of [
+      {stage_bucket:'production',version_no:1,is_visible:false},
+      {stage_bucket:'sketch',version_no:0,is_visible:false},
+      {stage_bucket:'sketch',version_no:1,is_visible:false,actor_id:'spoof'},
+      {stage_bucket:'sketch',version_no:1},
+    ]) {
+      assert.equal((await batchPatch(bad,400)).code,'INVALID_STAGE_MEDIA_REQUEST')
+    }
+    assert.equal((await api('/missing-order/stage-media/versions/visibility',404,
+      {stage_bucket:'sketch',version_no:1,is_visible:false},true,'PATCH')).code,'ORDER_NOT_FOUND')
+    assert.equal((await batchPatch({stage_bucket:'sketch',version_no:99,is_visible:false},409)).code,'STAGE_VERSION_NOT_FOUND')
+    assert.equal((await batchPatch({stage_bucket:'finished',version_no:1,is_visible:false},404)).code,'STAGE_MEDIA_NOT_FOUND')
+
+    // 3. Batch hide all (3 visible -> 0 visible), does not touch v2, cad, or progress queue
+    const hideAll = orderStageMediaVersionVisibilityResponse.parse(
+      await batchPatch({stage_bucket:'sketch',version_no:1,is_visible:false})
+    )
+    assert.deepEqual(hideAll,{stage_bucket:'sketch',version_no:1,is_visible:false,updated_count:3,total_count:3})
+    const afterHide = await readBatch()
+    const sketchV1AfterHide = afterHide.stage_media_groups[0].versions.find((v:any)=>v.version_no===1)
+    const sketchV2AfterHide = afterHide.stage_media_groups[0].versions.find((v:any)=>v.version_no===2)
+    assert.ok(sketchV1AfterHide.media.every((m:any)=>m.is_visible===false))
+    assert.deepEqual(sketchV2AfterHide.media.map((m:any)=>[m.id,m.is_visible]),[[s2v2.id,true]])
+    assert.deepEqual(afterHide.stage_media_groups[1].versions[0].media.map((m:any)=>[m.id,m.is_visible]),[[cad1.id,true]])
+    assert.deepEqual((await pg.query('SELECT * FROM d4u_order_progress_queue WHERE order_id=$1',[id])).rows,queueBefore)
+
+    // 4. Idempotent replay when already hidden -> updated_count = 0
+    const replayHide = orderStageMediaVersionVisibilityResponse.parse(
+      await batchPatch({stage_bucket:'sketch',version_no:1,is_visible:false})
+    )
+    assert.deepEqual(replayHide,{stage_bucket:'sketch',version_no:1,is_visible:false,updated_count:0,total_count:3})
+
+    // 5. Mixed state -> batch show all updates only the remaining hidden items
+    await api(root+'/'+s1.id,200,{is_visible:true},true,'PATCH')
+    const showMixed = orderStageMediaVersionVisibilityResponse.parse(
+      await batchPatch({stage_bucket:'sketch',version_no:1,is_visible:true})
+    )
+    assert.deepEqual(showMixed,{stage_bucket:'sketch',version_no:1,is_visible:true,updated_count:2,total_count:3})
+    const replayShow = orderStageMediaVersionVisibilityResponse.parse(
+      await batchPatch({stage_bucket:'sketch',version_no:1,is_visible:true})
+    )
+    assert.deepEqual(replayShow,{stage_bucket:'sketch',version_no:1,is_visible:true,updated_count:0,total_count:3})
+
+    // 6. Mixed state -> batch hide all updates only the remaining visible items
+    await api(root+'/'+s2.id,200,{is_visible:false},true,'PATCH')
+    const hideMixed = orderStageMediaVersionVisibilityResponse.parse(
+      await batchPatch({stage_bucket:'sketch',version_no:1,is_visible:false})
+    )
+    assert.deepEqual(hideMixed,{stage_bucket:'sketch',version_no:1,is_visible:false,updated_count:2,total_count:3})
+    assert.ok((await readBatch()).stage_media_groups[0].versions.find((v:any)=>v.version_no===1)
+      .media.every((m:any)=>m.is_visible===false))
+    assert.deepEqual((await pg.query('SELECT * FROM d4u_order_progress_queue WHERE order_id=$1',[id])).rows,queueBefore)
+
+    // 7. Single-transaction atomicity: audit failure rolls back visibility update completely
+    await pg.query(`ALTER TABLE d4u_staff_audit_log ADD CONSTRAINT reject_batch_vis_audit
+      CHECK (resource_id IS DISTINCT FROM 'batch-vis' OR route_template NOT LIKE '%/versions/visibility') NOT VALID`)
+    await batchPatch({stage_bucket:'sketch',version_no:1,is_visible:true},503)
+    assert.ok((await readBatch()).stage_media_groups[0].versions.find((v:any)=>v.version_no===1)
+      .media.every((m:any)=>m.is_visible===false))
+    await pg.query('ALTER TABLE d4u_staff_audit_log DROP CONSTRAINT reject_batch_vis_audit')
+
+    // 8. Audit rows recorded accurately
+    const {rows:auditRows} = await pg.query(`SELECT http_method,route_template,safe_summary_json
+      FROM d4u_staff_audit_log WHERE resource_id=$1 AND route_template=$2 ORDER BY occurred_at`,
+      [id,'/admin/unified-orders/:id/stage-media/versions/visibility'])
+    assert.equal(auditRows.length,5)
+    assert.ok(auditRows.every(r=>r.http_method==='PATCH'))
+    assert.deepEqual(auditRows.map(r=>[r.safe_summary_json.is_visible,r.safe_summary_json.updated_count,r.safe_summary_json.total_count]),
+      [[false,3,3],[false,0,3],[true,2,3],[true,0,3],[false,2,3]])
+
+    // 9. PDS & Croper safety guardrails: batch-hidden media is NEVER restored by PDS plan/commit or Croper mirror
+    const pdsOrderId = 'batch-pds'
+    await pg.query(`INSERT INTO d4u_order(id,order_no,origin,fulfillment_mode,status,current_stage,title,product_total_cents,customer_no)
+      VALUES ($1,'CD9','legacy_flow','bespoke','active','production','PDS Guard Ring',50000,'CUS648')`,[pdsOrderId])
+    const pdsSha1 = 'a'.repeat(64), pdsSha2 = 'b'.repeat(64), pdsShaNew = 'c'.repeat(64)
+    const pdsKey1 = 'c365/order-media/wax/aa/'+pdsSha1+'.webp'
+    const pdsKey2 = 'c365/order-media/wax/bb/'+pdsSha2+'.webp'
+    const pdsKeyNew = 'c365/order-media/wax/cc/'+pdsShaNew+'.webp'
+    files.set(pdsKeyNew,{ContentType:'image/webp',ContentLength:101,CacheControl:DIRECT_UPLOAD_CACHE_CONTROL,
+      ChecksumSHA256:Buffer.from(pdsShaNew,'hex').toString('base64')})
+    await pg.query(`INSERT INTO d4u_order_stage_media
+      (id,order_id,order_no,source_system,source_report_id,gallery_kind,media_type,media_url,snapshot_at,is_visible,version_no)
+      VALUES
+        ('OSM_PDS_1',$1,'CD9','pds_order_media','pds-rep-1','wax','image',$2,now(),true,1),
+        ('OSM_PDS_2',$1,'CD9','pds_order_media','pds-rep-2','wax','image',$3,now(),true,1)`,
+      [pdsOrderId,'https://img.3654u.top/'+pdsKey1,'https://img.3654u.top/'+pdsKey2])
+    const pdsActor = {id:'staff-1',cli:false}
+    const pdsCandidate = {
+      order_no:'CD9',stage:'wax',media_type:'image',content_sha256:pdsShaNew,byte_size:101,
+      source_file_id:'pds-file-new',source_revision_id:'rev-1',
+    }
+    // Issue a valid PDS plan BEFORE batch hiding
+    const prePlan = await planPdsMedia(db,{items:[pdsCandidate],check_r2:false},pdsActor)
+    const preDetail = prePlan.details[0]
+    assert.equal(preDetail.status,'ready')
+    assert.ok('plan_token' in preDetail && typeof preDetail.plan_token === 'string')
+    const preToken = preDetail.plan_token
+
+    // Staff batch-hides wax v1
+    const hidePds = orderStageMediaVersionVisibilityResponse.parse(
+      await api('/'+pdsOrderId+'/stage-media/versions/visibility',200,
+        {stage_bucket:'wax',version_no:1,is_visible:false},true,'PATCH')
+    )
+    assert.deepEqual(hidePds,{stage_bucket:'wax',version_no:1,is_visible:false,updated_count:2,total_count:2})
+
+    // New PDS plan must classify hidden stage as needs_review_hidden_stage
+    const postPlan = await planPdsMedia(db,{items:[pdsCandidate],check_r2:false},pdsActor)
+    assert.equal(postPlan.details[0].status,'needs_review_hidden_stage')
+    // Pre-signed PDS plan commit must ALSO be blocked by needs_review_hidden_stage and never restore visibility
+    const commitRes = await commitPdsMedia(db,{plan_token:preToken,batch_id:'batch-vis-guard'},pdsActor)
+    assert.equal(commitRes.status,'needs_review_hidden_stage')
+    const {rows:pdsRows} = await pg.query(`SELECT id,is_visible FROM d4u_order_stage_media
+      WHERE order_id=$1 AND gallery_kind='wax' ORDER BY id`,[pdsOrderId])
+    assert.deepEqual(pdsRows,[{id:'OSM_PDS_1',is_visible:false},{id:'OSM_PDS_2',is_visible:false}])
+
+    // Croper mirror replay with is_visible=true must NEVER restore a batch-hidden croper item
+    await pg.query(`INSERT INTO d4u_flow_order_stage_media
+      (id,source_system,source_report_id,flow_product_no,gallery_kind,media_type,media_url,is_visible,snapshot_at)
+      VALUES ('OSM_CR_1','croper','cr-rep-1','CD9','casting','image','https://img.3654u.top/c365/order-media/casting/dd/'||repeat('d',64)||'.webp',true,now())`)
+    await db.run(work=>work.transaction(tx=>mirrorOrderMedia(tx,['OSM_CR_1'])))
+    const hideCroper = orderStageMediaVersionVisibilityResponse.parse(
+      await api('/'+pdsOrderId+'/stage-media/versions/visibility',200,
+        {stage_bucket:'casting',version_no:1,is_visible:false},true,'PATCH')
+    )
+    assert.deepEqual(hideCroper,{stage_bucket:'casting',version_no:1,is_visible:false,updated_count:1,total_count:1})
+    await pg.query(`UPDATE d4u_flow_order_stage_media SET snapshot_at=now()+interval '1 minute',is_visible=true WHERE id='OSM_CR_1'`)
+    await db.run(work=>work.transaction(tx=>mirrorOrderMedia(tx,['OSM_CR_1'])))
+    const {rows:croperRows} = await pg.query(`SELECT is_visible FROM d4u_order_stage_media WHERE id='OSM_CR_1'`)
+    assert.equal(croperRows[0].is_visible,false)
+
+    // Soft-deleted order returns 404
+    await pg.query("UPDATE d4u_order SET deleted_at=now() WHERE id=$1",[id])
+    assert.equal((await batchPatch({stage_bucket:'sketch',version_no:1,is_visible:true},404)).code,'ORDER_NOT_FOUND')
   })
 })

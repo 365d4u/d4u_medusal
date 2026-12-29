@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {
   evaluateOrderStageMediaAccess, ORDER_STAGE_MEDIA_BUCKETS, orderStageMediaCommitRequest,
   orderStageMediaPresignRequest, orderStageMediaVersionRequest, orderStageMediaVisibilityRequest,
+  orderStageMediaVersionVisibilityRequest, orderStageMediaVersionVisibilityResponse,
   MAX_STAGE_MEDIA_PER_VERSION, remainingStageMediaSlots, orderStageMediaKey, type StageMediaOrder,
 } from '../src/order-master'
 
@@ -82,4 +83,39 @@ test('strict upload requests enforce type, size, ownership path, exact URL and n
     assert.ok(!orderStageMediaCommitRequest.safeParse({...commit(key),media_url}).success)
   assert.ok(!orderStageMediaVisibilityRequest.safeParse({is_visible:true,uploaded_by:'spoof'}).success)
   assert.ok(!orderStageMediaVersionRequest.safeParse({stage_bucket:'wax',version_no:3}).success)
+})
+
+test('version batch visibility request and response schemas enforce strict bucket, version, visibility and counts',()=>{
+  for (const stage_bucket of ORDER_STAGE_MEDIA_BUCKETS) {
+    assert.deepEqual(
+      orderStageMediaVersionVisibilityRequest.parse({stage_bucket,version_no:1,is_visible:false}),
+      {stage_bucket,version_no:1,is_visible:false}
+    )
+    assert.deepEqual(
+      orderStageMediaVersionVisibilityResponse.parse({
+        stage_bucket,version_no:2,is_visible:true,updated_count:0,total_count:3,
+      }),
+      {stage_bucket,version_no:2,is_visible:true,updated_count:0,total_count:3}
+    )
+  }
+  for (const invalid of [
+    {stage_bucket:'production',version_no:1,is_visible:false},
+    {stage_bucket:'sketch',version_no:0,is_visible:false},
+    {stage_bucket:'sketch',version_no:-1,is_visible:false},
+    {stage_bucket:'sketch',version_no:1.5,is_visible:false},
+    {stage_bucket:'sketch',version_no:2147483648,is_visible:false},
+    {stage_bucket:'sketch',version_no:1,is_visible:'true'},
+    {stage_bucket:'sketch',version_no:1,is_visible:true,actor_id:'spoof'},
+    {stage_bucket:'sketch',is_visible:false},
+  ]) {
+    assert.ok(!orderStageMediaVersionVisibilityRequest.safeParse(invalid).success)
+  }
+  for (const invalid of [
+    {stage_bucket:'sketch',version_no:1,is_visible:false,updated_count:-1,total_count:1},
+    {stage_bucket:'sketch',version_no:1,is_visible:false,updated_count:0,total_count:-1},
+    {stage_bucket:'sketch',version_no:1,is_visible:false,updated_count:0.5,total_count:1},
+    {stage_bucket:'sketch',version_no:1,is_visible:false,updated_count:0,total_count:1,extra:true},
+  ]) {
+    assert.ok(!orderStageMediaVersionVisibilityResponse.safeParse(invalid).success)
+  }
 })
