@@ -438,11 +438,13 @@ export class UnifiedPaymentCore {
           LIMIT 1`,[saved.business_env,saved.id,saved.resource_keys])
         if (conflict.rows.length) return this.review(db,saved,'CONCURRENT_APPROVAL')
       }
+      const clearingKind = i.channel==='paypal'?'paypal_pending':'ocean_80000'
+      const clearingHours = clearingKind==='ocean_80000'?12:6
       const {rows:[updated]}=await db.query<Intent>(`UPDATE d4u_payment_intent SET status='awaiting_clearing',
-        authorized_trade=$2,authorized_at=now(),clearing_kind=$3,clearing_until=now()+interval '6 hours',
+        authorized_trade=$2,authorized_at=now(),clearing_kind=$3,clearing_until=now()+$4*interval '1 hour',
         capture_lease_until=NULL,capture_lease_token=NULL,action_ciphertext=NULL,
         next_recovery_at=now()+interval '2 minutes',failure_code=NULL,version=version+1,updated_at=now()
-        WHERE id=$1 RETURNING *`,[i.id,trade,i.channel==='paypal'?'paypal_pending':'ocean_80000'])
+        WHERE id=$1 RETURNING *`,[i.id,trade,clearingKind,clearingHours])
       if (i.target_type==='cart') await db.query(`UPDATE d4u_catalog_sale_hold SET expires_at=greatest(expires_at,$2),
         updated_at=now() WHERE attempt_id=$1 AND status='held' AND expires_at>now() AND deleted_at IS NULL`,
         [i.id,updated.clearing_until])
@@ -556,7 +558,11 @@ export class UnifiedPaymentCore {
       ${expiry?"((status='awaiting_customer' AND expires_at<=now()) OR (status='created' AND (expires_at<=now() OR (provider_session_id IS NULL AND action_ciphertext IS NULL AND created_at<=now()-interval '30 seconds'))))":
         "status IN ('capturing','created','awaiting_customer','awaiting_clearing','captured_pending_fulfillment') AND next_recovery_at<=now()"}
       ORDER BY ${expiry?'coalesce(next_recovery_at,expires_at),expires_at':'next_recovery_at'} LIMIT 25 FOR UPDATE SKIP LOCKED)
-      UPDATE d4u_payment_intent i SET next_recovery_at=CASE WHEN status='captured_pending_fulfillment' THEN next_recovery_at
+      UPDATE d4u_payment_intent i SET next_recovery_at=CASE
+        WHEN status='captured_pending_fulfillment' THEN next_recovery_at
+        WHEN status='awaiting_clearing' AND clearing_kind='ocean_80000'
+          AND coalesce(authorized_at, created_at) <= now() - interval '1 hour'
+          THEN now()+interval '10 minutes'
         ELSE now()+interval '2 minutes' END FROM batch b WHERE i.id=b.id RETURNING i.*`,[this.env])
     for (const i of due.rows) {
       try {

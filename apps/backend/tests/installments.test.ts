@@ -540,7 +540,10 @@ for (const plan of plans) {
       assert.equal(oceanFinality('notification',success,binding),'captured')
       for(const changed of [{response_type:'0'},{notice_type:'refund'},{payment_id:'different'},{order_number:'other'},{methods:'Credit Card'}])
         assert.equal(oceanFinality('notification',{...success,...changed},binding),'pending')
-      assert.equal(oceanFinality('query',{...success,payment_results:'1',auth_status:'2'},binding),'pending')
+      assert.equal(oceanFinality('query',{...success,payment_results:'1',auth_status:'2'},binding),'declined')
+      assert.equal(oceanFinality('query',{...success,payment_results:'1',auth_status:'1'},binding),'pending')
+      assert.equal(oceanFinality('query',{...success,payment_results:'1',auth_status:'1',payment_debitTime:'2026-12-20 14:00:17'},binding),'captured')
+      assert.equal(oceanFinality('query',{...success,payment_results:'1',auth_status:'3'},binding),'captured')
     }
     assert.throws(()=>verifyPlanIdentity(method,binding,{...receipt,payment_id:'123'}))
     assert.throws(()=>verifyPlanIdentity(method,binding,{...receipt,response_type:'0'}))

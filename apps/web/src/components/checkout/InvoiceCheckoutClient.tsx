@@ -28,7 +28,7 @@ import { DepositOptionalBrief } from './unified/DepositOptionalBrief'
 import { EMPTY_SELF_SERVE_BRIEF, validateSelfServeDepositBrief, type SelfServeDepositBriefErrors } from '@/lib/self-serve-deposit'
 import type { UnifiedPaymentChannel, UnifiedResolveResponse, UnifiedTargetLocator } from '@d4u/contracts/unified-payment'
 import { failedPayment, rememberDeparture, unavailable } from '@/lib/unified-payment'
-import { PaymentProgress } from './unified/UnifiedPaymentReturnClient'
+import { InstallmentApprovedCard, PaymentProgress } from './unified/UnifiedPaymentReturnClient'
 import { useUnifiedPaymentFlow } from './unified/useUnifiedPaymentFlow'
 import { CardResources } from '@/components/checkout/OceanEmbeddedPanel'
 import { checkoutUI } from './CheckoutLayout'
@@ -53,7 +53,7 @@ import {
   type UnifiedPaymentOptionItem,
 } from './unified/UnifiedPaymentMethodSection'
 import { InvoiceOrder } from '@/components/invoice/InvoiceOrder'
-import { InvoiceAlreadyPaid, InvoiceReceipt } from '@/components/invoice/InvoiceReceipt'
+import { InvoiceReceipt } from '@/components/invoice/InvoiceReceipt'
 import {
   addressFieldDomId,
   buildAddressErrorMap,
@@ -258,6 +258,7 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
   const autoPrefilledRef = useRef(false)
   const trackedInvoiceIdRef = useRef('')
   const wasGatewayReturnRef = useRef(false)
+  const sawUnsettledInvoiceRef = useRef(false)
   const analyticsMetaRef = useRef<{
     orderSource: PaymentOrderSource
     authState?: PaymentAuthState
@@ -580,6 +581,12 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
 
   const receiptPath = '/pay/' + token + '/thank-you'
   useEffect(() => {
+    if (invoice && invoice.status !== 'paid') {
+      sawUnsettledInvoiceRef.current = true
+    }
+  }, [invoice])
+
+  useEffect(() => {
     if (invoice?.status !== 'paid') return
     flow.draft.clear({ kind: 'invoice', target: token })
     if (invoice.tracking_purchases?.length) trackConfirmedPurchases(invoice.tracking_purchases)
@@ -805,25 +812,39 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
     <CardPaidReceiptView card={card} itemById={new Map(card.items.map(i => [paymentTargetId(i), i]))}
       hasShipping={card.items.some(isShippingFeeBillItem)} />
   </PageContainer>
-  if (invoice?.status === 'paid' && !receiptMode) {
-    return (
-      <PageContainer maskSensitiveContent className={checkoutUI.page}>
-        <InvoiceAlreadyPaid number={invoice.display_id} receiptPath={receiptPath} />
-      </PageContainer>
-    )
-  }
-
   if (invoice?.status === 'paid') {
+    const variant = receiptMode || sawUnsettledInvoiceRef.current ? 'return' : 'reopen'
     return (
       <PageContainer maskSensitiveContent className={checkoutUI.page}>
-        <InvoiceReceipt invoice={invoice} />
+        <InvoiceReceipt invoice={invoice} variant={variant} />
       </PageContainer>
     )
   }
 
   if (current && !current.safe_to_retry && !['refunded', 'canceled'].includes(invoice?.status ?? '')) {
+    const approvedOrderRef = (() => {
+      if (invoice && !card) return `Order #${invoice.display_id}`
+      if (!card) return null
+      const formalOrderNos = Array.from(
+        new Set(
+          card.items
+            .map((item) => {
+              if (isFlowMilestoneItem(item)) return item.order_no
+              if (isShippingFeeBillItem(item)) return item.source_order_no
+              return item.custom_order_no
+            })
+            .map((value) => (typeof value === 'string' ? value.trim() : ''))
+            .filter((value) => Boolean(value) && !isInternalPaymentRef(value))
+        )
+      )
+      if (formalOrderNos.length === 1) {
+        const ref = formalOrderNos[0]
+        return /^\d+$/.test(ref.replace(/^#/, '')) ? `Order #${ref.replace(/^#/, '')}` : `Order ${ref}`
+      }
+      return null
+    })()
     return <PageContainer maskSensitiveContent className={checkoutUI.page}>
-      <PaymentProgress view={current} refresh={refresh} />
+      <PaymentProgress view={current} refresh={refresh} orderReference={approvedOrderRef} />
     </PageContainer>
   }
   if (card && !payable) return <PageContainer maskSensitiveContent className={checkoutUI.page}>
@@ -835,7 +856,17 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
     <UnifiedCheckoutStatusCard title="Payment Not Completed" body="Return to your invoice to continue."
       actions={<ButtonLink href={invoice.payment_path}>Return to Invoice</ButtonLink>} />
   </PageContainer>
-  if (invoice?.status === 'approved' || invoice?.status === 'on_hold') {
+  if (invoice?.status === 'approved') {
+    return <PageContainer maskSensitiveContent className={checkoutUI.page}>
+      <InstallmentApprovedCard
+        channel={invoice.payment_choice?.provider_id}
+        amountCents={Math.round(invoice.amount * 100)}
+        currencyCode={invoice.currency_code}
+        orderReference={`Order #${invoice.display_id}`}
+      />
+    </PageContainer>
+  }
+  if (invoice?.status === 'on_hold') {
     return <PageContainer maskSensitiveContent className={checkoutUI.page}>
       <UnifiedCheckoutStatusCard title="Confirming Your Payment" body="We’re checking your payment. Please do not pay again."
         actions={<Button variant="secondary" onClick={refresh}>Refresh Status</Button>} />

@@ -455,13 +455,17 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
         const sales = rows.filter(row => oceanFinality('query',row) === 'captured')
         if (new Set(sales.map(row => row.payment_id)).size > 1) invalid()
         if (!sales.length) {
+          const isCancelledPreauth = (row: Row) =>
+            row.auth_status === '2' && ['1', '0', '15', '-1'].includes(row.payment_results)
           const open = rows.filter(row => !signedOceanInterfaceBlocked(row, currency, amount) &&
+            !isCancelledPreauth(row) &&
             (!['0','15'].includes(row.payment_results) || !['0','1'].includes(row.auth_status)))
           if (!open.length) {
             observe({
               classification: 'confirmed_failed_or_closed',
               closedTrades: rows.map(row => row.payment_id).filter(Boolean),
-              declined: rows.every(row => row.payment_results === '0' || row.payment_results === '17'),
+              declined: rows.every(row =>
+                row.payment_results === '0' || row.payment_results === '17' || isCancelledPreauth(row)),
             })
           } else {
             const noAuth = (s: unknown) => !s || s === '0'
@@ -475,8 +479,11 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
           return null
         }
         data = sales[0]
-        if (/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(data.payment_dateTime))
-          capturedAt = data.payment_dateTime.replace(' ','T') + '+08:00'
+        const debitTime = /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(data.payment_debitTime ?? '')
+          ? data.payment_debitTime
+          : data.payment_dateTime
+        if (/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(debitTime))
+          capturedAt = debitTime.replace(' ','T') + '+08:00'
       } else {
         const sale = await oceanOrderRequest('check/normal', { order_number: i.intent_no }, credentials,
           c.ocean.environment === 'production', transport, timeout, returning || embedded,
@@ -484,8 +491,11 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
         if (!sale) return null
         data = sale
         // Only the order query signs the GMT+8 payment_dateTime.
-        if (/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(sale.payment_dateTime))
-          capturedAt = sale.payment_dateTime.replace(' ', 'T') + '+08:00'
+        const debitTime = /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(sale.payment_debitTime ?? '')
+          ? sale.payment_debitTime
+          : sale.payment_dateTime
+        if (/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(debitTime))
+          capturedAt = debitTime.replace(' ', 'T') + '+08:00'
       }
       if ((i.provider_session_id && i.provider_session_id !== (plan ? data.payment_id : i.intent_no)) || data.order_number !== i.intent_no ||
           !amountMatches(data.order_amount, data.order_currency, i.amount_cents, i.currency_code)) invalid()

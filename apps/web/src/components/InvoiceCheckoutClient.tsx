@@ -51,7 +51,7 @@ import {
   type UnifiedPaymentOptionItem,
 } from './checkout/unified/UnifiedPaymentMethodSection'
 import { InvoiceOrder } from '@/components/invoice/InvoiceOrder'
-import { InvoiceAlreadyPaid, InvoiceOnHold, InvoiceReceipt } from '@/components/invoice/InvoiceReceipt'
+import { InvoiceOnHold, InvoiceReceipt } from '@/components/invoice/InvoiceReceipt'
 import styles from '@/components/invoice/OrderPay.module.css'
 import {
   addressFieldDomId,
@@ -197,6 +197,7 @@ export function InvoiceCheckoutClient({
   const tokenRef = useRef(token)
   tokenRef.current = token
   const invoiceRef = useRef<PublicInvoiceView | null>(null)
+  const sawUnsettledInvoiceRef = useRef(false)
   invoiceRef.current = invoice
   const [holdRefreshFailed, setHoldRefreshFailed] = useState(false)
   const formHydratedRef = useRef(false)
@@ -701,6 +702,9 @@ export function InvoiceCheckoutClient({
       lastChoice.current = nextChoice
       if (methodChange || !canPayInvoice(loaded.status)) {
         setDraftMethod(null)
+      }
+      if (loaded.status !== 'paid') {
+        sawUnsettledInvoiceRef.current = true
       }
       setInvoice(loaded)
       setLoadError(null)
@@ -1478,18 +1482,11 @@ export function InvoiceCheckoutClient({
     )
   }
 
-  if (invoice.status === 'paid' && !receiptMode) {
-    return (
-      <PageContainer maskSensitiveContent className={checkoutUI.page}>
-        <InvoiceAlreadyPaid number={invoice.display_id} receiptPath={receiptPath} />
-      </PageContainer>
-    )
-  }
-
   if (invoice.status === 'paid') {
+    const variant = receiptMode || sawUnsettledInvoiceRef.current ? 'return' : 'reopen'
     return (
       <PageContainer maskSensitiveContent className={checkoutUI.page}>
-        <InvoiceReceipt invoice={invoice} />
+        <InvoiceReceipt invoice={invoice} variant={variant} />
       </PageContainer>
     )
   }

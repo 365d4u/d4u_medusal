@@ -34,6 +34,13 @@ export function installmentApproved(session: string, provider: string, binding?:
   catch { return false }
 }
 
+function hasOceanDebitTime(value: unknown): boolean {
+  if (typeof value !== 'string') return false
+  const trimmed = value.trim()
+  if (!trimmed || /^0000-00-00/.test(trimmed)) return false
+  return /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?$/.test(trimmed)
+}
+
 export function oceanFinality(source: keyof typeof saleCodes, data?: Record<string,unknown> | null,
   binding?: Record<string,unknown> | null) {
   const result = source === 'notification' ? data?.payment_status : data?.payment_results
@@ -47,8 +54,12 @@ export function oceanFinality(source: keyof typeof saleCodes, data?: Record<stri
   }
   if (source==='notification' && (auth==='1' || auth===1)) return 'pending'
   if (result === '0' || result === 0) return 'declined'
+  if (source === 'query' && (auth === '2' || auth === 2) &&
+      ['1', '0', '15', '-1'].includes(String(result))) return 'declined'
   if (source === 'query' && (result === '17' || result === 17) &&
       (auth === undefined || auth === null || auth === '' || auth === '0' || auth === 0)) return 'declined'
+  if (source === 'query' && (result === '1' || result === 1) && (auth === '1' || auth === 1) &&
+      hasOceanDebitTime(data?.payment_debitTime)) return 'captured'
   return (result === '1' || result === 1) && (typeof auth === 'string' || typeof auth === 'number') &&
     saleCodes[source].includes(String(auth)) ? 'captured' : 'pending'
 }

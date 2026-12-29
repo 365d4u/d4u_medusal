@@ -45,7 +45,7 @@ export function verifyNotification(fields: Record<string, unknown>, account: str
 // notification must always pass its original signature before projection.
 const receiptKeys=[...RESPONSE_FIELDS,'signValue','methods','notice_type','response_type']
 const queryKeys=['account','terminal','order_number','order_currency','order_amount','order_sourceUrl',
-  'payment_id','payment_results','payment_dateTime','auth_status','signValue']
+  'payment_id','payment_results','payment_dateTime','payment_debitTime','auth_status','signValue']
 function select(input:Record<string,unknown>,keys:string[]) {
   return Object.fromEntries(keys.filter(k=>typeof input[k]==='string' || typeof input[k]==='number').map(k=>[k,input[k]]))
 }

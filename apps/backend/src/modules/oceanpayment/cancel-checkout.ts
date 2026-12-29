@@ -42,7 +42,10 @@ export async function cancelOceanOrder(credentials: Credentials, order: string, 
   }
   // A failed sibling trade cannot retire a known open authorization.
   if (options.pendingTrade && !rows.some(row=>row.payment_id===options.pendingTrade)) return 'uncertain'
+  const isCancelledPreauth = (row: Fields) =>
+    row.auth_status === '2' && ['1', '0', '15', '-1'].includes(row.payment_results)
   const open=rows.filter(row=>!signedOceanInterfaceBlocked(row,currency,amount) &&
+    !isCancelledPreauth(row) &&
     (!['0','15'].includes(row.payment_results) || !['0','1'].includes(row.auth_status)))
   if (!open.length) return 'closed'
   if (open.length!==1 || (!production && !options.trade) || options.closePending===false || open[0].auth_status!=='0' ||

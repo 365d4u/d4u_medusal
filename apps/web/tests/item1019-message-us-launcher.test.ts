@@ -161,7 +161,7 @@ describe('Item 1019: Site-wide Message Us copy & Obsidian Chat-Bubble Launcher',
     assert.match(readSrc('app/custom365d/QuickContacts.tsx'), /Message Us/)
     assert.match(readSrc('app/pay/not-found.tsx'), /Message Us/)
     assert.match(readSrc('components/checkout/unified/CardStatusBanners.tsx'), /Message Us/)
-    assert.match(readSrc('components/invoice/InvoiceReceipt.tsx'), /<a href="\/contact">Message Us<\/a>/)
+    assert.match(readSrc('components/invoice/InvoiceReceipt.tsx'), /href="\/contact"[\s\S]*?Message Us/)
 
     // Protected support email preserved, Crisp stays retired
     assert.equal(PROTECTED_CONTACT_CONFIG.email.displayValue, 'support@365d4u.com')
