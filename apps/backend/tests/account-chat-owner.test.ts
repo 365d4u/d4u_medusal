@@ -9,6 +9,7 @@ import { PGlite } from '@electric-sql/pglite'
 import { Pool } from 'pg'
 import { chatHistory, chatMedia } from '../src/adapters/chat-history'
 import type { ChatSources } from '../src/adapters/chat-sources'
+import { resolveLocalChatOwner } from '../src/modules/customer-account/chat-owner'
 import { accountDatabase } from '../src/modules/customer-account/database'
 import { Migration20261223010000 } from '../src/modules/customer-account/migrations/Migration20261223010000'
 import { Migration20261223051700 } from '../src/modules/customer-account/migrations/Migration20261223051700'
@@ -99,22 +100,72 @@ test('chat ownership across customer and preview reads on '+(url?'PG17':'PGlite'
     }
     assert.equal(calls,0)
   })
-  await t.test('resolved C1 retains revoked rows on another CUS without granting that CUS',async()=>{
-    await seed()
-    await exec(`INSERT INTO d4u_customer_profile(customer_no,crm_id) VALUES ('OLD','84002');
-      INSERT INTO d4u_customer_identity(id,customer_no,email_normalized,medusa_customer_id,status)
-        VALUES ('CID_'||repeat('D',32),'OLD','main@example.test','main','revoked');
-      INSERT INTO d4u_flow_customer_staging(flow_cus_id,crm_id) VALUES ('ROOT','84001'),('OLD','84002');
-      INSERT INTO d4u_flow_customer_email(id,flow_cus_id,email_normalized,linked_customer_id,email_status,crm_id)
-        VALUES ('FCE_'||repeat('A',32),'ROOT','main@example.test','main','active','84001'),
-          ('FCE_'||repeat('B',32),'OLD','main@example.test','main','revoked','84002')`)
-    const page = await chatHistory(user,{},source)
-    assert.equal(page.messages.length,30)
-    assert.doesNotMatch(JSON.stringify(page),/private/)
-    assert.equal((await chatMedia(user,key,source)).type,'image')
+  await t.test('resolved C1 retains revoked rows on another CUS and bypasses stale C1_MULTI_CUS staging snapshot',async()=>{
+    for (const audit of ['ok','clean'] as const) {
+      await seed()
+      await exec(`UPDATE d4u_customer_profile SET audit_status='${audit}' WHERE customer_no='ROOT';
+        INSERT INTO d4u_customer_profile(customer_no,crm_id,audit_status) VALUES ('OLD','84002','no_email');
+        INSERT INTO d4u_customer_identity(id,customer_no,email_normalized,medusa_customer_id,status)
+          VALUES ('CID_'||repeat('D',32),'OLD','main@example.test','main','revoked');
+        INSERT INTO d4u_flow_customer_staging(flow_cus_id,crm_id) VALUES ('ROOT','84001'),('OLD','84002');
+        INSERT INTO d4u_flow_customer_email(id,flow_cus_id,email_normalized,linked_customer_id,email_status,crm_id)
+          VALUES ('FCE_'||repeat('A',32),'ROOT','main@example.test','main','active','84001'),
+            ('FCE_'||repeat('B',32),'OLD','main@example.test','main','revoked','84002');
+        INSERT INTO d4u_flow_order_staging(id,source_key,flow_product_no,flow_cus_id,order_no,status,flow_email_normalized,audit_bucket,link_source,issue_flags)
+          VALUES ('FS_'||repeat('A',32),'a','a','OLD','a','a','main@example.test','C1_MULTI_CUS','hold','["multi_cus_same_email"]')`)
+      assert.deepEqual(
+        await resolveLocalChatOwner(source.directory!,{id:'main',email:'main@example.test'}),
+        {crm_id:'84001',cus_code:'ROOT'}
+      )
+      for (const audience of ['customer','staff-preview'] as const) {
+        const page = await chatHistory(actor('main',audience),{},source)
+        assert.equal(page.messages.length,30)
+        assert.doesNotMatch(JSON.stringify(page),/private/)
+      }
+      assert.equal((await chatMedia(user,key,source)).type,'image')
+    }
+    // Revoking the active CUS mirror row must still immediately deny.
     await exec("UPDATE d4u_flow_customer_email SET email_status='revoked' WHERE flow_cus_id='ROOT'")
+    assert.equal(await resolveLocalChatOwner(source.directory!,{id:'main',email:'main@example.test'}),null)
     assert.deepEqual((await chatHistory(user,{},source)).threads,[])
     await assert.rejects(chatMedia(user,key,source),{status:404})
+    assert.equal(calls,0)
+  })
+  await t.test('unresolved C1 conflicts and non-ok/clean or legacy mailboxes still fail closed',async()=>{
+    for (const [name,sql] of Object.entries({
+      twoActiveMirrorCus:`INSERT INTO d4u_customer_profile(customer_no,crm_id) VALUES ('OLD','84002');
+        INSERT INTO d4u_flow_customer_staging(flow_cus_id,crm_id) VALUES ('ROOT','84001'),('OLD','84002');
+        INSERT INTO d4u_flow_customer_email(id,flow_cus_id,email_normalized,linked_customer_id,email_status,crm_id)
+          VALUES ('FCE_'||repeat('A',32),'ROOT','main@example.test','main','active','84001'),
+            ('FCE_'||repeat('B',32),'OLD','main@example.test',null,'active','84002');
+        INSERT INTO d4u_flow_order_staging(id,source_key,flow_product_no,order_no,status,flow_email_normalized,audit_bucket)
+          VALUES ('FS_'||repeat('A',32),'a','a','a','a','main@example.test','C1_MULTI_CUS')`,
+      rivalConflictIdentity:`INSERT INTO d4u_customer_profile(customer_no,crm_id) VALUES ('OLD','84002');
+        INSERT INTO d4u_customer_identity(id,customer_no,email_normalized,status)
+          VALUES ('CID_'||repeat('D',32),'OLD','main@example.test','conflict');
+        INSERT INTO d4u_flow_order_staging(id,source_key,flow_product_no,order_no,status,flow_email_normalized,audit_bucket)
+          VALUES ('FS_'||repeat('A',32),'a','a','a','a','main@example.test','C1_MULTI_CUS')`,
+      rootAuditConflict:`UPDATE d4u_customer_profile SET audit_status='conflict' WHERE customer_no='ROOT';
+        INSERT INTO d4u_flow_order_staging(id,source_key,flow_product_no,order_no,status,flow_email_normalized,audit_bucket)
+          VALUES ('FS_'||repeat('A',32),'a','a','a','a','main@example.test','C1_MULTI_CUS')`,
+      rootAuditNoEmailWithC1:`UPDATE d4u_customer_profile SET audit_status='no_email' WHERE customer_no='ROOT';
+        INSERT INTO d4u_flow_order_staging(id,source_key,flow_product_no,order_no,status,flow_email_normalized,audit_bucket)
+          VALUES ('FS_'||repeat('A',32),'a','a','a','a','main@example.test','C1_MULTI_CUS')`,
+    })) {
+      await seed()
+      await exec(sql)
+      assert.equal(await resolveLocalChatOwner(source.directory!,{id:'main',email:'main@example.test'}),null,name)
+      for (const audience of ['customer','staff-preview'] as const)
+        assert.deepEqual((await chatHistory(actor('main',audience),{},source)).threads,[],name)
+      await assert.rejects(chatMedia(user,key,source),{status:404})
+      assert.equal(calls,0)
+    }
+    // Unmigrated/legacy mailbox with C1_MULTI_CUS must never fall through to Flow.
+    await seed()
+    await exec(`INSERT INTO d4u_flow_order_staging(id,source_key,flow_product_no,order_no,status,flow_email_normalized,audit_bucket)
+      VALUES ('FS_'||repeat('B',32),'b','b','b','b','old@example.test','C1_MULTI_CUS')`)
+    assert.equal(await resolveLocalChatOwner(source.directory!,{id:'old',email:'old@example.test'}),null)
+    assert.deepEqual((await chatHistory(actor('old'),{},source)).threads,[])
     assert.equal(calls,0)
   })
   await t.test('clearing the live family ID invalidates profile access and outstanding media',async()=>{
@@ -150,8 +201,13 @@ test('chat ownership across customer and preview reads on '+(url?'PG17':'PGlite'
       INSERT INTO d4u_flow_customer_staging(flow_cus_id,crm_id) VALUES ('ROOT','84001'),('CHILD','84002')`,
     mirror:"INSERT INTO d4u_flow_customer_staging(flow_cus_id,crm_id) VALUES ('ROOT','84002')",
     otherRoot:"INSERT INTO d4u_customer_profile(customer_no,primary_medusa_customer_id) VALUES ('OTHER','main')",
-    c1:`INSERT INTO d4u_flow_order_staging(id,source_key,flow_product_no,order_no,status,flow_email_normalized,audit_bucket)
-      VALUES ('FS_'||repeat('A',32),'a','a','a','a','main@example.test','C1_MULTI_CUS')`,
+    c1UnresolvedMirror:`INSERT INTO d4u_customer_profile(customer_no,crm_id) VALUES ('OLD','84002');
+      INSERT INTO d4u_flow_customer_staging(flow_cus_id,crm_id) VALUES ('ROOT','84001'),('OLD','84002');
+      INSERT INTO d4u_flow_customer_email(id,flow_cus_id,email_normalized,email_status,crm_id)
+        VALUES ('FCE_'||repeat('A',32),'ROOT','main@example.test','active','84001'),
+          ('FCE_'||repeat('B',32),'OLD','main@example.test','conflict_multi_cus','84002');
+      INSERT INTO d4u_flow_order_staging(id,source_key,flow_product_no,order_no,status,flow_email_normalized,audit_bucket)
+        VALUES ('FS_'||repeat('A',32),'a','a','a','a','main@example.test','C1_MULTI_CUS')`,
   })) await t.test(name+' denies without fallback',async()=>{
     await seed()
     const file = await chatMedia(user,key,source)

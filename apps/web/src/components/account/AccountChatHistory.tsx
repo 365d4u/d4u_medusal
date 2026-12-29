@@ -40,8 +40,26 @@ import {
 import { StoreApiError } from '@/lib/store-api'
 import { trackOpenContactWidget } from '@/lib/tracking'
 import { ChannelGlyph, ContactChannelMenuPanel } from '@/components/storefront/ContactChannelMenuPanel'
+import { BRAND_LOGO_INTRINSIC_SIZE } from '@/components/layout/BrandLogo'
+import {
+  ArrowUpIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  MessageBubbleIcon,
+  RefreshIcon,
+  UserAvatarIcon,
+} from '@/components/live-chat/ChatIcons'
+import { LiveChatMessageSkeleton } from '@/components/live-chat/LiveChatMessageSkeleton'
 import { useOptionalLiveChat } from '@/components/live-chat/LiveChatProvider'
-import { isLiveChatFeatureEnabled } from '@/lib/live-chat'
+import {
+  extractCustomerMonogram,
+  formatChannelHeaderTag,
+  formatDateDivider,
+  formatMessageTime,
+  getDateKey,
+  isLiveChatFeatureEnabled,
+} from '@/lib/live-chat'
+import { SITE_BRAND_ASSETS } from '@/lib/site-assets'
 import { Alert } from '@/components/ui/Alert'
 import { Button } from '@/components/ui/Button'
 import { AccountShell, type AccountShellContext } from './AccountShell'
@@ -61,6 +79,35 @@ const channels: Record<ChatChannel, string> = {
   email: 'Email',
   facebook: 'Facebook',
   apple_messages: 'Apple Messages',
+}
+
+const previewChannelOrder: readonly ChatChannel[] = [
+  'all',
+  'live_chat',
+  'whatsapp',
+  'instagram',
+  'imessage',
+  'email',
+  'facebook',
+  'apple_messages',
+]
+
+const PREVIEW_GROUP_WINDOW_MS = 5 * 60 * 1000
+
+function isPreviewGroupedWithPrev(prev: ChatEntry | undefined, next: ChatEntry): boolean {
+  if (!prev) return false
+  if (prev.side !== next.side) return false
+  if ((prev.channel ?? null) !== (next.channel ?? null)) return false
+  if (getDateKey(prev.at) !== getDateKey(next.at)) return false
+  const prevMs = Date.parse(prev.at)
+  const nextMs = Date.parse(next.at)
+  if (!Number.isFinite(prevMs) || !Number.isFinite(nextMs)) return false
+  const delta = nextMs - prevMs
+  return delta >= 0 && delta <= PREVIEW_GROUP_WINDOW_MS
+}
+
+function previewChannelLabel(channel: ChatChannel): string {
+  return channel === 'all' ? 'All Channels' : channels[channel]
 }
 
 const attachments = {
@@ -280,6 +327,144 @@ function ChatMediaItem({
   )
 }
 
+const PreviewMessageRow = memo(function PreviewMessageRow({
+  message,
+  threadKey,
+  isGroupStart,
+  customerMonogram,
+  resolveMediaUrl,
+}: {
+  message: ChatEntry
+  threadKey: string
+  isGroupStart: boolean
+  customerMonogram: string | null
+  resolveMediaUrl: (key: string) => string | null
+}) {
+  const mine = message.side === 'customer'
+  const attachment = message.attachment && attachments[message.attachment]
+  const Icon = attachment && attachment[0]
+  const channelTag = message.channel ? formatChannelHeaderTag(message.channel) : null
+
+  const avatarSlot = isGroupStart ? (
+    mine ? (
+      <span
+        data-testid="chat-customer-avatar"
+        aria-hidden="true"
+        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[#ddd5c8] bg-[#f5f4f1] text-[10.5px] font-medium leading-none tracking-[0.04em] text-[#0b0b0b] select-none"
+      >
+        {customerMonogram ? (
+          <span>{customerMonogram}</span>
+        ) : (
+          <UserAvatarIcon className="h-[14px] w-[14px] text-[#5c564e]" />
+        )}
+      </span>
+    ) : (
+      <span
+        data-testid="chat-support-avatar"
+        aria-hidden="true"
+        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#0b0b0b] select-none"
+      >
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          src={SITE_BRAND_ASSETS.logoLight}
+          alt=""
+          aria-hidden="true"
+          draggable={false}
+          width={BRAND_LOGO_INTRINSIC_SIZE.width}
+          height={BRAND_LOGO_INTRINSIC_SIZE.height}
+          className="block h-[13px] w-[15px] object-contain select-none pointer-events-none"
+        />
+      </span>
+    )
+  ) : (
+    <span
+      data-testid="chat-avatar-spacer"
+      aria-hidden="true"
+      className="w-7 shrink-0"
+    />
+  )
+
+  return (
+    <div
+      data-testid="chat-history-message"
+      data-side={message.side}
+      data-channel={message.channel ?? ''}
+      data-group-start={isGroupStart ? 'true' : 'false'}
+      className={`flex flex-col ${mine ? 'items-end' : 'items-start'}`}
+    >
+      {isGroupStart ? (
+        <div
+          data-testid="chat-message-meta"
+          className={`mb-1 flex max-w-full items-center gap-1.5 text-[11px] leading-none text-[#8f877d] ${
+            mine ? 'pr-9' : 'pl-9'
+          }`}
+        >
+          <span className={mine ? 'font-medium text-[#5c564e]' : 'font-medium text-[#2c2824]'}>
+            {mine ? 'Customer' : '365D4U Concierge'}
+          </span>
+          {channelTag ? (
+            <>
+              <span aria-hidden="true" className="text-[#ccc5ba]">·</span>
+              <span
+                data-testid="chat-message-channel"
+                className="text-[9.5px] font-medium uppercase tracking-[0.1em] text-[#8f877d]"
+              >
+                {channelTag}
+              </span>
+            </>
+          ) : null}
+          <span aria-hidden="true" className="text-[#ccc5ba]">·</span>
+          <time dateTime={message.at} className="shrink-0 tabular-nums text-[#8f877d]">
+            {formatMessageTime(message.at)}
+          </time>
+        </div>
+      ) : null}
+
+      <div
+        className={`flex w-full max-w-full items-start gap-2 ${
+          mine ? 'justify-end' : 'justify-start'
+        }`}
+      >
+        {!mine ? avatarSlot : null}
+
+        <div
+          className={`min-w-0 max-w-[85%] px-3.5 py-2.5 text-[13.5px] leading-[1.52] space-y-2 ${
+            mine
+              ? 'rounded-[14px] rounded-br-[4px] bg-[#0b0b0b] text-white'
+              : 'rounded-[14px] rounded-bl-[4px] border border-[#eae7e1] bg-[#f5f4f1] text-[#0b0b0b]'
+          }`}
+        >
+          {message.media?.map((file) => (
+            <ChatMediaItem
+              key={`${threadKey}-${file.key}`}
+              file={file}
+              mediaUrl={resolveMediaUrl(file.key)}
+            />
+          ))}
+          {!message.media?.length && Icon && attachment && (
+            <div className="flex items-center gap-2 text-xs font-medium opacity-85">
+              <Icon size={15} aria-hidden />
+              <span>
+                {attachment[1]}
+                {(message.attachment === 'image' ||
+                  message.attachment === 'video') &&
+                  ' unavailable'}
+              </span>
+            </div>
+          )}
+          {message.text && (
+            <p dir="auto" className="m-0 whitespace-pre-wrap [overflow-wrap:anywhere]">
+              {message.text}
+            </p>
+          )}
+        </div>
+
+        {mine ? avatarSlot : null}
+      </div>
+    </div>
+  )
+})
+
 const Message = memo(function Message({
   message,
   threadKey,
@@ -461,8 +646,11 @@ export function ChatContent({ ctx }: { ctx: AccountShellContext }) {
   const [error, setError] = useState('')
   const [errorCode, setErrorCode] = useState<string | null>(null)
   const [contactOpen, setContactOpen] = useState(false)
+  const [channelMenuOpen, setChannelMenuOpen] = useState(false)
 
   const contactTriggerRef = useRef<HTMLButtonElement | null>(null)
+  const channelMenuPopoverRef = useRef<HTMLDivElement | null>(null)
+  const channelMenuTriggerRef = useRef<HTMLButtonElement | null>(null)
   const current = useRef<AbortController | null>(null)
   const requestSeq = useRef(0)
   const selectedRef = useRef<string | null>(null)
@@ -503,6 +691,31 @@ export function ChatContent({ ctx }: { ctx: AccountShellContext }) {
       setContactOpen(false)
     })
   }, [isPreview])
+
+  useEffect(() => {
+    if (!isPreview || !channelMenuOpen || typeof document === 'undefined') return
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null
+      if (!target) return
+      const inMenu = channelMenuPopoverRef.current?.contains(target) ?? false
+      const inTrigger = channelMenuTriggerRef.current?.contains(target) ?? false
+      if (!inMenu && !inTrigger) {
+        setChannelMenuOpen(false)
+      }
+    }
+    const handleEscape = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.defaultPrevented) {
+        event.preventDefault()
+        setChannelMenuOpen(false)
+      }
+    }
+    document.addEventListener('pointerdown', handlePointerDown)
+    window.addEventListener('keydown', handleEscape)
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown)
+      window.removeEventListener('keydown', handleEscape)
+    }
+  }, [channelMenuOpen, isPreview])
 
   const load = useCallback(async (thread: string | null = null, earlier: string | null = null) => {
     if (earlier && current.current) return
@@ -641,6 +854,24 @@ export function ChatContent({ ctx }: { ctx: AccountShellContext }) {
     () => [...new Set(data?.threads.map((t) => t.channel) ?? [])],
     [data]
   )
+  const previewChannels = useMemo(() => {
+    const allowed = new Set(available)
+    const ordered = previewChannelOrder.filter((ch) => allowed.has(ch))
+    for (const ch of available) {
+      if (!ordered.includes(ch)) ordered.push(ch)
+    }
+    return ordered
+  }, [available])
+  const previewCustomerMonogram = useMemo(() => {
+    if (!isPreview) return null
+    const displayName = [customer.first_name, customer.last_name]
+      .filter(Boolean)
+      .join(' ')
+    return extractCustomerMonogram({
+      displayName: displayName || null,
+      email: customer.email || null,
+    })
+  }, [customer.email, customer.first_name, customer.last_name, isPreview])
   const channelCounts = useMemo(() => {
     const map = new Map<ChatChannel, number>()
     for (const thread of data?.threads ?? []) {
@@ -720,128 +951,369 @@ export function ChatContent({ ctx }: { ctx: AccountShellContext }) {
     )
   })
 
+  const previewMessages = isPreview && data && selected
+    ? data.messages.slice(windowStart, windowStart + windowSize).map((m, i) => {
+        const index = windowStart + i
+        // Count from the newest end so prepending never remounts an existing photo or video.
+        const position = data.messages.length - index
+        const prev = i > 0 ? data.messages[index - 1] : undefined
+        const showDateDivider = !prev || getDateKey(prev.at) !== getDateKey(m.at)
+        const isGroupStart = showDateDivider || !isPreviewGroupedWithPrev(prev, m)
+        const rowSpacingClass =
+          i === 0
+            ? ''
+            : showDateDivider
+              ? 'pt-4'
+              : isGroupStart
+                ? 'pt-[18px]'
+                : 'pt-1'
+        return (
+          <div
+            key={`${selected.key}-${m.at}-${position}`}
+            data-chat-row={position}
+            className={rowSpacingClass}
+          >
+            {showDateDivider ? (
+              <div
+                data-testid="chat-date-divider"
+                className="mb-3.5 flex items-center gap-3 py-1"
+              >
+                <span className="h-px flex-1 bg-[#eae7e1]" aria-hidden="true" />
+                <span className="shrink-0 text-[10px] font-medium uppercase tracking-[0.14em] text-[#8a8278]">
+                  {formatDateDivider(m.at)}
+                </span>
+                <span className="h-px flex-1 bg-[#eae7e1]" aria-hidden="true" />
+              </div>
+            ) : null}
+            <PreviewMessageRow
+              message={m}
+              threadKey={selected.key}
+              isGroupStart={isGroupStart}
+              customerMonogram={previewCustomerMonogram}
+              resolveMediaUrl={resolveMediaUrl}
+            />
+          </div>
+        )
+      })
+    : null
+
   // Keep the read-only layout independent of storefront contact actions and mobile navigation.
   if (isPreview) {
+    const activePreviewChannel: ChatChannel = selected?.channel ?? 'all'
+    const activePreviewFilterLabel = previewChannelLabel(activePreviewChannel)
+    const showChannelFilter = Boolean(selected && previewChannels.length > 0)
+
     return (
-      <div className="space-y-5 min-w-0 bg-[#ffffff] text-[#0b0b0b]" aria-busy={busy} data-testid="account-chat-history">
-        <div className="flex items-center justify-between gap-2">
-          <h1 className="font-serif-luxury text-3xl sm:text-4xl font-semibold">Chat History</h1>
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={busy}
-            data-testid="chat-refresh-btn"
-            onClick={() => void load(data?.selected ?? null)}
-          >
-            <RefreshCw size={14} className={busy ? 'animate-spin' : ''} aria-hidden />Refresh
-          </Button>
+      <div
+        className="min-w-0 md:space-y-4 bg-[#ffffff] text-[#0b0b0b]"
+        aria-busy={busy}
+        data-testid="account-chat-history"
+      >
+        <div className="hidden md:flex items-center justify-between gap-2">
+          <h1 className="m-0 font-serif-luxury text-4xl font-semibold text-[#0b0b0b]">
+            Chat History
+          </h1>
         </div>
+
         {error && (
-          <div data-testid="chat-error-alert" data-error-code={errorCode ?? ''}>
+          <div className="mb-3 md:mb-0" data-testid="chat-error-alert" data-error-code={errorCode ?? ''}>
             <Alert variant="warning">{error}</Alert>
           </div>
         )}
-        {busy && retry > 0 && <p role="status" className="text-sm text-[#595959]">Reconnecting to chats…</p>}
-        {!data ? (
-          busy && !retry && <p role="status" className="text-sm text-[#595959]">Loading chats…</p>
-        ) : data.empty_reason === 'chat_not_configured' ? (
-          <p role="status" className="py-12 text-center text-sm">Chat history is unavailable because Live Chat is not configured.</p>
-        ) : data.empty_reason === 'missing_customer_email' ? (
-          <div
-            data-testid="preview-chat-missing-email"
-            className="rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] px-5 py-10 text-center space-y-2"
-          >
-            <MessagesSquare size={26} className="mx-auto text-[#595959]" aria-hidden />
-            <p className="text-sm font-semibold text-[#0B0B0B]">No customer email on file</p>
-            <p className="mx-auto max-w-md text-xs leading-relaxed text-[#595959]">
-              Chat history is matched by customer email. This customer does not have a valid email address, so no conversations were queried.
-            </p>
-          </div>
-        ) : !selected ? (
-          <div
-            data-testid="chat-empty-state"
-            className="rounded-xl border border-[#E5E5E5] bg-[#FFFFFF] px-4 py-12 text-center text-sm"
-          >
-            <MessagesSquare size={26} className="mx-auto mb-3" aria-hidden />
-            No conversations yet.
-          </div>
-        ) : (
-          <>
-            {data.partial && <p role="status" className="text-sm">Some channel history is unavailable. Refresh to try again.</p>}
-            <div className="flex flex-wrap gap-2" role="group" aria-label="Chat channels" data-testid="chat-channels">
-              {available.map(channel => (
-                <button
-                  key={channel}
-                  type="button"
-                  aria-pressed={selected.channel === channel}
-                  data-testid={`chat-channel-${channel}`}
-                  disabled={busy}
-                  onClick={() => void load(data.threads.find(t => t.channel === channel)?.key ?? null)}
-                  className={`rounded-full border px-4 py-2 text-sm font-medium transition-colors cursor-pointer ${
-                    channel === selected.channel ? 'border-[#0b0b0b] bg-[#0b0b0b] text-white' : 'border-[#DDD] bg-[#FFFFFF] hover:border-black'
-                  }`}
-                >
-                  {channels[channel]}
-                </button>
-              ))}
-            </div>
-            <div className="rounded-xl border border-[#E5E2DC] bg-[#FFFFFF] overflow-hidden">
-              <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-[#E5E2DC]">
-                {threads.length > 1 ? (
-                  <select
-                    className="max-w-full rounded-md border border-[#DDD] bg-[#FFFFFF] px-2 py-1.5 text-sm"
-                    aria-label="Conversation"
-                    data-testid="chat-thread-select"
-                    disabled={busy}
-                    value={selected.key}
-                    onChange={event => void load(event.target.value)}
-                  >
-                    {threads.map((t, index) => <option key={t.key} value={t.key}>
-                      {threadLabel(t, index)}
-                    </option>)}
-                  </select>
-                ) : <span className="text-sm font-semibold">{threadLabel(selected)}</span>}
-                <span className="text-xs text-[#666]" data-testid="chat-readonly-indicator">Read only</span>
+
+        <div className="flex h-[max(420px,min(74dvh,720px))] w-full flex-col overflow-hidden rounded-[18px] border border-[#eae7e1] bg-[#ffffff] text-[#0b0b0b]">
+          {/* Haute Atelier Read-Only Header */}
+          <div className="relative shrink-0 border-b border-[#eae7e1] bg-[#ffffff] px-4 py-3">
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#0b0b0b]">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={SITE_BRAND_ASSETS.logoLight}
+                    alt=""
+                    aria-hidden="true"
+                    draggable={false}
+                    width={BRAND_LOGO_INTRINSIC_SIZE.width}
+                    height={BRAND_LOGO_INTRINSIC_SIZE.height}
+                    className="block h-[17px] w-[19px] object-contain select-none pointer-events-none"
+                  />
+                </span>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="m-0 truncate font-serif text-[16px] font-normal leading-tight tracking-[0.01em] text-[#0b0b0b]">
+                      365D4U Concierge
+                    </h2>
+                    <span
+                      data-testid="chat-readonly-indicator"
+                      className="inline-flex shrink-0 items-center rounded-full border border-[#eae7e1] bg-[#f5f4f1] px-2 py-0.5 text-[10.5px] font-medium leading-tight tracking-[0.01em] text-[#5c564e]"
+                    >
+                      Read-only Preview
+                    </span>
+                  </div>
+                  <p className="m-0 mt-0.5 truncate text-[11px] leading-tight tracking-[0.01em] text-[#7c756b]">
+                    {customer.email ? `Customer · ${customer.email}` : 'Unified history across all channels'}
+                  </p>
+                </div>
               </div>
+
+              <div className="flex shrink-0 items-center gap-1.5">
+                {showChannelFilter ? (
+                  <div data-testid="chat-channels" className="relative shrink-0">
+                    <button
+                      ref={channelMenuTriggerRef}
+                      type="button"
+                      disabled={busy}
+                      aria-haspopup="listbox"
+                      aria-expanded={channelMenuOpen}
+                      aria-label="Filter messages by channel"
+                      data-testid="chat-channel-filter-trigger"
+                      onClick={() => setChannelMenuOpen((open) => !open)}
+                      className={`inline-flex h-8 items-center gap-1.5 rounded-full border bg-[#ffffff] px-3 text-[11.5px] transition-colors disabled:opacity-45 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b] ${
+                        activePreviewChannel !== 'all'
+                          ? 'border-[#0b0b0b] font-medium text-[#0b0b0b]'
+                          : 'border-[#eae7e1] text-[#4e4942] hover:border-[#b8b0a4] hover:text-[#0b0b0b]'
+                      }`}
+                    >
+                      <span>{activePreviewFilterLabel}</span>
+                      <ChevronDownIcon
+                        className={`h-3.5 w-3.5 transition-transform duration-150 ${
+                          channelMenuOpen ? 'rotate-180' : ''
+                        }`}
+                      />
+                    </button>
+
+                    {channelMenuOpen ? (
+                      <div
+                        ref={channelMenuPopoverRef}
+                        role="listbox"
+                        aria-label="Filter messages by channel"
+                        data-testid="chat-channel-menu"
+                        className="absolute right-0 top-full z-30 mt-1.5 min-w-[172px] overflow-hidden rounded-[12px] border border-[#eae7e1] bg-[#ffffff] py-1 shadow-[0_12px_28px_rgba(11,11,11,0.10)]"
+                      >
+                        {previewChannels.map((channel) => {
+                          const active = activePreviewChannel === channel
+                          return (
+                            <button
+                              key={channel}
+                              type="button"
+                              role="option"
+                              aria-selected={active}
+                              data-testid={`chat-channel-${channel}`}
+                              disabled={busy}
+                              onClick={() => {
+                                setChannelMenuOpen(false)
+                                void load(data?.threads.find((t) => t.channel === channel)?.key ?? null)
+                              }}
+                              className={`flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-[12px] transition-colors cursor-pointer ${
+                                active
+                                  ? 'bg-[#f5f4f1] font-medium text-[#0b0b0b]'
+                                  : 'text-[#4e4942] hover:bg-[#f5f4f1] hover:text-[#0b0b0b]'
+                              }`}
+                            >
+                              <span className="truncate">{previewChannelLabel(channel)}</span>
+                              {active ? (
+                                <CheckIcon className="h-3.5 w-3.5 shrink-0 text-[#0b0b0b]" />
+                              ) : null}
+                            </button>
+                          )
+                        })}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+
+                <button
+                  type="button"
+                  disabled={busy}
+                  aria-label="Refresh"
+                  data-testid="chat-refresh-btn"
+                  onClick={() => void load(data?.selected ?? null)}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[#eae7e1] bg-[#ffffff] px-3 text-[11.5px] font-medium text-[#4e4942] transition-colors hover:border-[#b8b0a4] hover:bg-[#f5f4f1] hover:text-[#0b0b0b] disabled:opacity-45 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b]"
+                >
+                  <RefreshIcon className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} />
+                  <span className="hidden sm:inline">Refresh</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Optional thread selector when legacy multi-thread directory is returned */}
+          {selected && threads.length > 1 ? (
+            <div className="shrink-0 border-b border-[#eae7e1] bg-[#f5f4f1] px-4 py-1.5">
+              <select
+                className="max-w-full rounded-md border border-[#eae7e1] bg-[#ffffff] px-2.5 py-1 text-xs font-medium text-[#0b0b0b]"
+                aria-label="Conversation"
+                data-testid="chat-thread-select"
+                disabled={busy}
+                value={selected.key}
+                onChange={(event) => void load(event.target.value)}
+              >
+                {threads.map((t, index) => (
+                  <option key={t.key} value={t.key}>
+                    {threadLabel(t, index)}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : null}
+
+          {data?.partial ? (
+            <div
+              role="status"
+              className="shrink-0 border-b border-[#eae7e1] bg-[#f5f4f1] px-4 py-1.5 text-[11.5px] text-[#5c564e]"
+            >
+              Some channel history is unavailable. Refresh to try again.
+            </div>
+          ) : null}
+
+          {busy && retry > 0 ? (
+            <div
+              role="status"
+              className="shrink-0 border-b border-[#eae7e1] bg-[#f5f4f1] px-4 py-1.5 text-[11.5px] text-[#5c564e]"
+            >
+              Reconnecting to chats…
+            </div>
+          ) : null}
+
+          {/* Message Timeline Body */}
+          <div className="relative min-h-0 flex-1 bg-[#ffffff]">
+            {!data ? (
+              <div className="h-full overflow-hidden px-4 py-4">
+                {busy && !retry ? (
+                  <LiveChatMessageSkeleton variant="initial" />
+                ) : !error ? (
+                  <div
+                    data-testid="chat-empty-state"
+                    className="mx-auto my-10 max-w-[296px] rounded-[16px] border border-[#eae7e1] bg-[#f5f4f1] px-5 py-7 text-center"
+                  >
+                    <span className="mx-auto mb-3 inline-flex h-10 w-10 items-center justify-center rounded-full border border-[#eae7e1] bg-[#ffffff] text-[#0b0b0b]">
+                      <MessageBubbleIcon className="h-[19px] w-[19px]" />
+                    </span>
+                    <p className="m-0 font-serif text-[16px] font-normal text-[#0b0b0b]">
+                      No conversations yet
+                    </p>
+                  </div>
+                ) : null}
+              </div>
+            ) : data.empty_reason === 'chat_not_configured' ? (
+              <div className="flex h-full items-center justify-center px-4 py-10">
+                <div
+                  role="status"
+                  className="mx-auto max-w-[320px] rounded-[16px] border border-[#eae7e1] bg-[#f5f4f1] px-5 py-7 text-center"
+                >
+                  <span className="mx-auto mb-3 inline-flex h-10 w-10 items-center justify-center rounded-full border border-[#eae7e1] bg-[#ffffff] text-[#0b0b0b]">
+                    <MessageBubbleIcon className="h-[19px] w-[19px]" />
+                  </span>
+                  <p className="m-0 font-serif text-[16px] font-normal text-[#0b0b0b]">
+                    Chat history unavailable
+                  </p>
+                  <p className="m-0 mt-1.5 text-[12px] leading-relaxed text-[#7c756b]">
+                    Chat history is unavailable because Live Chat is not configured.
+                  </p>
+                </div>
+              </div>
+            ) : data.empty_reason === 'missing_customer_email' ? (
+              <div className="flex h-full items-center justify-center px-4 py-10">
+                <div
+                  data-testid="preview-chat-missing-email"
+                  className="mx-auto max-w-[340px] rounded-[16px] border border-[#eae7e1] bg-[#f5f4f1] px-5 py-7 text-center"
+                >
+                  <span className="mx-auto mb-3 inline-flex h-10 w-10 items-center justify-center rounded-full border border-[#eae7e1] bg-[#ffffff] text-[#0b0b0b]">
+                    <MessageBubbleIcon className="h-[19px] w-[19px]" />
+                  </span>
+                  <p className="m-0 font-serif text-[16px] font-normal text-[#0b0b0b]">
+                    No customer email on file
+                  </p>
+                  <p className="m-0 mt-1.5 text-[12px] leading-relaxed text-[#7c756b]">
+                    Chat history is matched by customer email. This customer does not have a valid email address, so no conversations were queried.
+                  </p>
+                </div>
+              </div>
+            ) : !selected ? (
+              <div className="flex h-full items-center justify-center px-4 py-10">
+                <div
+                  data-testid="chat-empty-state"
+                  className="mx-auto max-w-[296px] rounded-[16px] border border-[#eae7e1] bg-[#f5f4f1] px-5 py-7 text-center"
+                >
+                  <span className="mx-auto mb-3 inline-flex h-10 w-10 items-center justify-center rounded-full border border-[#eae7e1] bg-[#ffffff] text-[#0b0b0b]">
+                    <MessageBubbleIcon className="h-[19px] w-[19px]" />
+                  </span>
+                  <p className="m-0 font-serif text-[16px] font-normal text-[#0b0b0b]">
+                    No conversations yet
+                  </p>
+                  <p className="m-0 mt-1.5 text-[12px] leading-relaxed text-[#7c756b]">
+                    This customer has no recorded messages yet.
+                  </p>
+                </div>
+              </div>
+            ) : (
               <div
                 ref={transcript}
-                style={{overflowAnchor:'none'}}
+                style={{ overflowAnchor: 'none' }}
                 onScroll={onTranscriptScroll}
                 tabIndex={0}
                 role="region"
                 aria-label="Messages"
                 data-testid="chat-transcript"
-                className="h-[min(58dvh,560px)] min-h-64 space-y-4 overflow-y-auto overscroll-contain p-4 sm:p-6"
+                className={`h-full overscroll-contain px-4 py-4 sm:px-5 ${
+                  busy && data.messages.length === 0 ? 'overflow-hidden' : 'overflow-y-auto'
+                }`}
               >
-                {hasEarlier && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    data-testid="chat-earlier-btn"
-                    onClick={() => movePage(true)}
-                    className="mx-auto flex items-center gap-1 py-2 text-xs font-medium underline underline-offset-4 cursor-pointer"
-                  >
-                    <ArrowUp size={13} aria-hidden />{busy ? 'Loading…' : 'Earlier messages'}
-                  </button>
-                )}
-                {!busy && !data.messages.length && !data.partial && (
-                  <p data-testid="chat-empty-state" className="py-8 text-center text-sm">
-                    {data.earlier ? 'No matches in this page. Check earlier messages.' :
-                      selected.channel === 'all' ? 'No conversations yet.' : 'No messages on this channel.'}
-                  </p>
-                )}
+                {hasEarlier ? (
+                  <div className="flex justify-center pb-3">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      data-testid="chat-earlier-btn"
+                      onClick={() => movePage(true)}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-[#eae7e1] bg-[#f5f4f1] px-3.5 py-1 text-[11px] font-medium text-[#4e4942] transition-colors hover:border-[#b8b0a4] hover:text-[#0b0b0b] disabled:opacity-50 cursor-pointer"
+                    >
+                      <ArrowUpIcon className="h-3 w-3" />
+                      <span>{busy ? 'Loading…' : 'Load earlier messages'}</span>
+                    </button>
+                  </div>
+                ) : null}
+
                 {busy && data.messages.length === 0 ? (
-                  <p role="status" className="text-center text-sm text-[#595959] py-8">
-                    Loading messages…
-                  </p>
+                  <LiveChatMessageSkeleton variant="initial" />
+                ) : !data.messages.length && !data.partial ? (
+                  <div
+                    data-testid="chat-empty-state"
+                    className="mx-auto my-10 max-w-[296px] rounded-[16px] border border-[#eae7e1] bg-[#f5f4f1] px-5 py-7 text-center"
+                  >
+                    <span className="mx-auto mb-3 inline-flex h-10 w-10 items-center justify-center rounded-full border border-[#eae7e1] bg-[#ffffff] text-[#0b0b0b]">
+                      <MessageBubbleIcon className="h-[19px] w-[19px]" />
+                    </span>
+                    <p className="m-0 font-serif text-[16px] font-normal text-[#0b0b0b]">
+                      {selected.channel === 'all' ? 'No conversations yet' : `No ${channels[selected.channel]} messages`}
+                    </p>
+                    <p className="m-0 mt-1.5 text-[12px] leading-relaxed text-[#7c756b]">
+                      {data.earlier
+                        ? 'No matches in this page. Load earlier messages above.'
+                        : selected.channel === 'all'
+                          ? 'This customer has no recorded messages yet.'
+                          : 'Switch channels above to view conversations on other channels.'}
+                    </p>
+                  </div>
                 ) : (
-                  messages
+                  previewMessages
                 )}
+
                 {newerButton}
               </div>
-            </div>
-          </>
-        )}
+            )}
+          </div>
+
+          {/* Strict Read-Only Footer (replaces composer; zero write controls) */}
+          <div
+            data-testid="chat-readonly-footer"
+            className="shrink-0 border-t border-[#eae7e1] bg-[#f5f4f1] px-4 py-2.5 text-center"
+          >
+            <p className="m-0 text-[11px] tracking-[0.02em] text-[#7c756b]">
+              Read-only customer view
+            </p>
+          </div>
+        </div>
       </div>
     )
   }

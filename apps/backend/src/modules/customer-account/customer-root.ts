@@ -121,9 +121,7 @@ function deniedLegacyMailbox(key:string,masterGrant=false) {
       WHERE e.email_normalized=${key} AND e.email_status='active' OFFSET 1)`
 }
 
-// undefined means the mailbox is still served by the legacy directory.
-// null is an explicit denial and must never fall through to direct Flow.
-export async function customerOrderAccess(db: Connection, id: string, email: string | null) {
+async function customerAccess(db: Connection, id: string, email: string | null, formalOrders: boolean) {
   if (!await hasCustomerMaster(db)) return undefined
   const { rows } = await db.query(`SELECT 1 FROM public.d4u_customer_identity
     WHERE email_normalized=$1 OR medusa_customer_id=$2 LIMIT 1`, [email,id])
@@ -131,7 +129,17 @@ export async function customerOrderAccess(db: Connection, id: string, email: str
     if (email && (await db.query(`SELECT 1 WHERE ${deniedLegacyMailbox('$1')}`,[email])).rows.length) return null
     return undefined
   }
-  return email ? resolveRootCustomer(db, { email, medusa_customer_id:id }) : null
+  return email ? resolveFamily(db, { email, medusa_customer_id:id }, formalOrders) : null
+}
+
+// undefined means the mailbox is still served by the legacy directory.
+// null is an explicit denial and must never fall through to direct Flow.
+export function customerOrderAccess(db: Connection, id: string, email: string | null) {
+  return customerAccess(db, id, email, false)
+}
+
+export function customerChatAccess(db: Connection, id: string, email: string | null) {
+  return customerAccess(db, id, email, true)
 }
 
 // An ambiguous staging mailbox must not be sent to the direct email lookup.

@@ -121,6 +121,29 @@ test('POST /store/account/chat-session verifies the actor and keeps Flow decisio
     await restricted()
     await pg.exec("UPDATE d4u_customer_auth_identity SET email_verified=true WHERE id='test'")
   })
+  await t.test('resolved C1 ignores stale C1_MULTI_CUS order staging while unresolved conflicts stay web-only',async()=>{
+    await pg.exec(`UPDATE d4u_customer_profile SET crm_id='84001',audit_status='clean' WHERE customer_no='CUS1';
+      INSERT INTO d4u_customer_profile(customer_no,crm_id,audit_status) VALUES ('CUS_OLD','84002','no_email');
+      INSERT INTO d4u_customer_identity(id,customer_no,email_normalized,medusa_customer_id,status)
+        VALUES ('CID_'||repeat('B',32),'CUS_OLD','demo.phase4@test.365d4u.com','cus_account','revoked');
+      INSERT INTO d4u_flow_customer_staging(flow_cus_id,crm_id) VALUES ('CUS1','84001'),('CUS_OLD','84002');
+      INSERT INTO d4u_flow_customer_email(id,flow_cus_id,email_normalized,linked_customer_id,email_status,crm_id)
+        VALUES ('FCE_'||repeat('A',32),'CUS1','demo.phase4@test.365d4u.com','cus_account','active','84001'),
+          ('FCE_'||repeat('B',32),'CUS_OLD','demo.phase4@test.365d4u.com','cus_account','revoked','84002');
+      INSERT INTO d4u_flow_order_staging(id,source_key,flow_product_no,flow_cus_id,order_no,status,flow_email_normalized,audit_bucket,link_source,issue_flags)
+        VALUES ('FS_'||repeat('A',32),'stale-c1','p1','CUS_OLD','CD1','New','demo.phase4@test.365d4u.com','C1_MULTI_CUS','hold','["multi_cus_same_email"]')`)
+    const resolved = await request(200)
+    assert.equal(resolved?.allow_crm_history,true)
+    assert.equal(resolved?.flow_crm_id,'84001')
+    assert.equal(resolved?.cus_code,'CUS1')
+
+    await pg.exec("UPDATE d4u_customer_identity SET status='conflict' WHERE customer_no='CUS_OLD'")
+    await restricted()
+    await pg.exec("UPDATE d4u_customer_identity SET status='revoked' WHERE customer_no='CUS_OLD'")
+    await pg.exec("UPDATE d4u_flow_customer_email SET email_status='active' WHERE flow_cus_id='CUS_OLD'")
+    await restricted()
+    await pg.exec("DELETE FROM d4u_flow_order_staging; DELETE FROM d4u_flow_customer_email; DELETE FROM d4u_flow_customer_staging; DELETE FROM d4u_customer_identity WHERE customer_no='CUS_OLD'; DELETE FROM d4u_customer_profile WHERE customer_no='CUS_OLD'; UPDATE d4u_customer_profile SET audit_status='ok' WHERE customer_no='CUS1'")
+  })
   await t.test('conflict, revoked identity and cleared staging ID only grant web chat',async()=>{
     await pg.exec("UPDATE d4u_customer_profile SET audit_status='conflict_multi_cus'")
     await restricted()

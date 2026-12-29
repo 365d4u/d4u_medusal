@@ -868,6 +868,38 @@ describe('Item 481: Read-Only Preview Chat History BFF, Binary Media Proxy & Cli
     assert.match(chatSrc, /if \(!readCtx\.readOnlyPreview && liveChat\?\.enabled\)\s*\{[\s\S]*?<OmniLiveChat[\s\S]*?\}\s*return <ChatContent ctx=\{shellCtx\} \/>/)
     assert.equal(chatSrc.includes('if (isPreview) {\n        return previewBuildMediaUrl ? previewBuildMediaUrl(key) : null\n      }'), true)
 
+    // Haute Atelier read-only preview UI: OmniLiveChat-aligned bubbles, All Channels dropdown,
+    // external channel micro-tags (omitting live_chat), 5-minute grouping, and zero write controls.
+    const previewMessagesMatch = chatSrc.match(/const previewMessages = isPreview[\s\S]*?\n    : null/)
+    assert.ok(previewMessagesMatch, 'Missing previewMessages timeline in AccountChatHistory.tsx')
+    const previewRowMatch = chatSrc.match(/const PreviewMessageRow = memo\([\s\S]*?\n\}\)\n\nconst Message/)
+    assert.ok(previewRowMatch, 'Missing PreviewMessageRow in AccountChatHistory.tsx')
+    const previewBlockMatch = chatSrc.match(/if \(isPreview\) \{[\s\S]*?data-testid="chat-readonly-footer"[\s\S]*?\n  \}/)
+    assert.ok(previewBlockMatch, 'Missing isPreview Haute Atelier block in AccountChatHistory.tsx')
+    const previewMarkup = `${previewRowMatch![0]}\n${previewMessagesMatch![0]}\n${previewBlockMatch![0]}`
+
+    assert.equal(previewMarkup.includes('365D4U Concierge'), true)
+    assert.equal(previewMarkup.includes('Read-only Preview'), true)
+    assert.equal(previewMarkup.includes('Read-only customer view'), true)
+    assert.equal(previewMarkup.includes('Load earlier messages'), true)
+    assert.equal(previewMarkup.includes('data-testid="chat-channel-filter-trigger"'), true)
+    assert.equal(previewMarkup.includes('data-testid="chat-channel-menu"'), true)
+    assert.equal(previewMarkup.includes('role="listbox"'), true)
+    assert.equal(previewMarkup.includes('role="option"'), true)
+    assert.equal(chatSrc.includes("return channel === 'all' ? 'All Channels' : channels[channel]"), true)
+    assert.equal(chatSrc.includes('const PREVIEW_GROUP_WINDOW_MS = 5 * 60 * 1000'), true)
+    assert.equal(previewMarkup.includes('formatChannelHeaderTag(message.channel)'), true)
+    assert.equal(previewMarkup.includes('data-testid="chat-message-channel"'), true)
+    assert.equal(previewMarkup.includes('data-testid="chat-date-divider"'), true)
+    assert.equal(previewMarkup.includes('data-testid="chat-support-avatar"'), true)
+    assert.equal(previewMarkup.includes('bg-[#0b0b0b] text-white'), true)
+    assert.equal(previewMarkup.includes('border-[#eae7e1] bg-[#f5f4f1] text-[#0b0b0b]'), true)
+    assert.equal(/backdrop-blur|backdrop-filter/i.test(previewMarkup), false)
+
+    // Strict zero write controls inside preview markup: no input/textarea/form/composer/send/upload/emoji/reply/edit/recall.
+    assert.equal(/<input\b|<textarea\b|<form\b|contentEditable/i.test(previewMarkup), false)
+    assert.equal(/SendArrowIcon|EmojiIcon|EditPencilIcon|UnsendIcon|ReplyIcon|live-chat-input|live-chat-send-btn|live-chat-attach-btn/i.test(previewMarkup), false)
+
     const previewViewSrc = readFileSync(
       path.join(WEB_ROOT, 'src/components/account/PreviewOrdersViewClient.tsx'),
       'utf8'
