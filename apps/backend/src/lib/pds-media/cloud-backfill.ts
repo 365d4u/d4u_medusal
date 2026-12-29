@@ -166,6 +166,13 @@ type Receipt = {
   version_hint:string|null,r2_sha256:string|null,bytes:string|null
 }
 
+// Before scan reasons were recorded, an ineligible scan left last_error NULL.
+export function isStandardRecoveryReceipt(row:Pick<Receipt,'drive_id'|'status'|'last_error'|'stage_media_id'|'committed_url'>) {
+  return row.drive_id==='1070' && row.status==='skipped_ineligible' &&
+    (row.last_error===null || row.last_error==='stage_guard') &&
+    row.stage_media_id===null && row.committed_url===null
+}
+
 // A failed live overwrite can clear the output while retaining its published link.
 function retainedDigest(row:Receipt) {
   if (row.r2_sha256 && /^[a-f0-9]{64}$/.test(row.r2_sha256)) return row.r2_sha256
@@ -227,8 +234,7 @@ async function inspect(db:Pool|PoolClient,files:Source[],lock=false,recover?:str
     if (!pending.length) return skip('already_committed')
     if (recover) {
       // Require the complete, unchanged set of previously blocked files, also under the order lock.
-      const blocked = new Map(prior.filter(r=>r.drive_id==='1070' && r.status==='skipped_ineligible' &&
-        r.last_error==='stage_guard' && !r.stage_media_id && !r.committed_url).map(r=>[r.pds_file_id,r.pds_sha1]))
+      const blocked = new Map(prior.filter(isStandardRecoveryReceipt).map(r=>[r.pds_file_id,r.pds_sha1]))
       if (blocked.size!==pending.length || pending.some(f=>blocked.get(f.file.file_id)!==f.file.content_hash))
         return skip('recovery_mismatch')
     }

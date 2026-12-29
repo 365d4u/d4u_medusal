@@ -54,7 +54,28 @@ Graphile 用结构化 crontab 注册带点任务名。四项优先级均为 80�
 
 标品与定制单均支持五个素材阶段。增量任务重新发现 `skipped_ineligible` 文件时会重评资格，即使内容哈希未变。搜索只覆盖创建或更新时间落在回看窗口内的文件。窗口外的文件不会因为订单资格变化自动重新出现。无需重置扫描水位，也不要批量修改回执状态。
 
-上线后先在授权环境只读核查。按实际单号和阶段替换示例值，保留查询结果作前后对照。单号需唯一，订单必须是未删除、未取消、非测试标品。核实 `1070` 上待恢复的两条回执均为 `skipped_ineligible / stage_guard`，没有已发布关联。仅凭旧原因码无法证明当时被拦的原因。
+历史增量扫描可能留下 `last_error IS NULL` 或 `last_error = 'stage_guard'` 两种回执。旧版扫描只写跳过状态，更新时清空原因。自 `40ca3820` 起，扫描会记录资格检查失败的原因码。定向补导仅接受这两种值，其他原因（包括回收站、同单重复及未知错误码）均不进入补导。
+
+上线后可在授权环境执行以下只读盘点，按标品订单和阶段汇总全部历史跳过记录。清单保留测试单、已删除订单、有发布地址及其他错误码的记录，便于核查。候选数量只反映回执条件，仍需逐单确认归属、订单状态和阶段保护。
+
+```sql
+SELECT o.id AS order_id, o.order_no, o.status AS order_status, o.is_test, o.deleted_at,
+       f.stage_bucket, count(*) AS skipped_files,
+       count(*) FILTER (WHERE f.committed_url IS NULL AND
+         (f.last_error IS NULL OR f.last_error = 'stage_guard')) AS candidate_files,
+       count(*) FILTER (WHERE f.last_error IS NULL) AS missing_reason_files,
+       array_agg(DISTINCT f.last_error) FILTER (WHERE f.last_error IS NOT NULL) AS reasons
+FROM d4u_pds_media_file f
+JOIN d4u_order o ON upper(btrim(o.order_no)) = f.order_no
+WHERE o.fulfillment_mode = 'standard'
+  AND f.drive_id = '1070' AND f.status = 'skipped_ineligible'
+  AND f.stage_bucket IN ('sketch','cad','wax','casting')
+  AND f.stage_media_id IS NULL
+GROUP BY o.id, o.order_no, o.status, o.is_test, o.deleted_at, f.stage_bucket
+ORDER BY o.order_no, o.id, f.stage_bucket;
+```
+
+选定范围后，按实际单号和阶段替换下方示例值，保留查询结果作前后对照。单号需唯一，订单必须是未删除、未取消、非测试标品。核实 `1070` 上待恢复的两条回执均为 `skipped_ineligible`，`last_error` 为 SQL `NULL` 或 `stage_guard`，且 `stage_media_id` 和 `committed_url` 均为 SQL `NULL`。仅凭旧原因码无法证明当时被拦的原因。
 
 ```sql
 BEGIN TRANSACTION READ ONLY;

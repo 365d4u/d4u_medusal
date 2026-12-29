@@ -219,7 +219,7 @@ test('cloud backfill against isolated PG17 and JSON-only fake endpoints',async t
     assert.equal(logs.at(-1).skipped.needs_review_capacity,30)
   })
   assert.deepEqual(await sql('SELECT * FROM d4u_order_progress_queue'),[])
-  await t.test('targeted recovery rechecks old standard stage_guard receipts only, then becomes a no-op',async()=>{
+  await t.test('targeted recovery accepts historical NULL and stage_guard reasons, then becomes a no-op',async()=>{
     const order=no(15)
     tree.stages.push(folder(order,order))
     tree[order]=[]
@@ -239,11 +239,19 @@ test('cloud backfill against isolated PG17 and JSON-only fake endpoints',async t
     await recover(false)
     assert.equal(logs.at(-1).pending,2)
     assert.deepEqual(downloads,[])
-    await sql("UPDATE d4u_pds_media_file SET last_error='pds_recycle_bin' WHERE pds_file_id='view1'")
-    await recover(true)
-    assert.equal(logs.at(-2).skipped.recovery_mismatch,2)
-    assert.deepEqual(downloads,[])
-    await sql("UPDATE d4u_pds_media_file SET last_error='stage_guard' WHERE pds_file_id='view1'")
+    await sql("UPDATE d4u_pds_media_file SET last_error=NULL WHERE pds_file_id='view2'")
+    await recover(false)
+    assert.equal(logs.at(-1).pending,2)
+    for (const reason of ['other_error','pds_recycle_bin']) {
+      await sql("UPDATE d4u_pds_media_file SET last_error=$1 WHERE pds_file_id='view1'",[reason])
+      await recover(true)
+      assert.equal(logs.at(-2).skipped.recovery_mismatch,2)
+      assert.deepEqual(downloads,[])
+      assert.deepEqual(await media(15),[])
+    }
+    await sql("UPDATE d4u_pds_media_file SET last_error=NULL WHERE pds_file_id='view1'")
+    await recover(false)
+    assert.equal(logs.at(-1).pending,2)
     assert.equal(await recover(true),0)
     assert.deepEqual((await media(15)).map(m=>m.gallery_kind),['sketch','sketch'])
     assert.equal(await recover(true),0)

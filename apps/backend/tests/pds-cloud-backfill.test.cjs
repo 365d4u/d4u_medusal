@@ -1,7 +1,19 @@
 const {test} = require('node:test')
 const assert = require('node:assert/strict')
 const {spawnSync} = require('node:child_process')
-const {runBackfill,parseStandardRecovery} = require('../.medusa/server/src/lib/pds-media/cloud-backfill')
+const {runBackfill,parseStandardRecovery,isStandardRecoveryReceipt} = require('../.medusa/server/src/lib/pds-media/cloud-backfill')
+
+test('recovery only accepts unpublished 1070 skips with a legacy NULL or stage_guard reason',()=>{
+  const row={drive_id:'1070',status:'skipped_ineligible',stage_media_id:null,committed_url:null}
+  for (const last_error of [null,'stage_guard']) {
+    const eligible={...row,last_error}
+    assert.equal(isStandardRecoveryReceipt(eligible),true)
+    for (const change of [{drive_id:'1040'},{status:'skipped_protected'},{stage_media_id:'m1'},{committed_url:'https://example.test/media'}])
+      assert.equal(isStandardRecoveryReceipt({...eligible,...change}),false)
+  }
+  for (const last_error of ['other_error','pds_recycle_bin','same_order_duplicate','',undefined])
+    assert.equal(isStandardRecoveryReceipt({...row,last_error}),false)
+})
 
 test('recovery targets one exact 1070 order and stage',()=>{
   assert.equal(parseStandardRecovery('CD26DEC1667:sketch'),'CD26DEC1667:sketch')

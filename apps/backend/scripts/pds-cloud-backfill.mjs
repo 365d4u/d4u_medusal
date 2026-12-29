@@ -6,7 +6,7 @@ const require = createRequire(import.meta.url)
 const log = data=>console.log(JSON.stringify(data))
 const usage = `node scripts/pds-cloud-backfill.mjs --months 2026-08,2025-01 (--dry-run | --apply)
   [--kinds stages,finished] [--concurrency 13] [--limit-orders N] [--recover-standard ORDER:STAGE] [--env-file .env]
-  Recovery requires --kinds stages and one month, and only retries skipped stage_guard receipts.
+  Recovery requires --kinds stages and one month. Only unpublished skipped_ineligible receipts with NULL or stage_guard reasons qualify.
   Months in 2025 or 2026. Order limit spans the whole run. Concurrency 1..13.
   Dry run lists PDS metadata and reads SQL only. Estimates assume 10s/image and 60s/video.
   Apply uses the backfill pool and commits complete stages. Exit 1 on processing failures.`
