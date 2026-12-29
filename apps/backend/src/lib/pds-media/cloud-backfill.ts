@@ -7,7 +7,7 @@ import { orderStageMediaKey, orderStageMediaMaxBytes, type OrderStageMediaBucket
 import { websiteTransaction } from '../../worker/enqueue'
 import { classify, mediaType, orderNumber, skipFinishedFolder } from './classifier'
 import { fileSchema, pds, prefix, processor } from './client'
-import { commitVerified } from './commit'
+import { activeReceipt, commitVerified } from './commit'
 import { pdsMime } from '../pds-order-media-storage'
 
 type Kind = 'stages'|'finished'
@@ -55,6 +55,7 @@ async function scan(month:string,kind:Kind,selected:Set<string>,limit:number,pau
       const page = pageSchema.parse(await retry(()=>pds(drive,'list',{parent_file_id,marker,
         limit:200,order_by:'name',order_direction:'ASC'}),pause))
       for (const row of page.items) {
+        if (row.trashed===true) continue
         if ((row.drive_id && row.drive_id!==drive) || (row.parent_file_id && row.parent_file_id!==parent_file_id))
           throw Error('Invalid path')
         items.push(row)
@@ -199,9 +200,8 @@ async function inspect(db:Pool|PoolClient,files:Source[],lock=false) {
     if (group.some(f=>f.review)) return skip('needs_review_rework')
     const prior = stages.get(key(group[0])) ?? []
     if (prior.some(r=>['pending','processing','processed'].includes(r.status))) return skip('live_in_progress')
-    const covered = new Set(prior.filter(r=>r.status==='committed' &&
-      state.media.some(m=>m.source_system==='pds_order_media' && m.media_url===r.committed_url &&
-        m.updated_at===r.committed_stamp)).map(r=>r.pds_sha1))
+    const active = prior.filter(r=>activeReceipt(state,r))
+    const covered = new Set(active.map(r=>r.pds_sha1))
     const pending:Source[] = []
     for (const f of group) {
       const row = identities.get(f.drive+':'+f.file.file_id)
@@ -209,19 +209,20 @@ async function inspect(db:Pool|PoolClient,files:Source[],lock=false) {
       if (row) {
         if (row.order_no!==order || row.stage_bucket!==stage || row.media_kind!==f.kind ||
           (row.source_updated_at && row.source_updated_at>new Date(f.file.updated_at))) return skip('needs_review_version')
-        if (row.status==='committed' && row.pds_sha1===f.file.content_hash &&
-          (row.stage_media_id || state.media.some(m=>m.source_system==='pds_order_media' &&
-            m.media_url===row.committed_url))) continue
+        // Do not resurrect a deleted item just because its unchanged source still exists.
+        if (row.status==='committed' && row.pds_sha1===f.file.content_hash) continue
+        if (!row.stage_media_id && !row.committed_url && covered.has(f.file.content_hash)) continue
         if (row.stage_media_id && !state.media.some(m=>m.id===row.stage_media_id && m.media_url===row.committed_url &&
           m.updated_at===row.committed_stamp && m.source_system==='pds_order_media')) return skip('needs_review_version')
       }
       pending.push(f)
+      covered.add(f.file.content_hash)
     }
     if (!pending.length) return skip('already_committed')
     // Before conversion the output digest is unknown. Count distinct additions conservatively,
     // projecting linked overwrites as retained. commitVerified repeats decide with actual digests.
     const changed = new Set(pending.map(f=>f.drive+':'+f.file.file_id))
-    const retained = prior.filter(r=>r.status==='committed' && !changed.has(r.drive_id+':'+r.pds_file_id))
+    const retained = active.filter(r=>!changed.has(r.drive_id+':'+r.pds_file_id))
     const candidates = [
       ...retained.map(r=>({order_no:order,stage,media_type:r.media_kind,source_file_id:r.pds_file_id,
         source_revision_id:null,content_sha256:retainedDigest(r),byte_size:Number(r.bytes),version_hint:r.version_hint,
@@ -282,10 +283,13 @@ async function publish(db:Pool,group:Source[],stamp:string,outputs:Map<Source,Ou
       verified.add(row.generation)
     }
     await commitVerified(tx,{order_no:order,stage_bucket:stage},verified,'backfill')
-    const saved = await tx.query(`SELECT generation FROM d4u_pds_media_file
+    const saved = await tx.query(`SELECT generation,status FROM d4u_pds_media_file
       WHERE order_no=$1 AND stage_bucket=$2 AND generation=ANY($3::uuid[])
-      AND status='committed' AND committed_url IS NOT NULL AND committed_stamp IS NOT NULL`,[order,stage,[...verified]])
+      AND ((status='committed' AND committed_url IS NOT NULL AND committed_stamp IS NOT NULL)
+        OR (status='needs_review' AND last_error='shared_content')
+        OR (status='skipped_ineligible' AND last_error='same_order_duplicate'))`,[order,stage,[...verified]])
     if (saved.rowCount!==verified.size) throw Error('Incomplete stage')
+    if (saved.rows.some(r=>r.status==='needs_review')) return 'needs_review'
     return 'committed'
   })
 }

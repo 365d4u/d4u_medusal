@@ -7,11 +7,25 @@ import { verifyStageUpload } from '../order-stage-media-upload'
 import { pdsMime, pdsStorage } from '../pds-order-media-storage'
 import { websiteTransaction } from '../../worker/enqueue'
 
+// A deleted or replaced gallery item must not be replayed as a new candidate.
+// Shared backfill receipts have no ID and need both the canonical URL and exact stamp.
+export function activeReceipt(state:StageState,row:Record<string,any>) {
+  if (row.status!=='committed' || !row.r2_sha256) return false
+  const url = orderStageMediaOrigin+'/'+orderStageMediaKey({stage_bucket:state.stage,
+    content_sha256:row.r2_sha256,content_type:pdsMime(row.media_kind)})
+  return state.media.some(m=>m.order_id===state.order.id && m.order_no===state.order.order_no &&
+    m.source_system==='pds_order_media' && m.is_visible && m.media_url===url &&
+    (row.stage_media_id ? m.id===row.stage_media_id :
+      row.committed_url===url && m.updated_at===row.committed_stamp))
+}
+
 export function guard(state?:StageState) {
-  if (!state) return 'skipped_ineligible'
+  if (!state) return {status:'skipped_ineligible',reason:'stage_guard'}
   const reason = protection(state)
-  if (reason==='needs_review_hidden_stage') return 'needs_review'
-  if (reason) return 'skipped_protected'
+  if (reason==='needs_review_hidden_stage') return {status:'needs_review',reason}
+  if (reason==='skipped_existing_other_source' && state.media.some(m=>m.source_system==='legacy_shipping_media'))
+    return {status:'skipped_protected',reason:'legacy_shipping_media'}
+  if (reason) return {status:'skipped_protected',reason}
 }
 const newId = (prefix:string)=>prefix+'_'+randomBytes(16).toString('hex').toUpperCase()
 const stageRef = z.object({order_no:z.string(),stage_bucket:z.enum(ORDER_STAGE_MEDIA_BUCKETS)})
@@ -54,8 +68,8 @@ export async function commitVerified(tx:PoolClient, ref:z.infer<typeof stageRef>
     const args = [order_no,stage]
     await tx.query('SELECT id FROM d4u_order WHERE upper(btrim(order_no))=$1 ORDER BY id FOR UPDATE',[order_no])
     const {rows:all} = await tx.query(rowsSql+' FOR UPDATE',args)
-    const files = all.filter(ready)
-    if (!files.length || files.some(r=>!verified.has(r.generation))) return
+    const processed = all.filter(ready)
+    if (!processed.length || processed.some(r=>!verified.has(r.generation))) return
     // Every successful poll schedules another commit. Wait for sibling views to avoid splitting revisions.
     if (all.some(r=>['pending','processing'].includes(r.status))) return
     const state = (await loadStages(tx,[order_no]))(order_no,stage)
@@ -63,9 +77,36 @@ export async function commitVerified(tx:PoolClient, ref:z.infer<typeof stageRef>
       await tx.query(`UPDATE d4u_pds_media_file SET status=$3,last_error=$4,updated_at=now()
         WHERE order_no=$1 AND stage_bucket=$2 AND status='processed'`,[...args,status,reason])
     }
-    const protectedStatus = guard(state)
-    if (!state || protectedStatus) return stop('stage_guard',protectedStatus)
+    const blocked = guard(state)
+    if (blocked) return stop(blocked.reason,blocked.status)
+    if (!state) return
     const order = state.order.id
+    // Order locks cannot serialize two different orders publishing the same content.
+    // Acquire all content locks in one stable order before checking either fingerprint.
+    const urls = processed.map(f=>orderStageMediaOrigin+'/'+f.r2_key)
+    const hashes = processed.map(f=>f.pds_sha1)
+    await tx.query(`SELECT pg_advisory_xact_lock(k) FROM (
+      SELECT DISTINCT hashtextextended(value,1) k FROM unnest($1::text[]) AS t(value) ORDER BY k
+    ) locks`,[[...urls,...hashes]])
+    const {rows:conflicts} = await tx.query(`SELECT pds_sha1,committed_url AS url FROM d4u_pds_media_file
+        WHERE order_no<>$1 AND status='committed' AND (pds_sha1=ANY($2::text[]) OR committed_url=ANY($3::text[]))
+      UNION ALL SELECT NULL,media_url FROM d4u_order_stage_media
+        WHERE order_id IS DISTINCT FROM $4 AND media_url=ANY($3::text[])`,[order_no,hashes,urls,order])
+    const covered = new Set(all.filter(r=>activeReceipt(state,r)).map(r=>r.pds_sha1))
+    const files:typeof processed = []
+    // Linked overwrites take precedence over unlinked duplicates already in the queue.
+    for (const f of [...processed].sort((a,b)=>Number(!!b.stage_media_id)-Number(!!a.stage_media_id))) {
+      const shared = conflicts.some(c=>c.pds_sha1===f.pds_sha1 || c.url===orderStageMediaOrigin+'/'+f.r2_key)
+      if (shared || (!f.stage_media_id && !f.committed_url && covered.has(f.pds_sha1))) {
+        f.status = shared ? 'needs_review' : 'skipped_ineligible'
+        await tx.query('UPDATE d4u_pds_media_file SET status=$2,last_error=$3,updated_at=now() WHERE generation=$1',
+          [f.generation,f.status,shared?'shared_content':'same_order_duplicate'])
+        continue
+      }
+      files.push(f)
+      covered.add(f.pds_sha1)
+    }
+    if (!files.length) return
     const targets = new Map<string,string>()
     // Validate every linked row before changing anything. Keep its original version and position.
     for (const f of files) {
@@ -78,7 +119,9 @@ export async function commitVerified(tx:PoolClient, ref:z.infer<typeof stageRef>
         [...targets.values()].includes(url)) return stop('receipt_changed')
       targets.set(old.id,url)
     }
-    const candidates = all.filter(r=>r.status==='committed' || ready(r))
+    // Shared receipts for a URL being replaced also cease to be active in this projection.
+    const projected = {...state,media:state.media.map(m=>({...m,media_url:targets.get(m.id) ?? m.media_url}))}
+    const candidates = all.filter(r=>activeReceipt(projected,r) || ready(r))
     const parsed = planRequest.safeParse({items:candidates.map(r=>({
       order_no,stage,media_type:r.media_kind,content_sha256:r.r2_sha256,byte_size:Number(r.bytes),
       width:r.width,height:r.height,version_hint:r.version_hint,source_file_id:r.pds_file_id,
@@ -87,7 +130,6 @@ export async function commitVerified(tx:PoolClient, ref:z.infer<typeof stageRef>
     }))})
     if (!parsed.success) return stop('invalid_candidate')
     // Project overwrites as retained files for capacity, timestamp and revision checks.
-    const projected = {...state,media:state.media.map(m=>({...m,media_url:targets.get(m.id) ?? m.media_url}))}
     const {plan,status} = decide(projected,parsed.data.items,'pds_worker')
     if (!plan && status!=='already_committed') return stop(status)
     if (plan?.items.some(item=>!files.some(f=>!f.stage_media_id && f.r2_key===item.r2_key)))
@@ -129,7 +171,7 @@ export async function commitVerified(tx:PoolClient, ref:z.infer<typeof stageRef>
         'SELECT 1 FROM d4u_pds_media_file WHERE stage_media_id=$1 AND generation<>$2',
         [receipt.id,f.generation])).rowCount
       if (receipts.length!==1 || (shared && (mode==='live' || f.stage_media_id))) {
-        await tx.query("UPDATE d4u_pds_media_file SET status='needs_review',last_error='shared_content' WHERE generation=$1",[f.generation])
+        await tx.query("UPDATE d4u_pds_media_file SET status='needs_review',last_error='shared_content',updated_at=now() WHERE generation=$1",[f.generation])
         continue
       }
       await tx.query(`UPDATE d4u_pds_media_file SET status='committed',stage_media_id=$2,committed_url=$3,

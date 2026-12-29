@@ -59,7 +59,8 @@ if (process.env.PDS_MEDIA_TEST_PG_DIR) test('PDS order media through the Medusa 
     if (!object) throw {$metadata:{httpStatusCode:404}}
     return object
   })
-  const {api} = await masterRouter(t,'/admin/order-media/pds-import')
+  const {api:request} = await masterRouter(t,'/admin/order-media')
+  const api:typeof request = (path,...args)=>request('/pds-import'+path,...args)
   await pg.query(`INSERT INTO d4u_customer_profile(customer_no) VALUES ('CUS734');
     INSERT INTO d4u_order(id,order_no,customer_no,origin,fulfillment_mode,status,title,current_stage,product_total_cents)
       SELECT 'id'||n,'CD'||n,'CUS734','legacy_flow',CASE WHEN n=7 THEN 'standard' ELSE 'bespoke' END,
@@ -90,6 +91,66 @@ if (process.env.PDS_MEDIA_TEST_PG_DIR) test('PDS order media through the Medusa 
   }
   const plan = async(n:number)=> (await api('/plan',200,{items:[item('CD'+n)],check_r2:false})).details[0].plan_token
   const commit = (plan_token:string,status=200)=>api('/commit',status,{plan_token,batch_id})
+  await t.test('PDS logs require settings read access and never grant import rights',async()=>{
+    await request('/pds-logs',401,undefined,false)
+    await request('/pds-logs',403)
+    await pg.query("UPDATE d4u_staff_direct_grant SET permissions='{custom-orders,email-log}'")
+    await request('/pds-logs',403)
+    for (const page of ['store-settings','store-settings-edit']) {
+      await pg.query('UPDATE d4u_staff_direct_grant SET permissions=ARRAY[$1::text]',[page])
+      assert.equal((await request('/pds-logs',200)).total,0)
+      for (const path of ['/plan','/presign','/commit']) await api(path,403,{})
+    }
+  })
+  await t.test('PDS logs filter, paginate and resolve only unique live orders without exposing receipts',async()=>{
+    const logs = (q='',status=200)=>request('/pds-logs?'+q,status)
+    await pg.query(`INSERT INTO d4u_pds_sync_state (drive_id,status,scanned_count,committed_count,last_error)
+        VALUES ('1070','idle',9,2,NULL),('1040','failed',3,0,'private-url');
+      INSERT INTO d4u_pds_media_file (drive_id,pds_file_id,order_no,stage_bucket,original_name,status,last_error,
+        media_kind,updated_at,pds_sha1,r2_key,committed_url,processor_job_id,pds_revision_id,r2_sha256)
+      SELECT drive,id,no,stage,name,status,err,'image',stamp,repeat('a',40),'secret-key','secret-url','secret-job',
+        'secret-revision',repeat('b',64) FROM (VALUES
+        ('1070','a','CD1','cad','Test_01.jpg','committed',NULL,now()),
+        ('1070','b','CD10','cad','Test_02.jpg','needs_review','needs_review_capacity',now()),
+        ('1070','c','CD9','cad','Test_03.jpg','skipped_ineligible','same_order_duplicate',now()),
+        ('1040','d','CD3','finished','movie.mp4','skipped_protected',NULL,now()),
+        ('1070','e','CD4','wax','private@example.com.jpg','failed','secret-error',now()),
+        ('1070','f','CD5','wax','张三_出蜡.jpg','committed',NULL,date_trunc('day',now(),'Asia/Shanghai')-interval '1 second'),
+        ('1070','g','CD6','cad','7.jpg','skipped_ineligible','pds_recycle_bin',now()-interval '8 days'),
+        ('1040','h','CD7','finished','8.jpg','failed','remote_failed',now()-interval '31 days')
+      ) AS v(drive,id,no,stage,name,status,err,stamp)`)
+    const page = await logs()
+    assert.deepEqual(page.drives.map(d=>[d.drive_id,d.status,d.scanned_count,d.committed_count,d.last_error]),
+      [['1040','failed',3,0,'unknown'],['1070','idle',9,2,null]])
+    assert.deepEqual([page.total,page.limit,page.offset],[6,30,0])
+    assert.deepEqual(page.rows.map(r=>r.original_name),['Test_01.jpg','Test_02.jpg','Test_03.jpg','movie.mp4','[redacted]','[redacted]'])
+    assert.deepEqual(page.summary,{needs_review:1,failed:1,skipped:2,committed_today:1,committed_in_range:2,total:6})
+    assert.deepEqual(page.rows.map(r=>[r.pds_file_id,r.order_id,r.reason_code]),[
+      ['a','id1','unknown'],['b',null,'capacity_limit'],['c',null,'same_order_duplicate'],
+      ['d','id3','admin_protected'],['e','id4','unknown'],['f','id5','unknown']])
+    assert.doesNotMatch(JSON.stringify(page),/secret|private|r2_key|committed_url|pds_sha1|processor_job_id|r2_sha256|pds_revision_id|generation|a{40}/)
+    const skipped = await logs('status=skipped&limit=1&offset=1')
+    assert.deepEqual([skipped.total,skipped.rows[0].pds_file_id,skipped.summary],[2,'d',page.summary])
+    const filtered = await logs('range=today&drive_id=1070&stage=cad&q=tEST_&status=needs_review')
+    assert.deepEqual([filtered.total,filtered.summary.total,filtered.rows[0].pds_file_id],[1,3,'b'])
+    assert.equal((await logs('range=today')).total,5)
+    assert.equal((await logs('range=30d&status=skipped')).rows.at(-1).reason_code,'recycle_bin')
+    assert.equal((await logs('range=all&status=failed&q=cd7')).rows[0].reason_code,'remote_failed')
+    assert.equal((await logs('q=%25%27%20OR%201%3D1--')).total,0)
+    assert.equal((await logs('limit=101&offset=300')).limit,100)
+    const reasons = [
+      ['shared_content','shared_content'],['needs_review_hidden_stage','hidden_stage'],
+      ['legacy_shipping_media','legacy_shipping_media'],['source_moved','source_moved'],
+      ['stage_guard','stage_guard'],['download_forbidden','download_forbidden'],
+      ['skipped_protected_admin_stage','admin_protected'],
+    ]
+    for (const [error,code] of reasons) {
+      await pg.query("UPDATE d4u_pds_media_file SET last_error=$1 WHERE pds_file_id='b'",[error])
+      assert.equal((await logs('status=needs_review')).rows[0].reason_code,code)
+    }
+    for (const q of ['limit=0','offset=-1','limit=3.5','stage=x','status=pending','drive_id=1','range=8d','q=a&q=b','x=1'])
+      await logs(q,400)
+  })
   await t.test('IAM rejects anonymous, forged and unauthorized users and accepts both page grants and CLI',async()=>{
     for (const route of ['/plan','/presign','/commit']) await api(route,401,{},false)
     await api('/plan',401,{},false,'POST',{authorization:'Bearer invalid'})

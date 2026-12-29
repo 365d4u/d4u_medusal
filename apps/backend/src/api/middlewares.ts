@@ -247,6 +247,8 @@ export default defineMiddlewares({
   { matcher: /^\/admin\/unified-orders(?:\/|$)/i, middlewares: [privateAccountHeaders] },
   { matcher: /^\/admin\/customer-profiles(?:\/|$)/i, middlewares: [privateAccountHeaders] },
   { matcher: '/admin/internal/flow-sync/apply-batch', method:'POST', bodyParser:{sizeLimit:'2mb'} },
+  // Keep logs under the standard admin IAM + staff grant chain below.
+  { matcher: '/admin/order-media/pds-logs', method:'GET', middlewares:[privateAccountHeaders] },
   { matcher: '/admin/order-media/pds-import/*', method:'POST', bodyParser:{sizeLimit:'2mb'},
     middlewares:[authenticateStaffIam,requirePdsOrderMedia] },
   { matcher: /^\/admin(?!\/marketing-hub(?:\/|$)|\/catalog-cli(?:\/|$)|\/order-media\/pds-import\/(?:plan|presign|commit)\/?$|\/internal\/flow-sync\/(?:state|apply-batch|media-transferred)\/?$)(?=\/|$)/i, middlewares: [authenticateStaffIam, adminIntegrationAccess] },

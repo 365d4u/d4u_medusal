@@ -193,6 +193,31 @@ test('cloud backfill against isolated PG17 and JSON-only fake endpoints',async t
     assert.equal(video.gallery_kind,'finished')
     assert.equal(video.media_type,'video')
   })
+  await t.test('preflight ignores deleted receipts, including a shared source still listed by PDS',async()=>{
+    const order=no(14)
+    tree.stages.push(folder(order,order))
+    tree[order]=[]
+    await sql(`INSERT INTO d4u_order(id,order_no,title,origin,fulfillment_mode)
+      VALUES ($1,$1,'private','website_admin','bespoke')`,[order])
+    add(14,'trashed')
+    tree[order][0].trashed=true
+    for (let i=0;i<6;i++) add(14,'batch'+i)
+    assert.equal(await run(true),0)
+    assert.equal((await media(14)).length,6)
+    const deleted=await sql(`DELETE FROM d4u_order_stage_media WHERE id IN (
+      SELECT stage_media_id FROM d4u_pds_media_file WHERE pds_file_id IN ('batch0','batch1')) RETURNING id`)
+    assert.equal(deleted.length,2)
+    await sql("UPDATE d4u_pds_media_file SET stage_media_id=NULL WHERE pds_file_id='batch1'")
+    downloads.length=0
+    for (let i=6;i<10;i++) add(14,'batch'+i)
+    assert.equal(await run(true),0)
+    assert.deepEqual(downloads.sort(),['batch6','batch7','batch8','batch9'])
+    assert.equal((await media(14)).length,8)
+    for (let i=10;i<14;i++) add(14,'batch'+i)
+    await run(false)
+    assert.equal(logs.at(-1).pending,0)
+    assert.equal(logs.at(-1).skipped.needs_review_capacity,30)
+  })
   assert.deepEqual(await sql('SELECT * FROM d4u_order_progress_queue'),[])
   assert.deepEqual(await sql('SELECT * FROM d4u_pds_sync_state'),[])
   assert.doesNotMatch(JSON.stringify(logs),new RegExp(secret+'|private|CD25SEP|https:|初稿|id[0-9]'))
