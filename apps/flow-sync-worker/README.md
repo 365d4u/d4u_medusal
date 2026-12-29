@@ -50,10 +50,12 @@ dry-run 只读取水位和源快照。正式同步按客户、订单、发货素
 升级时先更新后端，再更新 worker。旧后端会拒绝新增的客户字段 `updated_at`，新后端兼容不带该字段的旧 worker。客户更新时间保留源库微秒精度，同一批的重复 `crm_id` 归更新时间最新的客户，时间相同或均缺失时按客户号升序取首位。其余客户保留档案并清空该绑定。后端在同一事务内先释放旧归属再写入新归属，水位按毫秒比较。
 
 - new_products 和 new_product_media 的本地 timestamp 按 Asia/Shanghai 解释，其他时间列为 timestamptz。订单、媒体和对账均排除空单号、TEST_WEB_ 前缀或标题以 [Test] 开头的测试单。主分类非空时以主分类为准，否则回退到 new_product_custom_type_compat。定制品、高定品、半定品为 bespoke，库存品、模板标品及缺失或未知分类为 standard。补填后可双向切换。仅 bespoke 使用通用定制商品。
-- 仅修改 legacy_flow 订单。客户增量、冲突对账和合档时，仅对来源 legacy_flow_migration、活跃、未合并、审核 ok 且无 conflict/hold 身份的档案反补历史无主订单。优先使用 flow_staging 来源映射，无映射时要求两侧单号唯一。旧快照不能覆盖最新 Flow 明确清空或改变的客户号。
+- Flow 订单只认来源 `legacy_flow_migration`、活跃、未合并、审核 `ok` 或 `clean` 且无 conflict/hold 身份的档案。客户增量、冲突对账和合档时，按 `detail_json.flow_customer_no` 补绑未删除、非测试、无原生单关联且单号唯一的无主 `legacy_flow` 订单，更新版本和时间并移除已消费的客户号。明确清空的客户号不可回退。没有此字段时，沿用原有的 `ok` 档案和 flow_staging 来源映射规则，无映射时要求两侧单号唯一。
+- 每轮正式同步提交 `new_products` 水位时，后端沿 `idx_d4u_order_customer` 的空客户号范围巡检一页，最多处理 250 行。分页位置保存在 `last_stats.repair_after`，按创建时间降序、订单 ID 升序推进，到末尾后下一轮从头开始。没有源增量也能补绑，无需改 Flow 更新时间。dry-run、指定日期回扫和摘要对账均不触发此巡检。
 - 付款明细 new_product_payment_detail_allocations 变更只决定哪些订单需要刷新。按 product_no 从 new_products_with_work_fields 读取 total_received_amount 作为整单实付。商品价 total_price_amount 缺失或为负时商品额和总价都传 null，已知总价只加一次 shipping_fee，负运费和负实付归零。
 - 取消和完成优先于普通制作阶段。结合英文状态映射、中文阶段、阶段子状态和物流签收证据解析终态。非终态售后和未知阶段保守置 hold。标题、电话及联络渠道清除控制字符和多余空白后分别限制在 500、128、128 个 UTF-16 单元内。
 - 每轮同步通过 `state?conflicts=1` 获取本地冲突邮箱。在同一只读快照中查询这些邮箱的全部活跃归属和全库多客冲突集，客户增量提交后按邮箱分页发送 `conflict_snapshot`。即使没有客户更新也会对账。每个邮箱的归属不可拆页，空数组表示已无人持有。仅在确认唯一归属、账号与凭据一致、无其他有效身份或独立拒绝记录后恢复。已验证身份、人工撤销和订单挂起状态保留。新后端兼容旧同步请求，升级 worker 前须先升级后端。
+- 唯一持有人恢复前逐条核对同邮箱 revoked 身份。旧行无账号或与胜出身份已有账号一致时，无需释放账号。其余情况只允许复用与旧号、邮箱和导入元数据一致的未验证 Flow 静默账号。旧号不能有有效订单（含明确指向旧号的无主单），账号不能有任何原生订单、认证身份、密码、OAuth、会话或已消费 OTP 记录。证据不足继续保留冲突。通过后在同一事务中保留撤销历史、解除空壳占位、更新账号的 Flow 归属、恢复身份和补绑订单，不写凭据或发送通知。最后一个冲突解除时同步档案恢复为 `ok`，历史 `clean` 保持原值。
 - 客户邮箱为完整快照，跨档案冲突不静默建号。删除后档案置 hold，优先采用 merged_into_customer_no。respond_merge 的 merged_contact_id 和 final_primary_contact_id 分别以文本匹配 new_customers.respond_id。仅接受两端各自唯一、不同且目标唯一的归属，不据历史付款或联络信息推断归属。无法安全解析的行计入 skipped.merges。异常标识、邮箱快照、金额或媒体 URL 跳过并按类别计数。删单事件在同一快照二次排除仍存在的单号。
 - 对账比较非取消 Flow 产品订单的数量与排序后单号的 SHA-256，网站侧排除软删除和测试单。count_delta 为网站数减源数。日志仅包含计数和告警结果。缺水位、滞后、摘要不同或数量不同会告警。正式对账将摘要写入 reconcile 流，dry-run 不落库。
 - 媒体按需逐条领取，租约 15 分钟，超时可重新领取。图片为最长边 2048 的 WebP，质量 82。HEIC、HEIF 和 AVIF 识别为图片，sharp 解码失败后在 macOS 上尝试 sips，再由 ffmpeg 单帧解码。视频转 H.264 / AAC MP4，等比缩放到宽不超过 1080、高不超过 1920 的偶数尺寸、CRF 24、medium、128k、faststart。按压缩内容散列写入 `c365/order-media/finished/<前两位>/<SHA-256>.webp` 或 .mp4。条件 PUT 返回 412 可复用，公网 HEAD 必须为 200。回调重试间隔依次为 1、2、4、8 分钟，第 5 次失败后停止。来源不在白名单时标记 skipped。
@@ -117,6 +119,10 @@ createdb base659
 createdb -T base659 worker_659
 createdb flow_659
 DATABASE_URL=postgresql://postgres@127.0.0.1:56590/worker_659 npm test
+createdb -T base659 website_659
+(cd ../backend && DATABASE_URL=postgresql://postgres@127.0.0.1:56590/website_659 node -r ts-node/register --test tests/flow-sync.test.ts)
+createdb -T base659 repair_982
+(cd ../backend && DATABASE_URL=postgresql://postgres@127.0.0.1:56590/repair_982 node -r ts-node/register --test tests/flow-sync-repair.test.ts)
 createdb -T base659 crm_664
 (cd ../backend && DATABASE_URL=postgresql://postgres@127.0.0.1:56590/crm_664 node -r ts-node/register --test tests/flow-sync-crm.test.ts)
 ```

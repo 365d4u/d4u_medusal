@@ -4,7 +4,7 @@ import type { Connection } from '../customization/store'
 import { AccountError } from './errors'
 import { genericLine } from './order-products'
 import { closePendingProgress } from './progress-queue'
-import { flowOrderOwners } from './flow-order-owners'
+import { flowOrderOwners,repairFlowOrders } from './flow-order-owners'
 import { blockedFlowProfiles } from './flow-profile-guard'
 import { syncFlowCustomers } from './flow-sync-customers'
 import { acceptShippingMedia,pendingTransfers } from './flow-sync-media'
@@ -112,6 +112,7 @@ export async function applyFlowBatch(db:Connection,batch:FlowBatch) {
       [{...source,count_delta:actual.order_count-source.order_count,digest_match:actual.order_digest===source.order_digest}])
   }
   for (const cursor of batch.stream_cursors) {
+    const repair_after=cursor.stream_key==='new_products'?await repairFlowOrders(db):undefined
     const {rows}=await db.query(`INSERT INTO public.d4u_flow_sync_state AS s
       (stream_key,cursor_ts,cursor_text,cursor_bigint,last_run_at,last_success_at,last_stats)
       VALUES ($1,$2,$3,$4,now(),now(),$5)
@@ -120,7 +121,7 @@ export async function applyFlowBatch(db:Connection,batch:FlowBatch) {
         last_error=NULL,consecutive_failures=0,updated_at=now()
       WHERE s.cursor_ts IS NULL OR date_trunc('milliseconds',s.cursor_ts)<=date_trunc('milliseconds',excluded.cursor_ts)
       RETURNING stream_key`,
-      [cursor.stream_key,cursor.cursor_ts,cursor.cursor_text,cursor.cursor_bigint,{rows:cursor.rows??0}])
+      [cursor.stream_key,cursor.cursor_ts,cursor.cursor_text,cursor.cursor_bigint,{rows:cursor.rows??0,repair_after}])
     if (!rows.length) throw new AccountError(409,'FLOW_SNAPSHOT_STALE')
   }
   return {ok:true}

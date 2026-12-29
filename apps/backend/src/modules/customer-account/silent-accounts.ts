@@ -28,6 +28,12 @@ export async function lockAccountOwners(db:Connection, emails:string[], ids:stri
   return { owners, identities }
 }
 
+export async function lockNativeOwners(db:Connection,ids:string[]) {
+  if (!ids.length) return
+  await db.query(`SELECT pg_advisory_xact_lock(hashtextextended('d4u-account:customer:'||id,0))
+    FROM unnest($1::text[]) id ORDER BY id`,[ids])
+}
+
 // A guest must prove mailbox ownership before promotion. Never assign an
 // orphaned password or Google identity to a newly generated customer.
 export function silentOwner(state:Awaited<ReturnType<typeof lockAccountOwners>>, email:string) {
