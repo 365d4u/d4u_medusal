@@ -673,6 +673,45 @@ test('PG17 Graphile payload routes via CRM, isolates probes, pins fallback and n
   assert.equal(calls.length, 10)
 })
 
+test('GET /admin/comms/logs exposes only the safe Telnyx to Zernio fallback badge', async (t) => {
+  const { GET } = require('../src/api/admin/comms/logs/route')
+  await saveSms({ ...gateway, ...crmSecrets, crm_token_url: null })
+  await edit('sms', key, { enabled: true })
+  const providers = []
+  t.mock.method(globalThis, 'fetch', async (_, init) => {
+    providers.push(JSON.parse(init.body).provider)
+    return providers.length === 1
+      ? Response.json({}, { status: 503 })
+      : Response.json({ messageId: 'badge-msg', sendCommandId: 'private-command' }, { status: 202 })
+  })
+  const recipient = '+12125550213'
+  t.after(() => { delete process.env.COMMS_TEST_SMS_ALLOWLIST })
+  const job = await queued(recipient)
+  await sendSmsJob(db, job)
+  assert.deepEqual(providers, ['telnyx', 'zernio'])
+  const patch = (meta) => db.query(
+    'UPDATE d4u_comms_delivery_log SET meta_json=meta_json||$2::jsonb WHERE id=$1',
+    [job.id, meta],
+  )
+  await patch({ toPhone: recipient, body: 'private-body', token: crmSecrets.crm_bearer_token })
+  const read = async (filter = {}) => {
+    const result = await http(GET, 'GET', 'logs', {}, {}, ['email-log'], 200, { q: job.id, ...filter })
+    const { logs, count } = CommsLogs.parse(result)
+    assert.equal(count, 1)
+    assert.equal(logs[0].recipient_masked, '••••0213')
+    for (const value of [recipient, 'private-body', 'private-command', 'backup-account', crmSecrets.crm_bearer_token])
+      assert.ok(!JSON.stringify(result).includes(value))
+    return logs[0]
+  }
+  const route = {
+    via: 'crm_gateway', provider: 'zernio', primaryProvider: 'telnyx', fallbackReason: 'provider_unavailable',
+  }
+  assert.deepEqual((await read()).meta_json, route)
+  assert.deepEqual((await read({ channel: 'sms' })).meta_json, route)
+  await patch({ fallbackReason: 'private-body ' + recipient })
+  assert.equal((await read()).meta_json, undefined)
+})
+
 test('direct Zernio submits v2 and persists 409 suppression', async (t) => {
   await saveSms({ ...gateway, ...crmSecrets, provider_mode: 'zernio' })
   await edit('sms', key, { enabled: true })

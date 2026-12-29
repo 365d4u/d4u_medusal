@@ -1,12 +1,23 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  CommsSmsLogRoute,
   CommsTestSend,
   CrmSmsStatusWebhookSchema,
   SmsChannelRead,
   SmsChannelWrite,
   SmsRoutingPolicySchema,
 } from '../src/comms'
+
+test('CRM route badges restrict both field names and values to public enums', () => {
+  const route = { via: 'crm_gateway', provider: 'zernio', primaryProvider: 'telnyx' }
+  for (const fallbackReason of [undefined, 'provider_unavailable', 'SEND_TARGET_AMBIGUOUS'])
+    assert.ok(CommsSmsLogRoute.safeParse({ ...route, fallbackReason }).success)
+  for (const patch of [
+    { channelAccountId: 'private' }, { token: 'secret' }, { provider: '+12125550123' },
+    { primaryProvider: 'other' }, { fallbackReason: 'message body' }, { via: 'other' },
+  ]) assert.equal(CommsSmsLogRoute.safeParse({ ...route, ...patch }).success, false)
+})
 
 test('Phase 1 defaults, HTTPS endpoints, optional credentials and strict route overrides', () => {
   const legacy = SmsChannelWrite.parse({ version: 1, provider_mode: 'telnyx' })

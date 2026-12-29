@@ -86,18 +86,7 @@ export const DEFAULT_SMS_TEMPLATE_KEYS = [
   'sms_custom_update',
 ] as const
 
-export interface CommsDeliveryLogMeta {
-  via?: string | null
-  provider?: string | null
-  primaryProvider?: string | null
-  fallbackReason?: string | null
-  channelAccountId?: string | null
-  provider_override?: string | null
-}
-
-export type CommsDeliveryLogEntry = CommsDeliveryLog & {
-  meta_json?: CommsDeliveryLogMeta | Record<string, unknown> | null
-}
+export type CommsDeliveryLogEntry = CommsDeliveryLog
 
 export const COMMS_STATUS_OPTIONS: readonly CommsStatus[] = [
   'queued',
@@ -655,13 +644,8 @@ export function resolveLogRouteBadge(
 ): LogRouteBadgeInfo | null {
   if (entry.channel !== 'sms') return null
 
-  const meta =
-    entry.meta_json && typeof entry.meta_json === 'object' && !Array.isArray(entry.meta_json)
-      ? (entry.meta_json as CommsDeliveryLogMeta)
-      : null
-
-  const metaProvider =
-    normalizeRouteProvider(meta?.provider) ?? normalizeRouteProvider(meta?.provider_override)
+  const meta = entry.meta_json
+  const metaProvider = normalizeRouteProvider(meta?.provider)
   const primaryProvider = normalizeRouteProvider(meta?.primaryProvider)
   const viaCrm = meta?.via === 'crm_gateway' || entry.provider === 'crm_gateway'
   const isFallback = Boolean(

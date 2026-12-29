@@ -18,10 +18,6 @@ import {
   type SmsSuppression,
 } from '@d4u/contracts'
 
-type MockDeliveryLog = CommsDeliveryLog & {
-  meta_json?: Record<string, unknown> | null
-}
-
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url))
 const ADMIN_ROOT = path.resolve(THIS_DIR, '../..')
 
@@ -220,7 +216,7 @@ function createCommsMockMedusa() {
     updated_by: 'usr_mgr',
   }
 
-  const deliveryLogs: MockDeliveryLog[] = [
+  const deliveryLogs: CommsDeliveryLog[] = [
     {
       id: '66666666-6666-4666-8666-666666666666',
       channel: 'sms',
@@ -661,12 +657,12 @@ function createCommsMockMedusa() {
         created_at: `2026-12-28T06:10:0${seq}.000Z`,
         updated_at: `2026-12-28T06:10:0${seq}.000Z`,
         can_retry: false,
-        ...(body.channel === 'sms' && body.provider_override
+        ...(parsedRes.data.channel === 'sms' && parsedRes.data.provider_override && smsChannel.provider_mode === 'crm_gateway'
           ? {
               meta_json: {
-                via: smsChannel.provider_mode,
-                provider: body.provider_override,
-                provider_override: body.provider_override,
+                via: 'crm_gateway' as const,
+                provider: parsedRes.data.provider_override,
+                primaryProvider: parsedRes.data.provider_override,
               },
             }
           : {}),

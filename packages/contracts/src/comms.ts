@@ -226,6 +226,13 @@ export const CommsLogQuery = z.strictObject({
   from: z.iso.datetime().optional(),
   to: z.iso.datetime().optional(),
 })
+// Public projection for CRM route badges. Never include arbitrary log metadata or error text.
+export const CommsSmsLogRoute = z.strictObject({
+  via: z.literal('crm_gateway'),
+  provider: SmsProvider,
+  primaryProvider: SmsProvider.optional(),
+  fallbackReason: z.enum(['provider_unavailable', 'SEND_TARGET_AMBIGUOUS']).optional(),
+})
 export const CommsDeliveryLog = z.strictObject({
   id: z.uuid(),
   channel: CommsChannel,
@@ -234,6 +241,7 @@ export const CommsDeliveryLog = z.strictObject({
   order_no: z.string().nullable(),
   provider: z.string(),
   provider_message_id: z.string().nullable(),
+  meta_json: CommsSmsLogRoute.optional(),
   status: CommsStatus,
   error_code: z.string().nullable(),
   error_message: z.string().nullable(),

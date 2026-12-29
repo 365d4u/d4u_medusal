@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
-import { CommsLogQuery, CommsTestSend, SmsSuppressionQuery } from '../../shared/contracts/comms'
+import { CommsLogQuery, CommsSmsLogRoute, CommsTestSend, SmsSuppressionQuery } from '../../shared/contracts/comms'
 import { sendOutboxMail, smtpFailure } from '../mail-outbox'
 import { websiteTransaction } from '../../worker/enqueue'
 import { readTemplate } from './store'
@@ -61,7 +61,7 @@ export async function logs(db: Pool, query: unknown) {
     false AS is_test,
     coalesce(cr.created_at,now()) AS created_at,
     coalesce(cr.updated_at,cr.created_at,now()) AS updated_at,
-    false AS can_retry
+    false AS can_retry, NULL::jsonb AS meta_json
   FROM d4u_content_record cr
   WHERE cr.deleted_at IS NULL
     AND (cr.key LIKE 'invoice-mail:%' OR (cr.key LIKE 'paid-notification:%' AND cr.payload->>'channel' IN ${legacyEmailChannels}))
@@ -73,7 +73,8 @@ export async function logs(db: Pool, query: unknown) {
     : ''
   const cte = `WITH all_logs AS (
   SELECT id,channel,template_key,recipient,recipient_masked,order_no,provider,provider_message_id,status,
-    error_code,error_message,segment_count,is_test,created_at,updated_at,coalesce((${retryable}),false) AS can_retry
+    error_code,error_message,segment_count,is_test,created_at,updated_at,coalesce((${retryable}),false) AS can_retry,
+    meta_json
   FROM d4u_comms_delivery_log
   ${legacyArm}
 )`
@@ -84,17 +85,26 @@ export async function logs(db: Pool, query: unknown) {
   const args = [f.channel, f.template_key, f.status, f.order_no, f.is_test, f.from, f.to, f.q]
   const { rows } = await db.query(
     `${cte} SELECT id,channel,template_key,recipient,recipient_masked,order_no,provider,provider_message_id,status,
-  error_code,error_message,segment_count,is_test,created_at,updated_at,can_retry
+  error_code,error_message,segment_count,is_test,created_at,updated_at,can_retry,
+  CASE WHEN channel='sms' AND provider='crm_gateway' THEN jsonb_strip_nulls(jsonb_build_object(
+    'via','crm_gateway','provider',meta_json->>'provider','primaryProvider',meta_json->>'primaryProvider',
+    'fallbackReason',meta_json->>'fallbackReason'
+  )) END AS route
   FROM all_logs ${where} ORDER BY created_at DESC,id DESC LIMIT $9 OFFSET $10`,
     [...args, f.limit, f.offset],
   )
   const {
     rows: [{ count }],
   } = await db.query(`${cte} SELECT count(*)::int AS count FROM all_logs ${where}`, args)
-  const sanitized = rows.map(({ recipient, recipient_masked, ...rest }) => ({
-    ...rest,
-    recipient_masked: recipient_masked ?? maskRecipient(String(recipient || '')),
-  }))
+  const sanitized = rows.map(({ recipient, recipient_masked, route, ...rest }) => {
+    // Even an allowed key can contain arbitrary text in a historical row.
+    const badge = route && CommsSmsLogRoute.safeParse(route)
+    return {
+      ...rest,
+      recipient_masked: recipient_masked ?? maskRecipient(String(recipient || '')),
+      ...(badge?.success && { meta_json: badge.data }),
+    }
+  })
   return { logs: sanitized, count, limit: f.limit, offset: f.offset }
 }
 export async function suppressions(db: Pool, query: unknown) {
