@@ -250,7 +250,9 @@ export function AccountShellFrame({
               (item.key === 'orders' &&
                 (activeTab === 'products' || activeTab === 'custom-orders'))
             const itemLabel =
-              liveChatNavEnabled && item.key === 'chat-history' ? 'Messages' : item.label
+              (previewMode || liveChatNavEnabled) && item.key === 'chat-history'
+                ? 'Messages'
+                : item.label
             const itemHref =
               liveChatNavEnabled && item.key === 'chat-history' ? '/account/messages' : item.href
             const previewHref = previewMode ? previewNavHrefs?.[item.key] : undefined
@@ -336,7 +338,9 @@ export function AccountShellFrame({
                 (item.key === 'orders' &&
                   (activeTab === 'products' || activeTab === 'custom-orders'))
               const itemLabel =
-                liveChatNavEnabled && item.key === 'chat-history' ? 'Messages' : item.label
+                (previewMode || liveChatNavEnabled) && item.key === 'chat-history'
+                  ? 'Messages'
+                  : item.label
               const itemHref =
                 liveChatNavEnabled && item.key === 'chat-history' ? '/account/messages' : item.href
               const previewHref = previewMode ? previewNavHrefs?.[item.key] : undefined

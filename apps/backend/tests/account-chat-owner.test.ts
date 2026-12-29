@@ -168,6 +168,53 @@ test('chat ownership across customer and preview reads on '+(url?'PG17':'PGlite'
     assert.deepEqual((await chatHistory(actor('old'),{},source)).threads,[])
     assert.equal(calls,0)
   })
+  await t.test('authoritative master crm_id overrides stale staging/fce mappings on root or revoked secondary CUS',async()=>{
+    for (const audit of ['ok','clean'] as const) {
+      await seed()
+      await exec(`UPDATE d4u_customer_profile SET audit_status='${audit}' WHERE customer_no='ROOT';
+        INSERT INTO d4u_customer_profile(customer_no,crm_id,audit_status) VALUES ('OLD',NULL,'no_email');
+        INSERT INTO d4u_customer_identity(id,customer_no,email_normalized,medusa_customer_id,status)
+          VALUES ('CID_'||repeat('D',32),'OLD','main@example.test','main','revoked');
+        INSERT INTO d4u_flow_customer_staging(flow_cus_id,crm_id,audit_status)
+          VALUES ('ROOT','84002','ok'),('OLD','84001','no_email');
+        INSERT INTO d4u_flow_customer_email(id,flow_cus_id,email_normalized,linked_customer_id,email_status,crm_id)
+          VALUES ('FCE_'||repeat('A',32),'ROOT','main@example.test','main','active','84002'),
+            ('FCE_'||repeat('B',32),'OLD','main@example.test','main','revoked','84001')`)
+      assert.deepEqual(
+        await resolveLocalChatOwner(source.directory!,{id:'main',email:'main@example.test'}),
+        {crm_id:'84001',cus_code:'ROOT'}
+      )
+      for (const audience of ['customer','staff-preview'] as const) {
+        const page = await chatHistory(actor('main',audience),{},source)
+        assert.equal(page.messages.length,30)
+        assert.doesNotMatch(JSON.stringify(page),/private/)
+      }
+      assert.equal((await chatMedia(user,key,source)).type,'image')
+      assert.equal(calls,0)
+    }
+  })
+  await t.test('another active unmerged profile holding the same crm_id strictly fails closed',async()=>{
+    await seed()
+    await exec(`UPDATE d4u_customer_profile SET audit_status='clean' WHERE customer_no='ROOT';
+      INSERT INTO d4u_flow_customer_staging(flow_cus_id,crm_id) VALUES ('ROOT','84002')`)
+    // Drop the partial unique index temporarily to prove chat-owner.ts itself fails closed
+    // whenever another active unmerged profile outside the family holds the same crm_id.
+    await exec('DROP INDEX IF EXISTS public.idx_d4u_customer_profile_crm')
+    try {
+      await exec(`INSERT INTO d4u_customer_profile(customer_no,crm_id,status,merged_into_customer_no,audit_status)
+        VALUES ('RIVAL','84001','active',NULL,'ok')`)
+      assert.equal(await resolveLocalChatOwner(source.directory!,{id:'main',email:'main@example.test'}),null)
+      for (const audience of ['customer','staff-preview'] as const) {
+        assert.deepEqual((await chatHistory(actor('main',audience),{},source)).threads,[])
+      }
+      await assert.rejects(chatMedia(user,key,source),{status:404})
+      assert.equal(calls,0)
+    } finally {
+      await exec("DELETE FROM d4u_customer_profile WHERE customer_no='RIVAL'")
+      await exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_d4u_customer_profile_crm
+        ON public.d4u_customer_profile(crm_id) WHERE crm_id IS NOT NULL AND status <> 'merged'`)
+    }
+  })
   await t.test('clearing the live family ID invalidates profile access and outstanding media',async()=>{
     await seed()
     await exec("INSERT INTO d4u_flow_customer_staging(flow_cus_id,crm_id) VALUES ('CHILD','84001')")
@@ -199,7 +246,8 @@ test('chat ownership across customer and preview reads on '+(url?'PG17':'PGlite'
       VALUES ('CID_'||repeat('D',32),'OLD','old@example.test','main','revoked')`,
     mixedMirror:`UPDATE d4u_customer_profile SET crm_id=null;
       INSERT INTO d4u_flow_customer_staging(flow_cus_id,crm_id) VALUES ('ROOT','84001'),('CHILD','84002')`,
-    mirror:"INSERT INTO d4u_flow_customer_staging(flow_cus_id,crm_id) VALUES ('ROOT','84002')",
+    mirror:`UPDATE d4u_customer_profile SET audit_status='no_email' WHERE customer_no='ROOT';
+      INSERT INTO d4u_flow_customer_staging(flow_cus_id,crm_id) VALUES ('ROOT','84002')`,
     otherRoot:"INSERT INTO d4u_customer_profile(customer_no,primary_medusa_customer_id) VALUES ('OTHER','main')",
     c1UnresolvedMirror:`INSERT INTO d4u_customer_profile(customer_no,crm_id) VALUES ('OLD','84002');
       INSERT INTO d4u_flow_customer_staging(flow_cus_id,crm_id) VALUES ('ROOT','84001'),('OLD','84002');

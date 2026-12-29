@@ -43,7 +43,7 @@ async function decision(db:Connection, {id,email}:Actor, candidate?:string) {
   // mergeCustomerProfiles rejects differing IDs and transfers the sole ID to
   // the root. Accept a retained child ID only if the entire family agrees.
   const {rows:profiles} = await db.query(`
-    SELECT p.customer_no,p.crm_id,p.status,p.audit_status,p.merged_into_customer_no,
+    SELECT p.customer_no,p.crm_id,p.primary_medusa_customer_id,p.status,p.audit_status,p.merged_into_customer_no,
       EXISTS (SELECT 1 FROM public.d4u_customer_profile child
         WHERE child.merged_into_customer_no=p.customer_no AND NOT child.customer_no=ANY($1)) AS truncated,
       EXISTS (SELECT 1 FROM public.d4u_customer_identity i WHERE i.customer_no=p.customer_no
@@ -59,8 +59,24 @@ async function decision(db:Connection, {id,email}:Actor, candidate?:string) {
   const [local] = ids
   if (ids.size>1 || (ids.size && !validCrmId(local))) return null
   const crm = local ?? candidate ?? null
+  const rootProfile = profiles.find(p=>p.customer_no===root?.root_customer_no)
+  const authoritativeMaster = Boolean(
+    root &&
+    family.length > 0 &&
+    rootProfile &&
+    rootProfile.status === 'active' &&
+    rootProfile.merged_into_customer_no === null &&
+    ['ok','clean'].includes(rootProfile.audit_status) &&
+    local &&
+    rootProfile.crm_id === local &&
+    guard.active_identities === 1 &&
+    (root.active_medusa_customer_ids.includes(id) || rootProfile.primary_medusa_customer_id === id)
+  )
   // Restrict the mirror read to indexed lookups. A Flow result must not
-  // grant an ID already assigned to a different local family.
+  // grant an ID already assigned to a different local family. When the live
+  // master profile uniquely binds crm_id on an active ok/clean root CUS for
+  // this medusa_customer_id, stale crm_id mappings left in legacy Flow mirror
+  // tables must not deny access, while any rival profile or Flow clear still fails closed.
   const {rows:[mirror]} = await db.query(`
     WITH mailbox AS (
       SELECT flow_cus_id,crm_id FROM public.d4u_flow_customer_email WHERE email_normalized=$2 AND email_status<>'revoked'
@@ -73,8 +89,10 @@ async function decision(db:Connection, {id,email}:Actor, candidate?:string) {
       ARRAY(SELECT DISTINCT s.crm_id FROM relevant
       JOIN public.d4u_flow_customer_staging s USING(flow_cus_id) WHERE s.crm_id IS NOT NULL) AS ids,
       EXISTS (SELECT 1 FROM public.d4u_customer_profile
-      WHERE (crm_id=$3 OR customer_no IN (SELECT flow_cus_id FROM mailbox))
-        AND NOT customer_no=ANY($1)) OR
+        WHERE (crm_id=$3 OR customer_no IN (SELECT flow_cus_id FROM mailbox))
+          AND NOT customer_no=ANY($1)) AS rival_profile,
+      EXISTS (SELECT 1 FROM public.d4u_flow_customer_staging s
+        WHERE s.flow_cus_id=ANY($1) AND s.audit_status NOT IN ('ok','no_email','bad_email')) AS family_staging_conflict,
       EXISTS (SELECT 1 FROM relevant JOIN public.d4u_flow_customer_staging s USING(flow_cus_id)
         LEFT JOIN mailbox m USING(flow_cus_id)
         WHERE s.audit_status NOT IN ('ok','no_email','bad_email')
@@ -82,10 +100,11 @@ async function decision(db:Connection, {id,email}:Actor, candidate?:string) {
           OR ($3 IS NOT NULL AND s.crm_id IS NOT NULL AND s.crm_id<>$3)
           OR (m.crm_id IS NOT NULL AND m.crm_id IS DISTINCT FROM s.crm_id)
           OR (NOT s.flow_cus_id=ANY($1) AND (cardinality($1)>0 OR m.flow_cus_id IS NULL)))
-      AS denied`,[family,email,crm])
+      AS mirror_denied`,[family,email,crm])
+  const trustedMaster = authoritativeMaster && !mirror.rival_profile && !mirror.family_staging_conflict
   // A live directory row takes precedence even when Flow has cleared its ID.
-  if (local && mirror.has_staging && !mirror.ids.includes(local)) return null
-  if (mirror.denied || mirror.ids.length>1 || mirror.ids.some((value:string)=>!validCrmId(value))) return null
+  if (local && mirror.has_staging && (trustedMaster ? !mirror.ids.length : !mirror.ids.includes(local))) return null
+  if (mirror.rival_profile || (!trustedMaster && (mirror.mirror_denied || mirror.ids.length>1 || mirror.ids.some((value:string)=>!validCrmId(value))))) return null
   return {local:local ?? null, cus:root?.root_customer_no ?? null, mirrored:mirror.ids.length>0,
     cleared:mirror.has_staging && !mirror.ids.length, scope:JSON.stringify([root?.root_customer_no,root?.version,family,local])}
 }

@@ -28,9 +28,10 @@ export type PreviewSyncedRouteKind =
   | 'orders'
   | 'custom-orders'
   | 'custom-detail'
+  | 'messages'
   | 'chat-history'
 
-export type PreviewNavigateTarget = 'products' | 'orders' | 'chat-history'
+export type PreviewNavigateTarget = 'products' | 'orders' | 'messages' | 'chat-history'
 
 export const PREVIEW_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/
 export const PREVIEW_RESOURCE_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/
@@ -118,6 +119,7 @@ export function parsePreviewNavigateMessage(
   if (
     data.target !== 'products' &&
     data.target !== 'orders' &&
+    data.target !== 'messages' &&
     data.target !== 'chat-history'
   ) {
     return null

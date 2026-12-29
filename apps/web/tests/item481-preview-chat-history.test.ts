@@ -768,34 +768,40 @@ describe('Item 481: Read-Only Preview Chat History BFF, Binary Media Proxy & Cli
       false
     )
 
-    // Path & navigate helpers accept chat-history
+    // Path & navigate helpers accept both canonical 'messages' and legacy 'chat-history'
     const parentWin = {} as MessageEventSource
     const validNonce = 'a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6'
-    assert.deepEqual(
-      parsePreviewNavigateMessage(
-        {
-          origin: PRODUCTION_PREVIEW_PARENT_ORIGIN,
-          source: parentWin,
-          data: {
-            type: PREVIEW_HANDSHAKE_MESSAGE_TYPES.NAVIGATE,
-            nonce: validNonce,
-            viewId: VALID_43_VIEW,
-            target: 'chat-history',
+    for (const target of ['messages', 'chat-history'] as const) {
+      assert.deepEqual(
+        parsePreviewNavigateMessage(
+          {
+            origin: PRODUCTION_PREVIEW_PARENT_ORIGIN,
+            source: parentWin,
+            data: {
+              type: PREVIEW_HANDSHAKE_MESSAGE_TYPES.NAVIGATE,
+              nonce: validNonce,
+              viewId: VALID_43_VIEW,
+              target,
+            },
           },
-        },
-        {
-          allowedOrigins: new Set([PRODUCTION_PREVIEW_PARENT_ORIGIN]),
-          expectedParentOrigin: PRODUCTION_PREVIEW_PARENT_ORIGIN,
-          expectedSource: parentWin,
-          expectedNonce: validNonce,
-          expectedViewId: VALID_43_VIEW,
-        }
-      ),
-      { target: 'chat-history' }
-    )
+          {
+            allowedOrigins: new Set([PRODUCTION_PREVIEW_PARENT_ORIGIN]),
+            expectedParentOrigin: PRODUCTION_PREVIEW_PARENT_ORIGIN,
+            expectedSource: parentWin,
+            expectedNonce: validNonce,
+            expectedViewId: VALID_43_VIEW,
+          }
+        ),
+        { target }
+      )
+    }
     assert.equal(
       isStorefrontPreviewApiPath(`/account/preview-orders/${VALID_43_VIEW}/api/chat-history/media`),
       true
+    )
+    assert.equal(
+      isStorefrontPreviewApiPath(`/account/preview-orders/${VALID_43_VIEW}/messages`),
+      false
     )
     assert.equal(
       isStorefrontPreviewApiPath(`/account/preview-orders/${VALID_43_VIEW}/chat-history`),
@@ -882,6 +888,8 @@ describe('Item 481: Read-Only Preview Chat History BFF, Binary Media Proxy & Cli
     assert.equal(previewMarkup.includes('Read-only Preview'), true)
     assert.equal(previewMarkup.includes('Read-only customer view'), true)
     assert.equal(previewMarkup.includes('Load earlier messages'), true)
+    assert.equal(previewMarkup.includes('>\n            Messages\n          </h1>'), true)
+    assert.equal(previewMarkup.includes('Chat History'), false)
     assert.equal(previewMarkup.includes('data-testid="chat-channel-filter-trigger"'), true)
     assert.equal(previewMarkup.includes('data-testid="chat-channel-menu"'), true)
     assert.equal(previewMarkup.includes('role="listbox"'), true)
@@ -906,6 +914,39 @@ describe('Item 481: Read-Only Preview Chat History BFF, Binary Media Proxy & Cli
     )
     assert.equal(previewViewSrc.includes('allowed_chat_history === true'), true)
     assert.equal(previewViewSrc.includes('buildPreviewChatMediaUrl'), true)
+    assert.equal(previewViewSrc.includes("routeKind: 'messages'"), true)
+    assert.equal(previewViewSrc.includes("storefrontPath: '/account/messages'"), true)
+    assert.equal(previewViewSrc.includes('`${basePath}/messages`'), true)
+    assert.equal(previewViewSrc.includes("parsed.target === 'messages' || parsed.target === 'chat-history'"), true)
+    assert.equal(previewViewSrc.includes('Chat History'), false)
     assert.equal(/backdrop-blur|backdrop-filter/i.test(previewViewSrc), false)
+
+    const previewPageSrc = readFileSync(
+      path.join(WEB_ROOT, 'src/app/account/preview-orders/[view]/[[...path]]/page.tsx'),
+      'utf8'
+    )
+    assert.equal(
+      previewPageSrc.includes("segments[0] === 'messages' || segments[0] === 'chat-history'"),
+      true
+    )
+
+    const handshakeSrc = readFileSync(
+      path.join(WEB_ROOT, 'src/components/account/PreviewOrdersHandshakeClient.tsx'),
+      'utf8'
+    )
+    assert.equal(handshakeSrc.includes("session.allowed_chat_history === true ? 'messages' : 'orders'"), true)
+
+    const accountShellSrc = readFileSync(
+      path.join(WEB_ROOT, 'src/components/account/AccountShell.tsx'),
+      'utf8'
+    )
+    assert.equal(
+      accountShellSrc.includes("(previewMode || liveChatNavEnabled) && item.key === 'chat-history'"),
+      true
+    )
+    assert.equal(
+      accountShellSrc.includes('const liveChatNavEnabled = !previewMode && isLiveChatFeatureEnabled()'),
+      true
+    )
   })
 })

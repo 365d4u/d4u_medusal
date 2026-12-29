@@ -793,23 +793,27 @@ export function ChatContent({ ctx }: { ctx: AccountShellContext }) {
       } else if (err instanceof StoreApiError && err.status === 409) {
         setError(
           isPreview
-            ? 'Multiple customer records share this email address, so chat history cannot be uniquely matched. No conversations are shown.'
+            ? 'Multiple customer records share this email address, so messages cannot be uniquely matched. No conversations are shown.'
             : 'We couldn’t match your chat history. Please contact support.'
         )
       } else if (err instanceof StoreApiError && err.status === 404 && code === 'CUSTOMER_NOT_FOUND') {
         setError('Customer record is no longer available.')
       } else if (err instanceof StoreApiError && err.status === 404 && code === 'CHAT_UNAVAILABLE') {
-        setError('This conversation is no longer available. Select Refresh to reload chat history.')
+        setError(
+          isPreview
+            ? 'This conversation is no longer available. Select Refresh to reload messages.'
+            : 'This conversation is no longer available. Select Refresh to reload chat history.'
+        )
       } else if (err instanceof StoreApiError && err.status === 429) {
         setError(
           isPreview
-            ? 'Chat history is temporarily rate-limited. Please wait a moment before refreshing.'
+            ? 'Messages are temporarily rate-limited. Please wait a moment before refreshing.'
             : 'Please wait a moment before refreshing your chats.'
         )
       } else {
         setError(
           (isPreview
-            ? 'We couldn’t load chat history. Please try again shortly.'
+            ? 'We couldn’t load messages. Please try again shortly.'
             : 'We couldn’t load your chats. Please try again shortly.') + reference
         )
       }
@@ -1011,7 +1015,7 @@ export function ChatContent({ ctx }: { ctx: AccountShellContext }) {
       >
         <div className="hidden md:flex items-center justify-between gap-2">
           <h1 className="m-0 font-serif-luxury text-4xl font-semibold text-[#0b0b0b]">
-            Chat History
+            Messages
           </h1>
         </div>
 
@@ -1205,10 +1209,10 @@ export function ChatContent({ ctx }: { ctx: AccountShellContext }) {
                     <MessageBubbleIcon className="h-[19px] w-[19px]" />
                   </span>
                   <p className="m-0 font-serif text-[16px] font-normal text-[#0b0b0b]">
-                    Chat history unavailable
+                    Messages unavailable
                   </p>
                   <p className="m-0 mt-1.5 text-[12px] leading-relaxed text-[#7c756b]">
-                    Chat history is unavailable because Live Chat is not configured.
+                    Messages are unavailable because Live Chat is not configured.
                   </p>
                 </div>
               </div>
@@ -1225,7 +1229,7 @@ export function ChatContent({ ctx }: { ctx: AccountShellContext }) {
                     No customer email on file
                   </p>
                   <p className="m-0 mt-1.5 text-[12px] leading-relaxed text-[#7c756b]">
-                    Chat history is matched by customer email. This customer does not have a valid email address, so no conversations were queried.
+                    Messages are matched by customer email. This customer does not have a valid email address, so no conversations were queried.
                   </p>
                 </div>
               </div>

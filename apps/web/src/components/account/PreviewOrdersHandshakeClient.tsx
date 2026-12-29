@@ -177,7 +177,7 @@ export function PreviewOrdersHandshakeClient({
           })
           const section = canPreviewUnifiedOrders(session.authorized_order_kinds, session.allowed_studio_orders)
             ? 'orders'
-            : session.allowed_chat_history === true ? 'chat-history' : 'orders'
+            : session.allowed_chat_history === true ? 'messages' : 'orders'
           router.replace(`${PREVIEW_ORDERS_ROOT}/${encodeURIComponent(session.view_id)}/${section}`)
         })
         .catch(() => {

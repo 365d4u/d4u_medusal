@@ -210,6 +210,35 @@ test('storefront preview handshake enforces exact origin, exact source, and vali
           type: STOREFRONT_PREVIEW_MESSAGE_TYPES.ROUTE,
           nonce: validNonce,
           viewId: validViewId,
+          routeKind: 'messages',
+          storefrontPath: '/account/messages',
+          allowedStudioOrders: true,
+          allowedChatHistory: true,
+        },
+      },
+      'https://www.365d4u.com',
+      frameWin,
+      validNonce
+    ),
+    {
+      viewId: validViewId,
+      routeKind: 'messages',
+      storefrontPath: '/account/messages',
+      allowedStudioOrders: true,
+      allowedChatHistory: true,
+    }
+  )
+
+  // Backward compatibility: legacy chat-history route messages remain accepted
+  assert.deepEqual(
+    parseStorefrontPreviewRouteMessage(
+      {
+        origin: 'https://www.365d4u.com',
+        source: frameWin,
+        data: {
+          type: STOREFRONT_PREVIEW_MESSAGE_TYPES.ROUTE,
+          nonce: validNonce,
+          viewId: validViewId,
           routeKind: 'chat-history',
           storefrontPath: '/account/chat-history',
           allowedStudioOrders: true,
@@ -256,6 +285,13 @@ test('storefront preview handshake enforces exact origin, exact source, and vali
       type: STOREFRONT_PREVIEW_MESSAGE_TYPES.ROUTE,
       nonce: validNonce,
       viewId: validViewId,
+      routeKind: 'messages',
+      storefrontPath: '/account/messages?thread=abc',
+    },
+    {
+      type: STOREFRONT_PREVIEW_MESSAGE_TYPES.ROUTE,
+      nonce: validNonce,
+      viewId: validViewId,
       routeKind: 'chat-history',
       storefrontPath: '/account/chat-history?thread=abc',
     },
@@ -285,6 +321,9 @@ test('storefront preview handshake enforces exact origin, exact source, and vali
 
   assert.equal(isValidSyncedStorefrontPath('products', '/account/products'), true)
   assert.equal(isValidSyncedStorefrontPath('orders', '/account/orders'), true)
+  assert.equal(isValidSyncedStorefrontPath('messages', '/account/messages'), true)
+  assert.equal(isValidSyncedStorefrontPath('messages', '/account/messages/extra'), false)
+  assert.equal(isValidSyncedStorefrontPath('chat-history', '/account/messages'), true)
   assert.equal(isValidSyncedStorefrontPath('chat-history', '/account/chat-history'), true)
   assert.equal(isValidSyncedStorefrontPath('chat-history', '/account/chat-history/extra'), false)
   assert.equal(isValidSyncedStorefrontPath('custom-orders', '/account/custom-orders'), true)
@@ -317,8 +356,8 @@ test('storefront preview handshake enforces exact origin, exact source, and vali
     storefrontPath: '/account/orders',
   })
   assert.deepEqual(defaultPreviewRouteForAccess(false, true), {
-    routeKind: 'chat-history',
-    storefrontPath: '/account/chat-history',
+    routeKind: 'messages',
+    storefrontPath: '/account/messages',
   })
   assert.deepEqual(defaultPreviewRouteForAccess(false, false), {
     routeKind: 'orders',
@@ -337,19 +376,27 @@ test('storefront preview handshake enforces exact origin, exact source, and vali
     '个人中心 → Product Orders'
   )
   assert.equal(
+    formatStorefrontPreviewRouteLabel('messages', 'zh-CN'),
+    '个人中心 → Messages'
+  )
+  assert.equal(
+    formatStorefrontPreviewRouteLabel('messages', 'en'),
+    'Account → Messages'
+  )
+  assert.equal(
     formatStorefrontPreviewRouteLabel('chat-history', 'zh-CN'),
-    '个人中心 → Chat History'
+    '个人中心 → Messages'
   )
   assert.equal(
     formatStorefrontPreviewRouteLabel('chat-history', 'en'),
-    'Account → Chat History'
+    'Account → Messages'
   )
   assert.equal(
     formatStorefrontPreviewSectionsScope({
       allowedUnifiedOrders: true,
       allowedChatHistory: true,
     }),
-    'Product Orders / Chat History'
+    'Product Orders / Messages'
   )
   assert.equal(
     formatStorefrontPreviewSectionsScope({
@@ -363,7 +410,7 @@ test('storefront preview handshake enforces exact origin, exact source, and vali
       allowedUnifiedOrders: false,
       allowedChatHistory: true,
     }),
-    'Chat History'
+    'Messages'
   )
   assert.equal(
     formatStorefrontPreviewSectionsScope({
@@ -383,6 +430,19 @@ test('storefront preview handshake enforces exact origin, exact source, and vali
       nonce: validNonce,
       viewId: validViewId,
       target: 'orders',
+    }
+  )
+  assert.deepEqual(
+    buildStorefrontPreviewNavigateMessage({
+      nonce: validNonce,
+      viewId: validViewId,
+      target: 'messages',
+    }),
+    {
+      type: STOREFRONT_PREVIEW_MESSAGE_TYPES.NAVIGATE,
+      nonce: validNonce,
+      viewId: validViewId,
+      target: 'messages',
     }
   )
   assert.deepEqual(
@@ -455,7 +515,10 @@ test('Admin customer search & preview dialog enforce Customer View rename, Chat 
   assert.equal(dialogSrc.includes('All Orders'), false)
   assert.equal(dialogSrc.includes('/account/orders'), true)
   assert.equal(dialogSrc.includes('preview-switch-chat-history'), true)
-  assert.equal(dialogSrc.includes('Chat History'), true)
+  assert.equal(dialogSrc.includes('/account/messages'), true)
+  assert.equal(dialogSrc.includes('Messages'), true)
+  assert.equal(dialogSrc.includes('Chat History'), false)
+  assert.equal(dialogSrc.includes('/account/chat-history'), false)
 
   // Confirm 0 /invoices routes in Admin App Router
   assert.equal(existsSync(path.join(ADMIN_SRC, 'app/(console)/invoices')), false)

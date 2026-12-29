@@ -2219,7 +2219,7 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
     assert.deepEqual(previewNavLabels, [
       'Overview',
       'Product Orders',
-      'Chat History',
+      'Messages',
       'Saved Items',
       'Address Book',
       'Profile & Security',
@@ -2232,8 +2232,24 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
     )
     assert.deepEqual(previewState.realAccountRequests, [])
     assert.equal(previewState.previewOrdersRequests, 1)
-    await previewFrame.getByTestId('account-mobile-chrome').getByRole('link', { name: 'Chat History' }).click()
+    const previewMessagesLink = previewFrame
+      .getByTestId('account-mobile-chrome')
+      .getByRole('link', { name: 'Messages' })
+    assert.equal(
+      await previewMessagesLink.getAttribute('href'),
+      `/account/preview-orders/${previewViewId}/messages`
+    )
+    await previewMessagesLink.click()
     await previewFrame.getByTestId('chat-transcript').getByText('Preview only').waitFor({ state: 'visible' })
+    assert.equal(
+      await previewFrame.locator('[data-testid="account-chat-history"] h1').textContent(),
+      'Messages'
+    )
+    // Legacy /chat-history preview path stays 200 (zero 404 regression)
+    const legacyRouteRes = await fetch(`${origin}/account/preview-orders/${previewViewId}/chat-history`)
+    assert.equal(legacyRouteRes.status, 200)
+    const legacyRouteHtml = await legacyRouteRes.text()
+    assert.equal(legacyRouteHtml.includes('Preview page not found'), false)
     assert.equal(await previewFrame.getByTestId('account-mobile-chrome').isVisible(), true)
     assert.equal(await previewFrame.getByTestId('mobile-bottom-tabbar').count(), 0)
     assert.equal(await previewFrame.getByTestId('mobile-chat-contact-trigger').count(), 0)

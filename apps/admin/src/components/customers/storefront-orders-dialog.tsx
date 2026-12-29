@@ -360,7 +360,7 @@ export function StorefrontOrdersDialog({
   const handleNavigateSection = (target: StorefrontPreviewNavigateTarget) => {
     if (phase !== 'active' || !iframeSynced) return
     if ((target === 'orders' || target === 'products') && !effectiveAllowedOrders) return
-    if (target === 'chat-history' && !effectiveAllowedChat) return
+    if ((target === 'messages' || target === 'chat-history') && !effectiveAllowedChat) return
     const frameWindow = iframeRef.current?.contentWindow ?? null
     const nonce = iframeNonceRef.current
     const viewId = iframeViewIdRef.current
@@ -506,7 +506,8 @@ export function StorefrontOrdersDialog({
 
   const isProductsSectionActive =
     activeRoute.routeKind === 'orders' || activeRoute.routeKind === 'products' || activeRoute.routeKind === 'studio-detail'
-  const isChatHistorySectionActive = activeRoute.routeKind === 'chat-history'
+  const isMessagesSectionActive =
+    activeRoute.routeKind === 'messages' || activeRoute.routeKind === 'chat-history'
   const fullStorefrontDisplayUrl = `${displayOrigin}${activeRoute.storefrontPath}`
   const activeRouteLabel = formatStorefrontPreviewRouteLabel(activeRoute.routeKind, locale)
   const canSwitchSection = phase === 'active' && iframeSynced
@@ -651,7 +652,7 @@ export function StorefrontOrdersDialog({
             </span>
           </div>
 
-          {/* Right: 1-Click Product Orders / Chat History Segmented Switcher (strictly gated by grants) */}
+          {/* Right: 1-Click Product Orders / Messages Segmented Switcher (strictly gated by grants) */}
           {hasAnySectionButton ? (
             <div className="flex items-center gap-2 shrink-0">
               <div
@@ -681,19 +682,19 @@ export function StorefrontOrdersDialog({
                 {effectiveAllowedChat ? (
                   <button
                     type="button"
-                    aria-pressed={isChatHistorySectionActive}
+                    aria-pressed={isMessagesSectionActive}
                     disabled={!canSwitchSection}
-                    title="/account/chat-history"
+                    title="/account/messages"
                     data-testid="preview-switch-chat-history"
-                    onClick={() => handleNavigateSection('chat-history')}
+                    onClick={() => handleNavigateSection('messages')}
                     className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
-                      isChatHistorySectionActive
+                      isMessagesSectionActive
                         ? 'bg-[#0B0B0B] text-[#FFFFFF] cursor-pointer'
                         : 'text-[#595959] hover:text-[#0B0B0B] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed'
                     }`}
                   >
                     <MessagesSquare className="h-3.5 w-3.5" />
-                    Chat History
+                    Messages
                   </button>
                 ) : null}
               </div>

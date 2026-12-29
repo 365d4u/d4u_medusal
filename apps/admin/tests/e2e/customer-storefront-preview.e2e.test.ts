@@ -1594,11 +1594,11 @@ test('Item 481 E2E: Customer View rename, read-only Chat History + binary Range 
       () =>
         document
           .querySelector('[data-testid="preview-storefront-url"]')
-          ?.textContent?.trim() === 'https://www.365d4u.com/account/chat-history'
+          ?.textContent?.trim() === 'https://www.365d4u.com/account/messages'
     )
     assert.equal(
       (await page.locator('[data-testid="preview-page-label"]').innerText()).trim(),
-      '个人中心 → Chat History（聊天记录）'
+      '个人中心 → Messages'
     )
     assert.equal(
       await page.locator('[data-testid="preview-switch-chat-history"]').getAttribute('aria-pressed'),
@@ -1606,7 +1606,7 @@ test('Item 481 E2E: Customer View rename, read-only Chat History + binary Range 
     )
     assert.equal(
       await frame
-        .locator('nav[aria-label="Account navigation"] a', { hasText: 'Chat History' })
+        .locator('nav[aria-label="Account navigation"] a', { hasText: 'Messages' })
         .getAttribute('aria-current'),
       'page'
     )
@@ -1994,8 +1994,8 @@ test('Item 481 E2E: Customer View rename, read-only Chat History + binary Range 
     const openerCleared = await newTab.evaluate(() => window.opener === null)
     assert.equal(openerCleared, true, 'New tab must sever window.opener after handshake')
     await newTab.locator('[data-testid="preview-standalone-pill"]').waitFor()
-    // Standalone tab sidebar Chat History link works cleanly without calling /account/api/chat-history*
-    await newTab.locator('nav[aria-label="Account navigation"] a', { hasText: 'Chat History' }).click()
+    // Standalone tab sidebar Messages link works cleanly without calling /account/api/chat-history*
+    await newTab.locator('nav[aria-label="Account navigation"] a', { hasText: 'Messages' }).click()
     await newTab.locator('[data-testid="chat-channels"]').waitFor({ timeout: 10_000 })
     await newTab.locator('nav[aria-label="Account navigation"] a', { hasText: 'Products' }).click()
     await newTab.locator('[data-testid="studio-order-card-365D-2026-901"]').click()
@@ -2008,7 +2008,7 @@ test('Item 481 E2E: Customer View rename, read-only Chat History + binary Range 
     )
     assert.deepEqual(externalTrackerHits, [])
     // Make only video fail. The transcript API and the separate drawer view remain valid.
-    await newTab.locator('nav[aria-label="Account navigation"] a', { hasText: 'Chat History' }).click()
+    await newTab.locator('nav[aria-label="Account navigation"] a', { hasText: 'Messages' }).click()
     await newTab.getByTestId('chat-transcript').waitFor()
     const chatReads = state.chatUpstreamHits
     const videoProbe = (status: number) => newTab.waitForResponse(response =>
@@ -2029,7 +2029,7 @@ test('Item 481 E2E: Customer View rename, read-only Chat History + binary Range 
     assert.equal(await newTab.getByTestId('chat-transcript').count(), 0)
     assert.equal(await newTab.locator('[data-testid^="chat-media-"]').count(), 0)
     assert.equal(state.chatUpstreamHits, chatReads)
-    assert.ok(newTab.url().endsWith('/chat-history'))
+    assert.ok(newTab.url().endsWith('/messages'))
     assert.equal(await frame.locator('[data-testid="preview-back-all-orders"]').count(), 1)
     const newTabForbidden = newTabTrafficUrls.filter(
       u =>
@@ -2146,9 +2146,9 @@ test('Item 481 E2E: Customer View rename, read-only Chat History + binary Range 
       'Chat History button must be hidden when allowed_chat_history is omitted'
     )
     assert.equal(
-      await legacyFrame.locator('nav[aria-label="Account navigation"] a', { hasText: 'Chat History' }).count(),
+      await legacyFrame.locator('nav[aria-label="Account navigation"] a', { hasText: 'Messages' }).count(),
       0,
-      'Web preview sidebar must hide Chat History when allowed_chat_history is omitted'
+      'Web preview sidebar must hide Messages when allowed_chat_history is omitted'
     )
     await page.click('[data-testid="preview-close-btn"]')
     await page.waitForSelector('[data-testid="storefront-orders-preview-dialog"]', {

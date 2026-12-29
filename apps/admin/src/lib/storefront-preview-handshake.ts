@@ -20,9 +20,14 @@ export type StorefrontPreviewRouteKind =
   | 'orders'
   | 'custom-orders'
   | 'custom-detail'
+  | 'messages'
   | 'chat-history'
 
-export type StorefrontPreviewNavigateTarget = 'orders' | 'products' | 'chat-history'
+export type StorefrontPreviewNavigateTarget =
+  | 'orders'
+  | 'products'
+  | 'messages'
+  | 'chat-history'
 
 export interface StorefrontPreviewRoutePayload {
   viewId: string
@@ -44,6 +49,7 @@ const ALLOWED_ROUTE_KINDS: ReadonlySet<StorefrontPreviewRouteKind> = new Set([
   'orders',
   'custom-orders',
   'custom-detail',
+  'messages',
   'chat-history',
 ])
 
@@ -116,7 +122,10 @@ export function isValidSyncedStorefrontPath(
   }
   if (routeKind === 'products') return value === '/account/products'
   if (routeKind === 'orders') return /^\/account\/orders(?:\/[A-Za-z0-9_-]{1,128})?$/.test(value)
-  if (routeKind === 'chat-history') return value === '/account/chat-history'
+  if (routeKind === 'messages') return value === '/account/messages'
+  if (routeKind === 'chat-history') {
+    return value === '/account/messages' || value === '/account/chat-history'
+  }
   if (routeKind === 'custom-orders') return value === '/account/custom-orders'
   if (routeKind === 'custom-detail') return CUSTOM_DETAIL_PATH_PATTERN.test(value)
   if (routeKind === 'studio-detail') {
@@ -238,7 +247,7 @@ export function defaultPreviewRouteForAccess(
     return { routeKind: 'orders', storefrontPath: '/account/orders' }
   }
   if (allowedChatHistory) {
-    return { routeKind: 'chat-history', storefrontPath: '/account/chat-history' }
+    return { routeKind: 'messages', storefrontPath: '/account/messages' }
   }
   return { routeKind: 'orders', storefrontPath: '/account/orders' }
 }
@@ -257,10 +266,10 @@ export function formatStorefrontPreviewRouteLabel(
       ? 'Product Order Detail'
       : '产品订单详情'
   }
-  if (routeKind === 'chat-history') {
+  if (routeKind === 'messages' || routeKind === 'chat-history') {
     return locale === 'en'
-      ? 'Account → Chat History'
-      : '个人中心 → Chat History'
+      ? 'Account → Messages'
+      : '个人中心 → Messages'
   }
   if (routeKind === 'custom-orders') {
     return locale === 'en' ? 'Custom Orders' : '定制订单'
@@ -274,7 +283,7 @@ export function formatStorefrontPreviewSectionsScope(params: {
 }): string {
   const sections: string[] = []
   if (params.allowedUnifiedOrders) sections.push('Product Orders')
-  if (params.allowedChatHistory) sections.push('Chat History')
+  if (params.allowedChatHistory) sections.push('Messages')
   return sections.join(' / ')
 }
 

@@ -120,9 +120,9 @@ function describeSyncedRoute(
   }
   if (view.kind === 'chat-history') {
     return {
-      routeKind: 'chat-history',
-      storefrontPath: '/account/chat-history',
-      pageLabel: 'Chat History',
+      routeKind: 'messages',
+      storefrontPath: '/account/messages',
+      pageLabel: 'Messages',
     }
   }
   return null
@@ -182,7 +182,7 @@ export function PreviewOrdersViewClient({
         return `${basePath}/custom-orders/${encodeURIComponent(target.customOrderId)}`
       }
       if (target.kind === 'chat-history') {
-        return `${basePath}/chat-history`
+        return `${basePath}/messages`
       }
       return `${basePath}/orders`
     },
@@ -270,7 +270,7 @@ export function PreviewOrdersViewClient({
         expectedViewId: viewId,
       })
       if (!parsed) return
-      if (parsed.target === 'chat-history') {
+      if (parsed.target === 'messages' || parsed.target === 'chat-history') {
         if (!allowedChatHistory) return
         router.push(buildOrderHref({ kind: 'chat-history' }))
         return
@@ -473,7 +473,7 @@ export function PreviewOrdersViewClient({
               prefetch={false}
               className="inline-flex items-center justify-center rounded-full bg-[#0B0B0B] px-4 py-2 text-xs font-medium text-[#FFFFFF]"
             >
-              {allowedUnifiedOrders ? 'Back to Product Orders' : 'Back to Chat History'}
+              {allowedUnifiedOrders ? 'Back to Product Orders' : 'Back to Messages'}
             </Link>
           ) : null}
         </div>
@@ -511,10 +511,10 @@ export function PreviewOrdersViewClient({
                   className="mx-auto my-12 max-w-md rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] p-6 text-center space-y-3"
                 >
                   <p className="text-sm font-semibold text-[#0B0B0B]">
-                    Chat History is outside your preview scope
+                    Messages are outside your preview scope
                   </p>
                   <p className="text-xs leading-relaxed text-[#595959]">
-                    This preview session does not include chat history access. Reopen from the Customers page to refresh permissions.
+                    This preview session does not include messages access. Reopen from the Customers page to refresh permissions.
                   </p>
                   {allowedUnifiedOrders ? (
                     <Link
