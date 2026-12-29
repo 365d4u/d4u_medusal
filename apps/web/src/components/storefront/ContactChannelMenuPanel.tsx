@@ -12,7 +12,8 @@ import {
   type Ref,
 } from 'react'
 import Link from 'next/link'
-import { Check, ChevronRight, Copy, Mail, MessageCircle } from 'lucide-react'
+import { Check, ChevronRight, Copy, Mail } from 'lucide-react'
+import { MessageBubbleIcon } from '@/components/live-chat/ChatIcons'
 import { useContactChannels } from '@/components/contact/ContactChannelsProvider'
 import { useOptionalLiveChat } from '@/components/live-chat/LiveChatProvider'
 import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
@@ -337,14 +338,43 @@ export function ContactChannelMenuPanel({
       style={style}
       className={`flex flex-col overflow-hidden rounded-[20px] border border-[#E5E2DC] bg-white text-[#111111] shadow-[0_12px_36px_rgba(0,0,0,0.10)] ${className}`}
     >
-      {/* Minimal Bold Header (pinned visible even on short landscape viewports) */}
-      <div className="shrink-0 bg-white px-5 pt-5 pb-2">
-        <h2
-          id={titleId}
-          className="m-0 text-[16px] font-bold leading-[1.3] tracking-[-0.015em] text-[#111111]"
-        >
-          {heading}
-        </h2>
+      {/* Minimal Bold Header with 24/7 Support status (pinned visible even on short landscape viewports) */}
+      <div className="shrink-0 bg-white px-5 pt-4 pb-2.5">
+        <div className="flex items-center justify-between gap-2">
+          {heading.trim().toLowerCase() === 'message us' ? (
+            <h2
+              id={titleId}
+              className="m-0 text-[16px] font-bold leading-[1.3] tracking-[-0.015em] text-[#111111]"
+            >
+              {heading}
+            </h2>
+          ) : (
+            <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#555555]">
+              Message Us
+            </span>
+          )}
+          <span
+            data-testid={`${testIdPrefix}-support-status`}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[#DCFCE7] bg-[#F0FDF4] px-2.5 py-0.5 text-[11px] font-semibold leading-none text-[#15803D]"
+          >
+            <span
+              aria-hidden="true"
+              className="relative inline-flex h-[7px] w-[7px] shrink-0 items-center justify-center"
+            >
+              <span className="d4u-support-dot-halo pointer-events-none absolute inset-[-2px] rounded-full bg-[#22c55e]/50 motion-reduce:hidden" />
+              <span className="relative h-[7px] w-[7px] rounded-full bg-[#22c55e] shadow-[0_0_6px_rgba(34,197,94,0.8)]" />
+            </span>
+            <span>24/7 Support</span>
+          </span>
+        </div>
+        {heading.trim().toLowerCase() !== 'message us' ? (
+          <h2
+            id={titleId}
+            className="m-0 mt-1.5 text-[16px] font-bold leading-[1.3] tracking-[-0.015em] text-[#111111]"
+          >
+            {heading}
+          </h2>
+        ) : null}
       </div>
 
       {referenceOrderNo ? (
@@ -406,7 +436,7 @@ export function ContactChannelMenuPanel({
               className="group flex w-full items-center gap-3.5 bg-white px-5 py-3.5 text-left transition-colors hover:bg-[#F7F6F3] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#111111] cursor-pointer"
             >
               <span className="inline-flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-full bg-[#0B0B0B] text-white ring-1 ring-[#C5A059]/60">
-                <MessageCircle className="h-[20px] w-[20px]" strokeWidth={2} aria-hidden="true" />
+                <MessageBubbleIcon className="h-[22px] w-[22px]" strokeWidth={1.65} />
               </span>
               <span className="min-w-0 flex-1">
                 <span className="block text-[15px] font-bold leading-[1.25] tracking-[-0.01em] text-[#111111]">
@@ -437,7 +467,7 @@ export function ContactChannelMenuPanel({
               className="flex w-full items-center justify-between gap-2 rounded-xl border border-[#0B0B0B] bg-[#0B0B0B] px-3 py-2.5 text-left text-[12px] font-semibold text-white no-underline transition-colors hover:bg-[#222222] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-1"
             >
               <span className="inline-flex min-w-0 items-center gap-1.5">
-                <MessageCircle className="h-3.5 w-3.5 shrink-0 text-[#C5A059]" aria-hidden="true" />
+                <MessageBubbleIcon className="h-4 w-4 shrink-0 text-[#22c55e]" strokeWidth={1.7} />
                 <span className="leading-snug">Sign in to Live Chat &amp; View History</span>
               </span>
               <ChevronRight className="h-3.5 w-3.5 shrink-0 text-white/80" aria-hidden="true" />

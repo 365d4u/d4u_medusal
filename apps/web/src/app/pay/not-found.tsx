@@ -24,7 +24,7 @@ export default function PayNotFoundPage() {
             Return to Store
           </ButtonLink>
           <ButtonLink href="/contact" variant="secondary" className="w-full sm:w-auto">
-            Contact Us
+            Message Us
           </ButtonLink>
         </div>
       </Card>

@@ -820,7 +820,7 @@ export function HotStoryPlayer({
               data-testid="hot-story-contact-trigger"
               onClick={handleToggleContactMenu}
             >
-              <span>Contact us</span>
+              <span>Message Us</span>
               <ChevronUp
                 aria-hidden="true"
                 className={`h-4 w-4 shrink-0 transition-transform duration-200 ${

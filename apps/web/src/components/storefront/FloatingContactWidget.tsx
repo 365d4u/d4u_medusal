@@ -17,11 +17,8 @@ import { ChevronDown, ChevronUp } from 'lucide-react'
 import { useContactChannels } from '@/components/contact/ContactChannelsProvider'
 import { useOptionalLiveChat } from '@/components/live-chat/LiveChatProvider'
 import { shouldShowDesktopAccountLiveChatLauncher } from '@/lib/live-chat'
-import { BRAND_LOGO_INTRINSIC_SIZE } from '@/components/layout/BrandLogo'
-import {
-  ChatBubbleDotsGlyph,
-  ContactChannelMenuPanel,
-} from '@/components/storefront/ContactChannelMenuPanel'
+import { MessageBubbleIcon } from '@/components/live-chat/ChatIcons'
+import { ContactChannelMenuPanel } from '@/components/storefront/ContactChannelMenuPanel'
 import { OrderHelp } from './OrderHelp'
 import orderHelpStyles from './OrderHelp.module.css'
 import { isContactChannelsExcludedRoute } from '@/lib/contact-channels-routes'
@@ -42,7 +39,6 @@ import {
   shouldHideFloatingContactOnMobile,
   shouldHideOrderHelpOnMobile,
 } from '@/lib/mobile-tabbar'
-import { SITE_BRAND_ASSETS } from '@/lib/site-assets'
 import {
   getFloatingContactLayoutMode,
   normalizeContactPathname,
@@ -60,26 +56,21 @@ export function useStorefrontDockState() {
   return useContext(StorefrontDockContext)
 }
 
-function BrandBadgeGlyph() {
+function SupportOnlineDot({
+  testId,
+  className = '',
+}: {
+  testId?: string
+  className?: string
+}) {
   return (
     <span
       aria-hidden="true"
-      data-testid="floating-contact-brand-badge"
-      className="hidden sm:inline-flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full bg-[#111111]"
+      data-testid={testId}
+      className={`relative inline-flex h-[8px] w-[8px] shrink-0 items-center justify-center ${className}`}
     >
-      {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img
-        src={SITE_BRAND_ASSETS.logoLight}
-        alt=""
-        aria-hidden="true"
-        draggable={false}
-        width={BRAND_LOGO_INTRINSIC_SIZE.width}
-        height={BRAND_LOGO_INTRINSIC_SIZE.height}
-        loading="lazy"
-        decoding="async"
-        data-testid="floating-contact-brand-logo"
-        className="block h-[19px] w-[21px] object-contain select-none pointer-events-none"
-      />
+      <span className="d4u-support-dot-halo pointer-events-none absolute inset-[-3px] rounded-full bg-[#22c55e]/55 motion-reduce:hidden" />
+      <span className="relative h-[8px] w-[8px] rounded-full bg-[#22c55e] shadow-[0_0_8px_rgba(34,197,94,0.85)]" />
     </span>
   )
 }
@@ -89,7 +80,7 @@ function MobileMedallionGlyph({ open }: { open: boolean }) {
     <span
       aria-hidden="true"
       data-testid="floating-contact-mobile-badge"
-      className="inline-flex sm:hidden h-[38px] w-[38px] shrink-0 items-center justify-center rounded-full bg-[#111111] text-white"
+      className="relative inline-flex sm:hidden h-[38px] w-[38px] shrink-0 items-center justify-center rounded-full bg-[#0b0b0b] text-white"
     >
       {open ? (
         <ChevronDown
@@ -99,11 +90,18 @@ function MobileMedallionGlyph({ open }: { open: boolean }) {
           strokeWidth={2.4}
         />
       ) : (
-        <ChatBubbleDotsGlyph
-          viewBox="2 2 20 20"
-          testId="floating-contact-mobile-chat-icon"
-          className="h-[20px] w-[20px] shrink-0"
-        />
+        <>
+          <MessageBubbleIcon
+            data-testid="floating-contact-mobile-chat-icon"
+            className="h-[23px] w-[23px] shrink-0 text-white"
+            strokeWidth={1.6}
+          />
+          <span
+            aria-hidden="true"
+            data-testid="floating-contact-mobile-online-dot"
+            className="pointer-events-none absolute -top-[1px] -right-[1px] inline-flex h-[10px] w-[10px] items-center justify-center rounded-full border-[1.75px] border-[#0b0b0b] bg-[#22c55e] shadow-[0_0_8px_rgba(34,197,94,0.85)]"
+          />
+        </>
       )}
     </span>
   )
@@ -736,7 +734,7 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
         />
       ) : null}
 
-      {/* White Monochrome Trigger Pill (Desktop >=640px) / S2 48x48 Chat-Bubble Medallion (Mobile <640px; hidden on mobile TabBar pages) */}
+      {/* Obsidian Pill Trigger (Desktop >=640px: Chat Bubble + Message Us + glowing green dot + 24/7 Support + Chevron) / Compact 48x48 Chat-Bubble Medallion (Mobile <640px; hidden on mobile TabBar pages) */}
       <button
         ref={triggerRef}
         type="button"
@@ -766,11 +764,11 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
         aria-label={
           liveChatActiveDesktop
             ? liveChatUnread > 0
-              ? `Open Live Chat (${liveChatUnread} unread)`
-              : 'Open Live Chat'
+              ? `Message Us — Open Live Chat (${liveChatUnread} unread)`
+              : 'Message Us — Open Live Chat'
             : open
-              ? 'Close contact concierge'
-              : 'Contact us'
+              ? 'Close Message Us'
+              : 'Message Us'
         }
         aria-expanded={liveChatActiveDesktop ? Boolean(liveChat?.drawerOpen) : open}
         aria-haspopup="dialog"
@@ -779,17 +777,33 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
         data-track-id="contact_widget_open"
         className={`relative ${
           hideTriggerForMobileTabBar ? 'hidden md:inline-flex' : 'inline-flex'
-        } h-12 w-12 sm:w-auto sm:pl-[7px] sm:pr-[18px] items-center justify-center sm:gap-2.5 rounded-full border border-[#E5E2DC] bg-white text-[#111111] shadow-[0_6px_20px_rgba(0,0,0,0.16)] sm:shadow-[0_6px_22px_rgba(0,0,0,0.10)] transition-[border-color,transform,box-shadow] duration-150 hover:border-[#CFCBC2] hover:-translate-y-0.5 active:translate-y-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 cursor-pointer`}
+        } h-12 w-12 sm:h-[56px] sm:w-auto sm:pl-[16px] sm:pr-[16px] items-center justify-center sm:gap-[11px] rounded-full border border-[#262626] bg-[#0b0b0b] text-white shadow-[0_10px_28px_rgba(11,11,11,0.28),0_2px_6px_rgba(11,11,11,0.14)] transition-[background-color,border-color,transform,box-shadow] duration-150 hover:bg-[#171717] hover:border-[#3A3732] hover:-translate-y-0.5 active:translate-y-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b] focus-visible:ring-offset-2 cursor-pointer`}
       >
         <MobileMedallionGlyph open={open} />
-        <BrandBadgeGlyph />
-        <span className="hidden sm:inline text-[14.5px] font-bold leading-none tracking-[-0.01em] text-[#111111] whitespace-nowrap">
-          {liveChatActiveDesktop ? 'Messages' : 'Contact us'}
+        <MessageBubbleIcon
+          data-testid="floating-contact-chat-icon"
+          className="hidden sm:inline-block h-[27px] w-[27px] shrink-0 text-white"
+          strokeWidth={1.55}
+        />
+        <span className="hidden sm:flex flex-col items-start text-left leading-none">
+          <span
+            data-testid="floating-contact-label"
+            className="text-[14.5px] font-semibold leading-[1.15] tracking-[-0.01em] text-white whitespace-nowrap"
+          >
+            Message Us
+          </span>
+          <span
+            data-testid="floating-contact-support-status"
+            className="mt-[4px] inline-flex items-center gap-[6px] text-[11.5px] font-medium leading-none tracking-[0.005em] text-[#D8D5CF] whitespace-nowrap"
+          >
+            <SupportOnlineDot testId="floating-contact-online-dot" />
+            <span>24/7 Support</span>
+          </span>
         </span>
         {liveChatActiveDesktop && liveChatUnread > 0 ? (
           <span
             data-testid="floating-contact-unread-badge"
-            className="hidden sm:inline-flex h-[19px] min-w-[19px] items-center justify-center rounded-full bg-[#C81E1E] px-1.5 text-[10.5px] font-bold leading-none text-white tabular-nums"
+            className="hidden sm:inline-flex ml-0.5 h-[20px] min-w-[20px] items-center justify-center rounded-full bg-[#C81E1E] px-1.5 text-[10.5px] font-bold leading-none text-white tabular-nums"
           >
             {liveChatUnread > 99 ? '99+' : liveChatUnread}
           </span>
@@ -797,7 +811,7 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
         <ChevronUp
           aria-hidden="true"
           data-testid="floating-contact-trigger-chevron"
-          className={`hidden sm:inline-block h-4 w-4 shrink-0 text-[#111111] transition-transform duration-200 ${
+          className={`hidden sm:inline-block h-[16px] w-[16px] shrink-0 text-white/90 transition-transform duration-200 ${
             open ? 'rotate-180' : 'rotate-0'
           }`}
           strokeWidth={2.2}
@@ -813,7 +827,7 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
           ref={updatesRef}
           style={dynamicBottomStyle}
           className={`${orderHelpStyles.dock} pointer-events-none fixed left-3 md:left-6 z-[35] flex h-0 items-end ${positionClasses} ${
-            showContact || showOrderHelp ? '[--order-offset:60px]' : '[--order-offset:0px]'
+            showContact || showOrderHelp ? '[--order-offset:68px]' : '[--order-offset:0px]'
           } ${open || hideForMobileProtectedZone || updatesOverlap ? 'invisible' : ''}`}
         >
           {children}

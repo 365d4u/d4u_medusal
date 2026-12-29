@@ -423,7 +423,7 @@ export function ProductsContent({ ctx }: { ctx: AccountShellContext }) {
           setStudioError(
             isPreview
               ? 'Multiple customer profiles matched this email address.'
-              : 'Please contact us to confirm which products belong to your account.'
+              : 'Please message us to confirm which products belong to your account.'
           )
         } else if (
           err instanceof StoreApiError &&

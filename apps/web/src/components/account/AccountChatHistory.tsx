@@ -616,7 +616,7 @@ function MobileChatContactModal({
           </button>
           <ContactChannelMenuPanel
             id={panelId}
-            heading="Contact us"
+            heading="Message Us"
             trackingPlacement="floating_contact_widget"
             pageType="account"
             testIdPrefix="mobile-chat-contact"
@@ -1377,7 +1377,7 @@ export function ChatContent({ ctx }: { ctx: AccountShellContext }) {
             className="inline-flex h-[34px] max-md:[@media(max-height:480px)]:h-[30px] items-center gap-1.5 rounded-full bg-[#0B0B0B] px-3.5 max-md:[@media(max-height:480px)]:px-3 text-[12px] font-semibold text-white transition-colors hover:bg-[#222222] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B0B0B] focus-visible:ring-offset-1 cursor-pointer"
           >
             <MessageCircle size={13.5} strokeWidth={2.1} aria-hidden />
-            <span>Contact us</span>
+            <span>Message Us</span>
           </button>
         </div>
 
@@ -1450,7 +1450,7 @@ export function ChatContent({ ctx }: { ctx: AccountShellContext }) {
                   className="inline-flex h-10 items-center justify-center gap-2 rounded-full bg-[#0B0B0B] px-5 text-[13px] font-semibold text-white transition-colors hover:bg-[#222222] cursor-pointer"
                 >
                   <MessageCircle size={15} strokeWidth={2} aria-hidden />
-                  <span>Contact us</span>
+                  <span>Message Us</span>
                 </button>
               </div>
             </div>
@@ -1569,7 +1569,7 @@ export function ChatContent({ ctx }: { ctx: AccountShellContext }) {
                 className="pt-2 text-center md:hidden max-md:[@media(max-height:480px)]:hidden"
               >
                 <span className="inline-flex items-center gap-1.5 rounded-full border border-[#EFECE6] bg-[#FAF9F7] px-3 py-1 text-[11px] text-[#78746C]">
-                  Synced {channels[selected.channel]} archive · Tap Contact us to message
+                  Synced {channels[selected.channel]} archive · Tap Message Us to message
                 </span>
               </div>
             </div>

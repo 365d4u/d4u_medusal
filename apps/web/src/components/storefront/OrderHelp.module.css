@@ -7,7 +7,7 @@
   line-height: 1.4;
 }
 
-.compact { right: 188px; }
+.compact { right: 224px; }
 .trigger:not([hidden]) {
   display: inline-flex;
   align-items: center;

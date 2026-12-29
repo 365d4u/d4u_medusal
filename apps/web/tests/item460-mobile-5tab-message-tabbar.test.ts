@@ -92,7 +92,7 @@ describe('Item 460 Unit: 5-Tab Route Visibility, Active Tab Resolution, Declutte
     )
     assert.deepEqual(
       MOBILE_TABBAR_ITEMS.map((item) => item.label),
-      ['Home', 'Bag', 'Message', 'Orders', 'Me']
+      ['Home', 'Bag', 'Message Us', 'Orders', 'Me']
     )
     assert.equal(MOBILE_TABBAR_HOME_HREF, '/')
     assert.equal(MOBILE_TABBAR_BAG_HREF, '/cart')
@@ -876,13 +876,13 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
     const tabBar = page.getByTestId('mobile-bottom-tabbar')
     const dock = page.getByTestId('mobile-bottom-tabbar-dock')
     const medallion = page.getByTestId('mobile-tab-message-medallion')
-    const goldDot = page.getByTestId('mobile-tab-message-gold-dot')
+    const onlineDot = page.getByTestId('mobile-tab-message-online-dot')
     const bagBadge = page.getByTestId('mobile-tab-bag-badge')
 
     await tabBar.waitFor({ state: 'visible' })
     await dock.waitFor({ state: 'visible' })
     await medallion.waitFor({ state: 'visible' })
-    await goldDot.waitFor({ state: 'visible' })
+    await onlineDot.waitFor({ state: 'visible' })
     await bagBadge.waitFor({ state: 'visible' })
 
     assert.equal(await tabBar.getAttribute('data-variant'), 'option-c')
@@ -1128,7 +1128,7 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
     assert.equal(await sheet.getAttribute('data-layout'), 'layout-2')
     assert.equal(await sheet.getAttribute('data-auth-step'), 'email')
     assert.equal(await page.getByTestId('mobile-message-sheet-tabs').count(), 0)
-    assert.equal((await sheet.locator('h2').textContent())?.trim(), 'Contact us')
+    assert.equal((await sheet.locator('h2').textContent())?.trim(), 'Message Us')
     await page.getByTestId('mobile-message-email-input').waitFor({ state: 'visible' })
     assert.equal(
       (await page.getByTestId('mobile-message-email-continue').textContent())?.trim(),

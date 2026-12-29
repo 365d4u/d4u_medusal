@@ -1184,7 +1184,7 @@ describe('Item 514 Upgrade Stage 2: /track/[token], /api/track/confirm & /pay/[t
   it('shows standard stage photos, video, shipping and contact without studio milestones', async () => {
     await page!.goto(`/track/${STANDARD_TOKEN}`, { waitUntil: 'networkidle' })
     const text = await page!.locator('body').innerText()
-    for (const label of ['Gold Band', '#687', 'Shipped', 'SF Express', 'SF687', 'Studio Previews', 'Sketch', '3D Design', 'Wax Mold', 'Finished Piece', 'Contact Us']) {
+    for (const label of ['Gold Band', '#687', 'Shipped', 'SF Express', 'SF687', 'Studio Previews', 'Sketch', '3D Design', 'Wax Mold', 'Finished Piece', 'Message Us']) {
       assert.ok(text.includes(label), label)
     }
     assert.doesNotMatch(text, /Deposit|Crafting Milestones/)
@@ -1611,7 +1611,7 @@ describe('Item 514 Upgrade Stage 2: /track/[token], /api/track/confirm & /pay/[t
     assert.equal(await page!.getByTestId('track-item-action-opi_sketch_free').count(), 0)
     assert.equal(
       (await page!.getByTestId('track-item-contact-opi_sketch_free').innerText()).trim(),
-      'Contact Us'
+      'Message Us'
     )
 
     // All-$0 multi-order link (pure notification mode): hides all $0/$0.00 amounts,
@@ -1656,7 +1656,7 @@ describe('Item 514 Upgrade Stage 2: /track/[token], /api/track/confirm & /pay/[t
     )
 
     const zeroContactBtn = page!.getByTestId('track-item-contact-opi_sketch_free')
-    assert.equal((await zeroContactBtn.innerText()).trim(), 'Contact Us')
+    assert.equal((await zeroContactBtn.innerText()).trim(), 'Message Us')
     const zeroContactColors = await zeroContactBtn.evaluate((el) => {
       const s = getComputedStyle(el)
       return { bg: s.backgroundColor, color: s.color }
@@ -1722,7 +1722,7 @@ describe('Item 514 Upgrade Stage 2: /track/[token], /api/track/confirm & /pay/[t
     assert.equal(await page!.getByTestId('track-item-action-opi_sketch_free').count(), 0)
     assert.equal(
       (await page!.getByTestId('track-item-contact-opi_sketch_free').innerText()).trim(),
-      'Contact Us'
+      'Message Us'
     )
 
     for (const tc of [
@@ -1765,7 +1765,7 @@ describe('Item 514 Upgrade Stage 2: /track/[token], /api/track/confirm & /pay/[t
     assert.ok((await focusGallery.innerText()).includes('Finished Piece'))
     assert.equal(await page!.getByTestId('track-item-action-opi_finished_reconfirm').count(), 0)
     const finishedContactBtn = page!.getByTestId('track-item-contact-opi_finished_reconfirm')
-    assert.equal((await finishedContactBtn.innerText()).trim(), 'Contact Us')
+    assert.equal((await finishedContactBtn.innerText()).trim(), 'Message Us')
     await finishedContactBtn.click()
     const finishedContactPanel = page!.getByTestId('floating-contact-panel')
     await finishedContactPanel.waitFor({ state: 'visible' })

@@ -39,7 +39,7 @@ export default function Custom365dNoticePage() {
 
           <section
             id="contact"
-            aria-label="Contact us about your order"
+            aria-label="Message Us about your order"
             className={`${SECTION_SCROLL_MARGIN} mt-5 md:mt-7`}
           >
             <QuickContacts />

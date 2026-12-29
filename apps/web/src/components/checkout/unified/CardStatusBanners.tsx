@@ -140,7 +140,7 @@ export function CardStatusBanners({
             action={
               pendingVerification.manual_review ? (
                 <a className="underline" href={`mailto:${SITE_CONTACT_CONFIG.email.displayValue}`}>
-                  Contact us
+                  Message Us
                 </a>
               ) : (
                 <div className="flex flex-wrap gap-2">

@@ -32,7 +32,7 @@ const FOOTER_COLUMNS: readonly FooterColumnConfig[] = [
     links: [
       { label: 'Customer Reviews', href: '/customer-says' },
       { label: 'Refund & Returns', href: '/refund_returns' },
-      { label: 'Contact', href: '/contact' },
+      { label: 'Message Us', href: '/contact' },
       { label: 'FAQs', href: '/faqs' },
       { label: 'Shipping Policy', href: '/shipping-policy' },
       { label: 'Custom Jewelry Process', href: '/custom-jewelry-process' },

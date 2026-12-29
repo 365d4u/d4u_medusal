@@ -4717,6 +4717,10 @@ describe('Item 915 Master Switch: NEXT_PUBLIC_LIVE_CHAT_ENABLED (default false)'
         {},
         { get: () => (props: Record<string, unknown>) => React.createElement('svg', props) }
       ),
+      '@/components/live-chat/ChatIcons': new Proxy(
+        {},
+        { get: () => (props: Record<string, unknown>) => React.createElement('svg', props) }
+      ),
       '@/components/contact/ContactChannelsProvider': {
         useContactChannels: () => ({
           surfaces: { quick: ['whatsapp'] },

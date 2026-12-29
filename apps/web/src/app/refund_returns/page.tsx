@@ -94,7 +94,7 @@ export default function RefundReturnsPage() {
             of the design fee deducted.
           </li>
           <li>
-            If you do not wish to proceed immediately, you can contact us to continue your
+            If you do not wish to proceed immediately, you can message us to continue your
             commission whenever you are ready.
           </li>
         </ul>

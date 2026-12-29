@@ -358,7 +358,7 @@ describe('Item 553: /product-category/high-custom Hot 53-card rail & For You vie
     assert.match(playerSrc, /\{currentItem\.name\}/)
     assert.match(playerSrc, /ContactChannelMenuPanel/)
     assert.match(playerSrc, /data-testid="hot-story-contact-trigger"/)
-    assert.match(playerSrc, /<span>Contact us<\/span>/)
+    assert.match(playerSrc, /<span>Message Us<\/span>/)
     assert.match(playerSrc, /<span className="hc-story-label">Design concept<\/span>/)
     assert.equal(playerSrc.includes('365D4U Studio'), false)
     assert.match(playerSrc, /--hc-progress/)

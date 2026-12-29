@@ -111,7 +111,7 @@ function InvoiceLinkNotice({ number, testId, children, action, approved = false 
         <div>
           <h1 id={testId + '-title'}>Order #{number}</h1>
           {children}
-          <p>If you need any assistance, please feel free to <a href="/contact">contact us</a>.</p>
+          <p>If you need any assistance, please feel free to <a href="/contact">Message Us</a>.</p>
         </div>
       </section>
       {action}

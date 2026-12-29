@@ -26,7 +26,7 @@ export const EDITORIAL_CANONICAL_ROUTES: readonly EditorialRouteSpec[] = [
   {
     path: '/contact',
     category: 'service',
-    title: 'Contact Us',
+    title: 'Message Us',
   },
   {
     path: '/faqs',

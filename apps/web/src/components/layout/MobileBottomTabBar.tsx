@@ -13,12 +13,12 @@ import { usePathname, useRouter } from 'next/navigation'
 import {
   ChevronRight,
   House,
-  MessageCircle,
   Package,
   ShoppingBag,
   User,
   X,
 } from 'lucide-react'
+import { MessageBubbleIcon } from '@/components/live-chat/ChatIcons'
 import { useOptionalCart } from '@/components/cart/CartProvider'
 import { useOptionalLiveChat } from '@/components/live-chat/LiveChatProvider'
 import { MobileMessageGuestSheet } from '@/components/layout/MobileMessageGuestSheet'
@@ -828,7 +828,7 @@ export function MobileBottomTabBar() {
             </span>
           </Link>
 
-          {/* Center Hero Medallion: Message */}
+          {/* Center Hero Medallion: Message Us */}
           <button
             ref={messageButtonRef}
             type="button"
@@ -838,8 +838,8 @@ export function MobileBottomTabBar() {
             onClick={() => void handleMessageClick()}
             aria-label={
               guestSheetOpen || liveChatDrawerOpen
-                ? 'Close message menu'
-                : 'Message'
+                ? 'Close Message Us menu'
+                : 'Message Us'
             }
             aria-current={isMessageCurrent ? 'page' : undefined}
             aria-expanded={
@@ -857,10 +857,10 @@ export function MobileBottomTabBar() {
           >
             <span
               data-testid="mobile-tab-message-medallion"
-              className={`relative inline-flex h-[46px] w-[46px] items-center justify-center rounded-full border-[3px] border-white bg-[#0B0B0B] transition-transform duration-150 group-active:scale-95 group-focus-visible:ring-2 group-focus-visible:ring-[#0B0B0B] group-focus-visible:ring-offset-2 ${
+              className={`relative inline-flex h-[48px] w-[48px] items-center justify-center rounded-full border-[3px] border-white bg-[#0B0B0B] transition-transform duration-150 group-active:scale-95 group-focus-visible:ring-2 group-focus-visible:ring-[#0B0B0B] group-focus-visible:ring-offset-2 ${
                 isMessageHighlighted
-                  ? 'text-[#F6E7C1] shadow-[0_10px_24px_rgba(197,160,89,0.34),0_0_0_2.5px_#C5A059]'
-                  : 'text-white shadow-[0_8px_20px_rgba(11,11,11,0.22),0_0_0_1.5px_#C5A059]'
+                  ? 'text-white shadow-[0_10px_24px_rgba(11,11,11,0.32),0_0_0_2px_#C5A059]'
+                  : 'text-white shadow-[0_8px_20px_rgba(11,11,11,0.24),0_0_0_1.5px_#C5A059]'
               } ${checkingMessageSession ? 'opacity-85' : ''}`}
             >
               {guestSheetOpen ? (
@@ -872,13 +872,10 @@ export function MobileBottomTabBar() {
                 />
               ) : (
                 <>
-                  <MessageCircle
-                    aria-hidden="true"
+                  <MessageBubbleIcon
                     data-testid="mobile-tab-message-icon"
-                    className={`h-[20px] w-[20px] shrink-0 ${
-                      isMessageHighlighted ? 'text-[#F6E7C1]' : 'text-white'
-                    }`}
-                    strokeWidth={isMessageHighlighted ? 2.2 : 1.95}
+                    className="h-[24px] w-[24px] shrink-0 text-white"
+                    strokeWidth={isMessageHighlighted ? 1.85 : 1.6}
                   />
                   {unreadMessagesCount > 0 ? (
                     <span
@@ -889,12 +886,13 @@ export function MobileBottomTabBar() {
                     </span>
                   ) : (
                     <span
-                      data-testid="mobile-tab-message-gold-dot"
+                      data-testid="mobile-tab-message-online-dot"
                       aria-hidden="true"
-                      className={`pointer-events-none absolute top-[4px] right-[4px] rounded-full border-[1.25px] border-[#0B0B0B] bg-[#C5A059] ${
-                        isMessageHighlighted ? 'h-[7.5px] w-[7.5px]' : 'h-[6.5px] w-[6.5px]'
-                      }`}
-                    />
+                      className="pointer-events-none absolute -top-[1px] -right-[1px] inline-flex h-[11px] w-[11px] items-center justify-center"
+                    >
+                      <span className="d4u-support-dot-halo absolute inset-[-2px] rounded-full bg-[#22c55e]/55 motion-reduce:hidden" />
+                      <span className="relative h-[11px] w-[11px] rounded-full border-[2px] border-white bg-[#22c55e] shadow-[0_0_8px_rgba(34,197,94,0.9)]" />
+                    </span>
                   )}
                 </>
               )}
@@ -906,7 +904,7 @@ export function MobileBottomTabBar() {
                   : 'font-semibold text-[#59554E]'
               }`}
             >
-              Message
+              Message Us
             </span>
             {isMessageHighlighted ? (
               <span

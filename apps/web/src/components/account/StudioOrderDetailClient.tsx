@@ -94,7 +94,7 @@ function Payments({ order }: { order: StudioOrderDetail }) {
           </ul>
         </div>
       )}
-      <p className="text-sm text-[#595959]">Contact us for payment details or to make a payment.</p>
+      <p className="text-sm text-[#595959]">Message Us for payment details or to make a payment.</p>
     </section>
   )
 }
@@ -129,7 +129,7 @@ function Details({ order }: { order: StudioOrderDetail }) {
             <h1 className="text-xl font-semibold leading-tight sm:text-2xl">{order.title || 'Custom jewelry'}</h1>
             <p className="text-sm text-[#595959]">
               {(order.status ? order.status.replace(/^flat design\b/i, 'Sketch') : '') ||
-                (order.current_stage ? stages[order.current_stage] : 'Contact us for a progress update.')}
+                (order.current_stage ? stages[order.current_stage] : 'Message Us for a progress update.')}
             </p>
           </div>
         </header>
@@ -198,9 +198,9 @@ function DetailContent({ orderNo, redirectToLogin }: { orderNo: string } & Pick<
         setError(
           isPreview
             ? 'Multiple Flow customer profiles matched this email address. Please confirm ownership in Flow before sharing.'
-            : 'Please contact us to confirm which orders belong to your account.'
+            : 'Please message us to confirm which orders belong to your account.'
         )
-      } else if (status === 404) setError('This product is unavailable in your account. Check Product Orders or contact us.')
+      } else if (status === 404) setError('This product is unavailable in your account. Check Product Orders or message us.')
       else setError('We couldn’t load this order. Select Refresh to try again.')
     })
     return () => controller.abort()

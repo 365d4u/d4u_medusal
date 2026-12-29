@@ -61,7 +61,7 @@ export const MOBILE_TABBAR_ITEMS: readonly MobileTabBarItemDefinition[] = [
   { id: 'bag', label: 'Bag', href: MOBILE_TABBAR_BAG_HREF, kind: 'bag' },
   {
     id: 'message',
-    label: 'Message',
+    label: 'Message Us',
     href: MOBILE_TABBAR_MESSAGE_HREF,
     kind: 'message',
   },

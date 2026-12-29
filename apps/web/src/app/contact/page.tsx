@@ -17,7 +17,7 @@ import { buildEditorialMetadata } from '@/lib/editorial-metadata'
 
 export const metadata: Metadata = buildEditorialMetadata({
   path: '/contact',
-  title: 'Contact Us',
+  title: 'Message Us',
   description:
     'Reach the 365D4U | Custom365D client concierge team through our active direct support channels for custom jewelry quotes, order updates, and warranty support.',
 })
@@ -45,12 +45,12 @@ export default function ContactPage() {
   return (
     <EditorialPageShell
       eyebrow={<ContactConciergeEyebrow />}
-      title="Contact 365D4U"
+      title="Message Us"
       subtitle="If you have any questions about a bespoke quote, an active custom piece, or after-sales care, reach us via the channels below. For faster assistance, please include your order number or design reference."
       breadcrumbs={[
         { label: 'Home', href: '/' },
         { label: 'Service', href: '/faqs' },
-        { label: 'Contact' },
+        { label: 'Message Us' },
       ]}
       showHelpStrip={false}
     >

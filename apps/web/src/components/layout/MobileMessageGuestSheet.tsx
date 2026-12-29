@@ -501,20 +501,35 @@ export function MobileMessageGuestSheet({
           />
 
           <div className="max-h-[calc(100dvh-8.5rem)] overflow-y-auto overscroll-contain rounded-2xl bg-white p-3">
-            {/* Compact Header: Contact us + Close X (no dual-tab bar) */}
+            {/* Compact Header: Message Us + 24/7 Support status + Close X (no dual-tab bar) */}
             <div className="flex items-center justify-between gap-2 pb-2">
-              <h2
-                id={titleId}
-                className="m-0 text-[15px] font-bold leading-tight tracking-[-0.015em] text-[#0B0B0B]"
-              >
-                Contact us
-              </h2>
+              <div className="flex min-w-0 items-center gap-2">
+                <h2
+                  id={titleId}
+                  className="m-0 text-[15px] font-bold leading-tight tracking-[-0.015em] text-[#0B0B0B]"
+                >
+                  Message Us
+                </h2>
+                <span
+                  data-testid="mobile-message-support-status"
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[#DCFCE7] bg-[#F0FDF4] px-2 py-0.5 text-[10.5px] font-semibold leading-none text-[#15803D]"
+                >
+                  <span
+                    aria-hidden="true"
+                    className="relative inline-flex h-[6.5px] w-[6.5px] shrink-0 items-center justify-center"
+                  >
+                    <span className="d4u-support-dot-halo pointer-events-none absolute inset-[-2px] rounded-full bg-[#22c55e]/50 motion-reduce:hidden" />
+                    <span className="relative h-[6.5px] w-[6.5px] rounded-full bg-[#22c55e] shadow-[0_0_6px_rgba(34,197,94,0.8)]" />
+                  </span>
+                  <span>24/7 Support</span>
+                </span>
+              </div>
               <button
                 type="button"
                 onClick={() => closeSheetCleanly(true)}
-                aria-label="Close contact menu"
+                aria-label="Close Message Us menu"
                 data-testid="mobile-message-sheet-close"
-                className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-[#E5E2DC] bg-[#F7F6F3] text-[#0B0B0B] transition-colors hover:bg-[#EFECE6] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B0B0B] cursor-pointer"
+                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[#E5E2DC] bg-[#F7F6F3] text-[#0B0B0B] transition-colors hover:bg-[#EFECE6] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B0B0B] cursor-pointer"
               >
                 <X className="h-3.5 w-3.5" strokeWidth={2.2} aria-hidden="true" />
               </button>

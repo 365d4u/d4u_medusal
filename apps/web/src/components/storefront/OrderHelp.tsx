@@ -184,7 +184,7 @@ export function OrderHelp({
           </div>
           <div className={styles.support}>
             Can’t find your order?{' '}
-            <Link href="/contact" prefetch={false} onClick={showContacts}>Contact us</Link>
+            <Link href="/contact" prefetch={false} onClick={showContacts}>Message Us</Link>
           </div>
         </section>
       )}

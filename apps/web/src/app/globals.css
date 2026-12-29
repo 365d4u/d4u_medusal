@@ -264,8 +264,25 @@
   animation: d4u-chat-shimmer 2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
+@keyframes d4u-support-dot-pulse {
+  0%,
+  100% {
+    opacity: 0.6;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.12;
+    transform: scale(1.85);
+  }
+}
+
+.d4u-support-dot-halo {
+  animation: d4u-support-dot-pulse 2.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .d4u-announcement-swap {
+  .d4u-announcement-swap,
+  .d4u-support-dot-halo {
     animation: none;
   }
   .d4u-chat-shimmer,

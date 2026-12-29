@@ -3525,16 +3525,16 @@ export function OmniLiveChat({
                   aria-label={
                     chat.connectionState === 'live' ? 'Online' : 'Reconnecting'
                   }
-                  className={`inline-block h-[6px] w-[6px] shrink-0 rounded-full ${
+                  className={`inline-block h-[7px] w-[7px] shrink-0 rounded-full ${
                     chat.connectionState === 'live'
-                      ? 'bg-[#15803d]'
+                      ? 'bg-[#22c55e] shadow-[0_0_6px_rgba(34,197,94,0.8)]'
                       : 'bg-[#b89b67]'
                   }`}
                 />
                 <p className="m-0 truncate text-[11px] leading-tight tracking-[0.01em] text-[#7c756b]">
                   {chat.connectionState === 'reconnecting'
                     ? 'Reconnecting…'
-                    : 'Private Client Messaging'}
+                    : '24/7 Support · Private Client Messaging'}
                 </p>
               </div>
             </div>

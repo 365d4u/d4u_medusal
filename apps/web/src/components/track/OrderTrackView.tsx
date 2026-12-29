@@ -1127,7 +1127,7 @@ export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
                   data-testid={`track-item-contact-${activeItem.item_id}`}
                 >
                   <MessageSquare size={15} aria-hidden />
-                  Contact Us
+                  Message Us
                 </Button>
               </>
             ) : (
@@ -1218,7 +1218,7 @@ export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
                   className="border-[#E5E2DC] bg-white text-[#0B0B0B] hover:border-[#0B0B0B] hover:bg-[#F7F6F3]"
                 >
                   <MessageSquare size={15} aria-hidden />
-                  Contact Us
+                  Message Us
                 </Button>
               </>
             )}

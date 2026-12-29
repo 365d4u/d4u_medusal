@@ -61,7 +61,7 @@ function MessagesContentInner({ ctx }: { ctx: AccountShellContext }) {
         <div className="max-w-sm rounded-2xl border border-[#E5E2DC] bg-white p-6 text-center">
           <p role="status" className="m-0 text-sm text-[#383632]">
             {guest ? 'Sign in to continue your conversation.'
-              : forbidden ? 'Chat is unavailable for this account. Please contact us for help.'
+              : forbidden ? 'Chat is unavailable for this account. Please message us for help.'
               : 'We couldn’t open your messages. Please try again.'}
           </p>
           {!forbidden && (

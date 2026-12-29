@@ -746,7 +746,7 @@ describe('Item 381 E2E: Production Next.js & Playwright Chromium Hero Banner -> 
       heroLink.click(),
     ])
     assert.equal(new URL(page.url()).pathname, '/contact')
-    await page.getByRole('heading', { name: 'Contact 365D4U' }).waitFor({
+    await page.getByRole('heading', { name: 'Message Us' }).waitFor({
       state: 'visible',
     })
 

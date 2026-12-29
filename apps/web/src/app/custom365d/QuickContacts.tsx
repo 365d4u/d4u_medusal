@@ -22,7 +22,7 @@ export function QuickContacts() {
   if (!links.length) {
     return (
       <Link href="/contact" prefetch={false} className="inline-block py-3 font-semibold underline">
-        Contact us
+        Message Us
       </Link>
     )
   }

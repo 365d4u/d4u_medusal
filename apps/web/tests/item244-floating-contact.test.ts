@@ -264,7 +264,7 @@ describe('Item 244: Static single contact config, routing silence matrix & sourc
     }
   })
 
-  it('Item 249: renders official c365/brand/ CDN white logo from site-assets.ts with zero handwritten SVG text', () => {
+  it('Item 1019: renders obsidian Message Us chat-bubble launcher with glowing green 24/7 Support dot (zero brand logo, zero headset icon, zero SVG text)', () => {
     assert.match(
       SITE_BRAND_ASSETS.logoLight,
       /^https:\/\/img\.365(?:4u\.top|d4u\.com)\/c365\/brand\/logo-365d4u-light\.png$/
@@ -275,25 +275,26 @@ describe('Item 244: Static single contact config, routing silence matrix & sourc
     )
     assert.match(
       widgetSrc,
-      /import\s+\{\s*SITE_BRAND_ASSETS\s*\}\s+from\s+['"]@\/lib\/site-assets['"]/
+      /import\s*\{\s*MessageBubbleIcon\s*\}\s*from\s*['"]@\/components\/live-chat\/ChatIcons['"]/
     )
-    assert.ok(
+    assert.equal(
       widgetSrc.includes('SITE_BRAND_ASSETS.logoLight'),
-      'FloatingContactWidget.tsx must load SITE_BRAND_ASSETS.logoLight'
+      false,
+      'FloatingContactWidget.tsx must not render 365D4U brand logo on launcher button'
     )
     assert.equal(
       /<text[\s>]/i.test(widgetSrc),
       false,
       'FloatingContactWidget.tsx must not contain handwritten SVG <text> brand markup'
     )
-    assert.match(widgetSrc, /object-contain/)
-    assert.match(widgetSrc, /select-none/)
-    assert.match(widgetSrc, /pointer-events-none/)
-    assert.match(widgetSrc, /alt=""/)
-    assert.match(widgetSrc, /draggable=\{false\}/)
+    assert.match(widgetSrc, /data-testid="floating-contact-chat-icon"/)
+    assert.match(widgetSrc, /testId="floating-contact-online-dot"/)
+    assert.match(widgetSrc, /bg-\[#0b0b0b\]/)
+    assert.match(widgetSrc, /Message Us/)
+    assert.match(widgetSrc, /24\/7 Support/)
   })
 
-  it('Item 251: defines S2 mobile medallion (48x48 white ring + 38x38 #111111 circle + chat bubble SVG) with CSS-only responsive switching', () => {
+  it('Item 251 / Item 1019: defines compact mobile chat-bubble medallion with green dot and CSS-only responsive switching', () => {
     const widgetSrc = readFileSync(
       path.join(WEB_ROOT, 'src/components/storefront/FloatingContactWidget.tsx'),
       'utf8'
@@ -306,10 +307,10 @@ describe('Item 244: Static single contact config, routing silence matrix & sourc
       widgetSrc.includes('floating-contact-mobile-chat-icon'),
       'FloatingContactWidget.tsx must expose data-testid="floating-contact-mobile-chat-icon"'
     )
-    assert.match(widgetSrc, /hidden sm:inline-flex/)
+    assert.match(widgetSrc, /hidden sm:inline-block/)
     assert.match(widgetSrc, /inline-flex sm:hidden/)
     assert.match(widgetSrc, /h-\[38px\] w-\[38px\]/)
-    assert.match(widgetSrc, /shadow-\[0_6px_20px_rgba\(0,0,0,0\.16\)\]/)
+    assert.match(widgetSrc, /data-testid="floating-contact-mobile-online-dot"/)
   })
 
   it('Item 255: floating-contact-bus dispatches cancelable open event, guards external triggers & accidental double-tap, and wires PDP quote CTAs + More contact options', () => {
@@ -993,8 +994,10 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
 
   async function assertOfficialTriggerBrandLogo(page: Page, label: string) {
     const trigger = page.getByTestId('floating-contact-trigger')
-    const logo = trigger.getByTestId('floating-contact-brand-logo')
-    await logo.waitFor()
+    const chatIcon = trigger.getByTestId('floating-contact-chat-icon')
+    const onlineDot = trigger.getByTestId('floating-contact-online-dot')
+    await chatIcon.waitFor()
+    await onlineDot.waitFor()
 
     assert.equal(
       await trigger.locator('svg text').count(),
@@ -1002,94 +1005,42 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
       `[${label}] Trigger must not contain handwritten SVG <text> markup`
     )
     assert.equal(
-      await logo.count(),
-      1,
-      `[${label}] Trigger must render exactly one official brand logo <img>`
+      await trigger.locator('img').count(),
+      0,
+      `[${label}] Trigger must not render 365D4U brand logo <img>`
     )
 
-    await page.waitForFunction(() => {
-      const img = document.querySelector<HTMLImageElement>(
-        '[data-testid="floating-contact-trigger"] [data-testid="floating-contact-brand-logo"]'
-      )
-      return Boolean(img && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0)
-    })
-
     const metrics = await page.evaluate(() => {
-      const badge = document.querySelector<HTMLElement>(
-        '[data-testid="floating-contact-brand-badge"]'
+      const triggerEl = document.querySelector<HTMLElement>(
+        '[data-testid="floating-contact-trigger"]'
       )
-      const img = document.querySelector<HTMLImageElement>(
-        '[data-testid="floating-contact-brand-logo"]'
+      const icon = document.querySelector<SVGElement>(
+        '[data-testid="floating-contact-chat-icon"]'
       )
-      if (!badge || !img) return null
-      const badgeRect = badge.getBoundingClientRect()
-      const imgRect = img.getBoundingClientRect()
-      const badgeStyle = getComputedStyle(badge)
-      const imgStyle = getComputedStyle(img)
+      const dot = document.querySelector<HTMLElement>(
+        '[data-testid="floating-contact-online-dot"]'
+      )
+      if (!triggerEl || !icon || !dot) return null
+      const triggerStyle = getComputedStyle(triggerEl)
+      const iconRect = icon.getBoundingClientRect()
+      const dotRect = dot.getBoundingClientRect()
       return {
-        src: img.getAttribute('src'),
-        currentSrc: img.currentSrc,
-        alt: img.getAttribute('alt'),
-        ariaHidden: img.getAttribute('aria-hidden'),
-        draggable: img.draggable,
-        complete: img.complete,
-        naturalWidth: img.naturalWidth,
-        naturalHeight: img.naturalHeight,
-        objectFit: imgStyle.objectFit,
-        pointerEvents: imgStyle.pointerEvents,
-        userSelect: imgStyle.userSelect,
-        badgeBg: badgeStyle.backgroundColor,
-        badgeRect: {
-          x: badgeRect.x,
-          y: badgeRect.y,
-          width: badgeRect.width,
-          height: badgeRect.height,
-        },
-        imgRect: {
-          x: imgRect.x,
-          y: imgRect.y,
-          width: imgRect.width,
-          height: imgRect.height,
-        },
+        triggerBg: triggerStyle.backgroundColor,
+        triggerBackdrop: triggerStyle.backdropFilter,
+        iconWidth: iconRect.width,
+        iconHeight: iconRect.height,
+        dotWidth: dotRect.width,
+        dotHeight: dotRect.height,
       }
     })
 
-    assert.ok(metrics, `[${label}] Missing brand badge or logo element`)
-    assert.equal(metrics.src, SITE_BRAND_ASSETS.logoLight)
-    assert.ok(
-      metrics.currentSrc.includes('/c365/brand/'),
-      `[${label}] Expected official /c365/brand/ CDN asset, got ${metrics.currentSrc}`
-    )
-    assert.equal(metrics.alt, '')
-    assert.equal(metrics.ariaHidden, 'true')
-    assert.equal(metrics.draggable, false)
-    assert.equal(metrics.complete, true)
-    assert.ok(
-      metrics.naturalWidth > 0 && metrics.naturalHeight > 0,
-      `[${label}] Official CDN brand logo failed to decode: ${metrics.naturalWidth}x${metrics.naturalHeight}`
-    )
-    assert.equal(metrics.objectFit, 'contain')
-    assert.equal(metrics.pointerEvents, 'none')
-    assert.equal(metrics.badgeBg, 'rgb(17, 17, 17)')
+    assert.ok(metrics, `[${label}] Missing launcher chat icon or online dot`)
+    assert.equal(metrics.triggerBg, 'rgb(11, 11, 11)')
+    assert.equal(metrics.triggerBackdrop, 'none')
+    assert.ok(metrics.iconWidth >= 20 && metrics.iconHeight >= 20)
+    assert.ok(metrics.dotWidth >= 6 && metrics.dotHeight >= 6)
 
-    // Logo must stay cleanly inset and optically centered inside the #111111 badge circle
-    const badgeCx = metrics.badgeRect.x + metrics.badgeRect.width / 2
-    const badgeCy = metrics.badgeRect.y + metrics.badgeRect.height / 2
-    const imgCx = metrics.imgRect.x + metrics.imgRect.width / 2
-    const imgCy = metrics.imgRect.y + metrics.imgRect.height / 2
-    assert.ok(
-      Math.abs(badgeCx - imgCx) <= 1.5 && Math.abs(badgeCy - imgCy) <= 1.5,
-      `[${label}] Official brand logo is off-center inside badge: badge=(${badgeCx},${badgeCy}), img=(${imgCx},${imgCy})`
-    )
-    assert.ok(
-      metrics.imgRect.x > metrics.badgeRect.x &&
-        metrics.imgRect.y > metrics.badgeRect.y &&
-        metrics.imgRect.x + metrics.imgRect.width < metrics.badgeRect.x + metrics.badgeRect.width &&
-        metrics.imgRect.y + metrics.imgRect.height < metrics.badgeRect.y + metrics.badgeRect.height,
-      `[${label}] Official brand logo must stay cleanly inside the badge bounds`
-    )
-
-    // On desktop (>=640px), the mobile S2 medallion must remain hidden via CSS
+    // On desktop (>=640px), the mobile medallion must remain hidden via CSS
     const mobileHiddenCheck = await page.evaluate(() => {
       const mobileBadge = document.querySelector<HTMLElement>(
         '[data-testid="floating-contact-mobile-badge"]'
@@ -1105,12 +1056,12 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     assert.equal(
       mobileHiddenCheck.badgeDisplay,
       'none',
-      `[${label}] Mobile S2 medallion badge must be hidden on desktop (>=640px)`
+      `[${label}] Mobile medallion badge must be hidden on desktop (>=640px)`
     )
     assert.equal(
       mobileHiddenCheck.iconRectWidth,
       0,
-      `[${label}] Mobile S2 chat icon must have 0 rendered width on desktop (>=640px)`
+      `[${label}] Mobile chat icon must have 0 rendered width on desktop (>=640px)`
     )
   }
 
@@ -1133,11 +1084,8 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
       const triggerEl = document.querySelector<HTMLElement>(
         '[data-testid="floating-contact-trigger"]'
       )
-      const desktopBadge = document.querySelector<HTMLElement>(
-        '[data-testid="floating-contact-brand-badge"]'
-      )
-      const desktopLogo = document.querySelector<HTMLImageElement>(
-        '[data-testid="floating-contact-brand-logo"]'
+      const desktopChatIcon = document.querySelector<SVGElement>(
+        '[data-testid="floating-contact-chat-icon"]'
       )
       const desktopChevron = document.querySelector<SVGElement>(
         '[data-testid="floating-contact-trigger-chevron"]'
@@ -1169,10 +1117,9 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
           width: triggerRect.width,
           height: triggerRect.height,
         },
-        desktopBadgeDisplay: desktopBadge
-          ? getComputedStyle(desktopBadge).display
+        desktopChatIconDisplay: desktopChatIcon
+          ? getComputedStyle(desktopChatIcon).display
           : 'missing',
-        desktopLogoWidth: desktopLogo ? desktopLogo.getBoundingClientRect().width : 0,
         desktopChevronDisplay: desktopChevron
           ? getComputedStyle(desktopChevron).display
           : 'missing',
@@ -1202,20 +1149,15 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     assert.equal(metrics.ariaExpanded, isOpen ? 'true' : 'false')
     assert.equal(Math.round(metrics.triggerRect.width), 48)
     assert.equal(Math.round(metrics.triggerRect.height), 48)
-    assert.equal(metrics.triggerBg, 'rgb(255, 255, 255)')
+    assert.equal(metrics.triggerBg, 'rgb(11, 11, 11)')
     assert.equal(metrics.triggerBackdrop, 'none')
-    assert.equal(metrics.triggerBorderColor, 'rgb(229, 226, 220)')
+    assert.equal(metrics.triggerBorderColor, 'rgb(38, 38, 38)')
 
-    // Desktop R2 brand logo & chevron must be hidden below 640px
+    // Desktop chat icon & chevron must be hidden below 640px
     assert.equal(
-      metrics.desktopBadgeDisplay,
+      metrics.desktopChatIconDisplay,
       'none',
-      `[${label}] Desktop brand badge must be hidden on mobile (<640px)`
-    )
-    assert.equal(
-      metrics.desktopLogoWidth,
-      0,
-      `[${label}] Desktop brand logo must have 0 rendered width on mobile (<640px)`
+      `[${label}] Desktop chat icon must be hidden on mobile (<640px)`
     )
     assert.equal(
       metrics.desktopChevronDisplay,
@@ -1223,9 +1165,9 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
       `[${label}] Desktop chevron must be hidden on mobile (<640px)`
     )
 
-    // Inner 38x38 obsidian black medallion centered inside 48x48 white ring
+    // Inner 38x38 obsidian black medallion centered inside 48x48 obsidian trigger
     assert.notEqual(metrics.mobileBadgeDisplay, 'none')
-    assert.equal(metrics.mobileBadgeBg, 'rgb(17, 17, 17)')
+    assert.equal(metrics.mobileBadgeBg, 'rgb(11, 11, 11)')
     assert.equal(Math.round(metrics.badgeRect.width), 38)
     assert.equal(Math.round(metrics.badgeRect.height), 38)
     const triggerCx = metrics.triggerRect.x + metrics.triggerRect.width / 2
@@ -1310,7 +1252,7 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     // Clicking pill re-opens expanded card; clicking "Contact us" inside opens contact menu and returns focus on Esc
     await trigger.click()
     await close.waitFor()
-    await help.getByRole('link', { name: 'Contact us' }).click()
+    await help.getByRole('link', { name: 'Message Us' }).click()
     await page.getByTestId('floating-contact-panel').waitFor()
     assert.equal(await close.count(), 0)
     await page.keyboard.press('Escape')
@@ -1409,10 +1351,11 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     const trigger = page.getByTestId('floating-contact-trigger')
     await trigger.waitFor()
 
-    // Collapsed by default — M1 white monochrome pill with official CDN white logo in #111111 badge, "Contact us", and upward chevron
+    // Collapsed by default — obsidian pill with chat bubble SVG, "Message Us", glowing green dot + "24/7 Support", and upward chevron
     assert.equal(await widget.getAttribute('data-open'), 'false')
     assert.equal(await page.getByTestId('floating-contact-panel').count(), 0)
-    assert.match((await trigger.textContent()) ?? '', /Contact us/)
+    assert.match((await trigger.textContent()) ?? '', /Message Us/)
+    assert.match((await trigger.textContent()) ?? '', /24\/7 Support/)
     await assertOfficialTriggerBrandLogo(page, 'desktop / collapsed')
     const triggerChevron = page.getByTestId('floating-contact-trigger-chevron')
     assert.match((await triggerChevron.getAttribute('class')) ?? '', /\brotate-0\b/)
@@ -1511,7 +1454,10 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     assert.equal(computedVisuals.triggerBackdrop, 'none')
     assert.equal(computedVisuals.moreBackdrop, 'none')
     assert.equal(computedVisuals.panelBg, 'rgb(255, 255, 255)')
-    assert.equal(computedVisuals.triggerBg, 'rgb(255, 255, 255)')
+    assert.ok(
+      ['rgb(11, 11, 11)', 'rgb(23, 23, 23)'].includes(computedVisuals.triggerBg),
+      `Expected obsidian trigger bg, got ${computedVisuals.triggerBg}`
+    )
     assert.equal(computedVisuals.moreBg, 'rgb(255, 255, 255)')
 
     // Leave the contact panel unobstructed while open.
