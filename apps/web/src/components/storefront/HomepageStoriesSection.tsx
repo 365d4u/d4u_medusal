@@ -25,7 +25,7 @@ export function HomepageStoriesSection({
         <HighCustomHotStoriesRail
           videos={videos}
           eyebrow="CUSTOM STORIES"
-          heading="Hot Stories"
+          heading="Trending Now"
           headingLevel="h2"
           headerVariant="editorial"
           headerAction={
@@ -38,7 +38,7 @@ export function HomepageStoriesSection({
               <span aria-hidden="true">→</span>
             </Link>
           }
-          ariaLabel="Featured custom jewelry stories"
+          ariaLabel="Trending custom jewelry stories"
           sectionTestId="homepage-stories-section"
         />
       </div>
