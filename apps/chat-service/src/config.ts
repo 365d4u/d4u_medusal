@@ -31,6 +31,7 @@ const settings = z.object({
   CRM_MQ_SYNC_ENABLED:enabled,
   CRM_MQ_PASSIVE_QUEUE:z.enum(['true','false']).default('true').transform(v=>v==='true'),
   CRM_MQ_URL:z.url().optional(),
+  CRM_MQ_INSTANCE_ID:z.string().optional().transform(value=>value?.trim() || null),
   CRM_MQ_QUEUE:z.string().min(1).default('d4u.live-chat'),
   CRM_MQ_EXCHANGE:z.string().min(1).default('365d.customer_events.v1'),
   LIVE_CHAT_R2_ENDPOINT:z.url({protocol:/^https?$/}).optional(),
@@ -76,6 +77,11 @@ export function config(env:NodeJS.ProcessEnv=process.env):Config {
     if (url.username || url.password || (!local && url.protocol!=='https:')) throw Error('Open API and CRM callbacks require HTTPS')
   }
   if (c.CRM_MQ_SYNC_ENABLED && !c.CRM_MQ_URL) throw Error('Missing RabbitMQ URL')
+  if (c.CRM_MQ_INSTANCE_ID && c.CRM_MQ_URL) {
+    const broker = new URL(c.CRM_MQ_URL)
+    if (broker.protocol!=='amqps:' || !broker.hostname)
+      throw Error('CRM_MQ_INSTANCE_ID requires an amqps:// CRM_MQ_URL')
+  }
   if (c.CRM_MQ_SYNC_ENABLED && !c.CRM_MQ_PASSIVE_QUEUE && env.NODE_ENV==='production')
     throw Error('Production requires a preconfigured RabbitMQ queue')
   if (!env.CRM_MQ_QUEUE) c.CRM_MQ_QUEUE = c.CRM_MQ_PASSIVE_QUEUE && c.CRM_WORKSPACE_ID==='2'

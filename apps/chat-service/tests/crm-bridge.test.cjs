@@ -1,6 +1,6 @@
 const {test} = require('node:test')
 const assert = require('node:assert/strict')
-const {once} = require('node:events')
+const {EventEmitter,once} = require('node:events')
 const {createServer} = require('node:net')
 const {server,pause} = require('./local.cjs')
 const {config} = require('../dist/apps/chat-service/src/config')
@@ -111,6 +111,64 @@ test('invalid client credentials, insecure endpoints and active production decla
   assert.throws(()=>config({...env,...oauth,CRM_OPEN_API_TOKEN_URL:'http://example.test/token'}),/HTTPS/)
   assert.throws(()=>config({...env,NODE_ENV:'production',CRM_MQ_SYNC_ENABLED:'true',CRM_MQ_PASSIVE_QUEUE:'false',
     CRM_MQ_URL:'amqps://example.test'}),/preconfigured/)
+})
+
+test('ordinary RabbitMQ omits custom client properties for absent or blank instance IDs',async t=>{
+  const url = 'amqp://localhost'
+  const connect = t.mock.method(require('amqplib'),'connect',async()=>({on(){},async close(){}}))
+  for (const id of [undefined,'  ']) {
+    const c = config({...env,CRM_MQ_SYNC_ENABLED:'true',CRM_MQ_URL:url,CRM_MQ_INSTANCE_ID:id})
+    assert.equal(c.CRM_MQ_INSTANCE_ID,null)
+    const close = await consume(c,{},{})
+    await close()
+    const [target,options] = connect.mock.calls.at(-1).arguments
+    assert.equal(target,url)
+    assert.equal(Object.hasOwn(options,'clientProperties'),false)
+  }
+})
+
+test('shared instance requires AMQPS even for a staged URL with sync disabled',()=>{
+  const settings = {...env,CRM_MQ_INSTANCE_ID:'rabbitmq-example'}
+  assert.equal(config(settings).CRM_MQ_INSTANCE_ID,'rabbitmq-example')
+  assert.throws(()=>config({...settings,CRM_MQ_SYNC_ENABLED:'true'}),/Missing RabbitMQ URL/)
+  for (const enabled of ['true','false']) {
+    assert.throws(()=>config({...settings,CRM_MQ_SYNC_ENABLED:enabled,CRM_MQ_URL:'amqp://user:private@example.test'}),
+      error=>error.message.includes('amqps://') && !error.message.includes('private'))
+  }
+})
+
+test('shared broker handshake selects the instance, passively consumes and logs no credentials',async t=>{
+  const url = 'amqps://user:private@example.test:5671/crm_customer_events'
+  const c = config({...env,CRM_MQ_SYNC_ENABLED:'true',CRM_MQ_URL:url,CRM_MQ_INSTANCE_ID:'  rabbitmq-example  '})
+  const warnings = []
+  t.mock.method(require('node:console'),'warn',(...args)=>warnings.push(args))
+  const connection = new EventEmitter()
+  connection.close = async()=>{}
+  const channel = new EventEmitter()
+  const calls = []
+  channel.checkQueue = async name=>calls.push(['check',name])
+  channel.prefetch = async n=>calls.push(['prefetch',n])
+  channel.consume = async name=>calls.push(['consume',name])
+  t.mock.method(require('amqplib'),'connect',async(target,{clientProperties,recovery})=>{
+    assert.equal(target,url)
+    assert.deepEqual(clientProperties,{
+      aliyun_rabbitmq_instance_id:'rabbitmq-example',
+      connection_name:'{__rabbitmq-example__}',
+      d4u_connection_name:'d4u-chat-service',
+    })
+    await recovery.setup({createChannel:async()=>channel})
+    return connection
+  })
+  const close = await consume(c,{},{})
+  t.after(close)
+  assert.deepEqual(calls,[['check',c.CRM_MQ_QUEUE],['prefetch',1],['consume',c.CRM_MQ_QUEUE]])
+  const error = Error('Connection failed: '+url)
+  connection.emit('error',error)
+  connection.emit('reconnect-scheduled',{attempt:1,delay:1000,error})
+  channel.emit('error',error)
+  assert.deepEqual(warnings,[
+    ['Chat RabbitMQ connection error'],['Chat RabbitMQ retry scheduled',1,1000],['Chat queue unavailable'],
+  ])
 })
 
 test('local opt-in declares topology and transient storage failures requeue only once',async t=>{

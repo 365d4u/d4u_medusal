@@ -36,7 +36,12 @@
 - 正式 CRM 使用 `CRM_WORKSPACE_ID=1`、`CRM_LIVE_CHAT_ACCOUNT_ID=365d4u.com`、
   `CRM_LIVE_CHAT_DRY_RUN=false`、正式 HTTPS inbox、`CRM_MQ_SYNC_ENABLED=true`、
   `CRM_MQ_PASSIVE_QUEUE=true`，显式填写正式 `CRM_MQ_QUEUE` 和 `CRM_MQ_URL`。
+  阿里云共享实例需设置 `CRM_MQ_INSTANCE_ID` 为控制台实例 ID（不是实例名称），
+  `CRM_MQ_URL` 使用 `amqps://USER:PASSWORD@BROKER_HOST:5671/crm_customer_events`，
+  凭据按 URL 编码后仅注入运行环境。配置实例 ID 后，即使暂未启用同步，
+  已填写的地址也必须使用 AMQPS。普通 RabbitMQ 留空或省略实例 ID，握手保持原样。
   沿用 AMQPS 白名单，核实 165 出口可达并有预建队列消费权限。
+  消费端用 `checkQueue` 被动检查，不重新声明队列、绑定或死信交换机参数。
 - 将 [www 片段](domains/www-chat-api.inc) include 到 www HTTPS server，检查无重复
   location。若经过 CDN，先配置仅信任 CDN 出口段的真实 IP 恢复，禁止信任任意转发头。
   确保 CDN 绕过缓存，票据查询串不入日志。检查 `nginx -t` 后再按上线计划加载。
