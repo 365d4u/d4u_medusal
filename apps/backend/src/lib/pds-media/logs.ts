@@ -1,7 +1,6 @@
 import type { Pool } from 'pg'
 import { z } from 'zod'
 import { ORDER_STAGE_MEDIA_BUCKETS } from '../../shared/contracts'
-import { mediaType } from './classifier'
 
 const integer = z.string().regex(/^\d+$/).transform(Number).pipe(z.int().nonnegative())
 export const logQuery = z.strictObject({
@@ -29,16 +28,37 @@ const reasons = new Map([
   ['incomplete_replacement','incomplete_replacement'],
 ])
 
-// Free-form filenames can contain customer names even without a phone number or email.
-// Display only recognizable production labels, order numbers and camera filenames.
-function displayName(name:string) {
-  const normalized = name.normalize('NFKC')
-  if (!mediaType(normalized) || /(?:\d[ ._()-]*){9,}/.test(normalized)) return '[redacted]'
-  const rest = normalized.slice(0,normalized.lastIndexOf('.'))
-    .replace(/CD\d{2,4}[A-Z]{3}\d{3,6}|(?:TE|YP|GF)\d{1,8}/gi,'')
-    .replace(/初稿|首稿|修改稿|改稿|终稿|第?[一二三四五六七八九十\d]+稿|改[一二三四五六七八九十\d]*|大型排石|排石确认|大型完成|3D确认|3D图|蜡模|出蜡|倒模|银模|执模|成品|出货|发货|戒指|耳钉|耳环|链子模板|手链|项链|吊坠|牙套|手镯|手表/gi,'')
-    .replace(/IMG|VID(?:EO)?|DSC[F_]?|MOV(?:IE)?|PHOTO|IMAGE|SKETCH|CAD|WAX|CASTING|FINISHED|TEST|V\d+|MM/gi,'')
-  return /^[\d ._()-]*$/.test(rest) ? name : '[redacted]'
+const URL_RE = /(?:https?|ftp):\/\/\S+/gi
+const URL_QUERY_RE = /\?[^#\s]*=[^#\s]*/g
+const EMAIL_RE = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi
+const JWT_RE = /(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)?(?![A-Za-z0-9])/g
+const SECRET_PREFIX_RE =
+  /(?<![A-Za-z0-9])(?:(?:sk|pk|rk|ak)_(?:live|test|prod|dev)?[A-Za-z0-9_-]{8,}|(?:ghp|gho|ghu|ghs|glpat)_[A-Za-z0-9_-]{8,}|xox[baprs]-[A-Za-z0-9-]{8,}|(?:AKIA|ASIA)[0-9A-Z]{12,}|Bearer\s+[A-Za-z0-9._~+/-]{8,})/gi
+const SECRET_KV_RE =
+  /(?<![A-Za-z0-9])(?:(?:token|secret|apikey|api_key|access_key|auth_token|password|passwd|signature|jwt)[=:\s_-]|(?:sig|auth)[=:])[A-Za-z0-9._~+/-]{8,}/gi
+const LONG_TOKEN_RE =
+  /(?<![A-Za-z0-9])(?:[0-9a-f]{32,}|(?=[A-Za-z0-9]*[A-Za-z])(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{32,})(?![A-Za-z0-9])/gi
+
+// Preserve normal single filenames so ops can diagnose sync records, stripping path separators
+// and control characters while redacting emails, credential-like tokens, and URL parameters.
+export function displayName(name: string): string {
+  if (typeof name !== 'string') return '[redacted]'
+  let clean = name.normalize('NFKC').replace(/[\x00-\x1f\x7f]+/g, '').trim()
+  if (!clean) return '[redacted]'
+  clean = clean.replace(URL_RE, '[redacted]').replace(URL_QUERY_RE, '[redacted]')
+  if (/[\\/]/.test(clean)) {
+    const parts = clean.split(/[\\/]+/).filter(Boolean)
+    clean = parts.pop() ?? ''
+  }
+  clean = clean
+    .replace(EMAIL_RE, '[redacted]')
+    .replace(JWT_RE, '[redacted]')
+    .replace(SECRET_PREFIX_RE, '[redacted]')
+    .replace(SECRET_KV_RE, '[redacted]')
+    .replace(LONG_TOKEN_RE, '[redacted]')
+    .trim()
+  if (!clean || clean === '.' || clean === '..') return '[redacted]'
+  return Array.from(clean).slice(0, 200).join('')
 }
 
 const skipped = "status IN ('skipped_protected','skipped_ineligible')"

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { allowsStaffRequest } from '../src/lib/staff-access'
-import { logQuery } from '../src/lib/pds-media/logs'
+import { displayName, logQuery } from '../src/lib/pds-media/logs'
 import { activeReceipt } from '../src/lib/pds-media/commit'
 import { MediaHttpError, pds, RecycleBinError } from '../src/lib/pds-media/client'
 import { orderStageMediaOrigin } from '../src/shared/contracts'
@@ -51,4 +51,37 @@ test('only a matching JSON code on a download 403 is a recycle-bin error',async 
   await assert.rejects(pds('1070','get',{}),MediaHttpError)
   status=401
   await assert.rejects(download(),MediaHttpError)
+})
+
+test('displayName preserves normal jewelry and camera filenames while stripping paths, control chars, emails, tokens and URL params',()=>{
+  const preserved = [
+    '5mm-6网球手链-R_02.jpg',
+    '首稿-1-14K_01.jpg',
+    'IMG_20261226_202708.jpg',
+    'video_20261226_203506.mp4',
+    'CD26NOV0382 5mm 6网球手链.jpg',
+    'custom_14k_yellow_gold_tennis_bracelet_5mm_01.jpg',
+    'mmexport1703600000123.jpg',
+  ]
+  for (const name of preserved) {
+    assert.equal(displayName(name), name)
+  }
+
+  // Strip path separators (keep single filename) and control characters
+  assert.equal(displayName('../secret/folder/首稿-1-14K_01.jpg'), '首稿-1-14K_01.jpg')
+  assert.equal(displayName('C:\\Users\\ops\\5mm-6网球手链-R_02.jpg'), '5mm-6网球手链-R_02.jpg')
+  assert.equal(displayName('首稿\x00-1\r\n-14K_01.jpg'), '首稿-1-14K_01.jpg')
+
+  // Redact emails, credential tokens, JWTs, and URL parameters
+  assert.equal(displayName('alice@example.com-ring.jpg'), '[redacted]')
+  assert.equal(displayName('alice@example.com_ring.jpg'), '[redacted]_ring.jpg')
+  assert.ok(!displayName('ring_sk_live_1234567890abcdef.jpg').includes('sk_live_'))
+  assert.ok(!displayName('eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123def456.jpg').includes('eyJ'))
+  assert.ok(!displayName('photo.jpg?X-Amz-Signature=abcdef123456&Expires=999').includes('Signature'))
+  assert.equal(displayName('https://cdn.example.com/a/b.jpg?token=secret123456'), '[redacted]')
+  assert.ok(!displayName('ring_a1b2c3d4e5f678901234567890abcdef.jpg').includes('a1b2c3d4e5f67890'))
+  assert.ok(!displayName('file_token=mysecretvalue12345.jpg').includes('mysecretvalue'))
+  assert.equal(displayName(''), '[redacted]')
+  assert.equal(displayName('   '), '[redacted]')
+  assert.equal(displayName('..'), '[redacted]')
 })
