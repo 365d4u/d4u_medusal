@@ -7,7 +7,10 @@ import { Button } from '@/components/ui/Button'
 import { checkoutUI } from '../CheckoutLayout'
 import { CheckoutTrustPillars } from './CheckoutTrustPillars'
 import type { StorefrontCartView } from '@/lib/cart-api'
-import { formatMajorDecimalCurrency } from '@/lib/format'
+import {
+  formatMajorDecimalCurrency,
+  formatVariantTitleDisplay,
+} from '@/lib/format'
 
 export interface CartOrderSummaryProps {
   cart: StorefrontCartView
@@ -56,7 +59,7 @@ export function CartOrderSummary({
                 </p>
                 {item.variant_title ? (
                   <p className="m-0 mt-0.5 text-sm lg:text-base text-[#666666] break-words">
-                    {item.variant_title}
+                    {formatVariantTitleDisplay(item.variant_title)}
                   </p>
                 ) : null}
               </div>

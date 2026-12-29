@@ -6,7 +6,10 @@ import { Minus, Plus, ShoppingBag, Trash2 } from 'lucide-react'
 import { Drawer } from '@/components/ui/Drawer'
 import { ButtonLink } from '@/components/ui/Button'
 import { SafeMediaImage } from '@/components/storefront/SafeMediaImage'
-import { formatMajorDecimalCurrency } from '@/lib/format'
+import {
+  formatMajorDecimalCurrency,
+  formatVariantTitleDisplay,
+} from '@/lib/format'
 import { trackViewCart } from '@/lib/tracking'
 import { useCart } from './CartProvider'
 import { useContactChannels } from '@/components/contact/ContactChannelsProvider'
@@ -102,7 +105,7 @@ export function CartDrawer() {
                             </Link>
                             {item.variant_title ? (
                               <p className="m-0 mt-0.5 text-[12px] text-[#666666] truncate">
-                                {item.variant_title}
+                                {formatVariantTitleDisplay(item.variant_title)}
                               </p>
                             ) : null}
                           </div>

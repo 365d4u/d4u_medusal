@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { formatVariantTitleDisplay } from '../shared/contracts'
 const PDFDocument=require('pdfkit')
 export async function orderPdf(details:any[]){
  const font=[process.env.INVOICE_PDF_FONT,path.join(process.cwd(),'assets/fonts/NotoSansCJKsc-Regular.otf'),path.join(process.cwd(),'../../assets/fonts/NotoSansCJKsc-Regular.otf')].find(p=>p&&fs.existsSync(p))
@@ -22,7 +23,7 @@ export async function orderPdf(details:any[]){
   function tableHead(){doc.fillColor('#f1f5f9').rect(44,y,506,28).fill();doc.fillColor('#142235').fontSize(10).text('Item',52,y+8,{width:280}).text('Qty',345,y+8,{width:40,align:'right'}).text('Unit price',389,y+8,{width:72,align:'right'}).text('Total',465,y+8,{width:77,align:'right'});y+=36}
   if(y>650){doc.addPage();y=44}tableHead()
   for(const item of o.items||[]){
-    const title=String(item.title||item.name||'')
+    const title=formatVariantTitleDisplay(String(item.title||item.name||''))
     const rowHeight=Math.max(34,doc.fontSize(10).heightOfString(title,{width:280})+16)
     if(y+rowHeight>750){doc.addPage();y=44;tableHead()}
     const total=detail.bill_payment ? item.total : Number(item.quantity)*Number(item.unit_price)

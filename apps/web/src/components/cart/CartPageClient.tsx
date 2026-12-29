@@ -16,7 +16,10 @@ import { SafeMediaImage } from '@/components/storefront/SafeMediaImage'
 import { Alert } from '@/components/ui/Alert'
 import { Button, ButtonLink } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
-import { formatMajorDecimalCurrency } from '@/lib/format'
+import {
+  formatMajorDecimalCurrency,
+  formatVariantTitleDisplay,
+} from '@/lib/format'
 import { trackViewCart } from '@/lib/tracking'
 import { useCart } from './CartProvider'
 
@@ -194,7 +197,7 @@ export function CartPageClient() {
                             </Link>
                             {item.variant_title ? (
                               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#666666]">
-                                <span>{item.variant_title}</span>
+                                <span>{formatVariantTitleDisplay(item.variant_title)}</span>
                               </div>
                             ) : null}
                             <p className="m-0 text-xs text-[#737373] tabular-nums">

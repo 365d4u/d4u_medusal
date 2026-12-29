@@ -1,3 +1,4 @@
+import { formatOptionValueDisplayLabel } from '../../../../packages/contracts/src/product-option-display.ts'
 import {
   readBoundedJson,
   UpstreamResponseTooLargeError,
@@ -1875,9 +1876,9 @@ export function pruneFacetsForFilterDrawer(
 
 const PAYMENT_TYPE_TITLE_PATTERN = /payment[\s_-]*type/i
 
-function humanizeOptionValue(
+export function humanizeOptionValue(
   rawValue: string,
-  optionLabels: Record<string, unknown> | null
+  optionLabels: Record<string, unknown> | null = null
 ): string {
   if (optionLabels) {
     const exact = optionLabels[rawValue] ?? optionLabels[rawValue.toLowerCase()]
@@ -1886,10 +1887,7 @@ function humanizeOptionValue(
     }
   }
   const decoded = decodeHtmlEntities(rawValue.trim())
-  if (/^\d+(?:\.\d+)?$/.test(decoded)) return decoded
-  return decoded
-    .replace(/[-_]+/g, ' ')
-    .replace(/\b\w/g, (ch) => ch.toUpperCase())
+  return formatOptionValueDisplayLabel(decoded)
 }
 
 /**

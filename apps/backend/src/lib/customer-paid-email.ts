@@ -1,3 +1,4 @@
+import { formatVariantTitleDisplay } from '../shared/contracts'
 import {
   amountCard, brandEmailLayout, brandFooterText, detailCard, emailButton, emailIntro,
   emailMoney, emailNote, paymentBadge, paymentConfirmed, secureEmailUrl,
@@ -48,7 +49,7 @@ export function customerPaidEmail(order: any, method: string) {
   const currency = String(order.currency_code).toUpperCase()
   const money = (value: number) => emailMoney(Number(value || 0).toFixed(2), currency)
   const products = (order.items || []).map((item: any) => ({
-    title: String(item.title || item.product_title || 'Item'),
+    title: formatVariantTitleDisplay(String(item.title || item.product_title || 'Item')),
     quantity: Number(item.quantity),
     amount: money(item.total ?? Number(item.unit_price) * Number(item.quantity)),
   }))

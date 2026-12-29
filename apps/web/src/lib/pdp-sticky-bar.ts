@@ -1,3 +1,4 @@
+import { formatVariantTitleDisplay } from '../../../../packages/contracts/src/product-option-display.ts'
 import type { PdpPriceDisplayState } from './pdp-option-swatches.ts'
 
 export const PDP_STICKY_BAR_SCROLL_PAST_BOTTOM_THRESHOLD_PX = 88
@@ -154,7 +155,7 @@ export function formatStickyVariantSummary(
     const cleaned = raw.trim().replace(/\s+/g, ' ')
     if (!cleaned) continue
     if (NOISE_OPTION_VALUE_PATTERN.test(cleaned)) continue
-    values.push(cleaned)
+    values.push(formatVariantTitleDisplay(cleaned))
   }
 
   if (values.length === 0) {

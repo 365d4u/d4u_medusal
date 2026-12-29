@@ -1,4 +1,10 @@
 import { isUnifiedInvoiceToken } from '../../../../packages/contracts/src/invoice-token.ts'
+import {
+  formatOptionValueDisplayLabel,
+  formatVariantTitleDisplay,
+} from '../../../../packages/contracts/src/product-option-display.ts'
+
+export { formatOptionValueDisplayLabel, formatVariantTitleDisplay }
 
 export const MAX_CUSTOM_ORDER_AMOUNT_CENTS = 100_000_000
 

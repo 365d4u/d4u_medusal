@@ -266,7 +266,29 @@ describe('Item 140: formatStickyVariantSummary', () => {
         Color: '14k Gold Color',
         Material: 'Brassmoissanites',
       }),
-      '14k Gold Color · Brassmoissanites'
+      '14k Gold Color · Brass moissanites'
+    )
+
+    assert.equal(
+      formatStickyVariantSummary({
+        Color: 'White Gold',
+        Material: 'brasscz',
+      }),
+      'White Gold · Brass CZ'
+    )
+
+    assert.equal(
+      formatStickyVariantSummary({
+        Material: 'brassmoissanitescz',
+      }),
+      'Brass moissanites & CZ'
+    )
+
+    assert.equal(
+      formatStickyVariantSummary({
+        Material: 's925-silvermoissanitescz',
+      }),
+      'S925 Silver moissanites & CZ'
     )
 
     assert.equal(

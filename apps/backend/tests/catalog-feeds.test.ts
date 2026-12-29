@@ -374,6 +374,28 @@ test('Defect 1 & 2 regression: ready-to-ship standard classification, consistent
       ],
       calculated_price:{currency_code:'usd',calculated_amount:'210'},
     },
+    {
+      id:'var_cross_5',
+      title:'full-payment / brassmoissanitescz / 14k-gold-color',
+      manage_inventory:false,
+      options:[
+        {option:{title:'Payment Type'},value:'full-payment'},
+        {option:{title:'Material'},value:'brassmoissanitescz'},
+        {option:{title:'Color'},value:'14k-gold-color'},
+      ],
+      calculated_price:{currency_code:'usd',calculated_amount:'250'},
+    },
+    {
+      id:'var_cross_6',
+      title:'full-payment / s925-silvermoissanitescz / white-gold-color',
+      manage_inventory:false,
+      options:[
+        {option:{title:'Payment Type'},value:'full-payment'},
+        {option:{title:'Material'},value:'s925-silvermoissanitescz'},
+        {option:{title:'Color'},value:'white-gold-color'},
+      ],
+      calculated_price:{currency_code:'usd',calculated_amount:'370'},
+    },
   ]
   const crossItems = project(crossProduct,crossVariants,1).items
   const byId = new Map(crossItems.map(i=>[i.id,i]))
@@ -387,6 +409,10 @@ test('Defect 1 & 2 regression: ready-to-ship standard classification, consistent
   assert.equal(byId.get('var_cross_3')?.color,'White & Gold Two-Tone')
   assert.equal(byId.get('var_cross_4')?.material,'Brass CZ')
   assert.equal(byId.get('var_cross_4')?.color,'Rose Gold')
+  assert.equal(byId.get('var_cross_5')?.material,'Brass moissanites & CZ')
+  assert.equal(byId.get('var_cross_5')?.title,'2-inch Fully Iced 360° Cross Pendant – Brass moissanites & CZ / 14K Gold')
+  assert.equal(byId.get('var_cross_6')?.material,'S925 Silver moissanites & CZ')
+  assert.equal(byId.get('var_cross_6')?.title,'2-inch Fully Iced 360° Cross Pendant – S925 Silver moissanites & CZ / White Gold')
 
   // 4. Compound size + color values split cleanly into <g:size> and pure <g:color>
   const chainProduct: FeedProduct = {

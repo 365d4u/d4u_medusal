@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import ts from 'typescript'
+import { formatVariantTitleDisplay } from '../src/lib/format.ts'
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url))
 const WEB_ROOT = resolve(__dirname, '..')
@@ -164,6 +165,7 @@ function makeCommonMocks(capturedDrawerProps?: { current: Record<string, unknown
     },
     '@/lib/format': {
       formatMajorDecimalCurrency: (val: string) => `$${val}`,
+      formatVariantTitleDisplay,
     },
     '@/lib/tracking': {
       trackViewCart: () => {},

@@ -6,6 +6,7 @@ import {
   type CustomProductPricingMode,
   type StoreCustomProductPricing,
 } from '../../../../packages/contracts/src/custom-product-pricing.ts'
+import { formatVariantTitleDisplay } from '../../../../packages/contracts/src/product-option-display.ts'
 import { metaProductContentId } from '../../../../packages/contracts/src/tracking.ts'
 import {
   collectPublicProductImages,
@@ -211,7 +212,7 @@ function buildVariantSchemaName(
   variant: ProductJsonLdVariantInput,
   attrs: Partial<Record<SchemaVariantAttrKey, string>>
 ): string {
-  const rawTitle = variant.title?.trim() ?? ''
+  const rawTitle = formatVariantTitleDisplay(variant.title)
   const attrSummary = Object.values(attrs).filter(Boolean).join(' / ')
   const label =
     rawTitle && !/^(?:default(?: title)?|full(?: payment)?)$/i.test(rawTitle)

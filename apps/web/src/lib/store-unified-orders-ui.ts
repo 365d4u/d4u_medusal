@@ -13,6 +13,7 @@ import {
   type StoreUnifiedOrderDetail,
   type StoreUnifiedOrderSummary,
 } from '../../../../packages/contracts/src/store-unified-orders.ts'
+import { formatVariantTitleDisplay } from '../../../../packages/contracts/src/product-option-display.ts'
 import { isSafeStorePaymentPath } from './account-api.ts'
 import { toSafePreviewMediaUrl } from './preview-orders-path.ts'
 
@@ -542,7 +543,7 @@ function buildDisplayLineItems(
 ): UnifiedOrderDisplayLineItem[] {
   if (Array.isArray(order.line_items) && order.line_items.length > 0) {
     return order.line_items.map((item) => ({
-      title: item.product_title,
+      title: formatVariantTitleDisplay(item.product_title) || item.product_title,
       sku: item.sku ?? null,
       quantity: item.quantity,
       thumbnail: item.product_thumbnail ?? null,
@@ -550,7 +551,7 @@ function buildDisplayLineItems(
     }))
   }
   return (order.items || []).map((item) => ({
-    title: item.title,
+    title: formatVariantTitleDisplay(item.title) || item.title,
     sku: item.sku ?? null,
     quantity: item.quantity,
     thumbnail: null,

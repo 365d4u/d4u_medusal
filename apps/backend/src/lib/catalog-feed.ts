@@ -1,4 +1,4 @@
-import { DEFAULT_GENERIC_CUSTOM_JEWELRY_SKU, metaProductContentId, storefrontAmount, trackingText,
+import { DEFAULT_GENERIC_CUSTOM_JEWELRY_SKU, metaProductContentId, resolveLegacyMaterialDisplayLabel, storefrontAmount, trackingText,
   type CatalogFeedItem, type CatalogFeedResponse } from '../shared/contracts'
 import { mediaGallery } from './storefront-catalog-media'
 import { hasNativeCategories, pricedVariants, quoteOnlyProduct, standardVariant } from './storefront-pricing'
@@ -192,6 +192,8 @@ export function formatMaterialValue(raw: string): string {
   if (!trimmed) return ''
   const key = slugKey(trimmed)
   if (MATERIAL_SLUG_MAP[key]) return MATERIAL_SLUG_MAP[key]
+  const legacyMaterial = resolveLegacyMaterialDisplayLabel(trimmed)
+  if (legacyMaterial) return legacyMaterial
   if (/^[a-z0-9]+(?:[-_][a-z0-9]+)+$/.test(trimmed)) return humanizeSlug(trimmed)
   return trimmed
 }
@@ -243,6 +245,8 @@ function cleanVariantTitleSegment(raw: string): string[] {
   }
   const key = slugKey(trimmed)
   if (MATERIAL_SLUG_MAP[key]) return [MATERIAL_SLUG_MAP[key]]
+  const legacyMaterial = resolveLegacyMaterialDisplayLabel(trimmed)
+  if (legacyMaterial) return [legacyMaterial]
   if (COLOR_SLUG_MAP[key]) return [COLOR_SLUG_MAP[key]]
   if (/\bcolou?r\b$/i.test(trimmed)) {
     const color = formatColorValue(trimmed)

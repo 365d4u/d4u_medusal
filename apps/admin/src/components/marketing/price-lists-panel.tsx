@@ -13,6 +13,7 @@ import {
   Search,
   Trash2,
 } from 'lucide-react'
+import { formatVariantTitleDisplay } from '@d4u/contracts/product-option-display'
 import type { AdminProductSummary, AdminProductVariant } from '@/lib/admin-types'
 import { formatDateTime, formatMajorMoney } from '@/lib/format'
 import { useAdminI18n } from '@/lib/i18n'
@@ -1306,8 +1307,8 @@ export function PriceListsPanel() {
                                       className={`text-xs font-medium ${row.marked_deleted ? 'line-through text-red-700' : 'text-foreground'}`}
                                     >
                                       {row.product_title
-                                        ? `${row.product_title}${row.variant_title ? ` · ${row.variant_title}` : ''}`
-                                        : row.variant_title || row.variant_id}
+                                        ? `${row.product_title}${row.variant_title ? ` · ${formatVariantTitleDisplay(row.variant_title)}` : ''}`
+                                        : formatVariantTitleDisplay(row.variant_title) || row.variant_id}
                                     </div>
                                     <div className="font-mono text-[10px] text-muted-foreground">
                                       {row.sku ? `${row.sku} · ` : ''}
