@@ -16,14 +16,26 @@ type TokenFailure = { error: string; retryable: boolean }
 // There is one sms_channel. A credential or endpoint change replaces its cached token.
 let cache: { key: string; refreshAt?: number; pending: Promise<Token | TokenFailure> } | undefined
 
-async function issueToken(request: typeof fetch, url: string, client_id: string, client_secret: string) {
+async function issueToken(
+  request: typeof fetch,
+  url: string,
+  client_id: string,
+  client_secret: string,
+  resource: string,
+) {
   const start = Date.now()
   const res = await request(url, {
     method: 'POST',
     redirect: 'error',
     signal: AbortSignal.timeout(10000),
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ grant_type: 'client_credentials', client_id, client_secret }),
+    body: new URLSearchParams({
+      grant_type: 'client_credentials',
+      client_id,
+      client_secret,
+      resource,
+      scope: 'message:send message:read',
+    }),
   })
   if (!res.ok) return httpFailure(res.status)
   const body = await res.json()
@@ -35,16 +47,16 @@ async function issueToken(request: typeof fetch, url: string, client_id: string,
   }
 }
 
-async function authorize(config: SmsRuntime, request: typeof fetch): Promise<Token | TokenFailure> {
+async function authorize(config: SmsRuntime, request: typeof fetch, resource: string): Promise<Token | TokenFailure> {
   const { crm_token_url: url, crm_client_id: id, crm_client_secret: secret, crm_bearer_token: token } = config
   if (!url) return token ? { token, refreshAt: 0 } : unconfigured
   if (!id || !secret) return unconfigured
   const key = createHash('sha256')
-    .update(JSON.stringify([config.crm_api_base_url, url, id, secret]))
+    .update(JSON.stringify([resource, url, id, secret]))
     .digest('hex')
   if (cache?.key === key && (cache.refreshAt === undefined || cache.refreshAt > Date.now()))
     return cache.pending
-  const pending = issueToken(request, url, id, secret)
+  const pending = issueToken(request, url, id, secret, resource)
   cache = { key, pending }
   try {
     const result = await pending
@@ -66,10 +78,11 @@ export class CrmGatewaySmsAdapter extends OutboundSmsAdapter {
     if (!key) return { error: 'invalid_idempotency_key', retryable: false }
     const route = message.route ?? resolveSmsRoute(message.templateKey, config)[0]
     try {
-      const auth = await authorize(config, this.request)
+      const resource = config.crm_api_base_url.replace(/\/+$/, '') + '/open-api'
+      const auth = await authorize(config, this.request, resource)
       if ('error' in auth) return auth
       const { response, data, code } = await this.submit(
-        config.crm_api_base_url.replace(/\/+$/, '') + '/open-api/v1/sms/messages',
+        resource + '/v1/sms/messages',
         auth.token,
         key,
         {

@@ -57,6 +57,7 @@ test('route precedence, account separation, single-provider probes and opt-in fa
 test('OAuth2 single flight, refresh 60 seconds before expiry, credential rotation and exact POST', async (t) => {
   const oauth = {
     ...config,
+    crm_api_base_url: 'https://crm.365d4u.com/',
     crm_token_url: 'https://auth.example/token',
     crm_client_id: 'client',
     crm_client_secret: 'client-secret',
@@ -70,17 +71,20 @@ test('OAuth2 single flight, refresh 60 seconds before expiry, credential rotatio
       tokens.push(init?.body as URLSearchParams)
       return Response.json({ access_token: 'access-' + tokens.length, expires_in: 120 })
     }
-    assert.equal(url, 'https://crm.example/api/open-api/v1/sms/messages')
+    assert.equal(url, 'https://crm.365d4u.com/open-api/v1/sms/messages')
     sends.push(init!)
     return Response.json({ messageId: 'msg', sendCommandId: 'cmd' }, { status: 202 })
   }
   const send = () => new CrmGatewaySmsAdapter(oauth, request).send(message)
   const [result] = await Promise.all([send(), send()])
   assert.deepEqual(result, { messageId: 'msg', sendCommandId: 'cmd' })
+  assert.equal(tokens[0].size, 5)
   assert.deepEqual(Object.fromEntries(tokens[0]), {
     grant_type: 'client_credentials',
     client_id: 'client',
     client_secret: 'client-secret',
+    resource: 'https://crm.365d4u.com/open-api',
+    scope: 'message:send message:read',
   })
   assert.equal(sends[0].method, 'POST')
   assert.deepEqual(sends[0].headers, {
