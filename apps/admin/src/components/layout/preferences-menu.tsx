@@ -4,6 +4,7 @@ import * as React from 'react'
 import { Check, Monitor, Moon, SlidersHorizontal, Sun } from 'lucide-react'
 import { useAdminI18n } from '@/lib/i18n'
 import { useTheme, type AdminTheme } from '@/lib/theme-context'
+import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -84,9 +85,11 @@ export function PreferencesMenuItems() {
 export function PreferencesMenu({
   triggerTestId = 'login-preferences-menu',
   contentTestId = 'login-preferences-content',
+  triggerClassName,
 }: {
   triggerTestId?: string
   contentTestId?: string
+  triggerClassName?: string
 } = {}) {
   const { t } = useAdminI18n()
 
@@ -100,7 +103,7 @@ export function PreferencesMenu({
           data-testid={triggerTestId}
           aria-label={t('系统偏好', 'Preferences')}
           title={t('系统偏好', 'Preferences')}
-          className="h-9 w-9 text-muted-foreground hover:text-foreground"
+          className={cn('h-9 w-9 text-muted-foreground hover:text-foreground', triggerClassName)}
         >
           <SlidersHorizontal className="h-4 w-4" />
         </Button>
