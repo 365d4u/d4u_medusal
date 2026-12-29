@@ -7,7 +7,7 @@ import { studioMedia } from './flow-order-staging-projection'
 import { visibleOrderMediaBatch } from './order-stage-media'
 import { resolveOrderRoot, type CustomerRoot } from './customer-root'
 import { assertSameOwner, verifyNativeUpgrade, billingOwner, currentCharge, remainingCents, matchNumbers, issuedProgressOrders, manualProgressOrders, progressOwner, type ProgressOrder } from './progress-owner'
-import { computeUnifiedOrderStageThresholds, mapStudioStageToThresholdStageNo, progressMilestoneLabels, orderMediaBuckets, orderProgressFocusStages, isProgressOrderNumber, studioStages, type AdminOrderProgressSearchResponse, type OrderProgressFocusStage, type AdminOrderProgressListRequest,
+import { computeUnifiedOrderStageThresholds, mapStudioStageToThresholdStageNo, progressMilestoneLabels, orderProgressFocusStages, isProgressOrderNumber, studioStages, type AdminOrderProgressSearchResponse, type OrderProgressFocusStage, type AdminOrderProgressListRequest,
   type AdminOrderProgressListResponse, type AdminOrderProgressOrdersResponse, type AdminProgressOwner, type OrderProgressItem, type OrderProgressSummary,
   type OrderProgressTerms, type OrderProgressTrackItem, type OrderProgressTrackResponse } from '../../shared/contracts'
 
@@ -109,12 +109,12 @@ export function display(order:ProgressOrder) {
     current_stage:order.current_stage && studioStages.includes(order.current_stage) ? order.current_stage : null,
   }
 }
-export async function mediaGroups(db:Connection,orders:Pick<ProgressOrder,'order_id'|'fulfillment_mode'>[]) {
+export async function mediaGroups(db:Connection,orders:Pick<ProgressOrder,'order_id'>[]) {
   type StageMedia={kind:OrderProgressFocusStage;at:number;version_no:number;stage_version_id:string|null;preview_url:string|null}
   const latest=new Map<string,StageMedia>()
   const stages=new Map<string,StageMedia>()
   const previews=new Map<string,{at:number;url:string}>()
-  const groups=new Map(orders.map(o=>[o.order_id,orderMediaBuckets(o.fulfillment_mode).map(kind=>({
+  const groups=new Map(orders.map(o=>[o.order_id,orderProgressFocusStages.map(kind=>({
     kind,media:[] as OrderProgressTrackItem['media_groups'][number]['media'],
   }))]))
   const files=await visibleOrderMediaBatch(db,[...groups.keys()])

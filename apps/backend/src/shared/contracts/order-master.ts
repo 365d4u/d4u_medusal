@@ -143,19 +143,16 @@ type MediaRef = { gallery_kind: string, version_no: number, is_visible: boolean 
 export function evaluateOrderStageMediaAccess(
   order: StageMediaOrder, media: readonly MediaRef[] = [], versions: readonly VersionRef[] = []
 ): OrderStageMediaAccess[] {
-  const unlocked = order.fulfillment_mode === 'bespoke' ||
-    !['cancelled','canceled'].includes(order.status.trim().toLowerCase())
   const counts = new Map<string,number>()
   for (const file of media) if (file.is_visible)
     counts.set(file.gallery_kind,(counts.get(file.gallery_kind) ?? 0)+1)
   return orderMediaBuckets(order.fulfillment_mode).map(bucket => {
     const latest_version_no = versions.reduce((n,v) =>
       v.stage_bucket === bucket ? Math.max(n,v.version_no) : n,1)
-    return {bucket,unlocked,latest_version_no,
-      lock_reason_code:unlocked ? null : 'STAGE_NOT_REACHED',
-      lock_reason_message:unlocked ? null : '订单已取消',
+    return {bucket,unlocked:true,latest_version_no,
+      lock_reason_code:null,lock_reason_message:null,
       max_items_per_version:stageMediaLimit(bucket),
-      can_create_version:unlocked && media.some(m => m.gallery_kind === bucket &&
+      can_create_version:media.some(m => m.gallery_kind === bucket &&
         m.version_no === latest_version_no && m.is_visible),media_count:counts.get(bucket) ?? 0}
   })
 }

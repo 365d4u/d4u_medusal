@@ -501,11 +501,29 @@ test('UnifiedOrderDetailSheet quick progress link eligibility & Caliber B preset
     total_paid_cents: '30000',
   }
 
+  for (const current_stage of [null, 'cad', 'production', 'shipping'] as const) {
+    const input = { ...baseOrder, current_stage }
+    const custom = computeQuickProgressPresetFromOrder(input, true)
+    const standard = computeQuickProgressPresetFromOrder({ ...input, fulfillment_mode: 'standard' }, true)
+    assert.equal(standard.activeBucket, custom.activeBucket)
+    assert.equal(standard.suggestedAmountCents, custom.suggestedAmountCents)
+  }
   const standard = computeQuickProgressPresetFromOrder({
     ...baseOrder, fulfillment_mode: 'standard',
     stage_media: [{ gallery_kind: 'sketch', is_visible: true }, { gallery_kind: 'finished', is_visible: true }],
   }, true, false)
   assert.deepEqual([standard.activeBucket, standard.visibleMediaCount, standard.draft.amount_input], ['finished', 2, '0'])
+  for (const fulfillment_mode of ['standard', 'bespoke'] as const) {
+    const revision = computeQuickProgressPresetFromOrder({
+      ...baseOrder, fulfillment_mode,
+      stage_media: [{ gallery_kind: 'sketch', is_visible: true }, { gallery_kind: 'finished', is_visible: true }],
+      latest_progress_status: {
+        queue_status: 'pending', notify_bucket: 'sketch', version_no: 2,
+        latest_link_id: null, latest_short_url: null, notified_at: null, confirmed_at: null,
+      },
+    }, true, false)
+    assert.equal(revision.draft.notify_bucket, 'sketch')
+  }
   const sketchOnly = computeQuickProgressPresetFromOrder({
     ...baseOrder, fulfillment_mode: 'standard',
     stage_media: [{ gallery_kind: 'sketch', is_visible: true }, { gallery_kind: 'finished', is_visible: false }],

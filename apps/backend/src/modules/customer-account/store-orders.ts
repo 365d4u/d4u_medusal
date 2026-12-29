@@ -220,10 +220,6 @@ async function detail(db:Connection,r:Row,root:CustomerRoot|null,preview:boolean
     versions:Array.from(buckets.get(bucket) ?? [],([version_no,media])=>({version_no,media}))
       .sort((a,b)=>b.version_no-a.version_no),
   })
-  if (base.fulfillment_mode==='standard') {
-    const stage_media_groups=ORDER_STAGE_MEDIA_BUCKETS.map(group).filter(g=>g.versions.length)
-    return {...base,...extras,...(stage_media_groups.length ? {stage_media_groups} : {})}
-  }
   return {...base,...extras,stage_media,stage_media_groups:ORDER_STAGE_MEDIA_BUCKETS.map(group)}
 }
 

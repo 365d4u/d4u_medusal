@@ -248,18 +248,17 @@ test('standard Flow orders recover missing stages from finished-only groups and 
   assert.equal(result[0].can_create_version, false)
 })
 
-test('standard stage locks follow order status even when the server groups are stale', () => {
+test('stale cancellation locks are discarded for every standard order status', () => {
   const order = makeOrder({ origin: 'legacy_flow', fulfillment_mode: 'standard', current_stage: 'shipping' })
-  const locked = resolveAdminStageMediaGroups({ ...order, status: 'cancelled' })
-  for (const status of ['active', 'shipping', 'shipped', 'completed', 'delivered']) {
+  const unlocked = resolveAdminStageMediaGroups(order)
+  const locked = unlocked.map(group => ({
+    ...group, unlocked: false, lock_reason_code: 'STAGE_NOT_REACHED' as const, lock_reason_message: '订单已取消',
+  }))
+  for (const status of ['active', 'shipping', 'shipped', 'completed', 'delivered', 'cancelled', 'canceled']) {
     const groups = resolveAdminStageMediaGroups({ ...order, status, stage_media_groups: locked })
+    assert.deepEqual(groups, unlocked)
     assert.ok(groups.every(g => g.unlocked && !g.lock_reason_code && !g.lock_reason_message))
     assert.ok(groups.every(g => !g.can_create_version))
-  }
-  const unlocked = resolveAdminStageMediaGroups(order)
-  for (const status of ['cancelled', ' CANCELED ']) {
-    const groups = resolveAdminStageMediaGroups({ ...order, status, stage_media_groups: unlocked })
-    assert.deepEqual(groups, locked)
   }
 })
 
@@ -832,7 +831,7 @@ test('uploadOrderStageMediaDirect compresses video, passes SHA-256, forwards sig
   }
 })
 
-test('StageMediaManager UI enforces solid surfaces, zero technical jargon, exact backend gate hooks, and stage-specific cap UI', () => {
+test('StageMediaManager UI enforces solid surfaces, zero technical jargon, always-visible stage controls, and stage-specific cap UI', () => {
   const managerSrc = readFileSync(
     path.join(ADMIN_SRC, 'components/orders/stage-media-manager.tsx'),
     'utf8'
@@ -864,10 +863,10 @@ test('StageMediaManager UI enforces solid surfaces, zero technical jargon, exact
     )
   }
 
-  assert.equal(managerSrc.includes('const unlocked = group.unlocked'), true)
+  assert.equal(managerSrc.includes('group.unlocked'), false)
   assert.equal(managerSrc.includes('stage-locked-badge-'), false)
   assert.equal(managerSrc.includes('stage-media-delete-btn-'), true)
-  assert.equal(managerSrc.includes('group.lock_reason_message'), true)
+  assert.equal(managerSrc.includes('group.lock_reason_message'), false)
   assert.equal(managerSrc.includes('group.can_create_version'), true)
   assert.equal(managerSrc.includes('stage-new-version-btn-'), true)
   assert.equal(managerSrc.includes('stage-add-media-btn-'), true)

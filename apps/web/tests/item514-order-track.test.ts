@@ -1184,7 +1184,7 @@ describe('Item 514 Upgrade Stage 2: /track/[token], /api/track/confirm & /pay/[t
   it('shows standard stage photos, video, shipping and contact without studio milestones', async () => {
     await page!.goto(`/track/${STANDARD_TOKEN}`, { waitUntil: 'networkidle' })
     const text = await page!.locator('body').innerText()
-    for (const label of ['Gold Band', '#687', 'Shipped', 'SF Express', 'SF687', 'Sketch', '3D Design', 'Wax Mold', 'Finished Piece', 'Contact Us']) {
+    for (const label of ['Gold Band', '#687', 'Shipped', 'SF Express', 'SF687', 'Studio Previews', 'Sketch', '3D Design', 'Wax Mold', 'Finished Piece', 'Contact Us']) {
       assert.ok(text.includes(label), label)
     }
     assert.doesNotMatch(text, /Deposit|Crafting Milestones/)

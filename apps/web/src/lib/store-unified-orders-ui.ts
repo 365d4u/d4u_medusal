@@ -1,6 +1,5 @@
 import {
   ORDER_STAGE_MEDIA_BUCKETS,
-  orderMediaBuckets,
   type OrderStageMediaBucket,
 } from '../../../../packages/contracts/src/order-master.ts'
 import { studioStages, type StudioMedia, type StudioStage } from '../../../../packages/contracts/src/studio-order.ts'
@@ -505,17 +504,6 @@ export function sanitizeUnifiedOrderForPreview(
       versions: byBucket.get(bucket) ?? [],
     }))
   }
-  if (order.fulfillment_mode === 'standard') {
-    return {
-      ...order,
-      preview_url: previewUrl,
-      product_thumbnail: productThumbnail,
-      product_public_url: productPublicUrl,
-      line_items: lineItems,
-      pending_payments: [],
-      stage_media_groups: stageMediaGroups?.filter(group => group.versions.length > 0),
-    }
-  }
   const stageMedia = {} as Record<StoreMediaStage, StudioMedia[]>
   for (const stage of storeMediaStages) {
     const items = Array.isArray(order.stage_media?.[stage]) ? order.stage_media[stage] : []
@@ -636,7 +624,7 @@ export function projectUnifiedOrderDisplay(
       }
     }
 
-    for (const bucket of orderMediaBuckets(order.fulfillment_mode)) {
+    for (const bucket of ORDER_STAGE_MEDIA_BUCKETS) {
       const versions = byBucket.get(bucket)
       if (versions && versions.length > 0) {
         stageMediaGroups.push({
@@ -648,6 +636,32 @@ export function projectUnifiedOrderDisplay(
       }
     }
   }
+
+  // Fallback to legacy flat 4-stage stage_media when stage_media_groups is absent or empty.
+  if (stageMediaGroups.length === 0) {
+    for (const stage of storeMediaStages) {
+      const rawList = Array.isArray(order.stage_media?.[stage]) ? order.stage_media[stage] : []
+      const media: StudioMedia[] = rawList
+        .filter(
+          (item) =>
+            Boolean(item) &&
+            (item.type === 'image' || item.type === 'video') &&
+            typeof item.url === 'string' &&
+            Boolean(item.url.trim())
+        )
+        .map((item) => ({ type: item.type, url: item.url }))
+      if (media.length > 0) {
+        stageMediaGroups.push({
+          stage,
+          label: UNIFIED_MEDIA_STAGE_LABELS[stage],
+          versions: [{ versionNo: 1, media }],
+          media,
+        })
+      }
+    }
+  }
+
+  const mediaPanel = { showStageMedia: true, stageMediaGroups }
 
   if (order.fulfillment_mode === 'standard') {
     return {
@@ -666,12 +680,11 @@ export function projectUnifiedOrderDisplay(
       showBespokeProgress: false,
       showThresholds: false,
       showMilestones: false,
-      showStageMedia: stageMediaGroups.length > 0,
+      ...mediaPanel,
       paidProgressHeadline: null,
       barFillPercent: 0,
       thresholds: [],
       milestones: [],
-      stageMediaGroups,
       paymentSummary,
       payments: order.payments,
       pendingPayments,
@@ -717,30 +730,6 @@ export function projectUnifiedOrderDisplay(
     }
   })
 
-  // Fallback to legacy flat 4-stage stage_media when stage_media_groups is absent or empty.
-  if (stageMediaGroups.length === 0) {
-    for (const stage of storeMediaStages) {
-      const rawList = Array.isArray(order.stage_media?.[stage]) ? order.stage_media[stage] : []
-      const media: StudioMedia[] = rawList
-        .filter(
-          (item) =>
-            Boolean(item) &&
-            (item.type === 'image' || item.type === 'video') &&
-            typeof item.url === 'string' &&
-            Boolean(item.url.trim())
-        )
-        .map((item) => ({ type: item.type, url: item.url }))
-      if (media.length > 0) {
-        stageMediaGroups.push({
-          stage,
-          label: UNIFIED_MEDIA_STAGE_LABELS[stage],
-          versions: [{ versionNo: 1, media }],
-          media,
-        })
-      }
-    }
-  }
-
   return {
     fulfillmentMode: 'bespoke',
     coverUrl,
@@ -757,12 +746,11 @@ export function projectUnifiedOrderDisplay(
     showBespokeProgress: true,
     showThresholds: false,
     showMilestones: true,
-    showStageMedia: stageMediaGroups.length > 0,
+    ...mediaPanel,
     paidProgressHeadline,
     barFillPercent,
     thresholds: [],
     milestones,
-    stageMediaGroups,
     paymentSummary,
     payments: order.payments,
     pendingPayments,

@@ -302,13 +302,12 @@ export function computeQuickProgressPresetFromOrder(
     }
   }
 
+  // A new sketch can follow a finished preview. Use the pending notice while it still has visible media.
+  const notice = order.latest_progress_status
   const activeBucket: OrderProgressNotifyBucket | null =
-    inferDefaultFocusStage(counts) ??
-    order.latest_progress_status?.notify_bucket ??
-    (order.fulfillment_mode === 'standard' ? 'finished' : mapStageToFallbackBucket(order.current_stage))
-
-  // Standard collection suggestions stay tied to the balance, independent of the media stage.
-  const paymentBucket = order.fulfillment_mode === 'standard' ? 'finished' : activeBucket
+    notice?.queue_status === 'pending' && counts[notice.notify_bucket] > 0
+      ? notice.notify_bucket
+      : inferDefaultFocusStage(counts) ?? notice?.notify_bucket ?? mapStageToFallbackBucket(order.current_stage)
 
   const isUnpriced = order.grand_total_cents === null
   let remainingBig: bigint | null = null
@@ -329,9 +328,9 @@ export function computeQuickProgressPresetFromOrder(
     remainingBig !== null &&
     order.currency_code === 'usd' &&
     order.minor_digits === 2 &&
-    paymentBucket !== null &&
-    paymentBucket !== 'wax' &&
-    paymentBucket !== 'casting'
+    activeBucket !== null &&
+    activeBucket !== 'wax' &&
+    activeBucket !== 'casting'
   ) {
     // Always use Policy B for suggested amounts (same as queue backend)
     const plan = computeUnifiedOrderStageThresholds({
@@ -344,9 +343,9 @@ export function computeQuickProgressPresetFromOrder(
       threshold_policy_snapshot_json: null,
     })
     const targetRaw =
-      paymentBucket === 'finished'
+      activeBucket === 'finished'
         ? order.grand_total_cents
-        : plan?.stages[paymentBucket === 'sketch' ? 1 : 2]?.threshold_cents ?? null
+        : plan?.stages[activeBucket === 'sketch' ? 1 : 2]?.threshold_cents ?? null
     if (targetRaw !== null) {
       try {
         const due = BigInt(targetRaw) - BigInt(order.total_paid_cents || '0')

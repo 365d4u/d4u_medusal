@@ -1221,14 +1221,14 @@ export function resolveAdminStageMediaGroups(
     const bucket = access.bucket
     const existing = byBucket.get(bucket)
     if (existing) {
-      if (access.unlocked && existing.unlocked && !existing.lock_reason_code && !existing.lock_reason_message) return existing
+      if (existing.unlocked && !existing.lock_reason_code && !existing.lock_reason_message) return existing
       const latest = existing.versions.find(v => v.version_no === existing.latest_version_no)
       return {
         ...existing,
         unlocked: access.unlocked,
         lock_reason_code: access.lock_reason_code,
         lock_reason_message: access.lock_reason_message,
-        can_create_version: access.unlocked && Boolean(latest?.media.some(file => file.is_visible)),
+        can_create_version: Boolean(latest?.media.some(file => file.is_visible)),
       }
     }
     const byVersion = new Map<number, OrderStageMediaResponse['media'][]>([[1, []]])

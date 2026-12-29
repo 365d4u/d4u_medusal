@@ -115,7 +115,7 @@ export async function issueProgressLink(db:Connection,raw:unknown,
     const {latest,stages}=await mediaGroups(tx,orders)
     const items = orders.map((o,n)=>{
       const entry=entries[n]
-      const focus_stage=entry.focus_stage??latest.get(o.order_id)?.kind??(o.fulfillment_mode==='standard'?'finished':null)
+      const focus_stage=entry.focus_stage??latest.get(o.order_id)?.kind??null
       const bucket=focus_stage??(o.current_stage==='cad'?'cad':o.current_stage==='production'?'wax':
         o.current_stage && o.current_stage!=='sketch'?'finished':'sketch')
       const media=stages.get(o.order_id+':'+bucket)

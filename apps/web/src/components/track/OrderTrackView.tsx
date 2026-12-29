@@ -962,126 +962,122 @@ export function OrderTrackView({ trackKey, data }: OrderTrackViewProps) {
           ) : null}
 
           {/* 3. Studio stage media galleries (default: only latest update expanded, earlier stages collapsed) */}
-          {!isStandard || orderedGalleries.length > 0 ? (
-            <section
-              data-testid="track-studio-galleries"
-              aria-label={`Studio Previews for ${activeItem.order_no || activeItem.product_title}`}
-              className="border-t border-[#E5E2DC] pt-4 sm:pt-5"
-            >
-              {!isStandard ? (
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <h3 className="text-base font-semibold tracking-[-0.01em] text-[#0B0B0B]">
-                    Studio Previews
-                  </h3>
-                  {orderedGalleries.length > 0 ? (
-                    <p className="text-xs text-[#696969]">
-                      Tap any photo or video to view full screen
-                    </p>
-                  ) : null}
-                </div>
+          <section
+            data-testid="track-studio-galleries"
+            aria-label={`Studio Previews for ${activeItem.order_no || activeItem.product_title}`}
+            className="border-t border-[#E5E2DC] pt-4 sm:pt-5"
+          >
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h3 className="text-base font-semibold tracking-[-0.01em] text-[#0B0B0B]">
+                Studio Previews
+              </h3>
+              {orderedGalleries.length > 0 ? (
+                <p className="text-xs text-[#696969]">
+                  Tap any photo or video to view full screen
+                </p>
               ) : null}
+            </div>
 
-              {orderedGalleries.length === 0 ? (
-                <div
-                  data-testid="track-galleries-empty"
-                  className="mt-4 rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] px-5 py-7 text-center"
-                >
-                  <p className="text-sm text-[#595959]">
-                    Studio previews will appear here as each crafting stage completes.
-                  </p>
-                </div>
-              ) : (
-                <div className="mt-4 space-y-3">
-                  {orderedGalleries.map((group, groupIndex) => {
-                    const explicitState =
-                      expandedGalleriesByItem[activeItem.item_id]?.[group.kind]
-                    const isExpanded =
-                      explicitState !== undefined ? explicitState : groupIndex === 0
-                    const itemCountText =
-                      group.media.length === 1
-                        ? '1 item'
-                        : `${group.media.length} items`
-                    const contentId = `track-gallery-content-${activeItem.item_id}-${group.kind}`
+            {orderedGalleries.length === 0 ? (
+              <div
+                data-testid="track-galleries-empty"
+                className="mt-4 rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] px-5 py-7 text-center"
+              >
+                <p className="text-sm text-[#595959]">
+                  Studio previews will appear here as each crafting stage completes.
+                </p>
+              </div>
+            ) : (
+              <div className="mt-4 space-y-3">
+                {orderedGalleries.map((group, groupIndex) => {
+                  const explicitState =
+                    expandedGalleriesByItem[activeItem.item_id]?.[group.kind]
+                  const isExpanded =
+                    explicitState !== undefined ? explicitState : groupIndex === 0
+                  const itemCountText =
+                    group.media.length === 1
+                      ? '1 item'
+                      : `${group.media.length} items`
+                  const contentId = `track-gallery-content-${activeItem.item_id}-${group.kind}`
 
-                    return (
-                      <div
-                        key={group.kind}
-                        data-testid={
-                          group.isLatestUpdate
-                            ? 'track-gallery-focus'
-                            : `track-gallery-${group.kind}`
+                  return (
+                    <div
+                      key={group.kind}
+                      data-testid={
+                        group.isLatestUpdate
+                          ? 'track-gallery-focus'
+                          : `track-gallery-${group.kind}`
+                      }
+                      data-gallery-kind={group.kind}
+                      data-expanded={isExpanded ? 'true' : 'false'}
+                      className={
+                        group.isLatestUpdate
+                          ? 'overflow-hidden rounded-xl border border-[#D8C7A6] bg-[#FAF7F0]'
+                          : 'overflow-hidden rounded-xl border border-[#E5E2DC] bg-white'
+                      }
+                    >
+                      <button
+                        type="button"
+                        aria-expanded={isExpanded}
+                        aria-controls={contentId}
+                        data-testid={`track-gallery-toggle-${group.kind}`}
+                        onClick={() =>
+                          toggleGalleryGroup(
+                            activeItem.item_id,
+                            group.kind,
+                            isExpanded
+                          )
                         }
-                        data-gallery-kind={group.kind}
-                        data-expanded={isExpanded ? 'true' : 'false'}
-                        className={
-                          group.isLatestUpdate
-                            ? 'overflow-hidden rounded-xl border border-[#D8C7A6] bg-[#FAF7F0]'
-                            : 'overflow-hidden rounded-xl border border-[#E5E2DC] bg-white'
-                        }
+                        className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-black/[0.02] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#0B0B0B] cursor-pointer"
                       >
-                        <button
-                          type="button"
-                          aria-expanded={isExpanded}
-                          aria-controls={contentId}
-                          data-testid={`track-gallery-toggle-${group.kind}`}
-                          onClick={() =>
-                            toggleGalleryGroup(
-                              activeItem.item_id,
-                              group.kind,
-                              isExpanded
-                            )
-                          }
-                          className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-black/[0.02] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#0B0B0B] cursor-pointer"
-                        >
-                          <div className="flex min-w-0 flex-wrap items-center gap-2">
-                            <span className="text-sm font-semibold text-[#0B0B0B]">
-                              {group.label}
-                            </span>
-                            {group.isLatestUpdate ? (
-                              <span
-                                data-testid="track-latest-update-badge"
-                                className="inline-flex items-center gap-1 rounded-full bg-[#0B0B0B] px-2.5 py-0.5 text-[11px] font-medium text-white"
-                              >
-                                <Sparkles size={11} aria-hidden />
-                                Latest Update
-                              </span>
-                            ) : null}
-                            <span className="text-xs text-[#696969] tabular-nums">
-                              · {itemCountText}
-                            </span>
-                          </div>
-
-                          <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-[#595959]">
-                            <span>{isExpanded ? 'Hide' : 'View'}</span>
-                            {isExpanded ? (
-                              <ChevronUp size={15} aria-hidden />
-                            ) : (
-                              <ChevronDown size={15} aria-hidden />
-                            )}
+                        <div className="flex min-w-0 flex-wrap items-center gap-2">
+                          <span className="text-sm font-semibold text-[#0B0B0B]">
+                            {group.label}
                           </span>
-                        </button>
+                          {group.isLatestUpdate ? (
+                            <span
+                              data-testid="track-latest-update-badge"
+                              className="inline-flex items-center gap-1 rounded-full bg-[#0B0B0B] px-2.5 py-0.5 text-[11px] font-medium text-white"
+                            >
+                              <Sparkles size={11} aria-hidden />
+                              Latest Update
+                            </span>
+                          ) : null}
+                          <span className="text-xs text-[#696969] tabular-nums">
+                            · {itemCountText}
+                          </span>
+                        </div>
 
-                        {isExpanded ? (
-                          <div
-                            id={contentId}
-                            data-testid={`track-gallery-body-${group.kind}`}
-                            className="border-t border-[#E5E2DC]/80 px-3 pb-3.5 pt-3 sm:px-4 sm:pb-4"
-                          >
-                            <StudioStageGallery
-                              media={group.media}
-                              label={group.label}
-                              videoLabel="Play video"
-                              stageClassName="aspect-[4/5] min-h-[340px] sm:min-h-[560px]"
-                            />
-                          </div>
-                        ) : null}
-                      </div>
-                    )
-                  })}
-                </div>
-              )}
-            </section>
-          ) : null}
+                        <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-[#595959]">
+                          <span>{isExpanded ? 'Hide' : 'View'}</span>
+                          {isExpanded ? (
+                            <ChevronUp size={15} aria-hidden />
+                          ) : (
+                            <ChevronDown size={15} aria-hidden />
+                          )}
+                        </span>
+                      </button>
+
+                      {isExpanded ? (
+                        <div
+                          id={contentId}
+                          data-testid={`track-gallery-body-${group.kind}`}
+                          className="border-t border-[#E5E2DC]/80 px-3 pb-3.5 pt-3 sm:px-4 sm:pb-4"
+                        >
+                          <StudioStageGallery
+                            media={group.media}
+                            label={group.label}
+                            videoLabel="Play video"
+                            stageClassName="aspect-[4/5] min-h-[340px] sm:min-h-[560px]"
+                          />
+                        </div>
+                      ) : null}
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </section>
 
           {/* 4. Per-piece stacked actions (unified vertical stack across mobile & desktop) */}
           <div

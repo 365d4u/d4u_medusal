@@ -246,13 +246,16 @@ export function UnifiedOrderDetailView({
       {/* Published media, newest version first */}
       {display.showStageMedia ? (
         <section
-          data-testid={order.fulfillment_mode === 'standard' ? 'unified-standard-stage-media' : 'unified-bespoke-stage-media'}
+          data-testid={`unified-${order.fulfillment_mode}-stage-media`}
           className="space-y-4 rounded-2xl border border-[#E5E2DC] bg-white p-5 sm:p-6"
         >
-          {order.fulfillment_mode === 'bespoke' ? (
-            <h2 className="text-base font-semibold text-[#0B0B0B]">
-              Studio Photos &amp; Videos
-            </h2>
+          <h2 className="text-base font-semibold text-[#0B0B0B]">
+            Studio Photos &amp; Videos
+          </h2>
+          {display.stageMediaGroups.length === 0 ? (
+            <p className="text-sm text-[#595959]" data-testid="unified-stage-media-empty">
+              Photos and videos will appear here when the studio shares an update.
+            </p>
           ) : null}
           {display.stageMediaGroups.map((group) => {
             const selectionKey = `${order.id}:${group.stage}`

@@ -9,10 +9,10 @@ import {
 const order:StageMediaOrder = {fulfillment_mode:'bespoke',status:'active',current_stage:null}
 const file = (gallery_kind:string,version_no=1,is_visible=true)=>({gallery_kind,version_no,is_visible})
 
-test('bespoke media is independent of order stage, status and previous uploads',()=>{
-  for (const current_stage of [null,'sketch','cad','production','ready','shipping','delivered'] as const) {
+test('all order media is independent of order stage, status and previous uploads',()=>{
+  for (const fulfillment_mode of ['standard','bespoke'] as const) for (const current_stage of [null,'sketch','cad','production','ready','shipping','delivered'] as const) {
     for (const status of ['active','cancelled','canceled','completed']) {
-      const input = {...order,current_stage,status}
+      const input = {fulfillment_mode,current_stage,status}
       const access = evaluateOrderStageMediaAccess(input)
       assert.deepEqual(access.map(a=>a.bucket),ORDER_STAGE_MEDIA_BUCKETS)
       assert.ok(access.every(a=>a.unlocked && !a.lock_reason_code && !a.lock_reason_message))
@@ -22,9 +22,8 @@ test('bespoke media is independent of order stage, status and previous uploads',
   }
 })
 
-test('standard orders share every bucket and keep cancellation and visibility guards',()=>{
+test('standard orders share every bucket and keep visibility guards',()=>{
   const standard={...order,fulfillment_mode:'standard' as const}
-  assert.ok(evaluateOrderStageMediaAccess({...standard,status:'cancelled'}).every(a=>!a.unlocked))
   const access=evaluateOrderStageMediaAccess(standard,[file('cad'),file('finished')])
   assert.deepEqual(access.map(a=>a.bucket),ORDER_STAGE_MEDIA_BUCKETS)
   assert.ok(access.every(a=>a.unlocked))

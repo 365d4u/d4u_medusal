@@ -886,6 +886,11 @@ async function exercisePayments(t:TestContext,{db,rt,psp,id}:Awaited<ReturnType<
       return token
     }
     const first=await issue(),second=await issue()
+    await db.query("UPDATE d4u_order_stage_media SET is_visible=false WHERE order_id=$1",[standard])
+    const empty=await result(admin,{items:[items[1]]},201)
+    const emptyView=await result(trackPath,{token:empty.track_url.split('/').pop()})
+    assert.equal(emptyView.items[0].focus_stage,null)
+    assert.deepEqual(emptyView.items[0].media_groups.map(g=>g.media.length),[0,0,0,0,0])
     process.env.ORDER_PROGRESS_PAYMENT_ENABLED='true'
     assert.notEqual(first,second)
     await db.query("UPDATE d4u_order SET current_stage='delivered' WHERE id=$1",[ready])

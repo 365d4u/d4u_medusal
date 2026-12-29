@@ -471,6 +471,7 @@ describe('Item 990: storefront material display label normalization', () => {
         ],
         payments: [],
         pending_payments: [],
+        stage_media: { sketch: [], cad: [], production: [], finished: [] },
       },
       { readOnlyPreview: false }
     )

@@ -90,8 +90,7 @@ export async function listProgressQueue(db:Connection,input:AdminOrderProgressQu
       const o=byId.get(order_id)!
       const view=display(o)
       const remaining=remainingCents(o)
-      // Standard orders retain their full-balance suggestion independently of the gallery.
-      const terms=suggestion(o,o.fulfillment_mode==='standard'?'finished':o.notify_bucket,remaining)
+      const terms=suggestion(o,o.notify_bucket,remaining)
       if (native || !transition_capabilities.order_progress_payment_enabled) terms.suggested_amount_cents='0'
       const stage=media.stages.get(order_id+':'+o.notify_bucket)
       return {order_id,fulfillment_mode:o.fulfillment_mode,order_no:o.order_no,title:view.product_title,customer_no,customer_name,current_stage:view.current_stage,

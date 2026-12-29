@@ -566,10 +566,6 @@ export function UnifiedOrderDetailSheet({
     setQuickProgressError(null)
     setQuickProgressResult(null)
     setQuickProgressOpen(true)
-    if (isStandard) {
-      void handleSubmitQuickProgress()
-      return
-    }
 
     if (progressPaymentEnabled && detail.customer_no) {
       quickProgressCheckAbortRef.current?.abort()
@@ -1136,8 +1132,7 @@ export function UnifiedOrderDetailSheet({
                               data-testid="detail-quick-progress-panel"
                               className="rounded-lg border border-[#E5E2DC] bg-[#FFFFFF] p-3 space-y-2.5 dark:border-border dark:bg-background"
                             >
-                              {isStandard && quickProgressSubmitting ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
-                              {!isStandard && quickProgressPreset.visibleMediaCount === 0 ? (
+                              {quickProgressPreset.visibleMediaCount === 0 ? (
                                 <div
                                   data-testid="detail-quick-progress-no-media-hint"
                                   className="flex items-center gap-1.5 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-300"
@@ -1152,7 +1147,7 @@ export function UnifiedOrderDetailSheet({
                                 </div>
                               ) : null}
 
-                              <div className={isStandard && !quickProgressError ? 'hidden' : 'flex flex-wrap items-center justify-between gap-2'}>
+                              <div className="flex flex-wrap items-center justify-between gap-2">
                                 {progressPaymentEnabled ? (
                                   <div className="flex flex-wrap items-center gap-2">
                                     <span className="text-[11px] font-medium text-muted-foreground">

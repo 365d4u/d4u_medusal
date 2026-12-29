@@ -36,12 +36,10 @@ async function state(db:Connection,id:string,lock=true) {
   return {order,groups:await listOrderStageMediaGroups(db,order)}
 }
 
-function requireAccess({groups}:Awaited<ReturnType<typeof state>>,bucket:OrderStageMediaBucket,version?:number) {
+function requireGroup({groups}:Awaited<ReturnType<typeof state>>,bucket:OrderStageMediaBucket,version?:number) {
   const group = groups.find(g=>g.bucket===bucket)
   if (!group) throw new AccountError(400,'INVALID_STAGE_MEDIA_BUCKET',undefined,
     {stage_bucket:bucket,message:'无效的素材阶段'})
-  if (group.lock_reason_code) throw new AccountError(409,group.lock_reason_code,undefined,
-    {stage_bucket:bucket,message:group.lock_reason_message})
   if (version!==undefined && !group.versions.some(v=>v.version_no===version))
     throw new AccountError(409,'STAGE_VERSION_NOT_FOUND')
   return group
@@ -51,7 +49,7 @@ function requireAccess({groups}:Awaited<ReturnType<typeof state>>,bucket:OrderSt
 // read model must never release a slot. Writers call this after locking the order.
 async function requireUploadSlot(db:Connection,id:string,bucket:OrderStageMediaBucket,version:number,lock=true) {
   const current = await state(db,id,lock)
-  const group = requireAccess(current,bucket,version)
+  const group = requireGroup(current,bucket,version)
   const {rows:[{registered}]} = await db.query(`SELECT count(*)::int AS registered
     FROM public.d4u_order_stage_media WHERE order_id=$1 AND gallery_kind=$2 AND version_no=$3`,[id,bucket,version])
   const limit = group.max_items_per_version
@@ -78,7 +76,7 @@ async function audit(db:Connection,id:string,actor:Actor,suffix:''|'/versions'|'
 export async function createOrderStageMediaVersion(work:AccountWork,id:string,body:unknown,actor:Actor) {
   const {stage_bucket,revision_note} = validate(orderStageMediaVersionRequest,body)
   return work.transaction(async db=>{
-    const group = requireAccess(await state(db,id),stage_bucket)
+    const group = requireGroup(await state(db,id),stage_bucket)
     if (!group.can_create_version) throw new AccountError(409,'CURRENT_VERSION_EMPTY')
     const version_no = group.latest_version_no+1
     const {rows:[version]} = await db.query<OrderStageMediaVersion>(`INSERT INTO public.d4u_order_stage_version
@@ -147,8 +145,6 @@ export async function updateOrderStageMediaVisibility(work:AccountWork,id:string
     const current = await state(db,id)
     const group = current.groups.find(g=>g.versions.some(v=>v.media.some(m=>m.id===mediaId)))
     if (!group) throw new AccountError(404,'STAGE_MEDIA_NOT_FOUND')
-    // Always permit hiding a mistaken upload, even after cancellation or an upstream hide.
-    if (is_visible) requireAccess(current,group.bucket)
     const {rows:[media]} = await db.query<Media>(`UPDATE public.d4u_order_stage_media
       SET is_visible=$3,updated_at=now() WHERE order_id=$1 AND id=$2 AND gallery_kind=$4
       RETURNING ${mediaColumns}`,[id,mediaId,is_visible,group.bucket])

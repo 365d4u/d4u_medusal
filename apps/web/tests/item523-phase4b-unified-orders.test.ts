@@ -156,6 +156,7 @@ function makeStandardDetail(
     shipping_at: '2026-12-19T15:00:00.000Z',
     delivered_at: null,
     fulfillment_mode: 'standard',
+    stage_media: { sketch: [], cad: [], production: [], finished: [] },
     items: [{ title: 'Cuban Link Bracelet 18K', sku: 'CLB-18K', quantity: '1' }],
     payments: [
       { kind: 'paid', amount_cents: '95000', occurred_at: '2026-12-18T10:01:00.000Z' },
@@ -412,6 +413,18 @@ test('Client unified orders fetchers work with preview scoped fetch and validate
   assert.equal(isSafeStorePaymentPath('/pay/../admin'), false)
 })
 
+test('Client normalizes legacy group-only responses and validates flat media equally for both modes', async () => {
+  for (const order of [makeBespokeDetail(), makeStandardDetail()]) {
+    const fetchDetail = (stage_media: unknown) => fetchUnifiedOrderDetail(order.id, {
+      fetchImpl: async () => Response.json({ order: { ...order, stage_media, stage_media_groups: [] } }),
+    })
+    const legacy = await fetchDetail(undefined)
+    assert.deepEqual(legacy.stage_media, { sketch: [], cad: [], production: [], finished: [] })
+    assert.deepEqual(legacy.stage_media_groups, [])
+    await assert.rejects(fetchDetail({ finished: [] }), { code: 'INVALID_UPSTREAM_RESPONSE' })
+  }
+})
+
 function renderDetail(order: StoreUnifiedOrderDetail) {
   const require = createRequire(import.meta.url)
   const imports: Record<string, unknown> = {
@@ -436,6 +449,24 @@ function renderDetail(order: StoreUnifiedOrderDetail) {
   return renderToStaticMarkup(React.createElement(UnifiedOrderDetailView, { order }))
 }
 
+test('standard and bespoke orders share five galleries, flat fallback and preview sanitation', () => {
+  const buckets = ['sketch', 'cad', 'wax', 'casting', 'finished'] as const
+  const stage_media_groups = buckets.map(bucket => ({
+    bucket,
+    versions: [{ version_no: 1, media: [{ type: 'image' as const, url: `https://img.3654u.top/${bucket}.jpg`, version_no: 1 }] }],
+  }))
+  const stage_media = { sketch: stage_media_groups[0].versions[0].media, cad: [], production: [], finished: [] }
+  for (const readOnlyPreview of [false, true]) {
+    for (const versioned of [true, false]) {
+      const input = { stage_media, stage_media_groups: versioned ? stage_media_groups : undefined }
+      const custom = projectUnifiedOrderDisplay(makeBespokeDetail(input), { readOnlyPreview })
+      const standard = projectUnifiedOrderDisplay(makeStandardDetail(input), { readOnlyPreview })
+      assert.deepEqual(standard.stageMediaGroups, custom.stageMediaGroups)
+      assert.deepEqual(standard.stageMediaGroups.map(group => group.stage), versioned ? buckets : ['sketch'])
+    }
+  }
+})
+
 test('standard orders show published stage versions without bespoke steps or payments', () => {
   const order = makeStandardDetail({
     stage_media_groups: [{
@@ -457,7 +488,9 @@ test('standard orders show published stage versions without bespoke steps or pay
   assert.match(html, /unified-media-version-tab-finished-v1/)
   assert.match(html, /unified-media-group-cad/)
   assert.doesNotMatch(html, /unified-bespoke|unified-media-group-(sketch|wax|casting)|Deposit/)
-  assert.doesNotMatch(renderDetail(makeStandardDetail()), /unified-standard-stage-media/)
+  assert.match(html, /Studio Photos/)
+  assert.match(renderDetail(makeStandardDetail()), /unified-stage-media-empty/)
+  assert.match(renderDetail(makeBespokeDetail({ stage_media: makeStandardDetail().stage_media })), /unified-stage-media-empty/)
   for (const readOnlyPreview of [true, false]) {
     const display = projectUnifiedOrderDisplay(mixed, { readOnlyPreview })
     assert.equal(display.showStageMedia, true)
@@ -474,7 +507,7 @@ test('Standard orders use minimalist e-commerce summary; bespoke keeps progress/
   assert.equal(stdDisplay.showBespokeProgress, false)
   assert.equal(stdDisplay.showThresholds, false)
   assert.equal(stdDisplay.showMilestones, false)
-  assert.equal(stdDisplay.showStageMedia, false)
+  assert.equal(stdDisplay.showStageMedia, true)
   assert.equal(stdDisplay.thresholds.length, 0)
   assert.equal(stdDisplay.milestones.length, 0)
   assert.equal(stdDisplay.stageMediaGroups.length, 0)

@@ -347,7 +347,6 @@ export function StageMediaManager({
 
         <div className="space-y-3">
           {groups.map((group, idx) => {
-            const unlocked = group.unlocked
             const stageLabel = translateStageMediaBucket(group.bucket, locale)
             const activeVersion = resolveActiveVersion(group)
             const capacity = computeStageVersionCapacity(
@@ -357,18 +356,13 @@ export function StageMediaManager({
             const uploadState = uploadStateByBucket[group.bucket]
             const isUploading = Boolean(uploadState)
             const bucketError = bucketErrors[group.bucket]
-            const hasAnyMediaInGroup = group.versions.some(v => v.media.length > 0)
 
             return (
               <div
                 key={group.bucket}
                 data-testid={`stage-media-bucket-${group.bucket}`}
-                data-unlocked={unlocked ? 'true' : 'false'}
-                className={
-                  unlocked
-                    ? 'rounded-lg border border-[#E5E2DC] bg-background p-3.5 space-y-3 dark:border-border'
-                    : 'rounded-lg border border-[#E5E2DC] bg-[#F7F6F3] p-3.5 space-y-2.5 dark:border-border dark:bg-muted/30'
-                }
+                data-unlocked="true"
+                className="rounded-lg border border-[#E5E2DC] bg-background p-3.5 space-y-3 dark:border-border"
               >
                 {/* Stage Header */}
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -381,87 +375,75 @@ export function StageMediaManager({
                     </Badge>
                   </div>
 
-                  {unlocked ? (
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        disabled={!group.can_create_version || isUploading}
-                        title={
-                          group.can_create_version
-                            ? t('基于当前版本新建下一版本', 'Create a new version')
-                            : t(
-                                '当前最新版本需至少有 1 个可见素材后才能新建版本',
-                                'Add at least one visible file to the latest version first'
-                              )
-                        }
-                        onClick={() => handleOpenNewVersionDialog(group)}
-                        className="h-7 px-2.5 text-xs bg-background"
-                        data-testid={`stage-new-version-btn-${group.bucket}`}
-                      >
-                        <Plus className="h-3 w-3" />
-                        {t('新建版本', 'New Version')}
-                      </Button>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={!group.can_create_version || isUploading}
+                      title={
+                        group.can_create_version
+                          ? t('基于当前版本新建下一版本', 'Create a new version')
+                          : t(
+                              '当前最新版本需至少有 1 个可见素材后才能新建版本',
+                              'Add at least one visible file to the latest version first'
+                            )
+                      }
+                      onClick={() => handleOpenNewVersionDialog(group)}
+                      className="h-7 px-2.5 text-xs bg-background"
+                      data-testid={`stage-new-version-btn-${group.bucket}`}
+                    >
+                      <Plus className="h-3 w-3" />
+                      {t('新建版本', 'New Version')}
+                    </Button>
 
-                      <Button
-                        type="button"
-                        size="sm"
-                        disabled={isUploading || capacity.isFull}
-                        title={
-                          capacity.isFull
-                            ? t(
-                                `当前版本已达 ${capacity.maxItems} 个素材上限，可点击「新建版本」继续添加`,
-                                `This version has reached the ${capacity.maxItems}-item limit. Create a new version to add more.`
-                              )
-                            : t(
-                                `添加素材（当前版本剩余 ${capacity.remainingSlots} 个名额）`,
-                                `Add media (${capacity.remainingSlots} slot(s) remaining)`
-                              )
-                        }
-                        onClick={() => fileInputRefs.current[group.bucket]?.click()}
-                        className="h-7 bg-[#0B0B0B] px-2.5 text-xs text-white hover:bg-[#0B0B0B]/90 dark:bg-primary dark:text-primary-foreground"
-                        data-testid={`stage-add-media-btn-${group.bucket}`}
-                      >
-                        {isUploading ? (
-                          <Loader2 className="h-3 w-3 animate-spin" />
-                        ) : (
-                          <Upload className="h-3 w-3" />
-                        )}
-                        {t('添加素材', 'Add Media')}
-                      </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={isUploading || capacity.isFull}
+                      title={
+                        capacity.isFull
+                          ? t(
+                              `当前版本已达 ${capacity.maxItems} 个素材上限，可点击「新建版本」继续添加`,
+                              `This version has reached the ${capacity.maxItems}-item limit. Create a new version to add more.`
+                            )
+                          : t(
+                              `添加素材（当前版本剩余 ${capacity.remainingSlots} 个名额）`,
+                              `Add media (${capacity.remainingSlots} slot(s) remaining)`
+                            )
+                      }
+                      onClick={() => fileInputRefs.current[group.bucket]?.click()}
+                      className="h-7 bg-[#0B0B0B] px-2.5 text-xs text-white hover:bg-[#0B0B0B]/90 dark:bg-primary dark:text-primary-foreground"
+                      data-testid={`stage-add-media-btn-${group.bucket}`}
+                    >
+                      {isUploading ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <Upload className="h-3 w-3" />
+                      )}
+                      {t('添加素材', 'Add Media')}
+                    </Button>
 
-                      <input
-                        ref={el => {
-                          fileInputRefs.current[group.bucket] = el
-                        }}
-                        type="file"
-                        accept={STAGE_MEDIA_FILE_ACCEPT}
-                        multiple
-                        className="hidden"
-                        data-testid={`stage-file-input-${group.bucket}`}
-                        onChange={e =>
-                          void handleFilesSelected(
-                            group,
-                            activeVersion.version_no,
-                            activeVersion.media.length,
-                            e.target.files
-                          )
-                        }
-                      />
-                    </div>
-                  ) : null}
+                    <input
+                      ref={el => {
+                        fileInputRefs.current[group.bucket] = el
+                      }}
+                      type="file"
+                      accept={STAGE_MEDIA_FILE_ACCEPT}
+                      multiple
+                      className="hidden"
+                      data-testid={`stage-file-input-${group.bucket}`}
+                      onChange={e =>
+                        void handleFilesSelected(
+                          group,
+                          activeVersion.version_no,
+                          activeVersion.media.length,
+                          e.target.files
+                        )
+                      }
+                    />
+                  </div>
                 </div>
-
-                {/* Locked Reason Message from Backend */}
-                {!unlocked ? (
-                  <p
-                    className="text-xs text-muted-foreground"
-                    data-testid={`stage-lock-reason-${group.bucket}`}
-                  >
-                    {group.lock_reason_message || t('订单已取消', 'Order cancelled')}
-                  </p>
-                ) : null}
 
                 {/* Upload Progress Bar (Solid Minimalist) */}
                 {uploadState ? (
@@ -492,224 +474,219 @@ export function StageMediaManager({
                   </div>
                 ) : null}
 
-                {/* Version Switcher + Revision Note + Media Grid (shown when unlocked OR when historical media exists) */}
-                {unlocked || hasAnyMediaInGroup ? (
-                  <div className="space-y-2.5">
-                    {/* Version Tabs + Per-Version Capacity Counter */}
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div
-                        className="flex flex-wrap items-center gap-1.5"
-                        data-testid={`stage-version-tabs-${group.bucket}`}
-                      >
-                        {group.versions.map(ver => {
-                          const isSelected = ver.version_no === activeVersion.version_no
-                          return (
+                {/* Version Switcher + Revision Note + Media Grid */}
+                <div className="space-y-2.5">
+                  {/* Version Tabs + Per-Version Capacity Counter */}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div
+                      className="flex flex-wrap items-center gap-1.5"
+                      data-testid={`stage-version-tabs-${group.bucket}`}
+                    >
+                      {group.versions.map(ver => {
+                        const isSelected = ver.version_no === activeVersion.version_no
+                        return (
+                          <button
+                            key={ver.version_no}
+                            type="button"
+                            onClick={() => {
+                              setSelectedVersions(prev => ({
+                                ...prev,
+                                [group.bucket]: ver.version_no,
+                              }))
+                              setBucketErrors(prev => ({ ...prev, [group.bucket]: undefined }))
+                            }}
+                            data-testid={`stage-version-tab-${group.bucket}-v${ver.version_no}`}
+                            aria-pressed={isSelected}
+                            className={
+                              isSelected
+                                ? 'inline-flex items-center gap-1 rounded-md border border-[#0B0B0B] bg-[#0B0B0B] px-2 py-0.5 font-mono text-[11px] font-semibold text-white cursor-pointer dark:border-primary dark:bg-primary dark:text-primary-foreground'
+                                : 'inline-flex items-center gap-1 rounded-md border border-[#E5E2DC] bg-background px-2 py-0.5 font-mono text-[11px] font-medium text-foreground hover:border-[#0B0B0B] cursor-pointer dark:border-border'
+                            }
+                          >
+                            <span>v{ver.version_no}</span>
+                            {ver.media.length > 0 ? (
+                              <span
+                                className={
+                                  isSelected
+                                    ? 'text-[10px] text-white/75 dark:text-primary-foreground/75 tabular-nums'
+                                    : 'text-[10px] text-muted-foreground tabular-nums'
+                                }
+                              >
+                                ({ver.media.length}/{capacity.maxItems})
+                              </span>
+                            ) : null}
+                          </button>
+                        )
+                      })}
+                    </div>
+
+                    <span
+                      data-testid={`stage-version-capacity-${group.bucket}`}
+                      className={
+                        capacity.isFull
+                          ? 'inline-flex items-center rounded border border-[#0B0B0B] bg-[#F7F6F3] px-1.5 py-0.5 font-mono text-[11px] font-semibold text-foreground tabular-nums dark:border-border dark:bg-muted'
+                          : 'inline-flex items-center rounded border border-[#E5E2DC] bg-background px-1.5 py-0.5 font-mono text-[11px] font-medium text-muted-foreground tabular-nums dark:border-border'
+                      }
+                    >
+                      {capacity.countLabel}
+                    </span>
+                  </div>
+
+                  {/* Gentle Cap Notice when Active Version Is Full */}
+                  {capacity.isFull ? (
+                    <div
+                      className="rounded-md border border-[#E5E2DC] bg-[#F7F6F3] px-3 py-2 text-xs text-foreground dark:border-border dark:bg-muted/40"
+                      data-testid={`stage-version-limit-notice-${group.bucket}`}
+                    >
+                      {t(
+                        `当前版本已达 ${capacity.maxItems} 个素材上限，可点击「新建版本」继续添加`,
+                        `This version has reached the ${capacity.maxItems}-item limit. Click "New Version" to add more.`
+                      )}
+                    </div>
+                  ) : null}
+
+                  {/* Selected Version Revision Note */}
+                  {activeVersion.revision_note ? (
+                    <div
+                      className="rounded-md border border-[#E5E2DC] bg-[#F7F6F3] px-3 py-2 text-xs space-y-1 dark:border-border dark:bg-muted/40"
+                      data-testid={`stage-version-note-${group.bucket}`}
+                    >
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                        <span className="inline-flex items-center gap-1 font-medium text-foreground">
+                          <MessageSquareText className="h-3 w-3" />
+                          {t(
+                            `v${activeVersion.version_no} 修改意见`,
+                            `v${activeVersion.version_no} Revision Note`
+                          )}
+                        </span>
+                        {activeVersion.created_at ? (
+                          <span className="tabular-nums">
+                            {formatDateTime(activeVersion.created_at, locale)}
+                          </span>
+                        ) : null}
+                      </div>
+                      <p className="whitespace-pre-wrap break-words text-foreground">
+                        {activeVersion.revision_note}
+                      </p>
+                    </div>
+                  ) : null}
+
+                  {/* Media Grid */}
+                  {activeVersion.media.length === 0 ? (
+                    <div className="flex flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-[#E5E2DC] bg-[#F7F6F3]/60 py-5 text-xs text-muted-foreground dark:border-border dark:bg-muted/20">
+                      <ImageIcon className="h-4 w-4 text-muted-foreground/60" />
+                      <span>
+                        {t(
+                          `v${activeVersion.version_no} 暂无素材，点击「添加素材」上传图片或视频`,
+                          `No files in v${activeVersion.version_no}. Click "Add Media" to upload.`
+                        )}
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                      {activeVersion.media.map(media => {
+                        const isBusy = togglingMediaId === media.id
+                        return (
+                          <div
+                            key={media.id}
+                            data-testid={`stage-media-item-${media.id}`}
+                            data-visible={media.is_visible ? 'true' : 'false'}
+                            className="overflow-hidden rounded-lg border border-[#E5E2DC] bg-background dark:border-border"
+                          >
                             <button
-                              key={ver.version_no}
                               type="button"
-                              onClick={() => {
-                                setSelectedVersions(prev => ({
-                                  ...prev,
-                                  [group.bucket]: ver.version_no,
-                                }))
-                                setBucketErrors(prev => ({ ...prev, [group.bucket]: undefined }))
-                              }}
-                              data-testid={`stage-version-tab-${group.bucket}-v${ver.version_no}`}
-                              aria-pressed={isSelected}
-                              className={
-                                isSelected
-                                  ? 'inline-flex items-center gap-1 rounded-md border border-[#0B0B0B] bg-[#0B0B0B] px-2 py-0.5 font-mono text-[11px] font-semibold text-white cursor-pointer dark:border-primary dark:bg-primary dark:text-primary-foreground'
-                                  : 'inline-flex items-center gap-1 rounded-md border border-[#E5E2DC] bg-background px-2 py-0.5 font-mono text-[11px] font-medium text-foreground hover:border-[#0B0B0B] cursor-pointer dark:border-border'
-                              }
+                              onClick={() => onOpenLightbox(media)}
+                              className="group relative block aspect-[4/3] w-full overflow-hidden bg-[#F5F4F1] text-left cursor-pointer dark:bg-muted"
                             >
-                              <span>v{ver.version_no}</span>
-                              {ver.media.length > 0 ? (
+                              {media.media_type === 'video' ? (
                                 <span
-                                  className={
-                                    isSelected
-                                      ? 'text-[10px] text-white/75 dark:text-primary-foreground/75 tabular-nums'
-                                      : 'text-[10px] text-muted-foreground tabular-nums'
-                                  }
+                                  className={`absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-[#0B0B0B] text-white ${
+                                    media.is_visible ? '' : 'opacity-45'
+                                  }`}
                                 >
-                                  ({ver.media.length}/{capacity.maxItems})
+                                  <span className="flex h-9 w-9 items-center justify-center rounded-full bg-white/15">
+                                    <Play className="h-4 w-4 fill-white text-white" />
+                                  </span>
+                                  <span className="text-[10px] font-medium">
+                                    {t('播放视频', 'Play Video')}
+                                  </span>
+                                </span>
+                              ) : (
+                                <span className="absolute inset-0 flex items-center justify-center p-1.5">
+                                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                                  <img
+                                    src={media.media_url}
+                                    alt={`${stageLabel} v${media.version_no}`}
+                                    loading="lazy"
+                                    className={`h-full w-full max-h-full max-w-full object-contain transition-transform duration-200 group-hover:scale-[1.02] ${
+                                      media.is_visible ? '' : 'opacity-45 grayscale'
+                                    }`}
+                                  />
+                                </span>
+                              )}
+
+                              <span className="pointer-events-none absolute left-1.5 top-1.5 inline-flex items-center gap-1 rounded bg-[#0B0B0B] px-1.5 py-0.5 text-[10px] font-medium text-white">
+                                {media.media_type === 'video' ? (
+                                  <Film className="h-2.5 w-2.5" />
+                                ) : null}
+                                v{media.version_no}
+                              </span>
+
+                              {!media.is_visible ? (
+                                <span className="pointer-events-none absolute right-1.5 top-1.5 rounded bg-[#0B0B0B] px-1.5 py-0.5 text-[10px] font-medium text-white">
+                                  {t('已隐藏', 'Hidden')}
                                 </span>
                               ) : null}
                             </button>
-                          )
-                        })}
-                      </div>
 
-                      <span
-                        data-testid={`stage-version-capacity-${group.bucket}`}
-                        className={
-                          capacity.isFull
-                            ? 'inline-flex items-center rounded border border-[#0B0B0B] bg-[#F7F6F3] px-1.5 py-0.5 font-mono text-[11px] font-semibold text-foreground tabular-nums dark:border-border dark:bg-muted'
-                            : 'inline-flex items-center rounded border border-[#E5E2DC] bg-background px-1.5 py-0.5 font-mono text-[11px] font-medium text-muted-foreground tabular-nums dark:border-border'
-                        }
-                      >
-                        {capacity.countLabel}
-                      </span>
-                    </div>
-
-                    {/* Gentle Cap Notice when Active Version Is Full */}
-                    {unlocked && capacity.isFull ? (
-                      <div
-                        className="rounded-md border border-[#E5E2DC] bg-[#F7F6F3] px-3 py-2 text-xs text-foreground dark:border-border dark:bg-muted/40"
-                        data-testid={`stage-version-limit-notice-${group.bucket}`}
-                      >
-                        {t(
-                          `当前版本已达 ${capacity.maxItems} 个素材上限，可点击「新建版本」继续添加`,
-                          `This version has reached the ${capacity.maxItems}-item limit. Click "New Version" to add more.`
-                        )}
-                      </div>
-                    ) : null}
-
-                    {/* Selected Version Revision Note */}
-                    {activeVersion.revision_note ? (
-                      <div
-                        className="rounded-md border border-[#E5E2DC] bg-[#F7F6F3] px-3 py-2 text-xs space-y-1 dark:border-border dark:bg-muted/40"
-                        data-testid={`stage-version-note-${group.bucket}`}
-                      >
-                        <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-                          <span className="inline-flex items-center gap-1 font-medium text-foreground">
-                            <MessageSquareText className="h-3 w-3" />
-                            {t(
-                              `v${activeVersion.version_no} 修改意见`,
-                              `v${activeVersion.version_no} Revision Note`
-                            )}
-                          </span>
-                          {activeVersion.created_at ? (
-                            <span className="tabular-nums">
-                              {formatDateTime(activeVersion.created_at, locale)}
-                            </span>
-                          ) : null}
-                        </div>
-                        <p className="whitespace-pre-wrap break-words text-foreground">
-                          {activeVersion.revision_note}
-                        </p>
-                      </div>
-                    ) : null}
-
-                    {/* Media Grid */}
-                    {activeVersion.media.length === 0 ? (
-                      <div className="flex flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-[#E5E2DC] bg-[#F7F6F3]/60 py-5 text-xs text-muted-foreground dark:border-border dark:bg-muted/20">
-                        <ImageIcon className="h-4 w-4 text-muted-foreground/60" />
-                        <span>
-                          {t(
-                            `v${activeVersion.version_no} 暂无素材，点击「添加素材」上传图片或视频`,
-                            `No files in v${activeVersion.version_no}. Click "Add Media" to upload.`
-                          )}
-                        </span>
-                      </div>
-                    ) : (
-                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                        {activeVersion.media.map(media => {
-                          const isBusy = togglingMediaId === media.id
-                          const canToggle = unlocked || media.is_visible
-                          return (
-                            <div
-                              key={media.id}
-                              data-testid={`stage-media-item-${media.id}`}
-                              data-visible={media.is_visible ? 'true' : 'false'}
-                              className="overflow-hidden rounded-lg border border-[#E5E2DC] bg-background dark:border-border"
-                            >
+                            {/* Solid Visibility Toggle Footer */}
+                            <div className="flex items-center justify-between gap-1.5 border-t border-[#E5E2DC] bg-background px-2 py-1.5 text-[11px] dark:border-border">
+                              <span
+                                className={
+                                  media.is_visible
+                                    ? 'font-medium text-foreground'
+                                    : 'text-muted-foreground'
+                                }
+                              >
+                                {media.is_visible
+                                  ? t('公开', 'Visible')
+                                  : t('已隐藏', 'Hidden')}
+                              </span>
                               <button
                                 type="button"
-                                onClick={() => onOpenLightbox(media)}
-                                className="group relative block aspect-[4/3] w-full overflow-hidden bg-[#F5F4F1] text-left cursor-pointer dark:bg-muted"
+                                aria-label={t('删除素材', 'Delete media')}
+                                disabled={Boolean(togglingMediaId) || isUploading}
+                                onClick={() => void handleDelete(media)}
+                                data-testid={`stage-media-delete-btn-${media.id}`}
+                                className="rounded border border-[#E5E2DC] bg-white p-1.5 text-[#0B0B0B] disabled:opacity-50"
                               >
-                                {media.media_type === 'video' ? (
-                                  <span
-                                    className={`absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-[#0B0B0B] text-white ${
-                                      media.is_visible ? '' : 'opacity-45'
-                                    }`}
-                                  >
-                                    <span className="flex h-9 w-9 items-center justify-center rounded-full bg-white/15">
-                                      <Play className="h-4 w-4 fill-white text-white" />
-                                    </span>
-                                    <span className="text-[10px] font-medium">
-                                      {t('播放视频', 'Play Video')}
-                                    </span>
-                                  </span>
-                                ) : (
-                                  <span className="absolute inset-0 flex items-center justify-center p-1.5">
-                                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                                    <img
-                                      src={media.media_url}
-                                      alt={`${stageLabel} v${media.version_no}`}
-                                      loading="lazy"
-                                      className={`h-full w-full max-h-full max-w-full object-contain transition-transform duration-200 group-hover:scale-[1.02] ${
-                                        media.is_visible ? '' : 'opacity-45 grayscale'
-                                      }`}
-                                    />
-                                  </span>
-                                )}
-
-                                <span className="pointer-events-none absolute left-1.5 top-1.5 inline-flex items-center gap-1 rounded bg-[#0B0B0B] px-1.5 py-0.5 text-[10px] font-medium text-white">
-                                  {media.media_type === 'video' ? (
-                                    <Film className="h-2.5 w-2.5" />
-                                  ) : null}
-                                  v{media.version_no}
-                                </span>
-
-                                {!media.is_visible ? (
-                                  <span className="pointer-events-none absolute right-1.5 top-1.5 rounded bg-[#0B0B0B] px-1.5 py-0.5 text-[10px] font-medium text-white">
-                                    {t('已隐藏', 'Hidden')}
-                                  </span>
-                                ) : null}
+                                <Trash2 className="h-3 w-3" />
                               </button>
-
-                              {/* Solid Visibility Toggle Footer */}
-                              <div className="flex items-center justify-between gap-1.5 border-t border-[#E5E2DC] bg-background px-2 py-1.5 text-[11px] dark:border-border">
-                                <span
-                                  className={
-                                    media.is_visible
-                                      ? 'font-medium text-foreground'
-                                      : 'text-muted-foreground'
-                                  }
-                                >
-                                  {media.is_visible
-                                    ? t('公开', 'Visible')
-                                    : t('已隐藏', 'Hidden')}
-                                </span>
-                                <button
-                                  type="button"
-                                  aria-label={t('删除素材', 'Delete media')}
-                                  disabled={Boolean(togglingMediaId) || isUploading}
-                                  onClick={() => void handleDelete(media)}
-                                  data-testid={`stage-media-delete-btn-${media.id}`}
-                                  className="rounded border border-[#E5E2DC] bg-white p-1.5 text-[#0B0B0B] disabled:opacity-50"
-                                >
-                                  <Trash2 className="h-3 w-3" />
-                                </button>
-                                {canToggle ? (
-                                  <button
-                                    type="button"
-                                    disabled={Boolean(togglingMediaId) || isUploading}
-                                    onClick={() => void handleToggleVisibility(group.bucket, media)}
-                                    data-testid={`stage-media-visibility-btn-${media.id}`}
-                                    className="inline-flex items-center gap-1 rounded border border-[#E5E2DC] bg-[#F7F6F3] px-1.5 py-0.5 text-[11px] font-medium text-foreground hover:border-[#0B0B0B] disabled:opacity-50 cursor-pointer dark:border-border dark:bg-muted"
-                                  >
-                                    {isBusy ? (
-                                      <Loader2 className="h-3 w-3 animate-spin" />
-                                    ) : media.is_visible ? (
-                                      <EyeOff className="h-3 w-3" />
-                                    ) : (
-                                      <Eye className="h-3 w-3" />
-                                    )}
-                                    {media.is_visible
-                                      ? t('隐藏', 'Hide')
-                                      : t('公开', 'Show')}
-                                  </button>
-                                ) : null}
-                              </div>
+                              <button
+                                type="button"
+                                disabled={Boolean(togglingMediaId) || isUploading}
+                                onClick={() => void handleToggleVisibility(group.bucket, media)}
+                                data-testid={`stage-media-visibility-btn-${media.id}`}
+                                className="inline-flex items-center gap-1 rounded border border-[#E5E2DC] bg-[#F7F6F3] px-1.5 py-0.5 text-[11px] font-medium text-foreground hover:border-[#0B0B0B] disabled:opacity-50 cursor-pointer dark:border-border dark:bg-muted"
+                              >
+                                {isBusy ? (
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                ) : media.is_visible ? (
+                                  <EyeOff className="h-3 w-3" />
+                                ) : (
+                                  <Eye className="h-3 w-3" />
+                                )}
+                                {media.is_visible
+                                  ? t('隐藏', 'Hide')
+                                  : t('公开', 'Show')}
+                              </button>
                             </div>
-                          )
-                        })}
-                      </div>
-                    )}
-                  </div>
-                ) : null}
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )}
+                </div>
               </div>
             )
           })}

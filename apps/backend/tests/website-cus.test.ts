@@ -171,7 +171,10 @@ if (process.env.WEBSITE_CUS_TEST_PG_DIR) test('PG17 Flow-only issuance, native o
       await commitOrderStageMedia(work,id,{...input,is_visible:true,r2_key:signed.r2_key,media_url:signed.media_url},actor,
         async()=>({ContentType:'image/webp',ContentLength:99,CacheControl:DIRECT_UPLOAD_CACHE_CONTROL}))
     })
-    assert.equal((await get(buyer.access_token,'/'+id)).order.stage_media_groups[0].versions[0].media.length,1)
+    const detail=(await get(buyer.access_token,'/'+id)).order
+    assert.deepEqual(detail.stage_media_groups.map(g=>g.bucket),['sketch','cad','wax','casting','finished'])
+    assert.deepEqual(detail.stage_media_groups.map(g=>g.versions.length),[0,0,0,0,1])
+    assert.equal(detail.stage_media.finished.length,1)
     const queue=await listProgressQueue(pg)
     assert.equal(queue.groups[0].orders[0].order_id,id)
     assert.equal(queue.groups[0].can_collect,false)
@@ -193,7 +196,9 @@ if (process.env.WEBSITE_CUS_TEST_PG_DIR) test('PG17 Flow-only issuance, native o
     token=link.track_url.split('/').pop()!
     const redirect=await fetch(process.env.SHORTLINK_API_URL+new URL(link.short_url!).pathname,{redirect:'manual'})
     assert.equal(redirect.headers.get('location'),link.track_url)
-    assert.equal((await track(token)).items[0].media_groups[0].media.length,1)
+    const galleries=(await track(token)).items[0].media_groups
+    assert.deepEqual(galleries.map(g=>g.kind),['sketch','cad','wax','casting','finished'])
+    assert.deepEqual(galleries.map(g=>g.media.length),[0,0,0,0,1])
     assert.equal((await listProgressLinks(pg,10,0)).links.length,2)
     await pg.query(`UPDATE "order" SET customer_id='other' WHERE id='o2'`)
     await track(token,404)

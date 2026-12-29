@@ -69,9 +69,9 @@ export async function exerciseProgressQueue(db:Pool,origin:string) {
   const cli=async(...args:string[])=>JSON.parse((await promisify(execFile)(process.execPath,
     ['-r','ts-node/register','src/scripts/backfill-order-progress-queue.ts',...args])).stdout)
   const dry=await cli()
-  assert.deepEqual(dry,{mode:'dry-run',count:7,inserted:0,by_bucket:{cad:5,sketch:1,finished:1}})
+  assert.deepEqual(dry,{mode:'dry-run',count:8,inserted:0,by_bucket:{cad:5,sketch:2,finished:1}})
   assert.equal(await row('ORD_Q2'),undefined)
-  assert.equal((await cli('--apply')).inserted,7)
+  assert.equal((await cli('--apply')).inserted,8)
   delete process.env.ORDER_PROGRESS_PAYMENT_ENABLED
   const readonly=await list('?q=queue%40example.test')
   assert.deepEqual(readonly.transition_capabilities,{order_progress_payment_enabled:false,custom_order_admin_mutations_enabled:false})
@@ -83,9 +83,9 @@ export async function exerciseProgressQueue(db:Pool,origin:string) {
   process.env.ORDER_PROGRESS_PAYMENT_ENABLED='true'
   const page=await list('?q=queue%40example.test')
   assert.equal(page.total_customers,1)
-  assert.equal(page.total_orders,7)
-  assert.equal(page.counts.pending,8)
-  assert.deepEqual(page.counts.by_bucket,{cad:6,sketch:1,wax:0,casting:0,finished:1})
+  assert.equal(page.total_orders,8)
+  assert.equal(page.counts.pending,9)
+  assert.deepEqual(page.counts.by_bucket,{cad:6,sketch:2,wax:0,casting:0,finished:1})
   const [group]=page.groups
   assert.equal(group.customer_no,'CUS6481')
   assert.equal(group.can_collect,true)
@@ -99,12 +99,14 @@ export async function exerciseProgressQueue(db:Pool,origin:string) {
   assert.equal(find(4).suggested_amount_cents,'0')
   assert.equal(find(5).threshold_status,'unpriced')
   assert.equal(find(9).notify_bucket,'cad')
-  assert.equal(find(9).suggested_amount_cents,'90000')
-  assert.equal(group.total_suggested_cents,'300000')
+  assert.equal(find(9).suggested_amount_cents,find(1).suggested_amount_cents)
+  // The visible sketch remains eligible even when fulfillment has advanced to CAD.
+  assert.equal(find(16).notify_bucket,'sketch')
+  assert.equal(group.total_suggested_cents,'280000')
   assert.equal((await list('?bucket=cad&q=Ada')).total_orders,5)
   assert.equal((await list('?q=Sapphire&limit=1&offset=1')).groups[0].customer_no,'CUS6483')
   assert.equal((await list('?q=CD6483')).total_orders,1)
-  assert.equal((await list('?q=missing')).counts.pending,8)
+  assert.equal((await list('?q=missing')).counts.pending,9)
 
   delete process.env.ORDER_PROGRESS_PAYMENT_ENABLED
   const first=await issue('ORD_Q1')
@@ -173,6 +175,9 @@ export async function exerciseProgressQueue(db:Pool,origin:string) {
   assert.equal((await row('ORD_Q4')).status,'pending')
   const pending=await issue('ORD_Q4')
   assert.equal((await cli('--apply')).inserted,0)
+  await upload('ORD_Q9',1,true,'wax')
+  const wax=(await list('?bucket=wax&q=CD6489')).groups[0].orders[0]
+  assert.deepEqual([wax.notify_bucket,wax.threshold_status,wax.suggested_amount_cents],['wax','production_update','0'])
   delete process.env.ORDER_PROGRESS_PAYMENT_ENABLED
   await upload('ORD_Q9',1,true,'finished')
   const filtered=await list('?bucket=finished&q=CD6489')

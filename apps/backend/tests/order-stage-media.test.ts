@@ -244,12 +244,13 @@ if (process.env.STAGE_MEDIA_TEST_PG_DIR) test('PG17 version history, IAM and sta
     assert.equal((await detail()).stage_media_groups[4].unlocked,true)
     assert.equal((await detail()).current_stage,'sketch')
   })
-  await t.test('all five bespoke buckets support direct upload, revision, visibility and deletion regardless of status',async()=>{
-    const root='/early/stage-media'
+  for (const mode of ['bespoke','standard']) await t.test(`all five ${mode} buckets support uploads, revisions and visibility after cancellation`,async()=>{
+    const id='early-'+mode
+    const root='/'+id+'/stage-media'
     await pg.query(`INSERT INTO d4u_order(id,order_no,origin,fulfillment_mode,status,current_stage,title,product_total_cents,customer_no)
-      VALUES ('early','CD4','website_admin','bespoke','active','sketch','Ring',10000,'CUS648')`)
+      VALUES ($1,$2,'legacy_flow',$3,'active','sketch','Ring',10000,'CUS648')`,[id,mode==='standard'?'CD7':'CD4',mode])
     for (const bucket of ['finished','casting','wax','cad','sketch'] as const) {
-      await pg.query("UPDATE d4u_order SET status='active' WHERE id='early'")
+      await pg.query("UPDATE d4u_order SET status='active' WHERE id=$1",[id])
       const upload = async(n:number)=>{
         const signed=await api(root+'/presign',200,prepare(bucket,n))
         files.set(signed.r2_key,head(signed))
@@ -257,9 +258,12 @@ if (process.env.STAGE_MEDIA_TEST_PG_DIR) test('PG17 version history, IAM and sta
           r2_key:signed.r2_key,media_url:signed.media_url})).media
       }
       await upload(1)
-      const status=(await api('/early',200)).order.latest_progress_status
+      const status=(await api('/'+id,200)).order.latest_progress_status
       assert.deepEqual([status.queue_status,status.notify_bucket],['pending',bucket])
-      await pg.query("UPDATE d4u_order SET status='cancelled' WHERE id='early'")
+      await pg.query("UPDATE d4u_order SET status=$2 WHERE id=$1",[id,bucket==='cad'?'canceled':'cancelled'])
+      const groups=(await api('/'+id,200)).order.stage_media_groups
+      assert.deepEqual(groups.map(g=>g.bucket),ORDER_STAGE_MEDIA_BUCKETS)
+      assert.ok(groups.every(g=>g.unlocked && g.lock_reason_code===null && g.lock_reason_message===null))
       assert.equal((await api(root+'/versions',200,{stage_bucket:bucket})).version.version_no,2)
       const media=await upload(2)
       for (const is_visible of [false,true])
@@ -267,7 +271,7 @@ if (process.env.STAGE_MEDIA_TEST_PG_DIR) test('PG17 version history, IAM and sta
       await api(root+'/'+media.id,200,undefined,true,'DELETE')
       await api(root+'/'+media.id,404,undefined,true,'DELETE')
     }
-    await pg.query("UPDATE d4u_order SET deleted_at=now() WHERE id='early'")
+    await pg.query("UPDATE d4u_order SET deleted_at=now() WHERE id=$1",[id])
     await api(root+'/presign',404,prepare('finished'))
   })
   await t.test('all standard media buckets support versioning, notification, visibility and deletion',async()=>{

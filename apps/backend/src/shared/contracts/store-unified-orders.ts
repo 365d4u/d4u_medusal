@@ -93,11 +93,10 @@ export type StoreUnifiedOrderDetail = StoreUnifiedOrderSummary & {
   payments: StoreOrderPayment[]
   /** Always empty in read-only staff preview. */
   pending_payments: StorePendingPayment[]
-} & (
-  | { fulfillment_mode:'standard', stage_media_groups?: StoreStageMediaGroup[] }
-  | { fulfillment_mode:'bespoke', stage_media: Record<StoreMediaStage,(StudioMedia & {version_no?:number})[]>,
-      stage_media_groups?: StoreStageMediaGroup[] }
-)
+  stage_media: Record<StoreMediaStage,(StudioMedia & {version_no?:number})[]>
+  /** All five buckets on current servers. Older responses can lack version history. */
+  stage_media_groups?: StoreStageMediaGroup[]
+}
 export interface StoreUnifiedOrderListResponse {
   orders: StoreUnifiedOrderSummary[]
   count: number

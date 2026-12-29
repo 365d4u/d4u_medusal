@@ -364,7 +364,7 @@ if (process.env.PDS_MEDIA_TEST_PG_DIR) test('PDS order media through the Medusa 
     assert.deepEqual((await pg.query("SELECT version_no FROM d4u_order_stage_version WHERE order_id='id19' ORDER BY 1"))
       .rows.map(r=>r.version_no),[1,2])
     assert.equal((await visibleOrderMediaBatch(pg,['id19'])).length,2)
-    const {groups} = await mediaGroups(pg,[{order_id:'id19',fulfillment_mode:'bespoke'}])
+    const {groups} = await mediaGroups(pg,[{order_id:'id19'}])
     assert.equal(groups.get('id19')!.find(g=>g.kind==='cad')!.media.length,2)
     assert.equal((await commit(plan_token)).status,'already_committed')
     const again = await api('/plan',200,{items})
@@ -470,7 +470,7 @@ if (process.env.PDS_MEDIA_TEST_PG_DIR) test('PDS order media through the Medusa 
       const id = 'id'+n
       const history = await listOrderStageMediaGroups(pg,{id,fulfillment_mode:'bespoke',status:'active',current_stage:'cad'})
       assert.equal(history.find(g=>g.bucket==='cad')!.latest_version_no,2)
-      const {stages} = await mediaGroups(pg,[{order_id:id,fulfillment_mode:'bespoke'}])
+      const {stages} = await mediaGroups(pg,[{order_id:id}])
       assert.equal(stages.get(id+':cad')!.version_no,2)
       const backfill = await apply([draft(n,'extra',null),original],'append_pds',[2],1)
       assert.equal(backfill.advances_version,false)

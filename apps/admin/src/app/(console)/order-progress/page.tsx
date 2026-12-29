@@ -2310,12 +2310,10 @@ function OrderProgressWorkbenchInner() {
                                 <span className="truncate text-xs font-medium text-[#0B0B0B] max-w-[220px]">
                                   {order.title || order.product_title}
                                 </span>
-                                {order.fulfillment_mode === 'standard' ? (
+                                {order.fulfillment_mode === 'standard' ? t('标品', 'Standard') : null}
+                                {draft.notify_bucket ? (
                                   <span className="text-xs text-[#0B0B0B]">
-                                    {t('标品', 'Standard')}
-                                    {draft.notify_bucket ? ' · ' + formatNotifyBucketBadge(
-                                      draft.notify_bucket, null, locale === 'en' ? 'en' : 'zh'
-                                    ) : null}
+                                    {formatNotifyBucketBadge(draft.notify_bucket, null, locale === 'en' ? 'en' : 'zh')}
                                   </span>
                                 ) : null}
                               </div>

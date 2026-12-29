@@ -1553,15 +1553,10 @@ function isValidUnifiedOrderDetail(raw: unknown): raw is StoreUnifiedOrderDetail
       return false
     }
   }
-  if (o.fulfillment_mode === 'bespoke') {
-    const media = o.stage_media
-    if (!media || typeof media !== 'object' || Array.isArray(media)) return false
-    const record = media as Record<string, unknown>
-    for (const stage of storeMediaStages) {
-      if (!Array.isArray(record[stage])) return false
-    }
-  }
-  return true
+  const media = o.stage_media
+  if (!media || typeof media !== 'object' || Array.isArray(media)) return false
+  const record = media as Record<string, unknown>
+  return storeMediaStages.every(stage => Array.isArray(record[stage]))
 }
 
 export async function fetchUnifiedOrdersPage(
@@ -1628,14 +1623,18 @@ export async function fetchUnifiedOrderDetail(
       fetchImpl: options?.fetchImpl,
     }
   )
-  if (!result.order || !isValidUnifiedOrderDetail(result.order)) {
+  // Before five-stage parity, some responses contained versioned groups only.
+  const order = result.order && result.order.stage_media === undefined
+    ? { ...result.order, stage_media: { sketch: [], cad: [], production: [], finished: [] } }
+    : result.order
+  if (!isValidUnifiedOrderDetail(order)) {
     throw new StoreApiError(
       502,
       'INVALID_UPSTREAM_RESPONSE',
       'Invalid unified order detail response.'
     )
   }
-  return result.order
+  return order
 }
 
 export async function fetchStudioOrdersPage(
