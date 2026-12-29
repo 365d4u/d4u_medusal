@@ -45,4 +45,15 @@ async function local(t) {
   await pause(100)
   return {pg:'postgres://chat_test@127.0.0.1:'+pgPort+'/d4u_live_chat',redis:'redis://127.0.0.1:'+redisPort}
 }
-module.exports = {local,server,pause}
+// Graphile can return from runOnce before its asynchronous retry update commits.
+// These tests own an isolated DB, so wait for job locks to clear before rescheduling.
+async function runAndSettle(pgPool,taskList) {
+  await require('graphile-worker').runOnce({pgPool,taskList,noHandleSignals:true})
+  for (let attempt=0;attempt<100;attempt++) {
+    const {rowCount} = await pgPool.query('SELECT 1 FROM graphile_worker.jobs WHERE locked_at IS NOT NULL LIMIT 1')
+    if (!rowCount) return
+    await pause(10)
+  }
+  throw Error('Graphile job still locked after runOnce')
+}
+module.exports = {local,server,pause,runAndSettle}
