@@ -8,6 +8,7 @@ export const ALLOWED_ADMIN_PROXY_PREFIXES = [
   'custom-orders',
   'order-progress-links',
   'order-progress-queue',
+  'order-media',
   'short-links',
   'payment-cards',
   'order-center',
@@ -708,6 +709,26 @@ export function validateAdminProxySegments(
     }
   }
 
+  if (prefix === 'order-media') {
+    if (normalized.length !== 2 || normalized[1] !== 'pds-logs') {
+      return {
+        ok: false,
+        status: 403,
+        code: 'PROXY_PREFIX_FORBIDDEN',
+        message: 'Only GET order-media/pds-logs is allowlisted.',
+      }
+    }
+    if (method !== undefined && method.trim().toUpperCase() !== 'GET') {
+      return {
+        ok: false,
+        status: 405,
+        code: 'METHOD_NOT_ALLOWED',
+        message: 'Only GET order-media/pds-logs is allowlisted.',
+        allow: 'GET',
+      }
+    }
+  }
+
   return {
     ok: true,
     adminPath: `/admin/${normalized.map(s => encodeURIComponent(s)).join('/')}`,
@@ -1263,6 +1284,19 @@ export function validateAdminProxyMethod(
 
   if (adminPath === '/admin/staff/audit-logs') {
     if (method !== 'GET') {
+      return {
+        ok: false,
+        status: 405,
+        code: 'METHOD_NOT_ALLOWED',
+        allow: 'GET',
+        message: '仅支持 GET 请求 / Only GET is allowed.',
+      }
+    }
+    return { ok: true }
+  }
+
+  if (prefix === 'order-media') {
+    if (adminPath !== '/admin/order-media/pds-logs' || method !== 'GET') {
       return {
         ok: false,
         status: 405,

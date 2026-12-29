@@ -4,8 +4,8 @@ import { z } from 'zod'
 import { enqueueWebsiteJob, websiteTransaction } from '../../worker/enqueue'
 import { PRIORITY_LOW } from '../../worker/priorities'
 import { log } from '../../worker/runtime'
-import { MediaHttpError, enabled, pds, prefix, processor, recent, setting } from './client'
-import { commitStage, guard } from './commit'
+import { MediaHttpError, RecycleBinError, enabled, pds, prefix, processor, recent, setting } from './client'
+import { activeReceipt, commitStage, guard } from './commit'
 import { loadStages } from '../../modules/customer-account/pds-order-media-plan'
 
 export function pdsCron():CronItem[] {
@@ -46,35 +46,57 @@ async function scan(db:Pool) {
       const {files,truncated} = await recent(drive,since,async ({file,kind,stage,order,review,hint})=>{
         scanned++
         const queued = await websiteTransaction(db,async tx=>{
+          // Lock before looking for the first receipt, including when neither file exists yet.
+          await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[file.content_hash])
           const {rows:[prev]} = await tx.query(`SELECT * FROM d4u_pds_media_file
             WHERE drive_id=$1 AND pds_file_id=$2 FOR UPDATE`,[drive,file.file_id])
           if (prev && prev.source_updated_at > new Date(file.updated_at)) return false
           const moved = prev && (prev.order_no!==order || prev.stage_bucket!==stage || prev.media_kind!==kind)
+          if (!moved && prev?.last_error==='pds_recycle_bin' && prev.pds_sha1===file.content_hash &&
+            prev.pds_revision_id===(file.revision_id ?? null) && +prev.source_updated_at===Date.parse(file.updated_at)) return false
           if (!moved && prev?.pds_sha1===file.content_hash && !['skipped_ineligible','skipped_protected'].includes(prev.status)) return false
           // Shared backfill receipts can be committed without a unique stage_media_id.
           // Keep them frozen even after the first scan changes committed to needs_review.
           const published = prev && (prev.stage_media_id!=null || prev.status==='committed' || prev.committed_url!=null)
           const state = moved && published ? undefined : (await loadStages(tx,[order]))(order,stage)
-          const status = review || (prev?.stage_media_id && !state?.media.some(m=>m.id===prev.stage_media_id))
-            ? 'needs_review' : guard(state) ?? 'pending'
+          let {status,reason} = review ? {status:'needs_review',reason:'needs_review_rework'}
+            : prev?.stage_media_id && !state?.media.some(m=>m.id===prev.stage_media_id)
+              ? {status:'needs_review',reason:'receipt_changed'}
+              : guard(state) ?? {status:'pending',reason:null}
           if (moved && (published || status!=='pending')) {
             await tx.query("UPDATE d4u_pds_media_file SET status='needs_review',last_error='source_moved',updated_at=now() WHERE generation=$1",[prev.generation])
             await queueCommit(tx,prev)
             return false
           }
+          if (status==='pending' && state) {
+            const {rows:matches} = await tx.query(`SELECT order_no,stage_bucket,status,stage_media_id,
+                r2_sha256,media_kind,committed_url,committed_stamp FROM d4u_pds_media_file
+              WHERE pds_sha1=$1 AND (drive_id,pds_file_id)<>($2,$3)
+                AND (order_no<>$4 OR status IN ('pending','processing','processed','committed'))`,
+              [file.content_hash,drive,file.file_id,order])
+            if (matches.some(r=>r.order_no!==order)) {
+              status='needs_review'
+              reason='shared_content'
+            } else if (!published && matches.some(r=>r.stage_bucket===stage &&
+              (r.status!=='committed' || activeReceipt(state,r)))) {
+              if (!moved && prev?.last_error==='same_order_duplicate' && prev.pds_sha1===file.content_hash) return false
+              status='skipped_ineligible'
+              reason='same_order_duplicate'
+            }
+          }
           const {rows:[row]} = await tx.query(`INSERT INTO d4u_pds_media_file
             (drive_id,pds_file_id,order_no,stage_bucket,pds_revision_id,pds_sha1,original_name,version_hint,
-             source_created_at,source_updated_at,media_kind,status)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+             source_created_at,source_updated_at,media_kind,status,last_error)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
             ON CONFLICT(drive_id,pds_file_id) DO UPDATE SET
               order_no=excluded.order_no,stage_bucket=excluded.stage_bucket,media_kind=excluded.media_kind,
               pds_revision_id=excluded.pds_revision_id,pds_sha1=excluded.pds_sha1,original_name=excluded.original_name,
               version_hint=excluded.version_hint,source_created_at=excluded.source_created_at,source_updated_at=excluded.source_updated_at,
-              status=excluded.status,generation=excluded.generation,updated_at=now(),last_error=null,
+              status=excluded.status,generation=excluded.generation,updated_at=now(),last_error=excluded.last_error,
               retries=0,processor_job_id=null,processor_slot=null,r2_key=null,r2_sha256=null,bytes=null,width=null,height=null,duration_ms=null
-            WHERE d4u_pds_media_file.generation=$13
+            WHERE d4u_pds_media_file.generation=$14
             RETURNING generation`,[drive,file.file_id,order,stage,file.revision_id,file.content_hash,file.name,hint,
-              file.created_at,file.updated_at,kind,status,prev?.generation])
+              file.created_at,file.updated_at,kind,status,reason,prev?.generation])
           if (!row) throw Error('Concurrent PDS insert')
           if (status!=='pending') {
             if (prev && ['pending','processing'].includes(prev.status)) await queueCommit(tx,prev)
@@ -212,13 +234,23 @@ export function pdsTasks(db:Pool):TaskList {
         // A new Graphile job starts at zero. Carry forward prior failures, excluding this busy attempt.
         await advance(db,f,name==='poll_file',job.max_attempts-job.attempts+1)
       } catch (error) {
+        if (f && error instanceof RecycleBinError) {
+          const args = params(f)
+          return websiteTransaction(db,async tx=>{
+            const {rows:[row]} = await tx.query(`UPDATE d4u_pds_media_file SET status='skipped_ineligible',
+              last_error='pds_recycle_bin',processor_slot=null,processor_job_id=null,updated_at=now()
+              WHERE `+identity+" AND status='pending' RETURNING order_no,stage_bucket",args)
+            if (row) await queueCommit(tx,row)
+          })
+        }
         log(!f && (name==='process_file' || name==='poll_file')?'pds_payload_invalid':failureEvent(error),'error')
         if (f && job.attempts>=job.max_attempts) {
           const args = params(f)
           await websiteTransaction(db,async tx=>{
             const {rows:[row]} = await tx.query(`UPDATE d4u_pds_media_file SET status='failed',
-              last_error='remote_failed',updated_at=now() WHERE `+identity+' AND status=$4 RETURNING order_no,stage_bucket',
-              [...args,name==='poll_file'?'processing':'pending'])
+              last_error=$5,updated_at=now() WHERE `+identity+' AND status=$4 RETURNING order_no,stage_bucket',
+              [...args,name==='poll_file'?'processing':'pending',
+                failureEvent(error)==='pds_download_http_403'?'download_forbidden':'remote_failed'])
             if (row) await queueCommit(tx,row)
           }).catch(()=>log('pds_terminal_write_failed','error'))
         }

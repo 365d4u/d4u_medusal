@@ -19,13 +19,19 @@ export class MediaHttpError extends Error {
     super('Remote failure')
   }
 }
+export class RecycleBinError extends Error {
+  constructor() { super('pds_recycle_bin') }
+}
 async function json(stage:MediaHttpError['stage'], base:string, path:string, headers:Record<string,string>, body?:string) {
   const url = new URL(path,base)
   if (url.protocol!=='https:' || url.username || url.password) throw Error('Invalid endpoint')
   const res = await fetch(url,{method:body?'POST':'GET',body,redirect:'error',signal:AbortSignal.timeout(30000),
     headers:{...headers,'Content-Type':'application/json'}})
   if (!res.ok) {
-    await res.body?.cancel().catch(()=>{})
+    if (stage==='pds_download' && res.status===403) {
+      const error = await res.json().catch(()=>null)
+      if (error?.code==='ForbiddenFileInTheRecycleBin') throw new RecycleBinError()
+    } else await res.body?.cancel().catch(()=>{})
     throw new MediaHttpError(stage,res.status)
   }
   return res.json()
@@ -72,6 +78,7 @@ export async function recent(drive:string, since:Date, enqueue:(item:RecentFile)
     markers.add(marker)
     const page = await pds(drive,'search',{query,marker,limit:100,order_by:'updated_at ASC'})
     for (const [index,raw] of page.items.entries()) {
+      if (raw?.trashed===true) continue
       const parsed = fileSchema.safeParse(raw)
       if (!parsed.success || seen.has(parsed.data.file_id) || (raw.drive_id && raw.drive_id!==drive)) continue
       const file = parsed.data

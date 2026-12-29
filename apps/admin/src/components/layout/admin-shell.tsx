@@ -7,6 +7,7 @@ import {
   BarChart3,
   Box,
   ChevronsUpDown,
+  FolderSync,
   Headset,
   LayoutGrid,
   Link2,
@@ -94,6 +95,7 @@ function resolveBreadcrumbs(
   if (pathname === '/settings/staff') return [{ label: t('系统设置', 'Settings') }, { label: t('员工与权限', 'Staff & Roles') }]
   if (pathname === '/settings/contact-channels') return [{ label: t('系统设置', 'Settings') }, { label: t('联系渠道', 'Contact Channels') }]
   if (pathname === '/settings/comms') return [{ label: t('系统设置', 'Settings') }, { label: t('短信与邮件中心', 'SMS & Email Center') }]
+  if (pathname === '/settings/media-sync') return [{ label: t('系统设置', 'Settings') }, { label: t('素材同步日志', 'Media Sync Logs') }]
   if (pathname === '/settings/store') return [{ label: t('系统设置', 'Settings') }, { label: t('店铺设置', 'Store Settings') }]
   return [{ label: t('运营台', 'Console') }]
 }
@@ -350,6 +352,7 @@ function AdminSidebarBody() {
         {/* Settings (role-gated) */}
         {(permissions.canAccessSettingsStaff ||
           permissions.canAccessSettingsStore ||
+          permissions.canReadMediaSyncLogs ||
           permissions.canAccessComms ||
           permissions.canReadContactChannels) && (
           <SidebarGroup data-testid="nav-section-settings">
@@ -392,6 +395,21 @@ function AdminSidebarBody() {
                     <Mail className="h-4 w-4 shrink-0" />
                     {open && (
                       <span className="truncate">{t('短信与邮件中心', 'SMS & Email Center')}</span>
+                    )}
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+              )}
+              {permissions.canReadMediaSyncLogs && (
+                <SidebarMenuItem>
+                  <SidebarMenuButton
+                    active={pathname === '/settings/media-sync'}
+                    tooltip={t('素材同步日志', 'Media Sync Logs')}
+                    onClick={() => navigate('/settings/media-sync')}
+                    data-testid="nav-settings-media-sync"
+                  >
+                    <FolderSync className="h-4 w-4 shrink-0" />
+                    {open && (
+                      <span className="truncate">{t('素材同步日志', 'Media Sync Logs')}</span>
                     )}
                   </SidebarMenuButton>
                 </SidebarMenuItem>
