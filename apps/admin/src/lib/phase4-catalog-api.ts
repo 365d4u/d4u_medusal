@@ -1167,8 +1167,23 @@ export function productImagesWithSizes(product: MediaSnapshot) {
   })
 }
 
-// Native image updates replace the legacy object, so merge against a fresh snapshot.
-// Video changes in the editor go through the separately locked attributes endpoint.
+export function removeProductImage(images: AdminProductImage[], thumbnail: string, index: number) {
+  const remaining = images.filter((_, i) => i !== index)
+  return {
+    images: remaining,
+    thumbnail: remaining.some(image => image.url === thumbnail) ? thumbnail : remaining[0]?.url ?? '',
+  }
+}
+
+// Only send image fields. The server merges legacy under its lock. Replaying an
+// imported video URL here would subject it to validation for new video writes.
+export function buildProductImageUpdate(product: MediaSnapshot, thumbnail: string, images: AdminProductImage[]) {
+  const payload = buildNativeMediaPayload(product, thumbnail, images)
+  const { image_width, image_height, legacy } = payload.metadata
+  const { gallery_images } = legacy as Record<string, unknown>
+  return { ...payload, metadata: { image_width, image_height, legacy: { gallery_images } } }
+}
+
 export function buildNativeMediaPayload(
   product: MediaSnapshot,
   thumbnail: string,

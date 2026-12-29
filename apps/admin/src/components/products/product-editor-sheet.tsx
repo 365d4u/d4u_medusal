@@ -81,6 +81,8 @@ import {
   buildCreateProductInitialVariants,
   mergePartialProductPreservingRelations,
   productImagesWithSizes,
+  removeProductImage,
+  buildProductImageUpdate,
   buildNativeMediaPayload,
   phase4CatalogApi,
   resolveProductBoundDisabledSalesChannels,
@@ -1267,7 +1269,7 @@ export function ProductEditorSheet({
       if (latest.metadata === undefined) {
         throw new Error(t('商品信息不完整，请刷新后重试', 'Product information is incomplete. Refresh and try again.'))
       }
-      const payload = buildNativeMediaPayload(latest, thumbnail, images)
+      const payload = buildProductImageUpdate(latest, thumbnail, images)
       return phase4CatalogApi.updateProduct(targetId, payload)
     })().finally(() => {
       if (inFlightMediaSaves.get(targetId) === savePromise) {
@@ -3239,8 +3241,9 @@ export function ProductEditorSheet({
                                     aria-label={t('移除图片', 'Remove image')}
                                     onClick={() => {
                                       mediaDraftVersionRef.current += 1
-                                      setImages(prev => prev.filter((_, i) => i !== idx))
-                                      if (isThumb) setThumbnail('')
+                                      const next = removeProductImage(images, thumbnail, idx)
+                                      setImages(next.images)
+                                      setThumbnail(next.thumbnail)
                                     }}
                                     className="text-muted-foreground hover:text-red-600 cursor-pointer disabled:opacity-50"
                                   >

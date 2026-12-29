@@ -140,3 +140,20 @@ test('native multipart retains Medusa IDs and associates each display pair with 
   await multipart(req,res)
   assert.deepEqual(res.data.files,[{id:'image',...landscape},{id:'video',...portrait}])
 })
+
+test('deleting a cover removes its imported fallback and preserves gallery videos', async () => {
+  const a = origin + 'a.jpg', b = origin + 'b.jpg'
+  const video = { type: 'video', url: origin + 'detail.mp4' }
+  const old = { thumbnail: a, metadata: { legacy: {
+    image: a, gallery_images: [{ url: a }, { url: b, ...portrait }, video],
+  } } }
+  const next = await productMediaPatch({ thumbnail: b, images: [b] }, old, async () => null)
+  assert.equal(next.legacy.image, null)
+  assert.deepEqual(next.legacy.gallery_images, [video, { url: b, type: 'image', ...portrait }])
+  assert.deepEqual(next.root, { image_width: portrait.width, image_height: portrait.height })
+  const empty = await productMediaPatch({ thumbnail: null, images: [] }, old, async () => null)
+  assert.deepEqual(empty.legacy, { image: null, gallery_images: [video] })
+  assert.deepEqual(empty.root, { image_width: null, image_height: null })
+  const kept = await productMediaPatch({ thumbnail: a, images: [a] }, old, async () => null)
+  assert.equal(kept.legacy.image, undefined)
+})

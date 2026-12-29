@@ -72,6 +72,12 @@ export async function productMediaPatch(input: MediaInput, current?: Product, pr
     if (input.images) {
       const retained = gallery.filter(g=>g?.type === 'video' || !g?.url)
       legacy.gallery_images = [...retained,...entries]
+      // The storefront also reads the imported cover independently of the gallery.
+      const imported = old.legacy?.image
+      if (imported && imported !== main && !urls.has(imported) &&
+          (imported === current?.thumbnail || previous.has(imported) || !urls.size)) {
+        legacy.image = null
+      }
     } else {
       // A thumbnail-only edit must not reorder gallery items.
       const byUrl = new Map(entries.map(item=>[item.url,item]))

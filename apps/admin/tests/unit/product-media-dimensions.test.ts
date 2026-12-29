@@ -6,7 +6,7 @@ import {
   resolveSavedProductAttributesFromResponse,
   videoSlotPatch,
 } from '@/lib/phase2-domains'
-import { buildNativeMediaPayload, productImagesWithSizes } from '@/lib/phase4-catalog-api'
+import { buildProductImageUpdate, buildNativeMediaPayload, productImagesWithSizes, removeProductImage, phase4CatalogApi } from '@/lib/phase4-catalog-api'
 
 test('native creation and image replacement keep dimensions with their URL and retain unrelated metadata', () => {
   const poster = { url: 'poster', width: 640, height: 960 }
@@ -67,4 +67,34 @@ test('video changes retain locks, reject stale pairs and reconcile server values
   })
   assert.deepEqual([resolved.attrs.cover_video_width, resolved.attrs.cover_video_height,
     resolved.attrs.video_width, resolved.attrs.video_height], [null, null, 80, 90])
+})
+
+test('removing the cover promotes the next image and serializes the final removal as null and []', async t => {
+  const a = { id: 'img_a', url: 'a' }
+  const b = { id: 'img_b', url: 'b' }
+  const product = {
+    id: 'prod_test', thumbnail: a.url, images: [a, b],
+    metadata: { catalog_cover_video: 'cover', legacy: { video: 'detail', gallery_images: [a, b] } },
+  }
+  const next = removeProductImage(product.images, a.url, 0)
+  assert.deepEqual(next, { thumbnail: b.url, images: [b] })
+  assert.equal(removeProductImage(product.images, a.url, 1).thumbnail, a.url)
+  const first = buildProductImageUpdate(product, next.thumbnail, next.images)
+  assert.equal('catalog_cover_video' in first.metadata, false)
+  assert.equal('video' in first.metadata.legacy, false)
+  assert.deepEqual(first.images, [b])
+  assert.equal(first.thumbnail, b.url)
+  const empty = removeProductImage(next.images, next.thumbnail, 0)
+  t.mock.method(globalThis, 'fetch', async (_url: string, options: RequestInit) => {
+    const body = JSON.parse(String(options.body))
+    assert.equal(body.thumbnail, null)
+    assert.deepEqual(body.images, [])
+    assert.deepEqual(body.metadata.legacy, { gallery_images: [] })
+    assert.equal('catalog_cover_video' in body.metadata, false)
+    return Response.json({ product: { ...product, ...body } })
+  })
+  const saved = await phase4CatalogApi.updateProduct(product.id,
+    buildProductImageUpdate({ ...product, ...next }, empty.thumbnail, empty.images))
+  assert.equal(saved.thumbnail, null)
+  assert.deepEqual(productImagesWithSizes(saved), [])
 })
