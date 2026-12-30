@@ -91,9 +91,12 @@ function smoothScrollToTop(): void {
  *
  * - Outer fixed wrapper is `pointer-events-none bg-transparent` with zero white tray or gradient
  *   curtain, so storefront products and videos remain completely visible around and beneath the pill.
- * - Centered floating white capsule island (`pointer-events-auto rounded-full bg-white border
- *   border-[#E5E2DC] shadow-[0_8px_22px_rgba(11,11,11,0.10)]`) with strictly opaque solid surfaces
- *   and zero glassmorphism.
+ * - Centered floating frosted-glass capsule island (`pointer-events-auto transform-gpu rounded-full
+ *   border border-white/70 bg-white/95 supports-[backdrop-filter:blur(1px)]:bg-white/76
+ *   supports-[-webkit-backdrop-filter:blur(1px)]:bg-white/76 backdrop-blur-md backdrop-saturate-150
+ *   ring-1 ring-[#0B0B0B]/[0.07] shadow-[0_10px_30px_rgba(11,11,11,0.12),inset_0_1px_0_rgba(255,255,255,0.85)]`)
+ *   — the sole approved light frosted-glass exception site-wide. All drawers, menus, sheets,
+ *   tooltips, and the center obsidian medallion remain strictly opaque solid surfaces with zero blur.
  * - 5 symmetric items: Home · Bag · [Message Us] · Orders · Me.
  * - Center `Message Us` medallion features a raised obsidian disc with 3px pure-white inner
  *   ring + 1.5px champagne-gold ring (`#C5A059`), gold/green indicator, and distinct
@@ -766,7 +769,8 @@ export function MobileBottomTabBar() {
         <nav
           aria-label="Mobile bottom navigation"
           data-testid="mobile-bottom-tabbar-dock"
-          className="pointer-events-auto relative mx-auto grid h-[56px] w-full max-w-[420px] grid-cols-5 items-center rounded-full border border-[#E5E2DC] bg-white px-1.5 shadow-[0_8px_22px_rgba(11,11,11,0.10)]"
+          style={{ WebkitBackdropFilter: 'blur(12px) saturate(150%)' }}
+          className="pointer-events-auto relative mx-auto grid h-[56px] w-full max-w-[420px] transform-gpu grid-cols-5 items-center rounded-full border border-white/70 bg-white/95 px-1.5 ring-1 ring-[#0B0B0B]/[0.07] shadow-[0_10px_30px_rgba(11,11,11,0.12),inset_0_1px_0_rgba(255,255,255,0.85)] backdrop-blur-md backdrop-saturate-150 supports-[backdrop-filter:blur(1px)]:bg-white/76 supports-[-webkit-backdrop-filter:blur(1px)]:bg-white/76"
         >
           {ordersTooltipPhase !== 'hidden' ? (
             <div
@@ -845,8 +849,8 @@ export function MobileBottomTabBar() {
             data-active={activeTab === 'home' ? 'true' : 'false'}
             className={`flex h-[44px] flex-col items-center justify-center gap-[3px] rounded-full no-underline transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B0B0B] ${
               activeTab === 'home'
-                ? 'bg-[#F4F2EE] text-[#0B0B0B]'
-                : 'text-[#6E6A63] hover:text-[#0B0B0B]'
+                ? 'bg-[#0B0B0B]/[0.06] text-[#0B0B0B]'
+                : 'text-[#524E48] hover:text-[#0B0B0B]'
             }`}
           >
             <span className="relative inline-flex items-center justify-center">
@@ -880,8 +884,8 @@ export function MobileBottomTabBar() {
             data-active={activeTab === 'bag' ? 'true' : 'false'}
             className={`flex h-[44px] flex-col items-center justify-center gap-[3px] rounded-full no-underline transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B0B0B] ${
               activeTab === 'bag'
-                ? 'bg-[#F4F2EE] text-[#0B0B0B]'
-                : 'text-[#6E6A63] hover:text-[#0B0B0B]'
+                ? 'bg-[#0B0B0B]/[0.06] text-[#0B0B0B]'
+                : 'text-[#524E48] hover:text-[#0B0B0B]'
             }`}
           >
             <span className="relative inline-flex items-center justify-center">
@@ -983,7 +987,7 @@ export function MobileBottomTabBar() {
               className={`whitespace-nowrap text-[10px] leading-none tracking-[0.01em] ${
                 isMessageHighlighted || anyMessageMenuOpen
                   ? 'font-bold text-[#0B0B0B]'
-                  : 'font-semibold text-[#59554E]'
+                  : 'font-semibold text-[#4A4640]'
               }`}
             >
               Message Us
@@ -1007,8 +1011,8 @@ export function MobileBottomTabBar() {
             data-active={activeTab === 'orders' ? 'true' : 'false'}
             className={`flex h-[44px] flex-col items-center justify-center gap-[3px] rounded-full no-underline transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B0B0B] ${
               activeTab === 'orders'
-                ? 'bg-[#F4F2EE] text-[#0B0B0B]'
-                : 'text-[#6E6A63] hover:text-[#0B0B0B]'
+                ? 'bg-[#0B0B0B]/[0.06] text-[#0B0B0B]'
+                : 'text-[#524E48] hover:text-[#0B0B0B]'
             }`}
           >
             <span className="relative inline-flex items-center justify-center">
@@ -1039,8 +1043,8 @@ export function MobileBottomTabBar() {
             data-active={activeTab === 'me' ? 'true' : 'false'}
             className={`flex h-[44px] flex-col items-center justify-center gap-[3px] rounded-full no-underline transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B0B0B] ${
               activeTab === 'me'
-                ? 'bg-[#F4F2EE] text-[#0B0B0B]'
-                : 'text-[#6E6A63] hover:text-[#0B0B0B]'
+                ? 'bg-[#0B0B0B]/[0.06] text-[#0B0B0B]'
+                : 'text-[#524E48] hover:text-[#0B0B0B]'
             }`}
           >
             <span className="relative inline-flex items-center justify-center">

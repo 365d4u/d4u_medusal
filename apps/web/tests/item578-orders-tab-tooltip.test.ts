@@ -105,16 +105,19 @@ describe('Item 578 Unit: Mobile Tab Bar Orders "Find your order" Tooltip Helpers
     assert.equal(hasPreviewOrdersTooltipParam(null), false)
   })
 
-  it('enforces zero backdrop-blur/filter and obsidian luxury callout copy in MobileBottomTabBar.tsx', () => {
+  it('enforces obsidian luxury callout copy with zero blur on tooltip and scoped frosted-glass pill dock in MobileBottomTabBar.tsx', () => {
     const src = readFileSync(
       path.join(SRC_ROOT, 'components/layout/MobileBottomTabBar.tsx'),
       'utf8'
     )
-    assert.equal(/backdrop-blur|backdrop-filter/i.test(src), false)
     assert.ok(src.includes('Find My Order'))
     assert.ok(src.includes('Track orders, CAD &amp; shipping'))
     assert.ok(src.includes('mobile-tab-orders-tooltip'))
     assert.ok(src.includes('mobile-tab-orders-tooltip-progress'))
+    // Tooltip itself must remain strictly solid #0B0B0B with zero backdrop-blur
+    const tooltipMatch = src.match(/data-testid="mobile-tab-orders-tooltip"[\s\S]*?<\/button>/)
+    assert.ok(tooltipMatch, 'Orders tooltip button markup must exist')
+    assert.equal(/backdrop-blur|backdrop-filter/i.test(tooltipMatch[0]), false)
   })
 })
 
@@ -371,7 +374,7 @@ describe('Item 578 E2E: Mobile Tab Bar "Find your order" Tooltip Lifecycle & Int
       )
 
       for (const suppressedPath of ['/account/products', '/account/orders']) {
-        await page.goto(`${origin}${suppressedPath}`, { waitUntil: 'networkidle' })
+        await page.goto(`${origin}${suppressedPath}`, { waitUntil: 'domcontentloaded' })
         await page.getByTestId('mobile-bottom-tabbar').waitFor({ state: 'visible' })
         await page.waitForTimeout(1100)
         assert.equal(

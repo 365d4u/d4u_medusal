@@ -722,7 +722,7 @@ test('NoticeLiveChatDrawer renders multi-image attachments in a single-column ve
   assert.match(contactMenuSource, /24\/7 Support · View History/)
   assert.doesNotMatch(contactMenuSource, /24\/7 Concierge · View History/)
 
-  // MobileBottomTabBar preserves floating pill capsule with transparent non-blocking outer wrapper and zero backdrop-blur.
+  // MobileBottomTabBar preserves floating pill capsule with transparent non-blocking outer wrapper and approved light frosted-glass pill dock.
   const tabBarSource = readFileSync(
     path.join(process.cwd(), 'src/components/layout/MobileBottomTabBar.tsx'),
     'utf8'
@@ -730,9 +730,11 @@ test('NoticeLiveChatDrawer renders multi-image attachments in a single-column ve
   assert.match(tabBarSource, /data-testid="mobile-bottom-tabbar"/)
   assert.match(tabBarSource, /pointer-events-none fixed inset-x-0 bottom-0/)
   assert.match(tabBarSource, /bg-transparent px-3 pb-\[max\(0\.5rem,env\(safe-area-inset-bottom\)\)\] md:hidden/)
-  assert.match(tabBarSource, /pointer-events-auto relative mx-auto grid h-\[56px\] w-full max-w-\[420px\] grid-cols-5 items-center rounded-full border border-\[#E5E2DC\] bg-white/)
+  assert.match(tabBarSource, /data-testid="mobile-bottom-tabbar-dock"/)
+  assert.match(tabBarSource, /backdrop-blur-md backdrop-saturate-150/)
+  assert.match(tabBarSource, /WebkitBackdropFilter:\s*'blur\(12px\) saturate\(150%\)'/)
+  assert.match(tabBarSource, /bg-white\/95[\s\S]*supports-\[backdrop-filter:blur\(1px\)\]:bg-white\/76/)
   assert.doesNotMatch(tabBarSource, /pt-\[14px\]/)
-  assert.doesNotMatch(tabBarSource, /backdrop-blur/)
 
   // OmniLiveChat (logged-in state) also stacks attachments vertically in a single column.
   const omniSource = readFileSync(

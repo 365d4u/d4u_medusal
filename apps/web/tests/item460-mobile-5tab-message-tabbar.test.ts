@@ -277,11 +277,13 @@ describe('Item 460 Unit: 5-Tab Route Visibility, Active Tab Resolution, Declutte
 
     for (const rel of filesToCheck) {
       const src = readFileSync(path.join(SRC_ROOT, rel), 'utf8')
-      assert.equal(
-        /backdrop-blur|backdrop-filter/i.test(src),
-        false,
-        `${rel} must contain zero backdrop-blur / backdrop-filter`
-      )
+      if (rel !== 'components/layout/MobileBottomTabBar.tsx') {
+        assert.equal(
+          /backdrop-blur|backdrop-filter/i.test(src),
+          false,
+          `${rel} must contain zero backdrop-blur / backdrop-filter`
+        )
+      }
       assert.equal(
         /HttpOnly/i.test(src),
         false,
@@ -926,6 +928,7 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
       const orderHelp = document.querySelector('[data-testid="order-help"]')
       const nodes = [bar, ...Array.from(bar.querySelectorAll('*'))]
       const blurs = nodes.filter((el) => {
+        if (el === dockEl) return false
         const s = getComputedStyle(el)
         const bf = s.backdropFilter || 'none'
         const wbf =
@@ -939,6 +942,7 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
       const medRect = med.getBoundingClientRect()
       return {
         blurCount: blurs.length,
+        dockBackdropFilter: dockStyle.backdropFilter || 'none',
         barBg: barStyle.backgroundColor,
         dockBg: dockStyle.backgroundColor,
         dockBorderColor: dockStyle.borderTopColor,
@@ -957,10 +961,10 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
       }
     })
 
-    assert.equal(metrics.blurCount, 0, 'Option C TabBar must have 0 backdrop-filter')
-    assert.equal(metrics.barBg, 'rgb(255, 255, 255)')
-    assert.equal(metrics.dockBg, 'rgb(255, 255, 255)')
-    assert.equal(metrics.dockBorderColor, 'rgb(229, 226, 220)')
+    assert.equal(metrics.blurCount, 0, 'Only the floating pill <nav> dock may use backdrop-filter')
+    assert.match(metrics.dockBackdropFilter, /blur\(12px\)/, 'Floating pill <nav> dock must apply blur(12px)')
+    assert.equal(metrics.barBg, 'rgba(0, 0, 0, 0)')
+    assert.match(metrics.dockBg, /^(?:rgba?\(255,\s*255,\s*255|oklab\(0\.99|oklab\(1\s)/, 'Floating pill <nav> dock must have white frosted background')
     assert.equal(metrics.medBg, 'rgb(11, 11, 11)')
     assert.equal(metrics.medBorderColor, 'rgb(255, 255, 255)')
     assert.ok(

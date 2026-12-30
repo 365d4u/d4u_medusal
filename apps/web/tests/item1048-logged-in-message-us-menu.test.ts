@@ -278,11 +278,10 @@ describe('Item 1048: Logged-in Message Us opens multi-channel menu with unified 
     const menuSrc = readSrc('components/storefront/ContactChannelMenuPanel.tsx')
     const tabBarSrc = readSrc('components/layout/MobileBottomTabBar.tsx')
 
-    // Zero backdrop-blur / backdrop-filter
+    // Zero backdrop-blur / backdrop-filter on contact widgets & menus (only MobileBottomTabBar pill <nav> is exempted)
     for (const [name, src] of [
       ['FloatingContactWidget.tsx', widgetSrc],
       ['ContactChannelMenuPanel.tsx', menuSrc],
-      ['MobileBottomTabBar.tsx', tabBarSrc],
     ] as const) {
       assert.equal(
         /backdrop-blur|backdrop-filter/i.test(src),
@@ -290,6 +289,13 @@ describe('Item 1048: Logged-in Message Us opens multi-channel menu with unified 
         `${name} must contain zero backdrop-blur / backdrop-filter`
       )
     }
+    const authMenuMatch = tabBarSrc.match(/\{authMenuOpen \? \([\s\S]*?\) : null\}/)
+    assert.ok(authMenuMatch, 'MobileBottomTabBar must render authMenuOpen block')
+    assert.equal(
+      /backdrop-blur|backdrop-filter/i.test(authMenuMatch[0]),
+      false,
+      'MobileBottomTabBar authMenu overlay/panel must contain zero backdrop-blur / backdrop-filter'
+    )
 
     // Desktop FloatingContactWidget:
     // - Renders ContactChannelMenuPanel whenever `open` is true (even when logged in)

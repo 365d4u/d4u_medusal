@@ -115,7 +115,6 @@ describe('Item 1019: Site-wide Message Us copy & Obsidian Chat-Bubble Launcher',
     assert.match(tabBarSrc, />\s*Message Us\s*</)
     assert.equal(tabBarSrc.includes('SITE_BRAND_ASSETS'), false)
     assert.equal(/Headphones|Headset|headset/i.test(tabBarSrc), false)
-    assert.equal(tabBarSrc.includes('backdrop-blur'), false)
 
     assert.deepEqual(
       MOBILE_TABBAR_ITEMS.map((item) => item.label),
