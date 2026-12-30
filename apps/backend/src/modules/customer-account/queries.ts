@@ -1,3 +1,4 @@
+import { isCustomerLiveChatEligible } from './live-chat-eligibility'
 import { optionalCustomerNo, resolveRootCustomer } from './customer-root'
 import { ordinaryOrderSql } from '../../lib/custom-native-order'
 import { accountOrderQuery } from '../../adapters/order-center-query'
@@ -23,6 +24,7 @@ export async function profile(db: Connection, native: ReturnType<typeof medusaAc
     email ? (await resolveRootCustomer(db,{email,medusa_customer_id:id}))?.root_customer_no ?? null : null,
     !!options.transaction)
   return { id,email,customer_no,first_name: first_name ?? null,last_name: last_name ?? null,phone: phone ?? null,
+    live_chat_eligible: await isCustomerLiveChatEligible(db,id,email),
     has_password: await native.hasPassword(id,email), linked_providers: summary.providers,active_session_count: Number(summary.sessions),
     custom_orders_summary: { active_count: groups.reduce((n,row)=>n+Number(row.active_count),0),
       pending_review_count: groups.reduce((n,row)=>n+Number(row.pending),0),

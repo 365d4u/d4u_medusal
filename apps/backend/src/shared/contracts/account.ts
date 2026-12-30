@@ -25,6 +25,7 @@ export interface AccountCustomerProfile {
   phone: string | null
   /** Only the native customer-emailpass credential for this mailbox counts. */
   has_password: boolean
+  live_chat_eligible: boolean
   linked_providers: AccountProvider[]
   active_session_count: number
   custom_orders_summary: {
@@ -42,6 +43,11 @@ export interface AccountAuthResponse {
   expires_in: number
   customer: AccountCustomerProfile
 }
+export const liveChatOrderRequired = {
+  code: 'LIVE_CHAT_ORDER_REQUIRED',
+  message: 'Order Support Chat is available for customers with an order.',
+} as const
+
 /** HTTP 401 for every unverified password rejection, regardless of mailbox state. */
 export const accountInvalidCredentials = {
   code: 'INVALID_CREDENTIALS',

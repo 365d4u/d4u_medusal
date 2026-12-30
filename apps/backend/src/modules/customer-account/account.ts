@@ -1,3 +1,4 @@
+import { isCustomerLiveChatEligible } from './live-chat-eligibility'
 import { readStoreOrders, requireOrderMaster, type StoreOrderRead } from './store-orders'
 import { ensureWebsiteCustomerProfile } from './customer-master'
 import { hasFormalDecision, optionalCustomerNo } from './customer-root'
@@ -31,7 +32,7 @@ import { mirrorDetail, mirrorProducts, mirrorRows, shadowProducts } from './flow
 import { claimFlowProducts } from './flow-products-write'
 import { scheduleFlowRefresh } from './flow-products-refresh'
 import { excludeLocalCustomOrders } from './studio-orders'
-import { AccountInputError, accountEmail, type AccountOtpPurpose, type accountInput, type StudioOrder } from '../../shared/contracts'
+import { AccountInputError, accountEmail, liveChatOrderRequired, type AccountOtpPurpose, type accountInput, type StudioOrder } from '../../shared/contracts'
 
 type Input<K extends keyof typeof accountInput> = ReturnType<typeof accountInput[K]>
 export interface AccountDependencies {
@@ -344,6 +345,8 @@ export function accountService({ db, native, secret, mailer, google, onRegistere
     async chatSession(id:string, family:unknown) {
       const email = await chatMailbox(id,family)
       const customer = await native.get(id)
+      if (!await isCustomerLiveChatEligible(db,id,customer.email))
+        throw new AccountError(403,liveChatOrderRequired.code)
       const name = [customer.first_name,customer.last_name].filter(Boolean).join(' ').trim().slice(0,200)
       const actor = {id,email,name,loginEmail:customer.email}
       const session = await issueChatSession(db,actor)
