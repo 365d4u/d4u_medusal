@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
 import { test } from 'node:test'
 import { GET as getNoticeGuest } from '../src/app/account/api/chat-notice/[token]/guest/route.ts'
 import { POST as postNoticeGuestSession } from '../src/app/account/api/chat-notice/[token]/guest-session/route.ts'
@@ -667,4 +669,77 @@ test('readChatNoticeGuest handles 401 without throwing and maps 429 Retry-After'
       }),
   })
   assert.deepEqual(res429, { ok: false, kind: 'rate_limited', retryAfterSeconds: 18 })
+})
+
+test('NoticeLiveChatDrawer renders multi-image attachments in a single-column vertical stack and uses solid Obsidian sign-in bar', () => {
+  const drawerSource = readFileSync(
+    path.join(
+      process.cwd(),
+      'src/components/live-chat/NoticeLiveChatDrawer.tsx'
+    ),
+    'utf8'
+  )
+
+  const galleryStart = drawerSource.indexOf('function NoticeGuestMediaGallery(')
+  const galleryEnd = drawerSource.indexOf('function NoticeOtpStepForm(')
+  assert.ok(galleryStart > 0 && galleryEnd > galleryStart)
+  const gallerySection = drawerSource.slice(galleryStart, galleryEnd)
+
+  // Multi-image messages must render one by one vertically (no 2-column grid collage split).
+  assert.match(gallerySection, /data-testid="notice-guest-media-list"/)
+  assert.match(gallerySection, /className="space-y-2"/)
+  assert.match(gallerySection, /images\.map\(\(img\) => \(/)
+  assert.doesNotMatch(gallerySection, /grid-cols-2/)
+  assert.doesNotMatch(gallerySection, /col-span-2/)
+  assert.doesNotMatch(gallerySection, /notice-guest-media-grid-3/)
+
+  // Each image tile renders full-width at natural aspect ratio with click-to-zoom lightbox and zero backdrop-blur.
+  assert.match(drawerSource, /className="block h-auto w-full/)
+  assert.match(drawerSource, /data-testid="notice-guest-media-lightbox"/)
+  assert.doesNotMatch(drawerSource, /backdrop-blur/)
+
+  // Prominent Obsidian (#0b0b0b) sign-in bar with high-contrast white CTA and inline OTP unlock.
+  const signInBarStart = drawerSource.indexOf('data-testid="notice-guest-signin-bar"')
+  const signInBarEnd = drawerSource.indexOf('data-testid="notice-guest-transcript"')
+  assert.ok(signInBarStart > 0 && signInBarEnd > signInBarStart)
+  const signInBarSection = drawerSource.slice(signInBarStart, signInBarEnd)
+  assert.match(signInBarSection, /bg-\[#0b0b0b\]/)
+  assert.match(signInBarSection, /bg-white text-\[#0b0b0b\]/)
+  assert.match(signInBarSection, /data-testid="notice-guest-signin-toggle"/)
+  assert.match(signInBarSection, /data-testid="notice-guest-inline-otp"/)
+
+  // Support naming consistency: NoticeLiveChatDrawer & ContactChannelMenuPanel use Support instead of Concierge.
+  assert.match(drawerSource, /365D4U Support/)
+  assert.doesNotMatch(drawerSource, /concierge/i)
+
+  const contactMenuSource = readFileSync(
+    path.join(
+      process.cwd(),
+      'src/components/storefront/ContactChannelMenuPanel.tsx'
+    ),
+    'utf8'
+  )
+  assert.match(contactMenuSource, /24\/7 Support · View History/)
+  assert.doesNotMatch(contactMenuSource, /24\/7 Concierge · View History/)
+
+  // MobileBottomTabBar keeps outer fixed wrapper transparent & non-blocking with compact flush white dock and zero backdrop-blur.
+  const tabBarSource = readFileSync(
+    path.join(process.cwd(), 'src/components/layout/MobileBottomTabBar.tsx'),
+    'utf8'
+  )
+  assert.match(tabBarSource, /data-testid="mobile-bottom-tabbar"/)
+  assert.match(tabBarSource, /pointer-events-none fixed inset-x-0 bottom-0/)
+  assert.match(tabBarSource, /bg-transparent md:hidden/)
+  assert.doesNotMatch(tabBarSource, /pt-\[14px\]/)
+  assert.doesNotMatch(tabBarSource, /backdrop-blur/)
+
+  // OmniLiveChat (logged-in state) also stacks attachments vertically in a single column.
+  const omniSource = readFileSync(
+    path.join(process.cwd(), 'src/components/live-chat/OmniLiveChat.tsx'),
+    'utf8'
+  )
+  assert.match(
+    omniSource,
+    /message\.attachments\.length > 0 \? \(\s*<div className="space-y-2">\s*\{message\.attachments\.map/
+  )
 })

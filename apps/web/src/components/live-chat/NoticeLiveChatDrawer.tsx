@@ -88,7 +88,6 @@ function NoticeGuestImageTile({
   attachment,
   localPreviewUrl,
   resolveMediaUrl,
-  aspectClass,
 }: {
   attachment: LiveChatAttachment
   localPreviewUrl?: string
@@ -96,7 +95,6 @@ function NoticeGuestImageTile({
     uploadId: string,
     options?: { forceRefresh?: boolean }
   ) => Promise<ChatMediaPlaybackUrlResult>
-  aspectClass: string
 }) {
   const [src, setSrc] = useState<string | null>(() =>
     localPreviewUrl ? sanitizeLiveChatUrl(localPreviewUrl, { allowBlob: true }) : null
@@ -145,9 +143,7 @@ function NoticeGuestImageTile({
 
   if (attachment.mediaState === 'unavailable') {
     return (
-      <div
-        className={`flex items-center justify-center rounded-[10px] border border-[#ebe6de] bg-[#f4f2ee] text-[11px] text-[#7c756b] ${aspectClass}`}
-      >
+      <div className="flex aspect-[4/3] w-full min-w-[216px] items-center justify-center rounded-[10px] border border-[#ebe6de] bg-[#f4f2ee] text-[11px] text-[#7c756b]">
         Photo unavailable
       </div>
     )
@@ -155,9 +151,7 @@ function NoticeGuestImageTile({
 
   if (failed) {
     return (
-      <div
-        className={`flex flex-col items-center justify-center gap-1.5 rounded-[10px] border border-[#ebe6de] bg-[#f4f2ee] p-2 text-center ${aspectClass}`}
-      >
+      <div className="flex aspect-[4/3] w-full min-w-[216px] flex-col items-center justify-center gap-1.5 rounded-[10px] border border-[#ebe6de] bg-[#f4f2ee] p-2 text-center">
         <button
           type="button"
           onClick={() => {
@@ -184,7 +178,9 @@ function NoticeGuestImageTile({
           setExpanded(true)
           dialogRef.current?.showModal()
         }}
-        className={`group relative block w-full overflow-hidden rounded-[10px] border border-[#ebe6de] bg-[#f4f2ee] cursor-zoom-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b] ${aspectClass}`}
+        className={`group relative block w-full overflow-hidden rounded-[10px] border border-[#ebe6de] bg-[#f4f2ee] cursor-zoom-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b] ${
+          src ? '' : 'aspect-[4/3] min-w-[216px]'
+        }`}
       >
         {src ? (
           // eslint-disable-next-line @next/next/no-img-element
@@ -203,7 +199,7 @@ function NoticeGuestImageTile({
                 setFailed(true)
               }
             }}
-            className="block h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
+            className="block h-auto w-full transition-transform duration-300 group-hover:scale-[1.01]"
           />
         ) : (
           <span className="flex h-full w-full items-center justify-center text-[#8a8278]">
@@ -382,55 +378,15 @@ function NoticeGuestMediaGallery({
   const videos = attachments.filter((att) => att.type === 'video')
 
   return (
-    <div className="space-y-2">
-      {images.length > 0 ? (
-        images.length === 1 ? (
-          <NoticeGuestImageTile
-            attachment={images[0]!}
-            localPreviewUrl={previewMap.get(images[0]!.uploadId)}
-            resolveMediaUrl={resolveMediaUrl}
-            aspectClass="aspect-[4/3] max-w-[260px]"
-          />
-        ) : images.length === 3 ? (
-          <div
-            data-testid="notice-guest-media-grid-3"
-            className="grid w-full grid-cols-2 gap-1.5"
-          >
-            <div className="col-span-2">
-              <NoticeGuestImageTile
-                attachment={images[0]!}
-                localPreviewUrl={previewMap.get(images[0]!.uploadId)}
-                resolveMediaUrl={resolveMediaUrl}
-                aspectClass="aspect-[2/1]"
-              />
-            </div>
-            <NoticeGuestImageTile
-              attachment={images[1]!}
-              localPreviewUrl={previewMap.get(images[1]!.uploadId)}
-              resolveMediaUrl={resolveMediaUrl}
-              aspectClass="aspect-[4/3]"
-            />
-            <NoticeGuestImageTile
-              attachment={images[2]!}
-              localPreviewUrl={previewMap.get(images[2]!.uploadId)}
-              resolveMediaUrl={resolveMediaUrl}
-              aspectClass="aspect-[4/3]"
-            />
-          </div>
-        ) : (
-          <div className="grid w-full grid-cols-2 gap-1.5">
-            {images.map((img) => (
-              <NoticeGuestImageTile
-                key={img.uploadId}
-                attachment={img}
-                localPreviewUrl={previewMap.get(img.uploadId)}
-                resolveMediaUrl={resolveMediaUrl}
-                aspectClass="aspect-square"
-              />
-            ))}
-          </div>
-        )
-      ) : null}
+    <div data-testid="notice-guest-media-list" className="space-y-2">
+      {images.map((img) => (
+        <NoticeGuestImageTile
+          key={img.uploadId}
+          attachment={img}
+          localPreviewUrl={previewMap.get(img.uploadId)}
+          resolveMediaUrl={resolveMediaUrl}
+        />
+      ))}
 
       {videos.map((vid) => (
         <NoticeGuestVideoTile
@@ -1284,36 +1240,81 @@ function NoticeGuestChatSessionBody({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-white">
-      {/* Minimalist Haute Atelier Guest Quick Reply Sign-In Bar */}
+      {/* Haute Atelier Obsidian Guest Quick Reply Sign-In Bar */}
       <div
         data-testid="notice-guest-signin-bar"
-        className="shrink-0 border-b border-[#ebe6de] bg-[#faf9f6] px-4 py-2"
+        data-connection-state={connectionState}
+        className="shrink-0 border-b border-[#1f1d1a] bg-[#0b0b0b] px-4 py-2.5 text-white"
       >
         <div className="flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5">
-              <span
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span
+              aria-hidden="true"
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[#2f2a22] bg-[#161513] text-[#d4b475]"
+            >
+              <svg
+                width="15"
+                height="15"
+                viewBox="0 0 20 20"
+                fill="none"
                 aria-hidden="true"
-                className={`inline-block h-1.5 w-1.5 shrink-0 rounded-full ${
-                  connectionState === 'live' ? 'bg-[#22c55e]' : 'bg-[#b89b67]'
-                }`}
-              />
-              <span className="text-[11.5px] font-medium leading-tight text-[#0b0b0b]">
-                Guest Quick Reply
-              </span>
+              >
+                <rect
+                  x="4"
+                  y="9"
+                  width="12"
+                  height="8"
+                  rx="2"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                />
+                <path
+                  d="M7 9V6.5C7 4.84315 8.34315 3.5 10 3.5C11.6569 3.5 13 4.84315 13 6.5V9"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                />
+              </svg>
+            </span>
+            <div className="min-w-0">
+              <p className="m-0 text-[12.5px] font-semibold leading-tight tracking-[0.005em] text-white">
+                Guest Preview · Unlock Full History
+              </p>
+              <p className="m-0 mt-0.5 text-[11px] leading-snug text-[#c7c2b8]">
+                View past messages, orders &amp; live updates
+              </p>
             </div>
-            <p className="m-0 mt-0.5 text-[11px] leading-snug text-[#6d665d]">
-              Sign in to view full history &amp; orders
-            </p>
           </div>
           <button
             type="button"
             data-testid="notice-guest-signin-toggle"
             aria-expanded={inlineSignInOpen}
             onClick={() => setInlineSignInOpen((open) => !open)}
-            className="shrink-0 rounded-full border border-[#0b0b0b] bg-white px-3 py-1.5 text-[11px] font-medium leading-none text-[#0b0b0b] transition-colors hover:bg-[#0b0b0b] hover:text-white cursor-pointer"
+            className={`inline-flex shrink-0 items-center gap-1 rounded-full px-3.5 py-1.5 text-[11.5px] font-semibold leading-none transition-colors cursor-pointer ${
+              inlineSignInOpen
+                ? 'border border-white/25 bg-[#1a1917] text-white hover:bg-[#262421]'
+                : 'bg-white text-[#0b0b0b] hover:bg-[#f3ede2]'
+            }`}
           >
-            {inlineSignInOpen ? 'Close' : 'Sign in'}
+            <span>{inlineSignInOpen ? 'Close' : 'Sign in'}</span>
+            {!inlineSignInOpen ? (
+              <svg
+                width="12"
+                height="12"
+                viewBox="0 0 16 16"
+                fill="none"
+                aria-hidden="true"
+                className="shrink-0"
+              >
+                <path
+                  d="M3.5 8H12.5M9 4.5L12.5 8L9 11.5"
+                  stroke="currentColor"
+                  strokeWidth="1.6"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            ) : null}
           </button>
         </div>
 
@@ -1321,7 +1322,7 @@ function NoticeGuestChatSessionBody({
         {inlineSignInOpen ? (
           <div
             data-testid="notice-guest-inline-otp"
-            className="mt-2.5 rounded-[14px] border border-[#dfd9cf] bg-white p-3.5"
+            className="mt-2.5 rounded-[14px] border border-[#dfd9cf] bg-white p-3.5 text-[#0b0b0b]"
           >
             <p className="m-0 mb-2.5 text-[12px] leading-relaxed text-[#5c564e]">
               Verify your email to unlock your full conversation history and order details right here.
@@ -1383,7 +1384,7 @@ function NoticeGuestChatSessionBody({
               Your order update
             </p>
             <p className="m-0 mt-1.5 text-[12px] leading-relaxed text-[#7c756b]">
-              Reply below to message our concierge directly about this order stage.
+              Reply below to message our support team directly about this order stage.
             </p>
           </div>
         ) : (
@@ -1433,7 +1434,7 @@ function NoticeGuestChatSessionBody({
                       {!mine ? (
                         <div className="mb-1 flex items-center gap-1.5">
                           <span className="text-[11px] font-medium text-[#4e4942]">
-                            365D4U Concierge
+                            365D4U Support
                           </span>
                           {isAnchor ? (
                             <span className="rounded-full border border-[#dfd9cf] bg-[#faf9f6] px-2 py-0.5 text-[9.5px] font-medium uppercase tracking-[0.1em] text-[#7c756b]">

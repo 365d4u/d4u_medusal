@@ -474,7 +474,7 @@ export function ContactChannelMenuPanel({
             data-testid={`${testIdPrefix}-empty-fallback`}
             className="px-5 py-3.5 text-[13px] leading-[1.5] text-[#555555]"
           >
-            Direct quick options are currently unavailable. Visit our Contact page to reach our concierge.
+            Direct quick options are currently unavailable. Visit our Contact page to reach our support team.
           </div>
         ) : null}
 
@@ -510,7 +510,7 @@ export function ContactChannelMenuPanel({
                   Live Chat
                 </span>
                 <span className="mt-0.5 block text-[12.5px] font-normal leading-[1.35] text-[#555555]">
-                  24/7 Concierge · View History
+                  24/7 Support · View History
                 </span>
               </span>
               {liveChatUnreadCount > 0 ? (

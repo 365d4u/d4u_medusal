@@ -87,18 +87,14 @@ function smoothScrollToTop(): void {
 }
 
 /**
- * Mobile-only (< 768px / `md:hidden`) 5-Tab Bottom Navigation Bar — Option C.
+ * Mobile-only (< 768px / `md:hidden`) 5-Tab Bottom Navigation Bar — Compact Flush Haute Atelier.
  *
- * - Solid pure-white bottom tray (`bg-white border-t border-[#F3F1EC]`) eliminates bottom
- *   content bleed-through, framing a centered floating white capsule island
- *   (`rounded-full bg-white border border-[#E5E2DC] shadow-[0_8px_22px_rgba(11,11,11,0.10)]`).
- * - Strictly opaque solid surfaces with zero glassmorphism.
- * - 5 symmetric items: Home · Bag · [Message] · Orders · Me.
- * - Center `Message` medallion features a raised obsidian disc with 3px pure-white inner
- *   ring + 1.5px champagne-gold ring (`#C5A059`), gold indicator dot, and distinct
- *   current-page state (`aria-current="page"` + active halo/indicator) on `/account/chat-history`.
- * - Strictly viewport-gated (< 768px) and isolated from shared `feedback-auth-session` so
- *   desktop (>= 768px) and PDP/review components experience zero interference.
+ * - Outer fixed wrapper is `pointer-events-none bg-transparent` so the raised center `Message Us`
+ *   medallion never forces an oversized opaque tray over storefront products or videos.
+ * - Inner flush-bottom solid bar (`bg-white border-t border-[#EBE7E0] pb-[env(safe-area-inset-bottom,0px)]`)
+ *   keeps a compact 54px height with strictly opaque solid surfaces and zero double-layered outer slab.
+ * - 5 symmetric items: Home · Bag · [Message Us] · Orders · Me.
+ * - Strictly viewport-gated (< 768px) and isolated from shared `feedback-auth-session`.
  * - Crosses public -> private `/account/chat-history` boundary via `navigateRespectingPrivacyBoundary`
  *   so zero sensitive URL history entries occur while Clarity / d4uPixel is active.
  */
@@ -728,7 +724,7 @@ export function MobileBottomTabBar() {
           <div
             className="pointer-events-none fixed inset-x-0 z-[47] px-3 md:hidden"
             style={{
-              bottom: 'calc(max(0.5rem, env(safe-area-inset-bottom, 0px)) + 88px)',
+              bottom: 'calc(env(safe-area-inset-bottom, 0px) + 74px)',
             }}
           >
             <div className="pointer-events-auto relative mx-auto w-full max-w-[396px]">
@@ -756,22 +752,23 @@ export function MobileBottomTabBar() {
 
       <div
         data-testid="mobile-bottom-tabbar"
-        data-variant="option-c"
+        data-variant="compact-flush"
         data-message-open={anyMessageMenuOpen || liveChatDrawerOpen ? 'true' : 'false'}
-        className={`fixed inset-x-0 bottom-0 ${
+        className={`pointer-events-none fixed inset-x-0 bottom-0 ${
           anyMessageMenuOpen ? 'z-[48]' : 'z-[44]'
-        } md:hidden border-t border-[#F3F1EC] bg-white px-3 pt-[14px] pb-[max(0.5rem,env(safe-area-inset-bottom))]`}
+        } bg-transparent md:hidden`}
       >
-        <nav
-          aria-label="Mobile bottom navigation"
-          data-testid="mobile-bottom-tabbar-dock"
-          className="relative mx-auto grid h-[56px] w-full max-w-[420px] grid-cols-5 items-center rounded-full border border-[#E5E2DC] bg-white px-1.5 shadow-[0_8px_22px_rgba(11,11,11,0.10)]"
-        >
+        <div className="pointer-events-auto border-t border-[#EBE7E0] bg-white pb-[env(safe-area-inset-bottom,0px)]">
+          <nav
+            aria-label="Mobile bottom navigation"
+            data-testid="mobile-bottom-tabbar-dock"
+            className="relative mx-auto grid h-[54px] w-full max-w-[440px] grid-cols-5 items-center px-1.5"
+          >
           {ordersTooltipPhase !== 'hidden' ? (
             <div
               data-testid="mobile-tab-orders-tooltip-container"
               data-phase={ordersTooltipPhase}
-              className={`pointer-events-none absolute inset-x-0 bottom-[calc(100%+16px)] z-[1] transition-[opacity,transform] duration-200 ease-out motion-reduce:transition-none ${
+              className={`pointer-events-none absolute inset-x-0 bottom-[calc(100%+16px)] z-[1] px-3 transition-[opacity,transform] duration-200 ease-out motion-reduce:transition-none ${
                 ordersTooltipPhase === 'visible'
                   ? 'opacity-100 translate-y-0'
                   : 'opacity-0 translate-y-1.5'
@@ -934,28 +931,28 @@ export function MobileBottomTabBar() {
             data-testid="mobile-tab-message"
             data-active={activeTab === 'message' ? 'true' : 'false'}
             data-current-page={isMessageCurrent ? 'true' : 'false'}
-            className="group -mt-[22px] flex flex-col items-center justify-end gap-[3px] bg-transparent p-0 focus-visible:outline-none cursor-pointer"
+            className="group -mt-[18px] flex flex-col items-center justify-end gap-[3px] bg-transparent p-0 focus-visible:outline-none cursor-pointer"
           >
             <span
               data-testid="mobile-tab-message-medallion"
-              className={`relative inline-flex h-[48px] w-[48px] items-center justify-center rounded-full border-[3px] border-white bg-[#0B0B0B] transition-transform duration-150 group-active:scale-95 group-focus-visible:ring-2 group-focus-visible:ring-[#0B0B0B] group-focus-visible:ring-offset-2 ${
+              className={`relative inline-flex h-[44px] w-[44px] items-center justify-center rounded-full border-[3px] border-white bg-[#0B0B0B] transition-transform duration-150 group-active:scale-95 group-focus-visible:ring-2 group-focus-visible:ring-[#0B0B0B] group-focus-visible:ring-offset-2 ${
                 isMessageHighlighted
-                  ? 'text-white shadow-[0_10px_24px_rgba(11,11,11,0.32),0_0_0_2px_#C5A059]'
-                  : 'text-white shadow-[0_8px_20px_rgba(11,11,11,0.24),0_0_0_1.5px_#C5A059]'
+                  ? 'text-white shadow-[0_8px_20px_rgba(11,11,11,0.30),0_0_0_2px_#C5A059]'
+                  : 'text-white shadow-[0_6px_16px_rgba(11,11,11,0.22),0_0_0_1.5px_#C5A059]'
               } ${checkingMessageSession ? 'opacity-85' : ''}`}
             >
               {anyMessageMenuOpen ? (
                 <X
                   aria-hidden="true"
                   data-testid="mobile-tab-message-close-icon"
-                  className="h-[20px] w-[20px] shrink-0 text-white"
+                  className="h-[19px] w-[19px] shrink-0 text-white"
                   strokeWidth={2.25}
                 />
               ) : (
                 <>
                   <MessageBubbleIcon
                     data-testid="mobile-tab-message-icon"
-                    className="h-[24px] w-[24px] shrink-0 text-white"
+                    className="h-[22px] w-[22px] shrink-0 text-white"
                     strokeWidth={isMessageHighlighted ? 1.85 : 1.6}
                   />
                   {unreadMessagesCount > 0 ? (
@@ -1057,7 +1054,8 @@ export function MobileBottomTabBar() {
               Me
             </span>
           </Link>
-        </nav>
+          </nav>
+        </div>
       </div>
     </>
   )

@@ -4815,7 +4815,7 @@ describe('Item 915 Master Switch: NEXT_PUBLIC_LIVE_CHAT_ENABLED (default false)'
     })
     assert.match(onAuthHtml, /floating-contact-channel-live-chat/)
     assert.match(onAuthHtml, /Live Chat/)
-    assert.match(onAuthHtml, /24\/7 Concierge · View History/)
+    assert.match(onAuthHtml, /24\/7 Support · View History/)
   })
 
   it('skips LiveChatProvider & chat-session probing when disabled, gates Account nav/fallback, and injects default-false env var in deploy-production.yml', () => {
