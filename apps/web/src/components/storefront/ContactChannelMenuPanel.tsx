@@ -556,21 +556,22 @@ export function ContactChannelMenuPanel({
           </span>
         </Link>
 
-        {/* Bottom-pinned Minimal Guest Order Sign-In Prompt (strictly below all contact channels) */}
+        {/* Bottom-pinned Guest Order Sign-In Prompt (strictly below all contact channels) */}
         {showGuestLiveChatPrompt ? (
-          <div className="mx-5 mt-1 border-t border-[#EFECE6] pt-2.5 pb-1.5 text-center">
+          <div className="mx-5 mt-1 border-t border-[#EFECE6] pt-3 pb-2">
             <Link
               href={guestLoginHref}
               prefetch={false}
               tabIndex={tabIndex}
               onClick={() => onNavigateLinkClick?.()}
               data-testid={`${testIdPrefix}-signin-live-chat`}
-              className="inline-flex items-center justify-center gap-1 rounded-sm px-1 py-1 text-[12.5px] font-medium leading-[1.35] text-[#555555] no-underline transition-colors hover:text-[#111111] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111]"
+              className="flex w-full items-center justify-between gap-2 rounded-xl border border-[#0B0B0B] bg-[#0B0B0B] px-3.5 py-2.5 text-left text-[12px] font-semibold text-white no-underline transition-colors hover:bg-[#222222] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-1"
             >
-              <span>Have an order?</span>
-              <span className="font-semibold text-[#111111] underline decoration-[#D4CFC7] underline-offset-4">
-                Sign in to track &amp; chat →
+              <span className="inline-flex min-w-0 items-center gap-1.5">
+                <MessageBubbleIcon className="h-4 w-4 shrink-0 text-[#22c55e]" strokeWidth={1.7} />
+                <span className="leading-snug">Have an order? Sign in to track &amp; chat</span>
               </span>
+              <ChevronRight className="h-3.5 w-3.5 shrink-0 text-white/80" aria-hidden="true" />
             </Link>
           </div>
         ) : null}

@@ -296,7 +296,7 @@ describe('Item 1091: Order-Gated Live Chat frontend contract & 3-state UI routin
   it('implements 3-state Message Us & PDP Custom Quote routing in ContactChannelMenuPanel', () => {
     const { ContactChannelMenuPanel, setState } = loadContactChannelMenuPanel()
 
-    // State A: Guest -> 3 direct channels + minimal bottom text link (no big black button, no "Live Chat")
+    // State A: Guest -> 3 direct channels + original Obsidian bottom sign-in button with updated order copy (no "Live Chat")
     setState(true, null)
     const guestHtml = renderToStaticMarkup(
       React.createElement(ContactChannelMenuPanel, {
@@ -310,10 +310,9 @@ describe('Item 1091: Order-Gated Live Chat frontend contract & 3-state UI routin
     assert.match(guestHtml, /floating-contact-channel-whatsapp/)
     assert.match(guestHtml, /floating-contact-channel-phone/)
     assert.match(guestHtml, /floating-contact-signin-live-chat/)
-    assert.match(guestHtml, /Have an order\?/)
-    assert.match(guestHtml, /Sign in to track &amp; chat →/)
+    assert.match(guestHtml, /Have an order\? Sign in to track &amp; chat/)
+    assert.match(guestHtml, /bg-\[#0B0B0B\]/)
     assert.doesNotMatch(guestHtml, /Live Chat/)
-    assert.doesNotMatch(guestHtml, /bg-\[#0B0B0B\].*Sign in to track/)
     assert.doesNotMatch(guestHtml, /floating-contact-channel-live-chat/)
 
     // State B: Logged in, live_chat_eligible === false (0 orders) -> ONLY 3 channels, completely hides chat row & guest prompt
@@ -606,6 +605,9 @@ describe('Item 1091: Order-Gated Live Chat frontend contract & 3-state UI routin
     const html = renderToStaticMarkup(React.createElement(mod.AccountMessagesClient))
     assert.match(html, /data-testid="account-messages-order-gate"/)
     assert.match(html, /Order Support Chat/)
+    assert.match(html, /24\/7 Pre-Sales Support/)
+    assert.match(html, /Reach our support team directly below\./)
+    assert.doesNotMatch(html, /concierge/i)
     assert.match(html, /messages-gate-channel-whatsapp/)
     assert.match(html, /messages-gate-channel-sms/)
     assert.match(html, /messages-gate-channel-phone/)

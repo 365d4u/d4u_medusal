@@ -183,8 +183,8 @@ describe('Item 1037: Message Us guest Sign in to Live Chat & View History pinned
       signInIdx > moreIdx,
       'Guest order sign-in prompt must render below all displayed contact channels'
     )
-    assert.match(guestHtml, /Have an order\?/)
-    assert.match(guestHtml, /Sign in to track &amp; chat →/)
+    assert.match(guestHtml, /Have an order\? Sign in to track &amp; chat/)
+    assert.match(guestHtml, /bg-\[#0B0B0B\]/)
     assert.doesNotMatch(guestHtml, /Sign in to Live Chat/)
 
     // When authenticated, Start Live Chat remains available and guest sign-in prompt is hidden

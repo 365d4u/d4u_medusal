@@ -71,7 +71,7 @@ function OrderSupportGateCard() {
               aria-hidden="true"
               className="h-[6px] w-[6px] rounded-full bg-[#22c55e]"
             />
-            24/7 Pre-Sales Concierge
+            24/7 Pre-Sales Support
           </span>
         </div>
 
@@ -80,7 +80,7 @@ function OrderSupportGateCard() {
         </h1>
 
         <p className="mt-3 mb-0 max-w-[580px] text-[14px] leading-[1.65] text-[#555555]">
-          Your private Order Support Chat unlocks automatically as soon as you place an order or pay a custom deposit — connecting you directly with your atelier specialist and full order history. Have a pre-order question or custom request? Reach our concierge directly below.
+          Your private Order Support Chat unlocks automatically as soon as you place an order or pay a custom deposit — connecting you directly with your atelier specialist and full order history. Have a pre-order question or custom request? Reach our support team directly below.
         </p>
       </div>
 
