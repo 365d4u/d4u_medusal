@@ -395,11 +395,6 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
           : null
       setReferenceOrderNo(safeOrderNo)
       returnFocusElRef.current = detail?.returnFocusEl ?? triggerRef.current
-      if (liveChat?.enabled && liveChat.isAuthenticated && !isMobileViewport) {
-        setOpen(false)
-        liveChat.openLiveChat(safeOrderNo ? { orderId: safeOrderNo } : null)
-        return
-      }
       notifyContactMenuOpened('floating_contact_widget')
       setOpen(true)
       setFocusSeq((seq) => seq + 1)
@@ -738,7 +733,7 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
   const panelMaxHeightClasses =
     layoutMode !== 'hidden'
       ? getPanelMaxHeightClasses(layoutMode, hideTriggerForMobileTabBar)
-      : ''
+      : 'max-h-[calc(100dvh-110px)] lg:max-h-[calc(100dvh-clamp(120px,16vh,184px)-98px)]'
   const hideForMobileProtectedZone =
     dockMode === 'pdp' && pdpMobileZoneHidden && !open
   const dynamicBottomStyle =
@@ -802,7 +797,7 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
         hideForMobileProtectedZone ? 'opacity-0 pointer-events-none' : 'opacity-100'
       }`}
     >
-      {open && !liveChatActiveDesktop ? (
+      {open ? (
         <ContactChannelMenuPanel
           id={panelId}
           panelRef={panelRef}
@@ -831,9 +826,9 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
           if (liveChatActiveDesktop) liveChat?.preloadLiveChat()
         }}
         onClick={() => {
-          if (liveChatActiveDesktop) {
+          if (liveChat?.drawerOpen) {
             setOpen(false)
-            liveChat?.toggleLiveChatDrawer()
+            liveChat.closeLiveChat()
             return
           }
           if (open) {
@@ -847,15 +842,15 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
           }
         }}
         aria-label={
-          liveChatActiveDesktop
-            ? liveChatUnread > 0
-              ? `Message Us — Open Live Chat (${liveChatUnread} unread)`
-              : 'Message Us — Open Live Chat'
-            : open
-              ? 'Close Message Us'
-              : 'Message Us'
+          open
+            ? 'Close Message Us'
+            : liveChat?.drawerOpen
+              ? 'Close Live Chat'
+              : liveChatActiveDesktop && liveChatUnread > 0
+                ? `Message Us (${liveChatUnread} unread)`
+                : 'Message Us'
         }
-        aria-expanded={liveChatActiveDesktop ? Boolean(liveChat?.drawerOpen) : open}
+        aria-expanded={open || Boolean(liveChat?.drawerOpen)}
         aria-haspopup="dialog"
         aria-controls={open ? panelId : undefined}
         data-testid="floating-contact-trigger"

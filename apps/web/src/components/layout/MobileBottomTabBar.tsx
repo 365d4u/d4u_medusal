@@ -22,6 +22,7 @@ import { MessageBubbleIcon } from '@/components/live-chat/ChatIcons'
 import { useOptionalCart } from '@/components/cart/CartProvider'
 import { useOptionalLiveChat } from '@/components/live-chat/LiveChatProvider'
 import { MobileMessageGuestSheet } from '@/components/layout/MobileMessageGuestSheet'
+import { ContactChannelMenuPanel } from '@/components/storefront/ContactChannelMenuPanel'
 import {
   fetchAccountSession,
   getAccountAuthEpoch,
@@ -111,6 +112,7 @@ export function MobileBottomTabBar() {
   const [isMobileViewport, setIsMobileViewport] = useState(false)
   const [browserPathname, setBrowserPathname] = useState<string | null>(null)
   const [guestSheetOpen, setGuestSheetOpen] = useState(false)
+  const [authMenuOpen, setAuthMenuOpen] = useState(false)
   const [checkingMessageSession, setCheckingMessageSession] = useState(false)
   const [ordersTooltipPhase, setOrdersTooltipPhase] = useState<
     'hidden' | 'entering' | 'visible' | 'exiting'
@@ -133,6 +135,7 @@ export function MobileBottomTabBar() {
   const tooltipExitTimerRef = useRef<number | null>(null)
   const tooltipRafRef = useRef<number | null>(null)
   const sheetId = useId()
+  const authMenuId = useId()
 
   useEffect(() => {
     mountedRef.current = true
@@ -251,10 +254,11 @@ export function MobileBottomTabBar() {
     }
   }, [clearOrdersTooltipTimers])
 
-  // Cancel any in-flight Message check/post-login redirect and close guest sheet when route or visibility changes.
+  // Cancel any in-flight Message check/post-login redirect and close message menus when route or visibility changes.
   useEffect(() => {
     cancelPendingMessageOps()
     setGuestSheetOpen(false)
+    setAuthMenuOpen(false)
   }, [pathname, visible, cancelPendingMessageOps])
 
   // Subscribe to contact menu bus and session changes strictly while visible on mobile (< 768px).
@@ -266,6 +270,7 @@ export function MobileBottomTabBar() {
       'mobile_tabbar_message',
       () => {
         setGuestSheetOpen(false)
+        setAuthMenuOpen(false)
         dismissOrdersTooltip(true)
       }
     )
@@ -273,6 +278,7 @@ export function MobileBottomTabBar() {
       if (!mountedRef.current) return
       cancelPendingMessageOps()
       setGuestSheetOpen(false)
+      setAuthMenuOpen(false)
       setOtpState(createOtpCooldownState())
     })
     return () => {
@@ -290,7 +296,7 @@ export function MobileBottomTabBar() {
       dismissOrdersTooltip(false, true)
       return
     }
-    if (guestSheetOpen || bagDrawerOpen || liveChatDrawerOpen) {
+    if (guestSheetOpen || authMenuOpen || bagDrawerOpen || liveChatDrawerOpen) {
       dismissOrdersTooltip(true)
       return
     }
@@ -377,20 +383,23 @@ export function MobileBottomTabBar() {
     visible,
     effectivePathname,
     guestSheetOpen,
+    authMenuOpen,
     bagDrawerOpen,
     liveChatDrawerOpen,
     dismissOrdersTooltip,
     clearOrdersTooltipTimers,
   ])
 
+  const anyMessageMenuOpen = guestSheetOpen || authMenuOpen
+
   // Item 455 analytics contract: fire OpenContactWidget (widget_open) strictly on closed -> open while visible
   useEffect(() => {
-    const opening = guestSheetOpen && !wasSheetOpenRef.current
-    wasSheetOpenRef.current = guestSheetOpen
+    const opening = anyMessageMenuOpen && !wasSheetOpenRef.current
+    wasSheetOpenRef.current = anyMessageMenuOpen
     if (opening && visible) {
       trackOpenContactWidget('widget_open', 'mobile_chat_drawer')
     }
-  }, [guestSheetOpen, visible])
+  }, [anyMessageMenuOpen, visible])
 
   const navigateToChatDestination = useCallback(
     (destination: string, refreshOnSpa = false) => {
@@ -413,10 +422,34 @@ export function MobileBottomTabBar() {
     }
   }, [])
 
+  const closeAuthMenu = useCallback((restoreFocus = false) => {
+    setAuthMenuOpen(false)
+    if (restoreFocus) {
+      window.requestAnimationFrame(() => {
+        messageButtonRef.current?.focus({ preventScroll: true })
+      })
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!authMenuOpen) return
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      event.preventDefault()
+      closeAuthMenu(true)
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [authMenuOpen, closeAuthMenu])
+
   const handleMessageClick = useCallback(async () => {
     dismissOrdersTooltip(true)
     if (guestSheetOpen) {
       closeGuestSheet(true)
+      return
+    }
+    if (authMenuOpen) {
+      closeAuthMenu(true)
       return
     }
     if (liveChat?.drawerOpen) {
@@ -433,11 +466,12 @@ export function MobileBottomTabBar() {
     }
     if (checkingMessageSession || !visibleRef.current) return
 
-    // Fast path: already verified authenticated & Live Chat enabled -> open responsive drawer in-place!
+    // Fast path: already verified authenticated & Live Chat enabled -> open multi-channel menu with Live Chat entry!
     if (liveChat?.availability === 'enabled') {
       setGuestSheetOpen(false)
       cart?.setDrawerOpen(false)
-      liveChat.openLiveChat(null)
+      notifyContactMenuOpened('mobile_tabbar_message')
+      setAuthMenuOpen(true)
       return
     }
 
@@ -490,7 +524,8 @@ export function MobileBottomTabBar() {
           const status = await liveChat.refreshAvailability({ force: false })
           if (!isOpStillActive()) return
           if (status === 'enabled') {
-            liveChat.openLiveChat(null)
+            notifyContactMenuOpened('mobile_tabbar_message')
+            setAuthMenuOpen(true)
             return
           }
         }
@@ -515,8 +550,10 @@ export function MobileBottomTabBar() {
       }
     }
   }, [
+    authMenuOpen,
     cart,
     checkingMessageSession,
+    closeAuthMenu,
     closeGuestSheet,
     dismissOrdersTooltip,
     guestSheetOpen,
@@ -583,13 +620,13 @@ export function MobileBottomTabBar() {
   const isOnChatHistoryRoute =
     normalizedEffective === MOBILE_TABBAR_MESSAGE_HREF ||
     normalizedEffective === MOBILE_TABBAR_MESSAGES_LIVE_HREF
-  const isMessageCurrent = isOnChatHistoryRoute && !guestSheetOpen
+  const isMessageCurrent = isOnChatHistoryRoute && !anyMessageMenuOpen
   const isMessageHighlighted = isMessageCurrent || liveChatDrawerOpen
   const unreadMessagesCount =
     liveChat?.enabled && liveChat.isAuthenticated ? liveChat.unreadCount : 0
   const activeTab = getActiveMobileTabId(effectivePathname, {
     bagOpen,
-    messageMenuOpen: guestSheetOpen,
+    messageMenuOpen: anyMessageMenuOpen,
     liveChatOpen: liveChatDrawerOpen,
   })
 
@@ -597,6 +634,7 @@ export function MobileBottomTabBar() {
     dismissOrdersTooltip(true)
     cancelPendingMessageOps()
     setGuestSheetOpen(false)
+    setAuthMenuOpen(false)
     liveChat?.closeLiveChat()
     if (
       activeTab === 'home' &&
@@ -612,6 +650,7 @@ export function MobileBottomTabBar() {
     dismissOrdersTooltip(true)
     cancelPendingMessageOps()
     setGuestSheetOpen(false)
+    setAuthMenuOpen(false)
     liveChat?.closeLiveChat()
     cart?.setDrawerOpen(false)
     if (
@@ -628,6 +667,7 @@ export function MobileBottomTabBar() {
     dismissOrdersTooltip(true)
     cancelPendingMessageOps()
     setGuestSheetOpen(false)
+    setAuthMenuOpen(false)
     liveChat?.closeLiveChat()
     if (
       normalizeMobileTabPathname(effectivePathname) === MOBILE_TABBAR_ORDERS_HREF &&
@@ -643,6 +683,7 @@ export function MobileBottomTabBar() {
     dismissOrdersTooltip(true, true)
     cancelPendingMessageOps()
     setGuestSheetOpen(false)
+    setAuthMenuOpen(false)
     liveChat?.closeLiveChat()
     cart?.setDrawerOpen(false)
     router.push(MOBILE_TABBAR_ORDERS_HREF)
@@ -652,6 +693,7 @@ export function MobileBottomTabBar() {
     dismissOrdersTooltip(true)
     cancelPendingMessageOps()
     setGuestSheetOpen(false)
+    setAuthMenuOpen(false)
     liveChat?.closeLiveChat()
     if (
       normalizeMobileTabPathname(effectivePathname) === MOBILE_TABBAR_ME_HREF &&
@@ -675,12 +717,49 @@ export function MobileBottomTabBar() {
         />
       ) : null}
 
+      {authMenuOpen ? (
+        <>
+          <div
+            aria-hidden="true"
+            data-testid="mobile-auth-message-backdrop"
+            onClick={() => closeAuthMenu(true)}
+            className="fixed inset-0 z-[46] bg-[#0B0B0B]/45 md:hidden d4u-overlay-animate"
+          />
+          <div
+            className="pointer-events-none fixed inset-x-0 z-[47] px-3 md:hidden"
+            style={{
+              bottom: 'calc(max(0.5rem, env(safe-area-inset-bottom, 0px)) + 88px)',
+            }}
+          >
+            <div className="pointer-events-auto relative mx-auto w-full max-w-[396px]">
+              <ContactChannelMenuPanel
+                id={authMenuId}
+                heading="Message Us"
+                pageType="mobile_chat_drawer"
+                trackingPlacement="mobile_chat_drawer"
+                testIdPrefix="mobile-auth-message"
+                onMoreOptionsClick={() =>
+                  trackOpenContactWidget('more_options', 'mobile_chat_drawer')
+                }
+                onNavigateLinkClick={() => closeAuthMenu(false)}
+                className="max-h-[calc(100dvh-8.5rem)] w-full rounded-2xl shadow-[0_14px_34px_rgba(11,11,11,0.22)]"
+              />
+              <span
+                aria-hidden="true"
+                data-testid="mobile-auth-message-pointer"
+                className="pointer-events-none absolute left-1/2 -bottom-[6px] h-[12px] w-[12px] -translate-x-1/2 rotate-45 border-r border-b border-[#E5E2DC] bg-white"
+              />
+            </div>
+          </div>
+        </>
+      ) : null}
+
       <div
         data-testid="mobile-bottom-tabbar"
         data-variant="option-c"
-        data-message-open={guestSheetOpen || liveChatDrawerOpen ? 'true' : 'false'}
+        data-message-open={anyMessageMenuOpen || liveChatDrawerOpen ? 'true' : 'false'}
         className={`fixed inset-x-0 bottom-0 ${
-          guestSheetOpen ? 'z-[48]' : 'z-[44]'
+          anyMessageMenuOpen ? 'z-[48]' : 'z-[44]'
         } md:hidden border-t border-[#F3F1EC] bg-white px-3 pt-[14px] pb-[max(0.5rem,env(safe-area-inset-bottom))]`}
       >
         <nav
@@ -837,7 +916,7 @@ export function MobileBottomTabBar() {
             onTouchStart={() => liveChat?.preloadLiveChat()}
             onClick={() => void handleMessageClick()}
             aria-label={
-              guestSheetOpen || liveChatDrawerOpen
+              anyMessageMenuOpen || liveChatDrawerOpen
                 ? 'Close Message Us menu'
                 : 'Message Us'
             }
@@ -845,10 +924,12 @@ export function MobileBottomTabBar() {
             aria-expanded={
               isOnChatHistoryRoute
                 ? undefined
-                : guestSheetOpen || liveChatDrawerOpen
+                : anyMessageMenuOpen || liveChatDrawerOpen
             }
             aria-haspopup={isOnChatHistoryRoute ? undefined : 'dialog'}
-            aria-controls={guestSheetOpen ? sheetId : undefined}
+            aria-controls={
+              guestSheetOpen ? sheetId : authMenuOpen ? authMenuId : undefined
+            }
             aria-busy={checkingMessageSession || undefined}
             data-testid="mobile-tab-message"
             data-active={activeTab === 'message' ? 'true' : 'false'}
@@ -863,7 +944,7 @@ export function MobileBottomTabBar() {
                   : 'text-white shadow-[0_8px_20px_rgba(11,11,11,0.24),0_0_0_1.5px_#C5A059]'
               } ${checkingMessageSession ? 'opacity-85' : ''}`}
             >
-              {guestSheetOpen ? (
+              {anyMessageMenuOpen ? (
                 <X
                   aria-hidden="true"
                   data-testid="mobile-tab-message-close-icon"
@@ -899,7 +980,7 @@ export function MobileBottomTabBar() {
             </span>
             <span
               className={`whitespace-nowrap text-[10px] leading-none tracking-[0.01em] ${
-                isMessageHighlighted || guestSheetOpen
+                isMessageHighlighted || anyMessageMenuOpen
                   ? 'font-bold text-[#0B0B0B]'
                   : 'font-semibold text-[#59554E]'
               }`}
