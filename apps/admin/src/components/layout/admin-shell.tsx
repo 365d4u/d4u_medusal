@@ -29,6 +29,11 @@ import {
 import { cn } from '@/lib/utils'
 import { useAdminI18n } from '@/lib/i18n'
 import { useStaffSession } from '@/lib/session-context'
+import { useTheme } from '@/lib/theme-context'
+import {
+  ADMIN_BRAND_ASSETS,
+  ADMIN_BRAND_LOGO_INTRINSIC_SIZE,
+} from '@/lib/brand-assets'
 import {
   Sidebar,
   SidebarContent,
@@ -107,7 +112,10 @@ function AdminSidebarBody() {
   const { open, openMobile, setOpenMobile } = useSidebar()
   const isExpanded = open || openMobile
   const { t } = useAdminI18n()
+  const { resolvedTheme } = useTheme()
   const { session, permissions, logout, sidebarCounts } = useStaffSession()
+  const brandLogoSrc =
+    resolvedTheme === 'dark' ? ADMIN_BRAND_ASSETS.logoLight : ADMIN_BRAND_ASSETS.logoDark
 
   const navigate = (href: string) => {
     setOpenMobile(false)
@@ -149,20 +157,37 @@ function AdminSidebarBody() {
 
   return (
     <>
-      <SidebarHeader className={cn(!open && 'justify-center px-0')}>
+      <SidebarHeader className={cn(!isExpanded && 'justify-center px-0')}>
         <Link
           href="/"
-          className={cn('flex items-center gap-2.5 min-w-0', !open && 'justify-center')}
+          aria-label={t('365D4U 运营管理台', '365D4U Admin')}
+          className={cn(
+            'flex items-center gap-2.5 min-w-0',
+            !isExpanded && 'justify-center'
+          )}
           onClick={() => setOpenMobile(false)}
+          data-testid="sidebar-brand-link"
         >
-          <div className="flex h-8 w-8 shrink-0 flex-col items-center justify-center rounded-lg bg-primary text-[9px] font-bold leading-none text-primary-foreground tracking-tight">
-            <span>365</span>
-            <span>D4U</span>
-          </div>
-          {open && (
-            <div className="min-w-0 truncate text-[13px] font-semibold text-foreground">
-              {t('365D4U 运营台', '365D4U Admin')}
-            </div>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={brandLogoSrc}
+            alt="365D4U"
+            width={ADMIN_BRAND_LOGO_INTRINSIC_SIZE.width}
+            height={ADMIN_BRAND_LOGO_INTRINSIC_SIZE.height}
+            decoding="async"
+            data-testid="sidebar-brand-logo"
+            className="block h-[28px] w-auto shrink-0 object-contain select-none"
+          />
+          {isExpanded && (
+            <>
+              <span
+                aria-hidden="true"
+                className="h-4 w-px shrink-0 bg-sidebar-border"
+              />
+              <span className="min-w-0 truncate text-[12.5px] font-medium tracking-[0.04em] text-muted-foreground">
+                {t('运营管理台', 'Admin')}
+              </span>
+            </>
           )}
         </Link>
       </SidebarHeader>

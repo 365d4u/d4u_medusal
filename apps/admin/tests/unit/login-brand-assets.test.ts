@@ -58,3 +58,81 @@ test('login-form uses official brand logo, multi-color Feishu SVG, zero backdrop
     assert.ok(source.includes(`data-testid="${testId}"`), `missing required data-testid="${testId}"`)
   }
 })
+
+test('admin-shell sidebar uses official brand logo, theme switching, zero backdrop-blur, and removes text placeholder', () => {
+  const adminShellPath = path.resolve(
+    import.meta.dirname,
+    '../../src/components/layout/admin-shell.tsx'
+  )
+  const source = fs.readFileSync(adminShellPath, 'utf8')
+
+  assert.equal(source.includes('backdrop-blur'), false, 'admin-shell must not use backdrop-blur')
+  assert.equal(
+    source.includes('<span>365</span>'),
+    false,
+    'admin-shell must not render legacy 365 text placeholder'
+  )
+  assert.equal(
+    source.includes('<span>D4U</span>'),
+    false,
+    'admin-shell must not render legacy D4U text placeholder'
+  )
+  assert.ok(source.includes('ADMIN_BRAND_ASSETS'), 'admin-shell should use official ADMIN_BRAND_ASSETS')
+  assert.ok(
+    source.includes('ADMIN_BRAND_LOGO_INTRINSIC_SIZE'),
+    'admin-shell should preserve official logo intrinsic aspect ratio'
+  )
+  assert.ok(source.includes('useTheme'), 'admin-shell should switch logo tone with resolvedTheme')
+  assert.ok(source.includes('alt="365D4U"'), 'sidebar brand logo should set alt="365D4U"')
+  assert.ok(
+    source.includes('data-testid="sidebar-brand-logo"'),
+    'sidebar brand logo should expose data-testid="sidebar-brand-logo"'
+  )
+})
+
+test('admin app router defines official favicon, icon, and apple-icon files and middleware allows public access', () => {
+  const adminAppDir = path.resolve(import.meta.dirname, '../../src/app')
+  const webAppDir = path.resolve(import.meta.dirname, '../../../web/src/app')
+
+  const adminFavicon = fs.readFileSync(path.join(adminAppDir, 'favicon.ico'))
+  const webFavicon = fs.readFileSync(path.join(webAppDir, 'favicon.ico'))
+  assert.ok(adminFavicon.length > 0, 'admin favicon.ico should be non-empty')
+  assert.equal(
+    Buffer.compare(adminFavicon, webFavicon),
+    0,
+    'admin favicon.ico should match official storefront favicon.ico'
+  )
+
+  const adminIcon = fs.readFileSync(path.join(adminAppDir, 'icon.png'))
+  const webIcon = fs.readFileSync(path.join(webAppDir, 'icon.png'))
+  assert.ok(adminIcon.length > 0, 'admin icon.png should be non-empty')
+  assert.equal(
+    Buffer.compare(adminIcon, webIcon),
+    0,
+    'admin icon.png should match official storefront icon.png'
+  )
+
+  const appleIcon = fs.readFileSync(path.join(adminAppDir, 'apple-icon.png'))
+  const pngSignature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  assert.ok(appleIcon.length > 0, 'admin apple-icon.png should be non-empty')
+  assert.equal(
+    appleIcon.subarray(0, 8).equals(pngSignature),
+    true,
+    'admin apple-icon.png should be a valid PNG'
+  )
+
+  const middlewareSource = fs.readFileSync(
+    path.resolve(import.meta.dirname, '../../src/middleware.ts'),
+    'utf8'
+  )
+  for (const iconPath of ['/favicon.ico', '/icon.png', '/apple-icon.png']) {
+    assert.ok(
+      middlewareSource.includes(`'${iconPath}'`),
+      `middleware should allow unauthenticated access to ${iconPath}`
+    )
+  }
+  assert.ok(
+    middlewareSource.includes('favicon.ico|icon.png|apple-icon.png'),
+    'middleware matcher should exclude all app icon routes'
+  )
+})

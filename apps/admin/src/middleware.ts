@@ -7,6 +7,8 @@ import {
 } from '@/lib/bff/config'
 import { sanitizeReturnTo } from '@/lib/bff/cookies'
 
+const PUBLIC_ICON_PATHS = new Set(['/favicon.ico', '/icon.png', '/apple-icon.png'])
+
 export function middleware(request: NextRequest) {
   const { pathname, search } = request.nextUrl
   const internalPath = stripBasePath(pathname)
@@ -15,7 +17,7 @@ export function middleware(request: NextRequest) {
     internalPath.startsWith('/_next') ||
     internalPath.startsWith('/api') ||
     internalPath === '/login' ||
-    internalPath === '/favicon.ico'
+    PUBLIC_ICON_PATHS.has(internalPath)
   ) {
     return NextResponse.next()
   }
@@ -37,5 +39,5 @@ export function middleware(request: NextRequest) {
 
 export const config = {
   // Include `'/'` explicitly so bare `basePath` (e.g. `/test-admin` without trailing slash) is matched by Next.js middleware
-  matcher: ['/', '/((?!_next/static|_next/image|favicon.ico|api/).*)'],
+  matcher: ['/', '/((?!_next/static|_next/image|favicon.ico|icon.png|apple-icon.png|api/).*)'],
 }
