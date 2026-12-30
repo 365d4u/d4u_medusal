@@ -4,7 +4,7 @@ import type { FastifyReply } from 'fastify'
 import type { Pool } from 'pg'
 import { S3Client, DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
-import { liveChatUploadType, type ChatUploadPrepare, type LiveChatClaims, type ChatMediaUrlResponse } from './contracts'
+import { liveChatUploadType, type ChatUploadPrepare, type LiveChatClaims, type ChatMediaUrlResponse, type CrmMediaGrant } from './contracts'
 import { fastVideo, verifyVideo } from './video'
 import { outputKey, playable } from './db/video-upload'
 import { externalGrant, origin, streamPlayback } from './playback'
@@ -91,7 +91,7 @@ export class Media {
     const expires_at = new Date(Date.now()+1800_000).toISOString()
     return {type:liveChatUploadType(m.mime_type),url:await this.signed(m.object_key,1800),expires_at,mime_type:m.mime_type,size_bytes:m.size_bytes,file_name:m.file_name}
   }
-  async refresh(input:{external_message_id:string;attachment_index:number}|{upload_id:string}) {
+  async refresh(input:{external_message_id:string;attachment_index:number}|{upload_id:string}):Promise<CrmMediaGrant> {
     const byId = 'upload_id' in input
     const {rows:[item]} = await this.pool.query(`SELECT m.medusa_customer_id,u.id
       FROM chat_messages m JOIN chat_media_uploads u USING(medusa_customer_id)
@@ -101,7 +101,7 @@ export class Media {
       byId?[input.upload_id]:[input.external_message_id,input.attachment_index])
     if (!item) throw missing()
     const {url,expires_at} = await this.forCrm(item.medusa_customer_id,item.id)
-    return {url,expires_at}
+    return {ok:true,url,expires_at}
   }
   private async lookup(a:LiveChatClaims,id:string) {
     const {rows:[m]} = await this.pool.query(`SELECT * FROM chat_media_uploads

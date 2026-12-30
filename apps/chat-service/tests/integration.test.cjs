@@ -280,7 +280,10 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
     for (const query of [{upload_id:id},{external_message_id:sent.at(-1).external_message_id,attachment_index:0}]) {
       const r = await webhook(query,undefined,secret,'media-refresh')
       assert.equal(r.statusCode,200,r.body)
-      assert.equal(new URL(r.json().url).searchParams.get('X-Amz-Expires'),'1800')
+      const refreshed = r.json()
+      assert.equal(refreshed.ok,true)
+      assert.equal(new URL(refreshed.url).searchParams.get('X-Amz-Expires'),'1800')
+      assert.ok(Date.parse(refreshed.expires_at)>Date.now()+1790_000)
     }
   })
   const open = async(auth,seq,versioned=false)=>{

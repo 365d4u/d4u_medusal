@@ -170,8 +170,10 @@ test('video upload, delivery and protected playback on real PostgreSQL and Redis
           'content-type':'application/json','x-chat-timestamp':ts,'x-chat-signature':signature(secret,ts,payload),
         }})
         assert.equal(r.statusCode,200,r.body)
-        assert.equal(new URL(r.json().url).searchParams.get('X-Amz-Expires'),'1800')
-        assert.ok(Date.parse(r.json().expires_at)>Date.now()+1790_000)
+        const refreshed = r.json()
+        assert.equal(refreshed.ok,true)
+        assert.equal(new URL(refreshed.url).searchParams.get('X-Amz-Expires'),'1800')
+        assert.ok(Date.parse(refreshed.expires_at)>Date.now()+1790_000)
       }
     }
   })

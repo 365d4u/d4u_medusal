@@ -146,7 +146,7 @@ export const crmMediaRefresh = z.union([
   z.strictObject({external_message_id:crmReference,attachment_index:z.int().nonnegative().default(0)}),
   z.strictObject({upload_id:liveChatKey}),
 ])
-export const crmMediaGrant = grant
+export const crmMediaGrant = grant.extend({ok:z.literal(true)})
 function mqEvent<T extends string,S extends z.ZodType>(type:T,data:S) {
   return z.object({...mqMetadata(type),type:z.literal(type),data})
 }
@@ -182,5 +182,6 @@ export type CrmVisibleMessage = z.infer<typeof crmVisibleMessage>
 export type CrmMessageReaction = z.infer<typeof crmMessageReaction>
 export type CrmSyncEvent = z.infer<typeof crmSyncEvent>
 export type CrmInbound = z.infer<typeof crmInbound>
+export type CrmMediaGrant = z.infer<typeof crmMediaGrant>
 export type CrmReceipt = z.infer<typeof crmReceipt>
 export type CrmOutbound = z.infer<typeof crmOutbound>
