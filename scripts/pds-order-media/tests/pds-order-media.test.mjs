@@ -600,3 +600,35 @@ test('recent finished restricts subtree, grouping every active shipment even wit
   parents.a[1] = 'a'
   await assert.rejects(scanRecent(client, opts), /Invalid file metadata/)
 })
+
+test('factory estimates override stage and draft hints while CAD weights and product names remain eligible', () => {
+  for (const path of [
+    'CD26NOV0719实验室石重成本预估.jpg', 'CD25JUL601牙套-预估成本.jpg', 'CD26MAR0770-P-实验室钻石成本.jpg',
+    'CD25APR103-P-实验室钻石预估 改.jpg', 'CD26APR0770-实验室石重预估图.JPG',
+    'CD26AUG0517预估重量图.png', 'CD26AUG1042预估重量.jpg', '成本/初稿_01.jpg',
+    '改稿\\预估重量图\\首稿.jpg', '成品/实验室明细预估.mp4', '成品/预估重量.mov',
+    '改稿/核算_01.jpg', '核价/排石确认.jpg', '3D确认工费.jpg', '料费/出蜡.png', '银模进价.jpg', '成品底价.mov',
+    'CD26AUG0517成本/首稿.jpg', 'CAD/预估重量成本.jpg',
+  ]) {
+    const result = classify('CD26AUG0517', path)
+    assert.deepEqual([result.decision, result.reason, result.stage], ['blocked', 'internal_factory_file', null], path)
+  }
+  for (const [id, name, stage] of [
+    ['CD25APR304', '-R-大型排石确认，预估银重70g 7# 改.jpg', 'cad'],
+    ['CD25JUN8250', '-P-大型排石确认，预估石重85g.jpg', 'cad'],
+    ['CD26FEB0056', ' 11.5mm 20实验室古巴链 WR.jpg', 'sketch'],
+    ['CD26MAR0135', ' PROFIT吊坠.jpg', 'sketch'],
+    ['CD26AUG0517', '吊坠.jpg', 'sketch'], ['CD26AUG0517', '排石确认预估金重.jpg', 'cad'],
+    ['CD26AUG0517', '排石确认预估重量.jpg', 'cad'], ['CD26AUG0517', '3D预估重量图.jpg', 'cad'],
+    ['CD26AUG0517', 'cad预估重量.jpg', 'cad'], ['CD26AUG0517', '预估款式.jpg', 'sketch'],
+  ]) {
+    const result = classify(id, id + name)
+    assert.deepEqual([result.decision, result.stage], ['include', stage], name)
+  }
+  assert.equal(classify('TE1', '实验室/TE1预估银重.jpg').stage, 'sketch')
+  assert.equal(classify('TE1', '预估重量/排石确认.jpg').stage, 'cad')
+})
+
+test('lab estimate diagnostics omit free text', () => {
+  assert.equal(safeName('实验室private预估.jpg'), 'other.jpg')
+})

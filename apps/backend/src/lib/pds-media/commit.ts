@@ -6,6 +6,7 @@ import { decide, loadStages, planRequest, workerProtection, type StageState } fr
 import { adminLatestAt, allocateVersions, protectedByAdmin, stageDigests } from './versioning'
 import { verifyStageUpload } from '../order-stage-media-upload'
 import { pdsMime, pdsStorage } from '../pds-order-media-storage'
+import { classify } from './classifier'
 import { websiteTransaction } from '../../worker/enqueue'
 
 // A deleted or replaced gallery item must not be replayed as a new candidate.
@@ -36,10 +37,34 @@ const rowsSql = `SELECT * FROM d4u_pds_media_file WHERE order_no=$1 AND stage_bu
   ORDER BY source_created_at,pds_file_id`
 const ready = (r:Record<string,any>)=>r.status==='processed'
 
+// Historical rows retain the basename only. Recheck exclusions without requiring
+// a stage match, since the original folder may have supplied the stage.
+export function internalFile(row:Record<string,any>) {
+  return classify(row.order_no,row.original_name).reason==='internal_factory_file'
+}
+
+export async function skipInternalFile(db:Pool|PoolClient,row:Record<string,any>) {
+  const result = await db.query(`UPDATE d4u_pds_media_file SET status='skipped_ineligible',
+    last_error='internal_factory_file',processor_slot=NULL,processor_job_id=NULL,updated_at=now()
+    WHERE drive_id=$1 AND pds_file_id=$2 AND generation=$3 AND status=$4`,
+    [row.drive_id,row.pds_file_id,row.generation,row.status])
+  return result.rowCount
+}
+
+async function excludeInternalFiles(db:Pool|PoolClient,rows:Record<string,any>[]) {
+  for (const row of rows) {
+    if (['pending','processing','processed'].includes(row.status) && internalFile(row)) {
+      await skipInternalFile(db,row)
+      row.status='skipped_ineligible'
+    }
+  }
+}
+
 export async function commitStage(db:Pool, payload:unknown) {
   const {order_no,stage_bucket:stage} = stageRef.parse(payload)
   const args = [order_no,stage]
   const {rows} = await db.query(rowsSql,args)
+  await excludeInternalFiles(db,rows)
   if (rows.some(r=>['pending','processing'].includes(r.status))) return
   const verified = new Set<string>()
   // HEAD only. Never use verifyPdsObject's GET fallback on the application server.
@@ -71,6 +96,7 @@ export async function commitVerified(tx:PoolClient, ref:z.infer<typeof stageRef>
     const args = [order_no,stage]
     await tx.query('SELECT id FROM d4u_order WHERE upper(btrim(order_no))=$1 ORDER BY id FOR UPDATE',[order_no])
     const {rows:all} = await tx.query(rowsSql+' FOR UPDATE',args)
+    await excludeInternalFiles(tx,all)
     const processed = all.filter(ready)
     if (!processed.length || processed.some(r=>!verified.has(r.generation))) return
     // Every successful poll schedules another commit. Wait for sibling views to avoid splitting revisions.

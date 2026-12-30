@@ -5,7 +5,7 @@ import { enqueueWebsiteJob, websiteTransaction } from '../../worker/enqueue'
 import { PRIORITY_LOW } from '../../worker/priorities'
 import { log } from '../../worker/runtime'
 import { MediaHttpError, RecycleBinError, enabled, pds, prefix, processor, recent, setting } from './client'
-import { activeReceipt, commitStage, guard } from './commit'
+import { activeReceipt, commitStage, guard, internalFile, skipInternalFile } from './commit'
 import { loadStages } from '../../modules/customer-account/pds-order-media-plan'
 
 export function pdsCron():CronItem[] {
@@ -168,6 +168,9 @@ async function advance(db:Pool, f:Ref, poll:boolean, remaining:number) {
   const args = params(f)
   const {rows:[row]} = await db.query('SELECT * FROM d4u_pds_media_file WHERE '+identity+' AND status=$4',[...args,expected])
   if (!row) return
+  if (internalFile(row)) return websiteTransaction(db,async tx=>{
+    if (await skipInternalFile(tx,row)) await queueCommit(tx,row)
+  })
   const source = async ()=>{
     const info = await pds(f.drive,'get',{file_id:f.id})
     if (info.content_hash?.toLowerCase()!==row.pds_sha1) throw new MediaValidationError('pds_sha1_mismatch')

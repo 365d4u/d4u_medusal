@@ -2,7 +2,9 @@
 import { extname } from 'node:path'
 
 export const stages = ['sketch', 'cad', 'wax', 'casting', 'finished']
-const internal = /分色图|石资料|3D打印文件|打印文件|石重表|内部|工艺单|报价/i
+const internal = /分色图|石资料|3D打印文件|打印文件|石重表|内部|工艺单|报价|成本|核算|核价|工费|料费|进价|底价/i
+const labEstimate = /实验室[^\n/\\]*(?:钻石|石重|成本)?预估/
+const weightCad = /排石确认|3D|cad/i
 const archive = /^(?:\d+|旧|backup|备份)$/i
 const wax = /蜡模|出蜡/
 const casting = /倒模|银模|执模/
@@ -35,12 +37,17 @@ export function mediaType(name:string) {
 
 export function skipFinishedFolder(name:string) {
   const normalized = name.normalize('NFKC').trim()
-  return archive.test(normalized) || internal.test(normalized)
+  return archive.test(normalized) || internal.test(normalized) || labEstimate.test(normalized)
 }
 
 export function classify(order:string, relativePath:string) {
   const dirs = relativePath.normalize('NFKC').split(/[\\/]/)
   const name = dirs.pop()!
+  const parts = [...dirs, name]
+  const weightEstimate = parts.some(part => part.includes('预估重量'))
+  const confirmedCad = weightEstimate && parts.some(part => weightCad.test(part))
+  const blocked = parts.some(part => internal.test(part) || labEstimate.test(part)) ||
+    (weightEstimate && !confirmedCad)
   // Scanners normally pass an order-relative path. Also accept a full path.
   const boundary = dirs.findIndex(d=>orderNumber(d)===order.toUpperCase())
   if (boundary>=0) dirs.splice(0,boundary+1)
@@ -49,8 +56,8 @@ export function classify(order:string, relativePath:string) {
   const result = (decision, reason, stage:string|null = null) => ({
     decision, reason, stage, version_hint: versionHint(name) ?? folderHint ?? null,
   })
+  if (blocked) return result('blocked', 'internal_factory_file')
   if (!type) return result('blocked', 'non_media_extension')
-  if (internal.test(name) || dirs.some(d => internal.test(d))) return result('blocked', 'internal_factory_file')
   if (dirs.some(d => archive.test(d.trim()))) return result('archived_subdir', 'archive')
 
   const include = (stage:string) => result('include', stage, stage)
@@ -59,7 +66,7 @@ export function classify(order:string, relativePath:string) {
   if (context.some(part => casting.test(part))) return include('casting')
   if (wax.test(name) || wax.test(dirs.at(-1) ?? '')) return include('wax')
   if (type === 'image') {
-    if (cad.test(name)) return include('cad')
+    if (cad.test(name) || confirmedCad) return include('cad')
     if (!/3d/i.test(name) && (folderHint || numberedDraft.test(name) || (dirs.length === 0 && productView.test(name)))) {
       return include('sketch')
     }

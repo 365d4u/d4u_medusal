@@ -2,7 +2,7 @@ import { parseArgs } from 'node:util'
 import { Pool } from 'pg'
 import { loadStages } from '../../modules/customer-account/pds-order-media-plan'
 import { websiteTransaction } from '../../worker/enqueue'
-import { guard } from './commit'
+import { guard, internalFile, skipInternalFile } from './commit'
 import { queueFile } from './tasks'
 import { adminLatestAt, stageDigests } from './versioning'
 
@@ -21,6 +21,10 @@ export async function replay(db:Pool,order:string|null,apply:boolean) {
         ORDER BY source_updated_at,pds_file_id`+(apply?' FOR UPDATE':''),[order_no])
       let eligible = 0
       for (const f of files) {
+        if (internalFile(f)) {
+          if (apply) await skipInternalFile(tx,f)
+          continue
+        }
         const state = lookup(order_no,f.stage_bucket)
         if (!state || adminLatestAt(state)===-Infinity || guard(state,f.source_updated_at) ||
           stageDigests(state).has(f.r2_sha256)) continue

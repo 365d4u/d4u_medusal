@@ -58,6 +58,14 @@ test('cloud backfill against isolated PG17 and JSON-only fake endpoints',async t
   add(5,'blocked2','3D打印文件.jpg')
   add(5,'blocked3','石资料首稿.png')
   add(5,'blocked4','初稿_01.psd')
+  add(5,'cost',no(5)+'-实验室钻石成本.jpg')
+  add(5,'estimate',no(5)+'-实验室石重预估图.JPG')
+  add(5,'weight',no(5)+'预估重量.jpg')
+  add(10,'factory-video','出货核价.mp4')
+  for (const [dir,label] of [['cost-dir','成本'],['weight-dir','预估重量']]) {
+    tree[no(5)].push(folder(label,dir))
+    tree[dir]=[{...tree[no(5)][0],file_id:'blocked-'+dir,parent_file_id:dir}]
+  }
   for (let i=0;i<15;i++) add(10,'video'+i,'video.mp4')
   add(11,'earlier','改1_01.jpg','2025-09-01T00:00:00Z')
   const logs=[],jobs=new Map(),downloads=[],waits=[]
@@ -258,6 +266,19 @@ test('cloud backfill against isolated PG17 and JSON-only fake endpoints',async t
     assert.deepEqual(downloads.sort(),['view1','view2'])
     assert.equal(logs.at(-2).skipped.already_committed,2)
     assert.deepEqual(await sql('SELECT * FROM d4u_order_progress_queue'),[])
+  })
+  await t.test('locked backfill commit rejects a verified historical cost estimate',async()=>{
+    const {commitVerified}=require('../.medusa/server/src/lib/pds-media/commit')
+    const [row]=await sql(`INSERT INTO d4u_pds_media_file(drive_id,pds_file_id,order_no,stage_bucket,
+      pds_sha1,original_name,media_kind,status) VALUES('1070','stale',$1,'cad',$2,
+      'CD26MAR0770-P-实验室钻石成本.jpg','image','processed') RETURNING generation`,[no(5),digest('stale','sha1')])
+    const {websiteTransaction}=require('../.medusa/server/src/worker/enqueue')
+    await websiteTransaction(db,async tx=>{
+      await commitVerified(tx,{order_no:no(5),stage_bucket:'cad'},new Set([row.generation]),'backfill')
+    })
+    const saved=(await receipts()).find(r=>r.pds_file_id==='stale')
+    assert.deepEqual([saved.status,saved.last_error],['skipped_ineligible','internal_factory_file'])
+    assert.ok((await media(5)).every(m=>m.gallery_kind!=='cad'))
   })
   assert.deepEqual(await sql('SELECT * FROM d4u_pds_sync_state'),[])
   assert.doesNotMatch(JSON.stringify(logs),new RegExp(secret+'|private|CD25SEP|https:|初稿|id[0-9]'))

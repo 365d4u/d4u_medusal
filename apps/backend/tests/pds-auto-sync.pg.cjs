@@ -306,6 +306,34 @@ test('isolated PG17 PDS Graphile pipeline',async t=>{
   })
   const runTask=(name,payload={})=>tasks['pds.'+name](payload,{job:{attempts:1,max_attempts:10}})
   const receipt=async id=>(await sql('SELECT * FROM d4u_pds_media_file WHERE pds_file_id=$1',[id]))[0]
+  await t.test('historical factory files skip dispatch, polling and HEAD without blocking a safe sibling',async()=>{
+    const no='CD26AUG0517'
+    await order(no)
+    const before=[requests,heads]
+    for (const [status,name,task] of [
+      ['pending','CD25JUL601牙套-预估成本.jpg','process_file'],
+      ['processing','CD26AUG0517预估重量图.png','poll_file'],
+      ['processed','CD25APR103-P-实验室钻石预估 改.jpg','commit_stage'],
+    ]) {
+      const id='historical-'+status
+      await sql(`INSERT INTO d4u_pds_media_file(drive_id,pds_file_id,order_no,stage_bucket,
+        pds_sha1,original_name,media_kind,status) VALUES('1070',$1,$2,'sketch',$3,$4,'image',$5)`,
+        [id,no,digest(id,'sha1'),name,status])
+      await runTask(task,task==='commit_stage'?{order_no:no,stage_bucket:'sketch'}:
+        {drive:'1070',id,generation:(await receipt(id)).generation})
+      const row=await receipt(id)
+      assert.deepEqual([row.status,row.last_error],['skipped_ineligible','internal_factory_file'])
+    }
+    assert.deepEqual([requests,heads],before)
+    assert.deepEqual(await media(no),[])
+    add(no,'safe-sibling',no+'吊坠')
+    add(no,'blocked-sibling',no+'预估重量')
+    await cycle()
+    assert.equal(await receipt('blocked-sibling'),undefined)
+    assert.equal((await receipt('safe-sibling')).status,'committed')
+    assert.equal((await media(no)).length,1)
+    files.splice(-2)
+  })
   const moveStart=files.length
   await t.test('CD26DEC1586 replay is read-only then idempotent, preserves hidden admin V1 and groups four views',async()=>{
     const no='CD26DEC1586'
@@ -321,9 +349,10 @@ test('isolated PG17 PDS Graphile pipeline',async t=>{
     await cycle()
     assert.equal((await receipt('boundary')).last_error,'skipped_protected_admin_stage')
     assert.deepEqual(await media(no),before)
-    for (let i=28;i<=31;i++) {
+    for (let i=27;i<=31;i++) {
       add(no,'new'+i,'初稿','2026-12-29T19:22:'+i+'+08:00')
       const f=files.at(-1)
+      if (i===27) f.name='CD26NOV0719实验室石重成本预估.jpg'
       await sql(`INSERT INTO d4u_pds_media_file(drive_id,pds_file_id,order_no,stage_bucket,pds_revision_id,
         pds_sha1,original_name,source_created_at,source_updated_at,media_kind,status,last_error)
         VALUES('1070',$1,$2,'sketch','r1',$3,$4,$5,$5,'image','skipped_protected','skipped_protected_admin_stage')`,
@@ -334,11 +363,14 @@ test('isolated PG17 PDS Graphile pipeline',async t=>{
     const prior=await receipt('new28')
     assert.equal(replay('--dry-run','--order-no',no),4)
     assert.deepEqual(await receipt('new28'),prior)
+    assert.equal((await receipt('new27')).status,'skipped_protected')
     assert.equal((await queued()).length,0)
     assert.equal(replay('--apply','--order-no',no),4)
     assert.equal(replay('--apply','--order-no',no),0)
     assert.equal((await queued()).length,4)
     assert.equal((await receipt('new28')).status,'pending')
+    assert.equal((await receipt('new27')).status,'skipped_ineligible')
+    assert.equal((await receipt('new27')).last_error,'internal_factory_file')
     await cycle()
     const after=await media(no)
     assert.deepEqual(after.filter(m=>m.version_no===1),before)
