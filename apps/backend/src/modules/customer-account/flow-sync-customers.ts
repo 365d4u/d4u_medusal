@@ -10,9 +10,10 @@ import { emailLocalPart } from './customer-name'
 import { inspectFlowEmail } from './flow-customer-candidates'
 import { reconcileFlowConflicts } from './flow-sync-conflicts'
 import { blockedImportEmails } from './flow-customer-import'
-import { insertSilentCustomers, lockAccountOwners, lockNativeOwners, silentOwner, type SilentCustomer } from './silent-accounts'
+import { insertSilentCustomers, silentOwner, type SilentCustomer } from './silent-accounts'
+import { lockFlowAccounts, retireFlowShells } from './flow-sync-retirement'
 
-export async function syncFlowCustomers(db:Connection, customers:FlowBatch['customers'],snapshot?:FlowBatch['conflict_snapshot']) {
+export async function syncFlowCustomers(db:Connection, customers:FlowBatch['customers'],snapshot?:FlowBatch['conflict_snapshot'],ordered:string[]=[]) {
   if (!snapshot && !customers.length) return
   const blocked=await blockedFlowProfiles(db,[
     ...customers.map(c=>c.customer_no),
@@ -48,10 +49,9 @@ export async function syncFlowCustomers(db:Connection, customers:FlowBatch['cust
     const status=c.merged_into_customer_no?'merged':c.is_deleted || c.deleted_at?'hold':'active'
     return {...c,crm_id,emails,status,display_name:emails.length?emailLocalPart(emails[0]):null}
   })
-  const state=await lockAccountOwners(db,[...new Set(profiles.flatMap(p=>p.emails))].sort(),[],true)
-  // Lock before writing profiles or identities. Projection holds the same lock while
-  // deciding whether to create an active, unnumbered order.
-  await lockNativeOwners(db,state.owners.map(o=>o.id))
+  const retiring=profiles.filter(p=>p.status!=='active').map(p=>p.customer_no)
+  const active=profiles.filter(p=>p.status==='active').map(p=>p.customer_no)
+  const state=await lockFlowAccounts(db,retiring,profiles.flatMap(p=>p.emails),true,active)
   // Release all old bindings before any insert. A previous owner can be in a
   // later page, or can itself be claiming another customer's ID in a swap.
   const unbound=profiles.filter(c=>c.crm_id===null).map(c=>c.customer_no)
@@ -107,15 +107,18 @@ export async function syncFlowCustomers(db:Connection, customers:FlowBatch['cust
     FROM jsonb_to_recordset($1) c(customer_no text,emails text[],status text)
     WHERE i.customer_no=c.customer_no AND EXISTS (SELECT 1 FROM public.d4u_customer_profile p
       WHERE p.customer_no=i.customer_no AND p.source='legacy_flow_migration') AND i.source IN ('flow','flow_reconciled') AND i.verified_at IS NULL AND i.status='active'
-      AND (c.status<>'active' OR NOT i.email_normalized=ANY(c.emails))`,
+      AND c.status='active' AND NOT i.email_normalized=ANY(c.emails)`,
     [JSON.stringify(profiles.map(({customer_no,status})=>({customer_no,status,emails:rootEmails.get(customer_no)??[]})))])
+  const vetoes=profiles.flatMap(p=>p.conflict_emails.map(e=>e.toLowerCase()))
+  const winners=retiring.length || state.pending.length
+    ?(await retireFlowShells(db,state,retiring,claims,true,ordered,vetoes)).winners:[]
   const denied=await blockedImportEmails(db,claims,state.owners)
   const create:SilentCustomer[]=[]
   const ownersToAttach:string[]=[]
   for (const {email_normalized:email,flow_cus_id:cus,conflict} of claims) {
     if (conflict || (counts.get(email)??0)>1) {
       await db.query(`UPDATE public.d4u_customer_identity SET status='conflict',is_primary=false,updated_at=now()
-        WHERE customer_no IN (SELECT customer_no FROM public.d4u_customer_profile WHERE source='legacy_flow_migration')
+        WHERE customer_no IN (SELECT customer_no FROM public.d4u_customer_profile WHERE source='legacy_flow_migration' AND status='active')
           AND email_normalized=$1 AND source IN ('flow','flow_reconciled') AND verified_at IS NULL AND status='active'`,[email])
       // Without a negative identity a contested new mailbox would otherwise
       // look exactly like an unclaimed native account.
@@ -142,7 +145,7 @@ export async function syncFlowCustomers(db:Connection, customers:FlowBatch['cust
     if (rows.length && !owner.member) create.push({id,email,cus})
   }
   await insertSilentCustomers(db,create,randomUUID(),'flow-sync-v1')
-  const affected=[...new Set([...profiles.map(p=>p.customer_no),...claims.map(c=>c.flow_cus_id)])]
+  const affected=[...new Set([...winners,...active,...claims.map(c=>c.flow_cus_id)])]
   await refreshPrimary(db,affected)
   await attachFlowOrders(db,[...affected,...profiles.flatMap(p=>p.merged_into_customer_no?[p.merged_into_customer_no]:[])])
   await attachWebsiteOrders(db,ownersToAttach)
@@ -169,7 +172,7 @@ async function attachWebsiteOrders(db:Connection,ids:string[]) {
   }
 }
 
-async function refreshPrimary(db:Connection,numbers:string[],preferred:string[]=[]) {
+export async function refreshPrimary(db:Connection,numbers:string[],preferred:string[]=[]) {
   // If the previous primary disappeared, promote only a Flow-owned, unverified row.
   await db.query(`WITH candidates AS (
       SELECT DISTINCT ON (i.customer_no) i.id FROM public.d4u_customer_identity i

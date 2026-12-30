@@ -25,7 +25,10 @@ export async function syncState(db:Connection,limit:number,claim:boolean,reconci
     count(*) FILTER (WHERE status='pending')::int pending_media_jobs,
     count(*) FILTER (WHERE status='failed')::int failed_media_jobs FROM public.d4u_media_transfer_job`)
   const conflict_emails=conflicts?(await db.query<{email_normalized:string}>(`SELECT DISTINCT email_normalized
-    FROM public.d4u_customer_identity WHERE status='conflict' ORDER BY email_normalized`)).rows.map(r=>r.email_normalized):undefined
+    FROM public.d4u_customer_identity i WHERE status='conflict' OR
+      (i.status='revoked' AND i.source='flow_shell_retired' AND NOT EXISTS (
+        SELECT 1 FROM public.d4u_customer_identity live WHERE live.email_normalized=i.email_normalized AND live.status='active'))
+    ORDER BY email_normalized`)).rows.map(r=>r.email_normalized):undefined
   return {streams,conflict_emails,...counts,media_jobs:await pendingTransfers(db,limit,claim),
     summary:reconcile?await orderSummary(db):undefined}
 }
@@ -134,7 +137,8 @@ export async function applyFlowBatch(db:Connection,batch:FlowBatch|FlowRepairBat
     if (!current.ok) throw new AccountError(409,'FLOW_SNAPSHOT_STALE')
   }
   if ('action' in batch) return batch.action==='backfill-preview'?backfillPreviews(db,batch):repairFulfillment(db,batch)
-  await syncFlowCustomers(db,batch.customers,batch.conflict_snapshot)
+  await syncFlowCustomers(db,batch.customers,batch.conflict_snapshot,
+    batch.orders.flatMap(o=>o.customer_no && !['cancelled','canceled'].includes(o.status)?[o.customer_no]:[]))
   await syncOrders(db,batch)
   if (batch.reconcile_summary) {
     const actual=await orderSummary(db), source=batch.reconcile_summary
