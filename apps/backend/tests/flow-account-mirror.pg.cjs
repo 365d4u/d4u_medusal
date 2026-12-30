@@ -68,6 +68,8 @@ const seed=`TRUNCATE customer,d4u_customer_identity,d4u_customer_profile,d4u_flo
   INSERT INTO d4u_flow_customer_staging(flow_cus_id) VALUES ('CUS002089');
   INSERT INTO d4u_flow_customer_email(id,flow_cus_id,email_normalized,linked_customer_id,email_status)
     VALUES ('FCE_'||repeat('1',32),'CUS002089','member@example.test','cus_account','revoked');`
+const merged=seed+`UPDATE d4u_customer_profile SET status='merged',merged_into_customer_no='CUS014476'
+  WHERE customer_no='CUS002089';`
 
 test('PG17 CD26DEC1635 reassigned Flow account and recipient guards',async t=>{
   const {db,run}=await setup(t)
@@ -117,6 +119,23 @@ test('PG17 CD26DEC1635 reassigned Flow account and recipient guards',async t=>{
     assert.deepEqual(run('--customer-no','CUS014476','--apply'),{eligible:1,changed:1,repairs})
     assert.equal((await state()).d4u_customer_identity,before.d4u_customer_identity)
     assert.equal((await db.query("SELECT email_status FROM d4u_flow_customer_email WHERE flow_cus_id='CUS002089'")).rows[0].email_status,'revoked')
+    await check()
+  })
+  for (const path of ['CLI','delta','snapshot']) await t.test(path+' restores the root after CUS002089 merged into CUS014476',async()=>{
+    await db.query(merged)
+    await mode('no_account')
+    const before=await state()
+    const child=async()=> (await db.query("SELECT * FROM d4u_flow_customer_email WHERE flow_cus_id='CUS002089'")).rows
+    const revoked=await child()
+    const repairs=[{customer_no:'CUS014476',reasons:['metadata','staging','mirror']}]
+    assert.deepEqual(run('--dry-run','--customer-no','CUS014476'),{eligible:1,changed:0,repairs})
+    assert.deepEqual(await state(),before)
+    if (path==='CLI') assert.deepEqual(run('--apply','--customer-no','CUS014476'),{eligible:1,changed:1,repairs})
+    else if (path==='delta') await replay()
+    else await replay({expected_watermark:null,conflict_snapshot:{snapshot_at:new Date().toISOString(),conflict_emails:[],
+      owners:[{email:customer.emails[0],customer_nos:[customer.customer_no]}]}})
+    assert.deepEqual(await child(),revoked)
+    assert.equal((await state()).d4u_customer_identity,before.d4u_customer_identity)
     await check()
   })
   await t.test('ordinary customer replay repairs an existing grant atomically',async()=>{
@@ -189,6 +208,40 @@ test('PG17 CD26DEC1635 reassigned Flow account and recipient guards',async t=>{
     await check()
   })
 
+  const mergedDenied={
+    rootRevoked:`INSERT INTO d4u_flow_customer_staging(flow_cus_id) VALUES ('CUS014476');
+      INSERT INTO d4u_flow_customer_email(id,flow_cus_id,email_normalized,email_status)
+        VALUES ('FCE_'||repeat('2',32),'CUS014476','member@example.test','revoked')`,
+    childConflict:"UPDATE d4u_flow_customer_email SET email_status='conflict_multi_cus'",
+    childHold:"UPDATE d4u_flow_customer_email SET email_status='hold_overflow'",
+    childIdentityConflict:"UPDATE d4u_customer_identity SET status='conflict' WHERE customer_no='CUS002089'",
+    childIdentityHold:"UPDATE d4u_customer_identity SET status='hold' WHERE customer_no='CUS002089'",
+    childManual:"UPDATE d4u_flow_customer_email SET source='admin_manual'",
+    childWrongLink:"UPDATE d4u_flow_customer_email SET linked_customer_id='other'",
+    childOtherFamily:`INSERT INTO d4u_customer_profile(customer_no,source) VALUES ('CUS999','legacy_flow_migration');
+      UPDATE d4u_customer_profile SET merged_into_customer_no='CUS999' WHERE customer_no='CUS002089'`,
+    childBadEmail:"UPDATE d4u_customer_profile SET audit_status='bad_email' WHERE customer_no='CUS002089'",
+    childActive:`DELETE FROM d4u_customer_identity WHERE customer_no='CUS014476';
+      UPDATE d4u_customer_identity SET status='active';
+      UPDATE d4u_customer_profile SET primary_medusa_customer_id=NULL WHERE customer_no='CUS014476'`,
+  }
+  for (const [name,sql] of Object.entries(mergedDenied)) await t.test(name+' blocks merged-family repair',async()=>{
+    await db.query(merged+sql)
+    const before=await state()
+    assert.deepEqual(run('--dry-run','--customer-no','CUS014476'),empty)
+    assert.deepEqual(run('--apply'),empty)
+    await replay()
+    assert.deepEqual(await state(),before)
+    await mode('no_account')
+  })
+  await t.test('a live child mirror must not be duplicated at the root',async()=>{
+    await db.query(merged+"UPDATE d4u_flow_customer_email SET email_status='active'")
+    const before=await state()
+    assert.deepEqual(run('--dry-run'),empty)
+    assert.deepEqual(run('--apply'),empty)
+    await replay()
+    assert.deepEqual(await state(),before)
+  })
   const denied={
     conflict:"UPDATE d4u_customer_profile SET audit_status='conflict_multi_cus' WHERE customer_no='CUS014476'",
     oldActive:`DELETE FROM d4u_customer_identity WHERE customer_no='CUS014476';

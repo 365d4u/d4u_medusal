@@ -55,6 +55,7 @@ const candidates=`WITH RECURSIVE claims AS (
       WHERE old.customer_no=c.metadata->>'flow_cus_id' AND old.email_normalized=i.email_normalized
         AND old.status='revoked' AND (old.medusa_customer_id IS NULL OR old.medusa_customer_id=c.id)
         AND src.source='legacy_flow_migration' AND old.source IN ('flow','flow_reconciled','legacy_flow_migration','flow_shell_retired')
+        AND (src.status<>'merged' OR EXISTS (SELECT 1 FROM family f WHERE f.root=p.customer_no AND f.member=src.customer_no))
         AND NOT EXISTS (SELECT 1 FROM public.d4u_flow_customer_email m WHERE m.id=old.source_id AND m.source='admin_manual')))
     AND NOT EXISTS (SELECT 1 FROM public.d4u_customer_identity other
       WHERE other.id<>i.id AND (other.email_normalized=i.email_normalized OR other.medusa_customer_id=c.id)
@@ -71,8 +72,13 @@ const candidates=`WITH RECURSIVE claims AS (
         OR (child.crm_id IS NOT NULL AND child.crm_id IS DISTINCT FROM p.crm_id)
         OR (m.crm_id IS NOT NULL AND m.crm_id IS DISTINCT FROM p.crm_id)
         OR m.audit_status NOT IN ('ok','no_email') OR m.email_count>5
+        -- The recursive join proves the merge path to this root. The global
+        -- identity check above excludes every competing non-revoked grant.
         OR EXISTS (SELECT 1 FROM public.d4u_flow_customer_email denied
-          WHERE denied.flow_cus_id=f.member AND denied.email_normalized=i.email_normalized AND denied.email_status='revoked')
+          WHERE denied.flow_cus_id=f.member AND denied.email_normalized=i.email_normalized AND denied.email_status='revoked'
+            AND (f.member=p.customer_no OR child.status<>'merged' OR child.merged_into_customer_no IS NULL
+              OR child.audit_status NOT IN ('ok','clean','no_email') OR denied.source<>'flow_sync'
+              OR (denied.linked_customer_id IS NOT NULL AND denied.linked_customer_id<>c.id)))
         OR EXISTS (SELECT 1 FROM public.d4u_customer_identity veto
           WHERE veto.customer_no=f.member AND veto.status IN ('conflict','hold','pending'))))
     AND NOT EXISTS (SELECT 1 FROM public.d4u_customer_identity live
