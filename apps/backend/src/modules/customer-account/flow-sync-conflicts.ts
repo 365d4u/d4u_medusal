@@ -4,6 +4,7 @@ import type { FlowBatch } from '../../shared/contracts'
 import type { Connection } from '../customization/store'
 import { historicalMailboxCollision } from './customer-root'
 import { inspectFlowEmail } from './flow-customer-candidates'
+import { compatibleFlowCrm } from './flow-account-mirror'
 import { transferableShells,transferShells,type Promotion } from './flow-sync-shells'
 import { insertSilentCustomers,lockAccountOwners,lockNativeOwners,silentOwner } from './silent-accounts'
 
@@ -98,6 +99,7 @@ export async function promoteFlowOwners(db:Connection,unique:{email:string,cus:s
     WHERE i.email_normalized=c.email AND i.customer_no=c.cus AND i.status='conflict'
       AND p.status='active' AND p.source='legacy_flow_migration' AND ${automatic}
       AND p.audit_status IN ('ok','clean','no_email','conflict_multi_cus')
+      AND ${compatibleFlowCrm}
       AND NOT EXISTS (SELECT 1 FROM public.d4u_flow_customer_staging s
         WHERE s.flow_cus_id=c.cus AND s.audit_status NOT IN ('ok','no_email','conflict_multi_cus'))
       AND (i.medusa_customer_id IS NULL OR i.medusa_customer_id=c.member)
@@ -138,13 +140,16 @@ export async function promoteFlowOwners(db:Connection,unique:{email:string,cus:s
     WHERE EXISTS (SELECT 1 FROM public.d4u_customer_identity old WHERE old.email_normalized=c.email
       AND old.status='revoked' AND old.source='flow_shell_retired')`,[JSON.stringify(promoted)])
   if (retired.rows.length) {
-    await db.query(`INSERT INTO public.d4u_flow_customer_staging(flow_cus_id)
-      SELECT DISTINCT unnest($1::text[]) ON CONFLICT DO NOTHING`,[retired.rows.map(r=>r.cus)])
+    await db.query(`INSERT INTO public.d4u_flow_customer_staging AS s(flow_cus_id,crm_id)
+      SELECT customer_no,crm_id FROM public.d4u_customer_profile WHERE customer_no=ANY($1)
+      ON CONFLICT(flow_cus_id) DO UPDATE SET crm_id=excluded.crm_id,last_synced_at=now(),updated_at=now()
+        WHERE s.crm_id IS NULL AND excluded.crm_id IS NOT NULL`,[retired.rows.map(r=>r.cus)])
     await db.query(`INSERT INTO public.d4u_flow_customer_email AS e(id,flow_cus_id,email_normalized,linked_customer_id,crm_id)
       SELECT c.key,c.cus,c.email,c.id,s.crm_id FROM jsonb_to_recordset($1) c(email text,cus text,id text,key text)
       JOIN public.d4u_flow_customer_staging s ON s.flow_cus_id=c.cus
       ON CONFLICT(flow_cus_id,email_normalized) DO UPDATE SET linked_customer_id=excluded.linked_customer_id,
-        updated_at=now() WHERE e.source='flow_sync' AND e.email_status='active' AND e.linked_customer_id IS NULL`,
+        crm_id=excluded.crm_id,updated_at=now() WHERE e.source='flow_sync' AND e.email_status='active'
+          AND (e.linked_customer_id IS NULL OR (e.crm_id IS NULL AND excluded.crm_id IS NOT NULL))`,
       [JSON.stringify(retired.rows.map(r=>({...r,key:'FCE_'+randomBytes(16).toString('hex').toUpperCase()})))])
   }
   return promoted

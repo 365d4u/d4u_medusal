@@ -12,6 +12,7 @@ import { reconcileFlowConflicts } from './flow-sync-conflicts'
 import { blockedImportEmails } from './flow-customer-import'
 import { insertSilentCustomers, silentOwner, type SilentCustomer } from './silent-accounts'
 import { lockFlowAccounts, retireFlowShells } from './flow-sync-retirement'
+import { syncFlowAccountMirrors } from './flow-account-mirror'
 
 export async function syncFlowCustomers(db:Connection, customers:FlowBatch['customers'],snapshot?:FlowBatch['conflict_snapshot'],ordered:string[]=[]) {
   if (!snapshot && !customers.length) return
@@ -25,6 +26,9 @@ export async function syncFlowCustomers(db:Connection, customers:FlowBatch['cust
     snapshot={...snapshot,owners:snapshot.owners.filter(o=>!o.customer_nos.some(n=>blocked.numbers.has(n)))}
     const {affected,preferred}=await reconcileFlowConflicts(db,snapshot)
     await refreshPrimary(db,affected,preferred)
+    await syncFlowAccountMirrors(db,snapshot.owners.flatMap(({email,customer_nos})=>
+      customer_nos.length===1 && inspectFlowEmail(email).email===email
+        ? [{flow_cus_id:customer_nos[0],email_normalized:email}] : []))
     await attachFlowOrders(db,affected)
     return attachWebsiteOrders(db,preferred)
   }
@@ -59,10 +63,13 @@ export async function syncFlowCustomers(db:Connection, customers:FlowBatch['cust
     SET crm_id=NULL,updated_at=now(),version=version+1
     WHERE source='legacy_flow_migration' AND customer_no=ANY($1::text[]) AND crm_id IS NOT NULL`,[unbound])
   const bindings=profiles.filter(c=>c.crm_id!==null).map(({customer_no,crm_id})=>({customer_no,crm_id}))
+  // Merged rows do not occupy the partial unique index. Preserve their
+  // lineage evidence until their own delta arrives.
   if (bindings.length) await db.query(`UPDATE public.d4u_customer_profile p
     SET crm_id=NULL,updated_at=now(),version=p.version+1
     FROM jsonb_to_recordset($1) AS target(customer_no text,crm_id text)
-    WHERE p.source='legacy_flow_migration' AND p.crm_id=target.crm_id AND p.customer_no<>target.customer_no`,[JSON.stringify(bindings)])
+    WHERE p.source='legacy_flow_migration' AND p.status<>'merged'
+      AND p.crm_id=target.crm_id AND p.customer_no<>target.customer_no`,[JSON.stringify(bindings)])
   // A merge target can arrive in a later page. Hold it until its own snapshot arrives.
   await db.query(`INSERT INTO public.d4u_customer_profile(customer_no,source,status)
     SELECT DISTINCT n,'legacy_flow_migration','hold' FROM unnest($1::text[]) n WHERE n IS NOT NULL
@@ -103,11 +110,16 @@ export async function syncFlowCustomers(db:Connection, customers:FlowBatch['cust
   const counts=new Map<string,number>()
   for (const {email_normalized:e} of claims) counts.set(e,(counts.get(e)??0)+1)
   // Retire only our own grants. Never reactivate an explicit operator revocation.
-  await db.query(`UPDATE public.d4u_customer_identity i SET status='revoked',is_primary=false,updated_at=now()
+  await db.query(`WITH revoked AS (
+    UPDATE public.d4u_customer_identity i SET status='revoked',is_primary=false,updated_at=now()
     FROM jsonb_to_recordset($1) c(customer_no text,emails text[],status text)
     WHERE i.customer_no=c.customer_no AND EXISTS (SELECT 1 FROM public.d4u_customer_profile p
       WHERE p.customer_no=i.customer_no AND p.source='legacy_flow_migration') AND i.source IN ('flow','flow_reconciled') AND i.verified_at IS NULL AND i.status='active'
-      AND c.status='active' AND NOT i.email_normalized=ANY(c.emails)`,
+      AND c.status='active' AND NOT i.email_normalized=ANY(c.emails)
+    RETURNING i.customer_no,i.email_normalized,i.medusa_customer_id
+  ) UPDATE public.d4u_flow_customer_email e SET email_status='revoked',is_primary=false,snapshot_at=now(),updated_at=now()
+    FROM revoked r WHERE e.flow_cus_id=r.customer_no AND e.email_normalized=r.email_normalized
+      AND e.source='flow_sync' AND e.email_status='active' AND e.linked_customer_id=r.medusa_customer_id`,
     [JSON.stringify(profiles.map(({customer_no,status})=>({customer_no,status,emails:rootEmails.get(customer_no)??[]})))])
   const vetoes=profiles.flatMap(p=>p.conflict_emails.map(e=>e.toLowerCase()))
   const winners=retiring.length || state.pending.length
@@ -147,6 +159,7 @@ export async function syncFlowCustomers(db:Connection, customers:FlowBatch['cust
   await insertSilentCustomers(db,create,randomUUID(),'flow-sync-v1')
   const affected=[...new Set([...winners,...active,...claims.map(c=>c.flow_cus_id)])]
   await refreshPrimary(db,affected)
+  await syncFlowAccountMirrors(db,claims.filter(c=>!c.conflict && counts.get(c.email_normalized)===1))
   await attachFlowOrders(db,[...affected,...profiles.flatMap(p=>p.merged_into_customer_no?[p.merged_into_customer_no]:[])])
   await attachWebsiteOrders(db,ownersToAttach)
 }
