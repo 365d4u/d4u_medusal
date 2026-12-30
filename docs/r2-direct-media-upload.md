@@ -23,7 +23,7 @@
 
 ## 其他使用暂存区的媒体上传
 
-浏览器只向业务 API 发送 JSON，使用短期 PUT URL 将成品直接上传至 R2。图片签名有效 300 秒，MP4 为 900 秒。浏览器只显式设置 `Content-Type`，由浏览器按 Blob 自动生成已签名的 `Content-Length`。桶 CORS 保持现有三个来源 `https://madmin.365d4u.com`、`https://www.365d4u.com`、`https://medusa.365d4u.com`，允许 PUT 和 GET，请求头只放行 `Content-Type`。
+浏览器只向业务 API 发送 JSON，使用短期 PUT URL 将成品直接上传至 R2。图片签名有效 300 秒，MP4 为 900 秒。浏览器只显式设置 `Content-Type`，由浏览器按 Blob 自动生成已签名的 `Content-Length`。桶 CORS 需允许两个生产来源 `https://madmin.365d4u.com`、`https://www.365d4u.com`，允许 PUT 和 GET，请求头只放行 `Content-Type`。
 
 后端校验票据和长度，通过 Range 读取图片前 32 字节或视频前 12 字节验魔数，用 ETag 条件复制到正式键并替换 MIME 和缓存元数据，随即删除暂存。每张票据只对应一个正式键。复制后删除失败可在票据有效期内重试 complete。客户端只保存 complete 返回的正式 URL。
 

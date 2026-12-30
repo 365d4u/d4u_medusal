@@ -7,7 +7,7 @@ import requests
 ROOT=Path(__file__).resolve().parents[1]
 REMOTE='/var/www/d4u_medusa'
 ORIGIN='https://www.365d4u.com'
-PAYPAL_HOOK_ORIGIN='https://medusa.365d4u.com'
+PAYPAL_HOOK_ORIGIN='https://www.365d4u.com'
 
 def main():
     requests.get(ORIGIN+'/health',timeout=30).raise_for_status()

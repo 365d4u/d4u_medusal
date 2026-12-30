@@ -18,7 +18,7 @@ const { decodeHTMLAttribute } = require(path.join(root, 'apps/storefront/node_mo
 const LEGACY = 'https://img.365d4u.com'
 const DESTINATION = 'https://img.3654u.top'
 const MEDIA_EXTENSION = /\.(?:avif|bmp|gif|heic|heif|ico|jfif|jpe?g|jpe|jxl|mpo|png|svg|tiff?|webp|m4v|mov|mp4|ogv|webm|m3u8)$/i
-const ENVIRONMENTS = { test: 'testmedusa.365d4u.com', production: 'medusa.365d4u.com' }
+const ENVIRONMENTS = { test: 'testmedusa.365d4u.com', production: 'www.365d4u.com' }
 const HEX = /^[a-f0-9]{64}$/
 const CONTENT = ['homepage_settings', 'category_tree_all', 'live_sale_products', 'waterfall_ads',
   'global_policies', 'reviews', 'product-reviews']

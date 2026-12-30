@@ -139,7 +139,7 @@ Email、Note 修改以及邮件状态变化进入账单审计；详情页显示�
 本次只发布 `testmedusa.365d4u.com`，未更新 Medusa 正式站或旧 WordPress。备份 `/var/www/d4u_medusa/shared/backups/customer-paid-email-20260928-160645`；发布脚本 `scripts/deploy-customer-paid-email.py`。68 项测试、完整后端/管理端构建、手机/桌面及只读权限路由检查通过；线上默认创建页和列表切换通过，服务器端模板预览、日志查询与 PDF 生成通过。已有浏览器验收账号没有邮件管理权限，因此对应接口按预期返回 403，管理数据用已授权 SSH 只读验证；没有调整权限或发送真实客户验收邮件。全部缺口见 `email-parity-audit.md`。
 ## 阿里云队列与投递确认
 
-生产转发地址为 `https://www.365d4u.com/v1/order-paid`，测试地址为 `https://medusa.365d4u.com/v1/order-paid-test`。转发服务通过 AMQPS 发布持久消息，并等待阿里云返回路由和发布确认。应用拒绝跳转、跨环境地址、未路由和消息 ID 不一致的响应。
+生产转发地址为 `https://www.365d4u.com/v1/order-paid`，测试转发原域名已退役，测试地址与应用白名单需同步更新后才能恢复，禁止使用生产地址代替。转发服务通过 AMQPS 发布持久消息，并等待阿里云返回路由和发布确认。应用拒绝跳转、跨环境地址、未路由和消息 ID 不一致的响应。
 
 生产服务使用受限配置文件 `/etc/order-paid-relay/medusa-client.env`，无密钥样例见 `deploy/paid-queue/`。本地测试可在 `.private/medusa-test-client.env` 配置测试身份并运行 `npm run configure:paid-test` 和 `npm run dev:backend`。缺少测试身份时禁用本地投递。
 

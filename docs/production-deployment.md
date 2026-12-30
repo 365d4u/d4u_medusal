@@ -1,5 +1,9 @@
 # 正式服务器部署
 
+## 2026-12-30 生产域名退役
+
+`medusa.365d4u.com` 已下线。后端公网路由及 PayPal、CRM 回调统一使用 `www.365d4u.com`，内部路由仅放行白名单中的 69 服务器。运营台及 IAM/CLI 使用 `madmin.365d4u.com`。下方历史记录中的旧域名不再适用。
+
 ## 生产发布统一使用 GitHub Actions
 
 [官网](https://www.365d4u.com)和[管理后台](https://madmin.365d4u.com/app/login)的生产变更先合入 `main`，再通过 [Deploy production](https://github.com/365d4u/d4u_medusal/actions/workflows/deploy-production.yml) 发布。工作流见 [deploy-production.yml](../.github/workflows/deploy-production.yml)。这条规则适用于所有电脑和所有服务。正式库查询继续使用 Biz 的 `d4u_medusa_prod`。有发布权限的同事可以直接从 GitHub 发起，也可以使用 Biz 预检和发起工作流。只有 Actions 可以上传和切换。测试站与其他项目沿用原流程。
@@ -18,7 +22,7 @@
 gh workflow run deploy-production.yml --ref main -f targets=verify -f expected_sha="$(git rev-parse HEAD)"
 ```
 
-- verify 只检查线上版本、差异和公网入口，不构建、不上传、不切换。发现迁移时先单独核实数据库实际状态、兼容性、备份和回滚。迁移路径会显示在运行日志中。工作流只发代码，不执行迁移或数据回填。
+- verify 只检查线上版本、差异、后端健康和公网入口，不构建、不上传、不切换。发现迁移时先单独核实数据库实际状态、兼容性、备份和回滚。迁移路径会显示在运行日志中。工作流只发代码，不执行迁移或数据回填。
 - Actions 直接核对生产目录、各服务提交、启动文件、依赖锁及可读构建文件。旧受限管理后台仅核对已确认的提交和可读启动文件。兼容服务原样保留。新版本包内记录每个服务的提交和文件摘要，未更新的服务保留原版本。上传和切换前核对 main 与线上快照，切换后验收实际版本、页面和健康状态。保留回滚版本。
 - 也可使用 Biz。先 `biz start`、`biz context`，再执行 `biz project deploy d4u_medusa_prod --check`，审阅后执行 `biz project deploy d4u_medusa_prod --yes --plan <plan_sha256>`。计划摘要只在本机核对，不作为 Actions 入参。两次命令均可加 `--verify-only`。回执查询用 `--status --receipt <run_id>`。
 - 超时或烟测失败时先查看原运行和实际活动版本。回退时在 main 上提交并测试针对本次变动的回退，沿用同一 Actions 入口，保留新增业务数据。
@@ -38,11 +42,11 @@ gh workflow run deploy-production.yml --ref main -f targets=verify -f expected_s
 - 生产路由、建表、快照、回滚及核对结果保存在服务器受限目录 `/data/d4u_medusal/shared/backups/20261220-720cad5-ad924df`。最新路由快照在 `woo-mobile/www.next`、`admin-host/{medusa,madmin}.next` 和 `woo-domain/woo.conf`。最初的 `*.go.conf` 已被后续变更取代。回滚应用前先核对切换后创建的账单、回调及支付状态，确保这些账单仍有入口。
 - 联调覆盖了隔离库 CRM 建单、重复请求、旧单转入支付、钱海签名与回调重放、线上账单页面和生产支付策略。没有用正式资金付款，也没有真机授权 Apple Pay。
 
-### 后台登录和旧域名
+### 后台登录和旧域名（12 月 20 日切换记录，旧域名配置已失效）
 
 - [域名配置](../deploy/domains/)中的 madmin 代理到同一套正式后台。沿用 www 的 Nginx 限流区。www 和 medusa 的 HTTPS 服务在其他跳转前执行 `if ($d4u_console_page) { return 302 https://madmin.365d4u.com$request_uri; }`。保留原域名的接口和静态资源供已打开的标签页使用。旧域名已有的会话不会自动复制到新域名。
 - `apps/storefront` 设置 `FEISHU_CONSOLE_ORIGIN=https://madmin.365d4u.com`。它与后端均保留 `FEISHU_CALLBACK_ORIGIN=https://medusa.365d4u.com`。登录发起和完成均在 madmin。注册回调与后台登录由同一个 8100 进程处理，临时凭据仅驻留内存 45 秒。若扩容，需先让两个域名共用支持单次消费的存储。正式管理员需要通过原有权限检查。
-- 付款事件发往 `https://www.365d4u.com/v1/order-paid`。www 的 HTTPS 服务包含 `/etc/nginx/snippets/d365-order-paid-relay.conf`。旧域名继续接收 PayPal 原生回调 `/hooks/payment/paypal_paypal` 和飞书回调。迁移这两处外部登记并复测前，保留 medusa 的 DNS 和 HTTPS 证书。
+- 付款事件发往 `https://www.365d4u.com/v1/order-paid`。www 的 HTTPS 服务包含 `/etc/nginx/snippets/d365-order-paid-relay.conf`。旧域名继续接收 PayPal 原生回调 `/hooks/payment/paypal_paypal` 和飞书回调。当时为兼容外部登记暂时保留了旧域名的 DNS 和 HTTPS 证书。
 - WooCommerce 的 `home` 和 `siteurl` 指向 `https://woo.365d4u.com`。保留 `wp-content/mu-plugins/woo-archive.php`，顾客付款转到 www，旧站不再接收顾客新订单。
 - [Woo 手机 App](woocommerce-compatibility.md) 使用 www。正式后端设置 `WOO_MOBILE_ENABLED=true`，保留员工权限检查。在 www 的 HTTPS 服务中，先于 PHP 拒绝规则加载 [Woo Mobile 配置](../deploy/domains/www-woo-mobile.inc)，线上文件为 `/etc/nginx/snippets/d365-www-woo-mobile.conf`。订单路径继续沿用原有 `^~ /wp-json/wc/v3/orders` 代理，保留访问日志关闭和错误日志脱敏配置。不要把 Woo App 的登录或 XML-RPC 请求转交给 PHP。
 

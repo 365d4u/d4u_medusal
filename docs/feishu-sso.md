@@ -16,11 +16,11 @@ Invoice 已有独立手机网页，适合发布为飞书企业自建**网页应�
 
 正式应用桌面端与移动端主页：
 
-`https://medusa.365d4u.com/invoices/new/?feishu=1`
+`https://madmin.365d4u.com/invoices/new/?feishu=1`
 
 安全设置的重定向 URL：
 
-`https://medusa.365d4u.com/api/staff/feishu/callback`
+`https://madmin.365d4u.com/api/staff/feishu/callback`
 
 测试主页已使用 `https://testmedusa.365d4u.com/app/invoices`，Nginx 对该精确路径（含尾斜杠）跳转至独立 Invoice 页面并自动发起飞书登录；完整后台 Invoice 菜单改为 `/app/billing`，iframe 强制使用后台会话，避免与独立 Invoice 会话混用。测试应用使用对应 `testmedusa.365d4u.com` 回调地址；先加入测试回调并完成真人客户端验收，再启用正式域名。飞书后台完成网页能力、重定向 URL、可用范围设置后，创建应用版本并发布；若租户要求审批，还需企业管理员批准。
 

@@ -98,8 +98,11 @@ test('test and production compare both configured public origins', () => {
   const env = { DATABASE_URL: 'postgresql://localhost/demo', STOREFRONT_URL: 'https://testmedusa.365d4u.com',
     PUBLIC_BACKEND_URL: 'https://testmedusa.365d4u.com/' }
   assert.doesNotThrow(() => verifyEnvironment('test', env))
+  const production = { ...env, STOREFRONT_URL: 'https://www.365d4u.com', PUBLIC_BACKEND_URL: 'https://www.365d4u.com/' }
+  assert.doesNotThrow(() => verifyEnvironment('production', production))
+  assert.throws(() => verifyEnvironment('production', { ...production, STOREFRONT_URL: env.STOREFRONT_URL }), /does not match/)
   assert.throws(() => verifyEnvironment('production', env), /does not match/)
-  assert.throws(() => verifyEnvironment('test', { ...env, PUBLIC_BACKEND_URL: 'https://medusa.365d4u.com' }), /does not match/)
+  assert.throws(() => verifyEnvironment('test', { ...env, PUBLIC_BACKEND_URL: 'https://www.365d4u.com' }), /does not match/)
 })
 
 test('transactional JSON patch uses exact column guards and leaves business data out of assignments', async () => {

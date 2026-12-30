@@ -133,6 +133,11 @@ jobs:
             -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=15 \
             "${PROD_SSH_USER:?}@${PROD_SSH_HOST:?}" "$@"
           }
+          # Verify skips activation, so use the preflight SSH key before cleanup.
+          if [[ "$TARGETS" == verify ]]; then
+            deployment_info curl -fsS http://127.0.0.1:9055/health --max-time 30 -o /dev/null
+            echo "- Backend health check passed on 165" >> "$GITHUB_STEP_SUMMARY"
+          fi
           metrics=$(deployment_info sudo /usr/local/sbin/d4u-actions-deploy preflight)
           active=$(sed -n 's/^ACTIVE_BASENAME=//p' <<< "$metrics")
           deployment_info python3 - < scripts/production_inventory.py > "$RUNNER_TEMP/production.json"
@@ -251,7 +256,7 @@ jobs:
           # Medusa validates R2 config during compilation. Real credentials stay on the runtime host.
           BUSINESS_ENVIRONMENT: production
           STOREFRONT_URL: https://www.365d4u.com
-          PUBLIC_BACKEND_URL: https://medusa.365d4u.com
+          PUBLIC_BACKEND_URL: https://www.365d4u.com
           R2_ENDPOINT: https://00000000000000000000000000000000.r2.cloudflarestorage.com
           R2_BUCKET: build-placeholder
           R2_ACCESS_KEY_ID: build-placeholder
@@ -467,6 +472,10 @@ jobs:
           check_baseline activate
           run_remote sudo /usr/local/sbin/d4u-actions-deploy activate --release "$RELEASE_NAME" --targets "$TARGETS" --drain-seconds "$DRAIN_SECONDS"
           check_active "$RELEASE_NAME"
+          if [[ "$DEPLOY_BACKEND" == true ]]; then
+            run_remote curl -fsS http://127.0.0.1:9055/health --max-time 30 -o /dev/null
+            echo "- Backend health check passed on 165" >> "$GITHUB_STEP_SUMMARY"
+          fi
           echo "Verified active release: $RELEASE_NAME ($TARGETS) at $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
           run_remote sudo /usr/local/sbin/d4u-actions-deploy gc --keep "$KEEP_RELEASES"
           run_remote sudo /usr/local/sbin/d4u-actions-deploy status
@@ -526,7 +535,6 @@ jobs:
           if [[ "$DEPLOY_WEB" == true || "$TARGETS" == verify ]]; then
             urls+=(https://www.365d4u.com/checkout https://www.365d4u.com/pay https://www.365d4u.com/feeds/catalog.xml)
           fi
-          if [[ "$DEPLOY_BACKEND" == true || "$TARGETS" == verify ]]; then urls+=(https://medusa.365d4u.com/health); fi
           if [[ "$DEPLOY_ADMIN" == true || "$TARGETS" == verify ]]; then urls+=(https://madmin.365d4u.com/app/login); fi
           for url in "${urls[@]}"; do
             curl_args=(-sS --connect-timeout 10 --max-time 30)
