@@ -1,8 +1,10 @@
+import { randomUUID } from 'node:crypto'
 import type { FastifyReply } from 'fastify'
 import type { Pool } from 'pg'
 import { Redis } from 'ioredis'
 import { chatStreamEvent, type ChatStreamEvent, type ChatStreamQuery, type LiveChatClaims } from './contracts'
-import { timeline, scope, publicMessages } from './db/messages'
+import { guestRows, needsGuestResync, type GuestScope } from './db/notice'
+import { timeline, scope, publicMessages, publicMessage } from './db/messages'
 import { ChatError, type Config } from './config'
 import { Presence } from './presence'
 
@@ -55,6 +57,74 @@ export class Streams {
       if n==1 then redis.call('EXPIRE',KEYS[1],60) end return n`,1,'chat:rate:'+action+':'+id)
     if (Number(n)>max) throw new ChatError(429,'RATE_LIMITED')
   }
+  // Guest connections never participate in authenticated presence, unread counts or history.
+  async openGuest(pool:Pool,reply:FastifyReply,a:GuestScope,since?:string) {
+    const owner = a.medusa_customer_id
+    if (this.subscriber.status!=='ready') throw new ChatError(503,'STREAM_UNAVAILABLE')
+    const group = this.listeners.get(owner) ?? new Set<Listener>()
+    if (group.size>=12) throw new ChatError(429,'RATE_LIMITED')
+    reply.hijack()
+    const res = reply.raw
+    const close = ()=>res.end()
+    const active = ()=>!res.destroyed && !res.writableEnded && Date.now()<a.exp*1000
+    const write = (s:string)=>{
+      if (active() && !res.write(s)) res.destroy()
+    }
+    let latest = BigInt(since ?? '0')
+    const push = (event:ChatStreamEvent)=>{
+      let id = ''
+      if (event.type==='message.upserted' && BigInt(event.message.sequenceId)>latest) {
+        latest = BigInt(event.message.sequenceId)
+        id = 'id: '+latest+'\n'
+      }
+      write(id+'event: '+event.type+'\ndata: '+JSON.stringify(event)+'\n\n')
+    }
+    // Register before replay. Serialize and bound DB checks so a burst cannot
+    // reorder the cursor or buffer an unlimited backlog on a slow connection.
+    let queue = Promise.resolve()
+    let pending = 0
+    const schedule = (job:()=>Promise<void>)=>{
+      if (++pending>100) { push({type:'resync.required'}); close(); return }
+      queue = queue.then(async()=>{ if (active()) await job() }).catch(()=>{ close() }).finally(()=>pending--)
+    }
+    const item:Listener = {close,send:event=>{
+      if (!active()) return
+      if (event.type==='message.deleted') {
+        schedule(async()=>{
+          if (await needsGuestResync(pool,a,event.id)) push({type:'resync.required'})
+        })
+        return
+      }
+      if (event.type!=='message.upserted' && event.type!=='message.status') return
+      if (event.type==='message.upserted' && event.message.channel!=='live_chat') return
+      const id = event.type==='message.status' ? event.id : event.message.id
+      // Redis is only a wakeup. Never forward the event, its quoted message or contact data.
+      schedule(async()=>{
+        const [row] = await guestRows(pool,a,{id,limit:1})
+        if (row) push({type:'message.upserted',message:publicMessage(row)})
+      })
+    }}
+    group.add(item)
+    this.listeners.set(owner,group)
+    const beat = setInterval(()=>write(': ping\n\n'),25000)
+    const expiry = setTimeout(close,a.exp*1000-Date.now())
+    res.once('error',()=>res.destroy())
+    res.once('close',()=>{
+      clearInterval(beat)
+      clearTimeout(expiry)
+      group.delete(item)
+      if (!group.size) this.listeners.delete(owner)
+    })
+    res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'private, no-store, no-transform',
+      Connection:'keep-alive','X-Accel-Buffering':'no'})
+    push({type:'ready',connection_id:randomUUID()})
+    if (since!==undefined) schedule(async()=>{
+      const rows = await guestRows(pool,a,{after_seq:since,limit:101})
+      if (rows.length>100) push({type:'resync.required'})
+      else for (const row of rows) push({type:'message.upserted',message:publicMessage(row)})
+    })
+  }
+
   async open(pool:Pool,reply:FastifyReply,a:LiveChatClaims,query:ChatStreamQuery,since?:string) {
     if (this.subscriber.status!=='ready') throw new ChatError(503,'STREAM_UNAVAILABLE')
     const connection_id = await this.presence.open(a.sub,query)

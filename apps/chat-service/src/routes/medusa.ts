@@ -2,7 +2,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import type { FastifyInstance } from 'fastify'
 import type { Pool } from 'pg'
 import { ChatError, type Config } from '../config'
-import { medusaOutboundRequest, medusaOutboundResponse } from '../contracts'
+import { checkAnchor } from '../db/notice'
+import { noticeGuestAnchor, medusaOutboundRequest, medusaOutboundResponse } from '../contracts'
 import { authenticate } from '../crm-bridge/signature'
 import { canonical } from '../crm-bridge/webhooks'
 import { notify } from '../crm-bridge/events'
@@ -17,6 +18,12 @@ export async function medusa(app:FastifyInstance,{pool,config,streams}:Dependenc
   app.addHook('onRequest',async(req,reply)=>{
     reply.header('Cache-Control','private, no-store')
     if (!config.MEDUSA_INTERNAL_WEBHOOK_SECRET || !req.headers['x-chat-signature']) throw new ChatError(401,'INVALID_SIGNATURE')
+  })
+  app.post('/notice-anchor',async (req,reply)=>{
+    if (!Buffer.isBuffer(req.body)) throw new ChatError(401,'INVALID_SIGNATURE')
+    authenticate(config.MEDUSA_INTERNAL_WEBHOOK_SECRET!,req.headers['x-chat-timestamp'],req.headers['x-chat-signature'],req.body)
+    await checkAnchor(pool,noticeGuestAnchor.parse(JSON.parse(req.body.toString('utf8'))))
+    return reply.code(204).send()
   })
   app.post('/outbound-messages',{bodyLimit:1048576},async req=>{
     if (!Buffer.isBuffer(req.body)) throw new ChatError(401,'INVALID_SIGNATURE')

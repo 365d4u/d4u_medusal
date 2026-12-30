@@ -28,7 +28,7 @@ export async function transaction<T>(pool:Pool, work:(tx:PoolClient)=>Promise<T>
 export async function migrate(pool:Pool) {
   const scripts = await Promise.all(['schema.sql','rename-live-chat-channel.sql',
     'migrations/replies.sql','migrations/reactions.sql','migrations/read-receipts.sql','migrations/edit-recall.sql',
-    'migrations/video-transcode.sql','migrations/medusa-outbound.sql'].map(file=>
+    'migrations/video-transcode.sql','migrations/medusa-outbound.sql','migrations/notice-guest.sql'].map(file=>
     readFile(join(__dirname,file),'utf8')))
   await transaction(pool,async tx=>{
     const {rows:[row]} = await tx.query('SELECT current_database() AS db')

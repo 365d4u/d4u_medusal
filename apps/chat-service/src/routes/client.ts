@@ -23,7 +23,10 @@ function authenticate(req:FastifyRequest,config:Config) {
   try {
     const token = /^Bearer ([\w.-]+)$/i.exec(req.headers.authorization ?? '')?.[1]
     if (!token) throw Error()
-    const auth = liveChatClaims.parse(verify(token,config.LIVE_CHAT_JWT_SECRET,{algorithms:['HS256']}))
+    const decoded = verify(token,config.LIVE_CHAT_JWT_SECRET,{algorithms:['HS256']})
+    // Full chat has no audience. Reject scoped tokens before projecting claims or binding.
+    if (typeof decoded==='string' || decoded.purpose==='notice_guest_chat' || decoded.aud!==undefined) throw Error()
+    const auth = liveChatClaims.parse(decoded)
     if (auth.iat>Math.floor(Date.now()/1000)+5) throw Error()
     return auth
   } catch { throw new ChatError(401,'AUTH_REQUIRED') }

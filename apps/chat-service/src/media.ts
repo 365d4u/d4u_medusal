@@ -9,6 +9,7 @@ import { fastVideo, verifyVideo } from './video'
 import { playable } from './db/video-upload'
 import { externalGrant, origin, streamPlayback } from './playback'
 import { ChatError, type Config } from './config'
+import { checkTime, guestArgs, guestVisible, type GuestScope } from './db/notice'
 import { scope, visible } from './db/messages'
 
 const missing = ()=>new ChatError(404,'MEDIA_UNAVAILABLE')
@@ -27,14 +28,25 @@ export class Media {
     if (!this.client) throw new ChatError(503,'UPLOAD_UNAVAILABLE')
     return this.client
   }
-  async prepare(owner:string,input:ChatUploadPrepare) {
+  async prepare(owner:string,input:ChatUploadPrepare,guest?:GuestScope) {
+    const ttl = liveChatUploadType(input.mime_type)==='video'?900:300
+    const signingDate = new Date()
+    const expiresIn = guest ? Math.min(ttl,guest.exp-Math.floor(signingDate.getTime()/1000)) : ttl
+    if (expiresIn<=0) throw new ChatError(401,'AUTH_REQUIRED')
     const uploadId = randomUUID()
     const key = 'live-chat-private/'+owner+'/'+uploadId+'.'+extensions[input.mime_type]
     const putUrl = await getSignedUrl(this.storage(),new PutObjectCommand({
       Bucket:this.config.LIVE_CHAT_R2_PRIVATE_BUCKET,Key:key,ContentType:input.mime_type,ContentLength:input.size_bytes,IfNoneMatch:'*',
-    }),{expiresIn:liveChatUploadType(input.mime_type)==='video'?900:300,signableHeaders:new Set(['content-length','content-type','if-none-match'])})
-    await this.pool.query(`INSERT INTO chat_media_uploads(id,medusa_customer_id,object_key,mime_type,file_name,size_bytes,status)
-      VALUES($1,$2,$3,$4,$5,$6,'prepared')`,[uploadId,owner,key,input.mime_type,input.file_name,input.size_bytes])
+    }),{expiresIn,signingDate,signableHeaders:new Set(['content-length','content-type','if-none-match'])})
+    const insert = `INSERT INTO chat_media_uploads(id,medusa_customer_id,object_key,mime_type,file_name,size_bytes,status)
+      VALUES($1,$2,$3,$4,$5,$6,'prepared')`
+    const args = [uploadId,owner,key,input.mime_type,input.file_name,input.size_bytes]
+    if (guest) {
+      checkTime(guest)
+      await this.pool.query(`WITH prepared AS (${insert} RETURNING id,medusa_customer_id)
+        INSERT INTO chat_notice_guest_resources(notice_link_id,medusa_customer_id,kind,resource_id)
+        SELECT $7,medusa_customer_id,'upload',id FROM prepared`,[...args,guest.notice_link_id])
+    } else await this.pool.query(insert,args)
     return {uploadId,putUrl,headers:{'Content-Type':input.mime_type,'If-None-Match':'*'}}
   }
   async complete(owner:string,id:string) {
@@ -63,10 +75,10 @@ export class Media {
     }
     return {uploadId:id,type,mimeType:m.mime_type,sizeBytes:m.size_bytes}
   }
-  async signed(key:string,expiresIn:300|1800) {
+  async signed(key:string,expiresIn:number,signingDate=new Date()) {
     return getSignedUrl(this.storage(),new GetObjectCommand({
       Bucket:this.config.LIVE_CHAT_R2_PRIVATE_BUCKET,Key:key,ResponseCacheControl:'private, no-store',
-    }),{expiresIn})
+    }),{expiresIn,signingDate})
   }
   async previewUpload(owner:string,id:string) {
     const {rows:[upload]} = await this.pool.query(`SELECT * FROM chat_media_uploads
@@ -107,6 +119,28 @@ export class Media {
     const notice = history.message_source==='medusa_outbound'
     if (notice) origin(this.config,file,true)
     return {notice,local:false as const,file,mid:history.id,idx}
+  }
+  async guestUrl(a:GuestScope,id:string):Promise<ChatMediaUrlResponse> {
+    // Never fall back to a customer-wide upload lookup. A visible message must reference the ID.
+    const {rows:[row]} = await this.pool.query(`SELECT m.id,m.message_source,m.is_local,m.attachments_json
+      ${guestVisible} AND m.attachments_json @> $6::jsonb LIMIT 1`,[...guestArgs(a),JSON.stringify([{uploadId:id}])])
+    if (!row) throw missing()
+    const idx = row.attachments_json.findIndex((v:{uploadId:string})=>v.uploadId===id)
+    const file = row.attachments_json[idx]
+    if (!file || !['image','video'].includes(file.type)) throw missing()
+    const notice = row.message_source==='medusa_outbound'
+    if (notice) origin(this.config,file,true)
+    if (notice || !row.is_local) return externalGrant(this.config,file,{cid:a.medusa_customer_id,mid:row.id,idx},a)
+    const {rows:[upload]} = await this.pool.query(`SELECT * FROM chat_media_uploads
+      WHERE medusa_customer_id=$1 AND id=$2 AND status='completed' AND revoked_at IS NULL`,[a.medusa_customer_id,id])
+    if (!upload) throw missing()
+    const m = playable(upload)
+    const signingDate = new Date()
+    checkTime(a)
+    const now = Math.floor(signingDate.getTime()/1000)
+    const exp = Math.min(now+300,a.exp)
+    return {url:await this.signed(m.object_key,exp-now,signingDate),expires_at:new Date(exp*1000).toISOString(),
+      mime_type:m.mime_type,type:liveChatUploadType(m.mime_type)}
   }
   async url(a:LiveChatClaims,id:string):Promise<ChatMediaUrlResponse> {
     const record = await this.lookup(a,id)

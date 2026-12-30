@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto'
-import { Pool, type PoolClient } from 'pg'
+import { Pool } from 'pg'
 import { z } from 'zod'
 import { chatNoticeToken, medusaOutboundRequest, medusaOutboundResponse, type MedusaOutboundRequest,
   type ChatNoticeResponse } from '../../shared/contracts/live-chat-outbound'
@@ -96,7 +96,7 @@ export async function noticeLoginEmail(db:Connection,token:unknown) {
   return String(link.email)
 }
 
-async function ownsOrder(tx:PoolClient,id:string,customer:string) {
+export async function ownsOrder(tx:Connection,id:string,customer:string) {
   const {rows:[order]} = await tx.query(`SELECT o.customer_no,native.id AS native_id
     FROM public.d4u_order o ${nativeProgressJoin}
     WHERE o.id=$1 AND o.deleted_at IS NULL AND NOT o.is_test
@@ -108,12 +108,12 @@ async function ownsOrder(tx:PoolClient,id:string,customer:string) {
   return !!root?.active_medusa_customer_ids.includes(customer) && root.all_customer_nos.includes(order.customer_no)
 }
 
-function endpoint() {
-  const url = URL.parse(process.env.LIVE_CHAT_API_BASE_URL ?? '')
+export function chatEndpoint(path:'outbound-messages'|'notice-anchor',base=process.env.LIVE_CHAT_API_BASE_URL) {
+  const url = URL.parse(base ?? '')
   if (!url || url.username || url.password || url.search || url.hash ||
     (url.protocol!=='https:' && !(url.protocol==='http:' && ['localhost','127.0.0.1','[::1]'].includes(url.hostname))))
     throw Error('Invalid chat endpoint')
-  url.pathname = url.pathname.replace(/\/+$/,'')+'/internal/medusa/outbound-messages'
+  url.pathname = url.pathname.replace(/\/+$/,'')+'/internal/medusa/'+path
   return url
 }
 
@@ -148,7 +148,7 @@ export async function dispatchLiveChatOutbound(pool:Pool,payload:unknown,finalAt
     if (!secret || secret.trim().length<32) throw Error()
     const body = JSON.stringify(data)
     const at = String(Math.floor(Date.now()/1000))
-    const response = await fetch(endpoint(),{method:'POST',redirect:'error',body,signal:AbortSignal.timeout(10000),
+    const response = await fetch(chatEndpoint('outbound-messages'),{method:'POST',redirect:'error',body,signal:AbortSignal.timeout(10000),
       headers:{'Content-Type':'application/json','X-Chat-Timestamp':at,
         'X-Chat-Signature':'sha256='+createHmac('sha256',secret).update(at+'.'+body).digest('hex')}})
     if (!response.ok) {

@@ -1,6 +1,6 @@
 // AUTO-GENERATED from packages/*/src — DO NOT EDIT DIRECTLY
 import { z } from 'zod'
-import { chatSequence, liveChatKey } from './live-chat'
+import { chatSequence, liveChatKey, chatSend } from './live-chat'
 import { crmReference, inboundIdentity } from './live-chat-crm'
 
 // Order media keys are canonical ASCII paths. Reject escapes, dot segments,
@@ -98,3 +98,40 @@ export const chatNoticeResponse = z.discriminatedUnion('state',[
 ])
 export type ChatNoticeResponse = z.infer<typeof chatNoticeResponse>
 export type MedusaOutboundRequest = z.input<typeof medusaOutboundRequest>
+
+// Opt-in GET ?guest=1 keeps the original strict notice response wire-compatible.
+const instant = z.iso.datetime({offset:true})
+export const chatNoticeGuestInfo = z.discriminatedUnion('status',[
+  z.strictObject({
+    status:z.literal('valid'),masked_email:masked,account_match:z.boolean().nullable(),
+    guest_access_mode:z.enum(['guest_ready','otp_required_guest_expired','unavailable']),
+    guest_expires_at:instant,expires_at:instant,anchor_message_id:liveChatKey.nullable(),
+  }),
+  z.strictObject({
+    status:z.enum(['expired','revoked','not_found']),guest_access_mode:z.literal('unavailable'),
+  }),
+])
+export const noticeGuestAnchor = z.strictObject({
+  medusa_customer_id:liveChatKey,anchor_message_id:liveChatKey,external_message_id:z.string().regex(/^wlc_sys_[a-f0-9]{64}$/),
+})
+export const noticeGuestAudience = 'd4u-live-chat-notice-guest'
+export const noticeGuestClaims = noticeGuestAnchor.extend({
+  purpose:z.literal('notice_guest_chat'),aud:z.literal(noticeGuestAudience),
+  notice_link_id:z.uuid(),guest_expires_at:z.int().positive(),iat:z.int().positive(),exp:z.int().positive(),
+}).refine(v=>v.exp>v.iat && v.exp-v.iat<=600 && v.exp<=v.guest_expires_at && v.guest_expires_at-v.iat<=72*3600)
+export const noticeGuestSession = z.strictObject({
+  token:z.string().min(1),expires_at:instant,guest_expires_at:instant,
+  chat_api_base_url:z.url(),anchor_message_id:liveChatKey,
+})
+export const noticeGuestError = z.object({code:z.enum([
+  'INVALID_NOTICE','NOTICE_REVOKED','NOTICE_EXPIRED','GUEST_WINDOW_EXPIRED','NOTICE_UNAVAILABLE',
+  'WRONG_ACCOUNT','CHAT_UNAVAILABLE','RATE_LIMITED','INVALID_INPUT','ACCOUNT_UNAVAILABLE',
+])})
+export const noticeGuestPageQuery = z.strictObject({
+  before_seq:chatSequence.optional(),after_seq:chatSequence.optional(),
+  limit:z.coerce.number().int().min(1).max(50).default(30),
+}).refine(q=>!q.before_seq || !q.after_seq)
+export const noticeGuestSend = chatSend.refine(m=>!m.replyToMessageId && !m.context)
+export type ChatNoticeGuestInfo = z.infer<typeof chatNoticeGuestInfo>
+export type NoticeGuestClaims = z.infer<typeof noticeGuestClaims>
+export type NoticeGuestSession = z.infer<typeof noticeGuestSession>

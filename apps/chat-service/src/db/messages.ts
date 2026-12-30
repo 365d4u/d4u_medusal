@@ -5,6 +5,7 @@ import { type LiveChatClaims, type ChatSend, type ChatReactionRequest, type CrmM
   crmReactionUpdated, omniChatMessage, chatAttachment } from '../contracts'
 import { attachment, scheduleVideo, waiting } from './video-upload'
 import { ChatError, type Config } from '../config'
+import { checkAnchor, checkTime, checkUploads, type GuestScope } from './notice'
 import { transaction } from './migrate'
 import { inScope, webOnly, replies, type ReplyTarget } from './replies'
 
@@ -152,10 +153,17 @@ export async function queueDelivery(tx:PoolClient,external:string,owner:string,a
     json_build_object('external',$1::text),queue_name:=$2,max_attempts:=$3,job_key:=$1)`,[external,owner,attempts])
 }
 
-export async function enqueue(pool:Pool,a:LiveChatClaims,input:ChatSend,config:Config) {
-  const external = 'web_'+createHash('sha256').update(JSON.stringify([a.sub,input.client_message_id])).digest('hex')
+export async function enqueue(pool:Pool,a:Scope & {display_name:string},input:ChatSend,config:Config,guest?:GuestScope) {
+  const key = guest ? [a.sub,guest.notice_link_id,input.client_message_id] : [a.sub,input.client_message_id]
+  const external = 'web_'+createHash('sha256').update(JSON.stringify(key)).digest('hex')
   return transaction(pool,async tx=>{
     const owner = await lockBinding(tx,a)
+    if (guest) {
+      if (guest.medusa_customer_id!==a.sub || input.replyToMessageId || input.context) throw new ChatError(403,'INVALID_SCOPE')
+      await checkAnchor(tx,guest)
+      await checkUploads(tx,guest,input.upload_ids)
+      checkTime(guest)
+    }
     const target = (await replies(tx,owner,[{reply_to_message_id:input.replyToMessageId}])).get(0)
     if (input.replyToMessageId && (!target || target.is_deleted)) throw new ChatError(404,'REPLY_UNAVAILABLE')
     const {rows:[previous]} = await tx.query(`SELECT * FROM chat_messages
@@ -167,6 +175,9 @@ export async function enqueue(pool:Pool,a:LiveChatClaims,input:ChatSend,config:C
     if (attachments.length>1 && attachments.some(f=>f.type==='video')) throw new ChatError(400,'INVALID_ATTACHMENTS')
     let message
     if (previous) {
+      if (guest && !(await tx.query(`SELECT 1 FROM chat_notice_guest_resources
+        WHERE kind='message' AND resource_id=$1 AND notice_link_id=$2 AND medusa_customer_id=$3`,
+      [previous.id,guest.notice_link_id,a.sub])).rowCount) throw new ChatError(409,'IDEMPOTENCY_CONFLICT')
       if (previous.is_deleted || previous.text!==(input.text ?? null)
           || !isDeepStrictEqual(publicContext(previous.context_json),publicContext(input.context))
           || previous.reply_to_message_id!==(input.replyToMessageId ?? null)
@@ -188,6 +199,13 @@ export async function enqueue(pool:Pool,a:LiveChatClaims,input:ChatSend,config:C
         config.CRM_LIVE_CHAT_SEND_ATTRIBUTION ? input.context : publicContext(input.context),external,a.allow_crm_history,
         target?.id,target?.external_message_id,target?.crm_message_id])).rows[0]
     }
+    if (guest && !previous) {
+      // Copy PostgreSQL's exact timestamp, retaining microseconds across retries and renewals.
+      await tx.query(`INSERT INTO chat_notice_guest_resources
+        (notice_link_id,medusa_customer_id,kind,resource_id,sent_at,sequence_id)
+        SELECT $1,medusa_customer_id,'message',id,occurred_at,sequence_id FROM chat_messages WHERE id=$2`,
+      [guest.notice_link_id,message.id])
+    }
     if (media.length===1 && waiting(media[0])) {
       // The upload lock deduplicates shared references, including a send
       // during an in-flight HTTP request. Never extend the first deadline.
@@ -197,6 +215,7 @@ export async function enqueue(pool:Pool,a:LiveChatClaims,input:ChatSend,config:C
         await scheduleVideo(tx,media[0].id,0)
       }
     } else await queueDelivery(tx,external,a.sub,config.LIVE_CHAT_MAX_ATTEMPTS)
+    if (guest) checkTime(guest)
     return {message:publicMessage(message,target),changed:true}
   })
 }

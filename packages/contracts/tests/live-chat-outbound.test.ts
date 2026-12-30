@@ -1,7 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { medusaOutboundRequest, chatNoticeResponse, crmOperatorMessageMirrored } from '../src/live-chat-outbound'
-import { chatPageQuery } from '../src/live-chat'
+import { chatNoticeGuestInfo, noticeGuestClaims, noticeGuestPageQuery, noticeGuestSend,
+  medusaOutboundRequest, chatNoticeResponse, crmOperatorMessageMirrored } from '../src/live-chat-outbound'
+import { chatPageQuery, liveChatClaims } from '../src/live-chat'
 
 const file = {kind:'image',url:'https://img.3654u.top/c365/order-media/stage/a.jpg',mime_type:'image/jpeg',file_name:'a.jpg',size_bytes:0}
 const data = {medusa_customer_id:'cus_01',automation_origin:'order_progress_notice',idempotency_key:'test:1'}
@@ -69,4 +70,32 @@ test('account responses stay narrow',()=>{
   assert.ok(!chatNoticeResponse.safeParse({state:'invalid',message_id:'secret'}).success)
   assert.ok(!chatNoticeResponse.safeParse({state:'wrong_account',masked_email:'full@example.test'}).success)
   assert.ok(!chatPageQuery.safeParse({around_message_id:'abc',after_seq:'1'}).success)
+})
+
+test('notice JWT is mutually exclusive with full chat and cannot exceed either deadline',()=>{
+  const guest = {purpose:'notice_guest_chat',aud:'d4u-live-chat-notice-guest',
+    notice_link_id:'26464486-27d7-40a5-9fca-2c61c6e47c69',medusa_customer_id:'customer',
+    anchor_message_id:'anchor',external_message_id:'wlc_sys_'+'a'.repeat(64),iat:100,exp:700,guest_expires_at:700}
+  const full = {sub:'customer',flow_crm_id:null,cus_code:null,display_name:'Name',
+    verified_email:null,allow_crm_history:false,iat:100,exp:700}
+  assert.ok(noticeGuestClaims.safeParse(guest).success)
+  assert.ok(liveChatClaims.safeParse(full).success)
+  for (const patch of [{aud:undefined},{purpose:'full'},{guest_expires_at:699},{exp:701,guest_expires_at:800},
+    {exp:100},{medusa_customer_id:''},{anchor_message_id:''},{...full}])
+    assert.ok(!noticeGuestClaims.safeParse({...guest,...patch}).success)
+  for (const patch of [{aud:'other'},{purpose:guest.purpose},guest])
+    assert.ok(!liveChatClaims.safeParse({...full,...patch}).success)
+  assert.ok(!noticeGuestClaims.safeParse(full).success)
+})
+test('guest info and requests exclude PII, arbitrary channels, reply references and context',()=>{
+  const unavailable = {status:'revoked',guest_access_mode:'unavailable'}
+  assert.ok(chatNoticeGuestInfo.safeParse(unavailable).success)
+  for (const extra of [{masked_email:'a***@example.test'},{anchor_message_id:'secret'},{token:'secret'}])
+    assert.ok(!chatNoticeGuestInfo.safeParse({...unavailable,...extra}).success)
+  for (const query of [{channel:'all'},{around_message_id:'id'},{before_seq:'2',after_seq:'1'}])
+    assert.ok(!noticeGuestPageQuery.safeParse(query).success)
+  const send = {client_message_id:'m1',text:'test'}
+  assert.ok(noticeGuestSend.safeParse(send).success)
+  for (const extra of [{replyToMessageId:'secret'},{context:{orderId:'private'}},{notice_link_id:'x'}])
+    assert.ok(!noticeGuestSend.safeParse({...send,...extra}).success)
 })

@@ -8,6 +8,7 @@ import { Media } from './media'
 import { play } from './playback'
 import { preview } from './routes/preview'
 import { medusa } from './routes/medusa'
+import { noticeGuest } from './routes/notice-guest'
 import { client } from './routes/client'
 import { liveChatKey } from './contracts'
 import { authenticate } from './crm-bridge/signature'
@@ -30,6 +31,7 @@ export async function createApp(pool:Pool,config:Config,clock?:()=>number) {
     return reply.code(ok?200:503).send({pg:pg.status==='fulfilled',redis:redis.status==='fulfilled'})
   })
   app.register(preview,{prefix:'/internal/preview',pool,config,media})
+  app.register(noticeGuest,{prefix:'/v1/chat/guest-notice',pool,config,streams,media})
   app.register(client,{prefix:'/v1/chat',pool,config,streams,media})
   // Native video elements cannot set a Bearer header. Only this route accepts a scoped ticket.
   app.get<{Params:{uploadId:string};Querystring:{ticket?:string}}>('/v1/chat/media/:uploadId/play',async(req,reply)=>{

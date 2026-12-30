@@ -1,4 +1,7 @@
 import { accountActor, accountEndpoint } from '../../../../../lib/account-http'
 
 export const AUTHENTICATE = false
-export const GET = accountEndpoint((s,r)=>s.chatNotice(r.params.token,r.auth_context?.actor_id ? accountActor(r) : undefined))
+export const GET = accountEndpoint((service,req)=>{
+  const actor = req.auth_context?.actor_id ? accountActor(req) : undefined
+  return req.query?.guest==='1' ? service.guestInfo(req.params.token,actor) : service.chatNotice(req.params.token,actor)
+})
