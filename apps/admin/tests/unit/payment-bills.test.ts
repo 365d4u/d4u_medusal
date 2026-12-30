@@ -29,6 +29,7 @@ import {
   formatShanghaiDateTime,
   formatTodayPaidDateTzLabel,
   getAuthorizedBillSources,
+  getBillGatewayOrderRef,
   getBillPaymentMethodLabel,
   getLinkedOrderRefsFromBill,
   getSafeReferenceImageUrl,
@@ -1091,10 +1092,41 @@ test('risk labels never expose internal codes', () => {
 })
 
 test('nonempty bill searches clear date limits while blank submissions preserve them', () => {
-  for (const q of ['167109', 'INV-167109', 'customer@example.com']) {
+  for (const q of ['167109', 'INV-167109', '201756-02', 'd4u_pi_8a988f916157ce22859566291537', 'customer@example.com']) {
     assert.deepEqual(billSearchSubmission(' ' + q + ' '), {
       q, dates: { preset: 'all', from: '', to: '' },
     })
   }
   assert.deepEqual(billSearchSubmission('  '), { q: '', dates: null })
+})
+
+test('Item 1032: getBillGatewayOrderRef prefers 6-digit gateway_order_no, falls back to legacy intent_no, and keeps UI free of backdrop-blur', () => {
+  assert.equal(
+    getBillGatewayOrderRef({ gateway_order_no: '201756-02', intent_no: 'd4u_pi_8a988f916157ce22859566291537' }),
+    '201756-02'
+  )
+  assert.equal(
+    getBillGatewayOrderRef({ gateway_order_no: null, intent_no: 'd4u_pi_8a988f916157ce22859566291537' }),
+    'd4u_pi_8a988f916157ce22859566291537'
+  )
+  assert.equal(getBillGatewayOrderRef({ gateway_order_no: '  ', intent_no: '' }), null)
+  assert.equal(getBillGatewayOrderRef({}), null)
+
+  const billsPageSrc = readFileSync(
+    path.join(PAYMENT_BILLS_ADMIN_SRC, 'app/(console)/payment-bills/page.tsx'),
+    'utf8'
+  )
+  const billDetailSrc = readFileSync(
+    path.join(PAYMENT_BILLS_ADMIN_SRC, 'components/payment-bills/payment-bill-detail-sheet.tsx'),
+    'utf8'
+  )
+  const reconPageSrc = readFileSync(
+    path.join(PAYMENT_BILLS_ADMIN_SRC, 'app/(console)/finance/reconciliation/page.tsx'),
+    'utf8'
+  )
+  assert.equal(billsPageSrc.includes('bill-gateway-order-'), true)
+  assert.equal(billDetailSrc.includes('detail-gateway-order-no'), true)
+  assert.equal(billDetailSrc.includes('detail-self-serve-gateway-order-no'), true)
+  assert.equal(reconPageSrc.includes('finance-anomalies-search-input'), true)
+  assert.equal(/backdrop-blur|backdrop-filter/i.test(reconPageSrc), false)
 })

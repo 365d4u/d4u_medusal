@@ -29,6 +29,36 @@ export async function hasUnifiedPayments(db:Connection) {
   }
 }
 
+export interface UnifiedPaymentSchema {
+  installed: boolean
+  hasIntentNo: boolean
+  hasGatewayOrderNo: boolean
+  hasOrderCart: boolean
+}
+
+export async function unifiedPaymentSchema(db:Connection):Promise<UnifiedPaymentSchema> {
+  try {
+    const [{rows:meta},{rows:cols}]=await Promise.all([
+      db.query(`SELECT to_regclass('d4u_payment_intent') IS NOT NULL AS installed,
+        to_regclass('order_cart') IS NOT NULL AS has_order_cart`),
+      db.query(`SELECT attname FROM pg_attribute
+        WHERE attrelid=to_regclass('d4u_payment_intent') AND attnum>0 AND NOT attisdropped
+          AND attname IN ('intent_no','gateway_order_no')`),
+    ])
+    const names=new Set(cols.map((r:{attname:string})=>r.attname))
+    return {
+      installed:meta[0]?.installed===true,
+      hasIntentNo:names.has('intent_no'),
+      hasGatewayOrderNo:names.has('gateway_order_no'),
+      hasOrderCart:meta[0]?.has_order_cart===true,
+    }
+  } catch (error) {
+    if ((error as {code?:string})?.code==='42P01')
+      return {installed:false,hasIntentNo:false,hasGatewayOrderNo:false,hasOrderCart:false}
+    throw error
+  }
+}
+
 export async function blockedByUnified(db:Connection,keys:string[],except?:string,lock=false,includeUnpaid=true) {
   if (!await hasUnifiedPayments(db)) return false
   if (lock) await lockTarget(db,keys)

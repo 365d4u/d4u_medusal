@@ -1,5 +1,5 @@
 import type { MedusaRequest, MedusaResponse } from "@medusajs/framework/http"
-import { unifiedReference, unifiedWebhook } from '../../../modules/unified-payment/webhooks'
+import { oceanReference, unifiedWebhook } from '../../../modules/unified-payment/webhooks'
 import { oceanXml } from '../../../modules/oceanpayment/protocol'
 import { customIntentNumber, customPaymentWebhook } from '../../../lib/custom-payment-webhooks'
 import { consumeNativeNotice } from '../../../lib/native-payment-webhooks'
@@ -18,7 +18,8 @@ export async function POST(req: MedusaRequest, res: MedusaResponse) {
     return res.status(400).send('notification-rejected')
   }
   try {
-    if (unifiedReference(data.order_number)) return unifiedWebhook(req,res,'ocean',data.order_number,data)
+    const unified = await oceanReference(data.order_number)
+    if (unified) return unifiedWebhook(req,res,'ocean',unified,data)
     if (customIntentNumber(data?.order_number)) return customPaymentWebhook(req, res, 'ocean', data.order_number, data)
     const method = String(data.methods || '').toLowerCase()
     const plan = plans.find(p=>p.method.toLowerCase()===method)

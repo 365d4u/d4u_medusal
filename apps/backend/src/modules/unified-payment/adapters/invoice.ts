@@ -51,13 +51,15 @@ export class InvoiceAdapter implements FulfillmentAdapter {
       invoice.tracking_purchases=capturedPurchases(order,'invoice')
     }
     const paymentVersion=Number(record.payment_version??0)
+    const legacyWoo=record.created_by==='api:woo-bill' && /^1\d{5}$/.test(String(record.display_id))
     const revision=sha256(JSON.stringify([String(record.display_id),cents,record.currency_code,paymentVersion,
       record.contact_version??0,record.target_order_id??null]))
     return {type:'invoice',invoice,status,nativeTargetOrderId:order.metadata.target_order_id??null,
       id:order.id,display:String(record.display_id),revision,cents,currency:record.currency_code,
       customer:order.customer_id,owner:order.email,resources:[invoiceKey(order.id)],items:installmentItems(order),
       paid:!['unpaid','failed'].includes(status),plan:{collection:collection.id,paymentVersion,
-        targetOrderId:record.target_order_id??null,exempt:order.metadata.no_ocean_limit===true}}
+        targetOrderId:record.target_order_id??null,exempt:order.metadata.no_ocean_limit===true,
+        ...(legacyWoo?{legacyWoo:true}:{})}}
   }
   async resolve({target,contact}:UnifiedResolve,create?:UnifiedCreate):Promise<Quote> {
     if (target.kind!=='invoice' && target.kind!=='legacy_invoice') absent()

@@ -104,6 +104,8 @@ export interface PaymentBillListItem extends PaymentBillRef {
   risk_status: PaymentBillRiskStatus
   risk_reasons: string[]
   gateway: string | null
+  gateway_order_no?: string | null
+  intent_no?: string | null
   transaction_id: string | null
   paypal_order_id: string | null
   recipient_email: string | null
@@ -178,6 +180,8 @@ export interface PaymentBillAttempt {
   canceled_at: string | null
   deleted_at: string | null
   transaction_id: string | null
+  gateway_order_no?: string | null
+  intent_no?: string | null
   paypal_order_id: string | null
   refund_id: string | null
   receipt: PaymentBillOceanReceipt | null

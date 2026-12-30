@@ -9,6 +9,7 @@ import { sha256 } from '../src/modules/payment-shared/security'
 import { UnifiedPspGateway } from '../src/modules/unified-payment/gateway'
 import { UnifiedPaymentCore } from '../src/modules/unified-payment/core'
 import { Migration20261225070901 } from '../src/modules/unified-payment/migrations/Migration20261225070901'
+import { Migration20261230100000 } from '../src/modules/unified-payment/migrations/Migration20261230100000'
 import type { Quote } from '../src/modules/unified-payment/types'
 
 function xml(row: Record<string, string>) {
@@ -47,6 +48,9 @@ test('Item 1030: ocean_80000 extends clearing_until to 12h, throttles sweep 2m->
   const migration = new Migration20261225070901(null!, null!)
   await migration.up()
   for (const sql of migration.getQueries()) await db.exec(String(sql))
+  const migration2 = new Migration20261230100000(null!, null!)
+  await migration2.up()
+  for (const sql of migration2.getQueries()) await db.exec(String(sql))
   await db.exec(`
     CREATE TABLE d4u_catalog_sale_hold (
       attempt_id text,
@@ -121,7 +125,7 @@ test('Item 1030: ocean_80000 extends clearing_until to 12h, throttles sweep 2m->
     }
     const intentRow = (
       await db.query<{ provider_session_id: string }>(
-        'SELECT provider_session_id FROM d4u_payment_intent WHERE intent_no=$1',
+        'SELECT provider_session_id FROM d4u_payment_intent WHERE gateway_order_no=$1 OR intent_no=$1',
         [f.order_number]
       )
     ).rows[0]
@@ -245,13 +249,13 @@ test('Item 1030: ocean_80000 extends clearing_until to 12h, throttles sweep 2m->
     [created.ref]
   )
   const intentRow1 = (
-    await db.query<{ intent_no: string; provider_session_id: string }>(
-      'SELECT intent_no, provider_session_id FROM d4u_payment_intent WHERE id=$1',
+    await db.query<{ intent_no: string; gateway_order_no: string | null; provider_session_id: string }>(
+      'SELECT intent_no, gateway_order_no, provider_session_id FROM d4u_payment_intent WHERE id=$1',
       [created.ref]
     )
   ).rows[0]
 
-  const approvedView = await send80000Webhook(intentRow1.intent_no, intentRow1.provider_session_id)
+  const approvedView = await send80000Webhook(intentRow1.gateway_order_no ?? intentRow1.intent_no, intentRow1.provider_session_id)
   assert.equal(approvedView.status, 'awaiting_clearing')
   assert.equal(approvedView.clearing_kind, 'ocean_80000')
 
@@ -345,12 +349,12 @@ test('Item 1030: ocean_80000 extends clearing_until to 12h, throttles sweep 2m->
     'idem-1030-2'
   )
   const intentRow2 = (
-    await db.query<{ intent_no: string; provider_session_id: string }>(
-      'SELECT intent_no, provider_session_id FROM d4u_payment_intent WHERE id=$1',
+    await db.query<{ intent_no: string; gateway_order_no: string | null; provider_session_id: string }>(
+      'SELECT intent_no, gateway_order_no, provider_session_id FROM d4u_payment_intent WHERE id=$1',
       [created2.ref]
     )
   ).rows[0]
-  await send80000Webhook(intentRow2.intent_no, intentRow2.provider_session_id)
+  await send80000Webhook(intentRow2.gateway_order_no ?? intentRow2.intent_no, intentRow2.provider_session_id)
 
   // First: payment_results='-1' WITH payment_debitTime must NOT capture
   queryResponse = {

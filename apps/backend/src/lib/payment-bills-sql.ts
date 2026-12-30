@@ -1,10 +1,32 @@
 import { depositSql } from './deposit-bill'
 import { decimal } from '../adapters/order-center-invoices'
 import { installmentApprovedSql, oceanDeclinedSql } from '../modules/payment-shared/ocean-finality'
+import type { UnifiedPaymentSchema } from '../modules/payment-shared/target'
 import { ordinaryOrderSql } from './custom-native-order'
 import { invoiceAttemptSql } from './invoice-payment-protection'
 import { invoiceCaptureCTE } from './invoice-reporting'
 import { KLARNA_INVOICE_PROVIDER } from './invoice-payment-status'
+
+type UnifiedFlags = Pick<UnifiedPaymentSchema, 'installed' | 'hasIntentNo' | 'hasGatewayOrderNo' | 'hasOrderCart'>
+
+function unifiedRefsLateral(flags: UnifiedFlags, whereClause: string) {
+  if (!flags.installed || (!flags.hasIntentNo && !flags.hasGatewayOrderNo)) {
+    return 'SELECT NULL::text AS gateway_order_no,NULL::text AS intent_no,NULL::text AS search_ids'
+  }
+  const gw = flags.hasGatewayOrderNo ? 'u.gateway_order_no' : 'NULL::text'
+  const intent = flags.hasIntentNo ? 'u.intent_no' : 'NULL::text'
+  const gwOrder = flags.hasGatewayOrderNo ? '(u.gateway_order_no IS NOT NULL) DESC,' : ''
+  return `SELECT
+    (array_agg(${gw} ORDER BY (u.status='settled') DESC,
+      (u.status IN ('captured_pending_fulfillment','manual_review_required','awaiting_clearing')) DESC,
+      ${gwOrder} u.created_at DESC, u.id DESC))[1] AS gateway_order_no,
+    (array_agg(${intent} ORDER BY (u.status='settled') DESC,
+      (u.status IN ('captured_pending_fulfillment','manual_review_required','awaiting_clearing')) DESC,
+      u.created_at DESC, u.id DESC))[1] AS intent_no,
+    string_agg(concat_ws(' ',${gw},${intent}),' ') AS search_ids
+  FROM d4u_payment_intent u
+  WHERE u.business_env=$1 AND (${whereClause})`
+}
 
 // Only explicitly public fields can participate in a search. In particular never
 // stringify a payment, a Woo order, a binding, or an entire metadata object.
@@ -22,7 +44,7 @@ const nativeSearch = match(`o.display_id,o.id,o.email,i.payload->>'email',i.payl
   o.metadata->>'delivery_no',o.metadata->>'tracking_number',o.metadata->>'woo_bill_number',
   ${addressFields('to_jsonb(ba)')},${addressFields('to_jsonb(sa)')},
   f.contact->>'email',${addressFields("(f.contact->'billing_address')")},${addressFields("(f.contact->'shipping_address')")},
-  pay.ids,attempt.ids,ev.ids,(SELECT string_agg(g.psp_refund_id,' ') FROM d4u_payment_refund_guard g
+  pay.ids,attempt.ids,ev.ids,upi_refs.search_ids,(SELECT string_agg(g.psp_refund_id,' ') FROM d4u_payment_refund_guard g
     JOIN payment p ON p.payment_session_id=g.session_id WHERE g.business_env=$1 AND p.payment_collection_id=pc.id),
   (SELECT string_agg(l.title,' ') FROM order_item oi JOIN order_line_item l ON l.id=oi.item_id AND l.deleted_at IS NULL
     WHERE oi.order_id=o.id AND oi.version=o.version AND oi.deleted_at IS NULL)`)
@@ -44,7 +66,7 @@ const wooSearch = match(`n.number,n.transaction_id,n.method,n.attempt_ids,n.payp
 
 // Extend the existing running-sum report with the winning payment and its
 // timestamp provenance. Never join raw refunds to raw captures (fan-out).
-function nativeSql(search: boolean, unified: boolean) {
+function nativeSql(search: boolean, unified: UnifiedFlags) {
   const currentAttempt = `coalesce(a.data->>'invoice_payment_version','0')=coalesce(i.payload->>'payment_version','0')
     AND (i.payload->>'payment_provider' IS NULL OR i.payload->>'payment_provider'=a.provider_id)`
   // A detail lookup still needs migration counterparts. Compute running
@@ -68,6 +90,8 @@ function nativeSql(search: boolean, unified: boolean) {
       coalesce(pay.provider,CASE WHEN upi.active THEN upi.provider_id END,attempt.provider,i.payload->>'payment_provider') AS gateway,
       CASE WHEN s.winner IS NOT NULL THEN pay.tx ELSE coalesce(pay.tx,attempt.tx) END AS tx,
       CASE WHEN s.winner IS NOT NULL THEN pay.paypal ELSE coalesce(pay.paypal,attempt.paypal) END AS paypal,
+      coalesce(upi_refs.gateway_order_no,pay.ocean_order_no,attempt.ocean_order_no) AS gateway_order_no,
+      upi_refs.intent_no AS intent_no,
       pay.transactions,coalesce(${decimal("i.payload->>'amount'")},0) AS gross,coalesce(s.captured,0) AS captured,
       coalesce(ref.amount,pc.refunded_amount,0) AS refunded,
       CASE WHEN s.paid_at IS NOT NULL THEN 'paid'
@@ -106,8 +130,9 @@ function nativeSql(search: boolean, unified: boolean) {
     FROM records i JOIN "order" o ON o.id=i.payload->>'order_id' AND o.deleted_at IS NULL
     LEFT JOIN payment_collection pc ON pc.id=i.payload->>'payment_collection_id' AND pc.deleted_at IS NULL
     LEFT JOIN settlements s ON s.payment_collection_id=i.payload->>'payment_collection_id'
-    LEFT JOIN LATERAL (${unified ? invoiceAttemptSql('o.id') :
+    LEFT JOIN LATERAL (${unified.installed ? invoiceAttemptSql('o.id') :
       'SELECT NULL::text AS provider_id,NULL::text AS protection,false AS active'}) upi ON true
+    LEFT JOIN LATERAL (${unifiedRefsLateral(unified, "u.target_type='invoice' AND u.target_id=o.id")}) upi_refs ON true
     LEFT JOIN order_address ba ON ba.id=o.billing_address_id AND ba.deleted_at IS NULL
     LEFT JOIN order_address sa ON sa.id=o.shipping_address_id AND sa.deleted_at IS NULL
     LEFT JOIN LATERAL (
@@ -131,6 +156,8 @@ function nativeSql(search: boolean, unified: boolean) {
           (SELECT 1 FROM capture c WHERE c.payment_id=p.id AND c.deleted_at IS NULL)) AS transactions,
         (array_agg(CASE WHEN p.provider_id='pp_paypal_paypal' THEN p.data#>>'{binding,order_id}' END
           ORDER BY (p.id=s.winner) DESC,p.created_at DESC))[1] AS paypal,
+        (array_agg(r.payload->>'order_number' ORDER BY (p.id=s.winner) DESC,p.created_at DESC)
+          FILTER (WHERE r.payload->>'order_number' IS NOT NULL))[1] AS ocean_order_no,
         bool_or(p.canceled_at IS NULL) AS active,
         string_agg(concat_ws(' ',${publicIds('p')},r.payload->>'payment_id',r.payload->>'order_number'),' ') AS ids
       FROM payment p LEFT JOIN d4u_content_record r ON r.key='ocean-receipt:'||p.payment_session_id AND r.deleted_at IS NULL
@@ -140,6 +167,8 @@ function nativeSql(search: boolean, unified: boolean) {
       SELECT (array_agg(a.provider_id ORDER BY a.created_at DESC))[1] AS provider,
         (array_agg(a.data#>>'{binding,order_id}' ORDER BY a.created_at DESC) FILTER (WHERE a.provider_id='pp_paypal_paypal'))[1] AS paypal,
         (array_agg(r.payload->>'payment_id' ORDER BY a.created_at DESC))[1] AS tx,
+        (array_agg(r.payload->>'order_number' ORDER BY a.created_at DESC)
+          FILTER (WHERE r.payload->>'order_number' IS NOT NULL))[1] AS ocean_order_no,
         bool_or(${currentAttempt} AND a.data->>'mode'='installment' AND a.status NOT IN ('error','canceled')
           AND ${installmentApprovedSql('r.payload','a')} AND ${decimal("r.payload->>'order_amount'")}=pc.amount) AS approved,
         bool_or((a.status='pending_authorization' AND NOT coalesce(${oceanDeclinedSql('r.payload','a.id')},false))
@@ -277,9 +306,14 @@ function legacySql(search: boolean, both: boolean, selected: boolean) {
 
 // One row per formal checkout. Aggregate captures and refunds independently
 // per payment before rolling up collections, including multi-payment orders.
-function checkoutSql(search:boolean,selected:boolean) {
+function checkoutSql(search:boolean,selected:boolean,unified:UnifiedFlags) {
   const term=match(`o.id,o.display_id,o.email,o.customer_id,d.order_no,d.customer_no,identity.customer_no,
+    o.metadata->>'gateway_order_no',o.metadata->>'gateway_base_order_no',upi_refs.search_ids,
     pay.search_ids,${addressFields('to_jsonb(ba)')},${addressFields('to_jsonb(sa)')}`)
+  const checkoutUpiWhere = unified.hasOrderCart
+    ? `u.fulfilled_order_id=o.id OR (u.target_type='cart' AND EXISTS (SELECT 1 FROM order_cart oc
+         WHERE oc.cart_id=u.target_id AND oc.order_id=o.id AND oc.deleted_at IS NULL))`
+    : `u.fulfilled_order_id=o.id`
   return `SELECT 'standard_checkout'::text source,o.display_id::text number,o.display_id::text ref,o.id medusa_id,
     o.created_at,CASE WHEN pay.captured>=pay.gross AND pay.gross>0 THEN pay.paid_at END paid_at,
     CASE WHEN pay.captured>=pay.gross AND pay.gross>0 THEN pay.basis ELSE 'unpaid' END basis,
@@ -293,11 +327,14 @@ function checkoutSql(search:boolean,selected:boolean) {
     NULL::text woo_number,'standard_checkout'::text origin,pay.refunded,${search?term:'true'} matches,
     array_remove(ARRAY[CASE WHEN pay.drift OR pay.refunded>pay.captured OR pay.captured>pay.gross
       OR (pay.captured>0 AND pay.captured<pay.gross) THEN 'CHECKOUT_MISMATCH' END,
-      CASE WHEN pay.unresolved THEN 'UNRESOLVED_CAPTURE' END],NULL) issues
+      CASE WHEN pay.unresolved THEN 'UNRESOLVED_CAPTURE' END],NULL) issues,
+    coalesce(upi_refs.gateway_order_no,nullif(trim(o.metadata->>'gateway_order_no'),'')) gateway_order_no,
+    upi_refs.intent_no intent_no
   FROM "order" o
   LEFT JOIN order_address ba ON ba.id=o.billing_address_id AND ba.deleted_at IS NULL
   LEFT JOIN order_address sa ON sa.id=o.shipping_address_id AND sa.deleted_at IS NULL
   LEFT JOIN d4u_order d ON d.medusa_order_id=o.id AND d.deleted_at IS NULL
+  LEFT JOIN LATERAL (${unifiedRefsLateral(unified, checkoutUpiWhere)}) upi_refs ON true
   LEFT JOIN LATERAL (SELECT min(customer_no) customer_no FROM d4u_customer_identity
     WHERE medusa_customer_id=o.customer_id AND status='active' HAVING count(*)=1) identity ON true
   JOIN LATERAL (
@@ -356,6 +393,7 @@ function withLinks(search:boolean,orders:boolean) {
     b.gateway,b.tx,b.paypal,b.info,b.woo_number,b.origin,
     greatest(b.refunded,coalesce(l.provider,0))+coalesce(l.manual,0) refunded,
     b.matches OR ${search && orders?match('l.search_ids'):'false'} matches,b.issues,
+    b.gateway_order_no,b.intent_no,
     l.manual_events,${orders?'l.links':'NULL::jsonb'} links,${orders?'l.customer_no':'NULL::text'} customer_no
   FROM combined b LEFT JOIN LATERAL (
     SELECT -sum(a.delta_cents) FILTER (WHERE a.entry_kind='refund' AND a.manual_refund IS NOT NULL)/100::numeric manual,
@@ -385,11 +423,14 @@ function withLinks(search:boolean,orders:boolean) {
 // Migration decisions precede all filters, including source. A number alone is
 // never an association. An operator with just one grant only queries that source.
 export function billProjection(native: boolean, legacy: boolean, search: boolean, selected: boolean, deposits = false,
-  checkout = false, links = false, orders = false, unified = false) {
+  checkout = false, links = false, orders = false, unified: boolean | UnifiedFlags = false) {
+  const uFlags: UnifiedFlags = typeof unified === 'boolean'
+    ? { installed: unified, hasIntentNo: false, hasGatewayOrderNo: false, hasOrderCart: false }
+    : unified
   const both = native && legacy
   // Keep bind positions stable for both single-source variants.
   const args = 'args AS (SELECT $1::text AS env,$2::text AS term,$3::int[] AS numbers)'
-  const ctes = [native ? nativeSql(search,unified)+', '+args : 'WITH '+args]
+  const ctes = [native ? nativeSql(search,uFlags)+', '+args : 'WITH '+args]
   if (legacy) ctes.push(legacySql(search,both,selected))
   if (both) ctes.push(`migration AS (
     SELECT linked,min(number) AS number,bool_or(collected) AS paid,bool_or(receipt_debit AND NOT same_capture) AS different,
@@ -398,30 +439,36 @@ export function billProjection(native: boolean, legacy: boolean, search: boolean
     FROM legacy WHERE linked IS NOT NULL GROUP BY linked
   )`)
   const branches: string[] = []
-  if (checkout) branches.push(checkoutSql(search,selected))
+  if (checkout) branches.push(checkoutSql(search,selected,uFlags))
   if (native) branches.push(`SELECT 'medusa_invoice'::text AS source,a.number,a.number AS ref,a.medusa_id,
       a.created_at,a.paid_at,a.basis,a.gross,a.captured,a.state,a.gateway,a.tx,a.paypal,a.info,
       ${both ? `coalesce(m.number,a.woo_number) AS woo_number,CASE WHEN m.linked IS NOT NULL THEN 'woo_migrated' ELSE a.origin END AS origin,
         greatest(a.refunded,m.refunded) AS refunded,a.matches OR coalesce(m.matches,false) AS matches,
         a.issues||array_remove(ARRAY[CASE WHEN m.different THEN 'DUAL_PATH_CAPTURE' END,
-          CASE WHEN m.review THEN 'LEGACY_RECEIPT_REVIEW' END],NULL) AS issues
+          CASE WHEN m.review THEN 'LEGACY_RECEIPT_REVIEW' END],NULL) AS issues,
+        a.gateway_order_no,a.intent_no
         FROM native a LEFT JOIN migration m ON m.linked=a.medusa_id
         WHERE a.paid_at IS NOT NULL OR a.captured>0 OR NOT coalesce(m.paid,false)` :
-        `a.woo_number,a.origin,a.refunded,a.matches,a.issues FROM native a`}`)
+        `a.woo_number,a.origin,a.refunded,a.matches,a.issues,a.gateway_order_no,a.intent_no FROM native a`}`)
   if (legacy) branches.push(`SELECT 'woo_legacy'::text AS source,number,ref,linked AS medusa_id,
       created_at,paid_at,basis,gross,CASE WHEN collected THEN gross ELSE 0 END AS captured,state,gateway,tx,paypal,NULL::jsonb AS info,
       number AS woo_number,CASE WHEN linked IS NULL THEN 'woo_legacy' ELSE 'woo_migrated' END AS origin,
       refunded,matches OR native_matches AS matches,
-      CASE WHEN native_paid AND collected THEN array_append(issues,'DUAL_PATH_CAPTURE') ELSE issues END AS issues
+      CASE WHEN native_paid AND collected THEN array_append(issues,'DUAL_PATH_CAPTURE') ELSE issues END AS issues,
+      NULL::text AS gateway_order_no,NULL::text AS intent_no
     FROM legacy WHERE linked IS NULL OR (collected AND (NOT native_paid OR (receipt_debit AND NOT same_capture)))`)
   if (deposits) {
     ctes.push(`deposits AS MATERIALIZED (${depositSql(selected ? 'selected' : 'list')})`)
-    const term = match(`number,ref,info->>'custom_order_no',info->>'customer_email',info->>'customer_name',info->>'customer_phone',info->>'preferred_contact',
-      regexp_replace(info->>'customer_phone','[^0-9]','','g'),info->>'reference_product_title',info->>'reference_product_sku'`)
-    branches.push(`SELECT 'self_serve_deposit'::text AS source,number,ref,medusa_id,created_at,paid_at,
-      'payment_captured_at'::text AS basis,gross,gross AS captured,'paid'::text AS state,gateway,tx,NULL::text AS paypal,info,
-      NULL::text AS woo_number,'self_serve_deposit'::text AS origin,refunded,${search ? term : 'true'} AS matches,
-      CASE WHEN refunded>gross THEN ARRAY['INVOICE_MISMATCH'] ELSE ARRAY[]::text[] END AS issues FROM deposits`)
+    const term = match(`d.number,d.ref,d.tx,upi_refs.search_ids,d.info->>'custom_order_no',d.info->>'customer_email',d.info->>'customer_name',d.info->>'customer_phone',d.info->>'preferred_contact',
+      regexp_replace(d.info->>'customer_phone','[^0-9]','','g'),d.info->>'reference_product_title',d.info->>'reference_product_sku'`)
+    branches.push(`SELECT 'self_serve_deposit'::text AS source,d.number,d.ref,d.medusa_id,d.created_at,d.paid_at,
+      'payment_captured_at'::text AS basis,d.gross,d.gross AS captured,'paid'::text AS state,d.gateway,d.tx,NULL::text AS paypal,d.info,
+      NULL::text AS woo_number,'self_serve_deposit'::text AS origin,d.refunded,${search ? term : 'true'} AS matches,
+      CASE WHEN d.refunded>d.gross THEN ARRAY['INVOICE_MISMATCH'] ELSE ARRAY[]::text[] END AS issues,
+      upi_refs.gateway_order_no,upi_refs.intent_no
+      FROM deposits d
+      LEFT JOIN LATERAL (${unifiedRefsLateral(uFlags,
+        `(u.target_type='payment_card' AND u.target_id=d.payment_card_id) OR u.id=d.payment_intent_id`)}) upi_refs ON true`)
   }
   return ctes.join(',\n') + `, combined AS (${branches.join('\nUNION ALL\n')}), bills AS (
     SELECT *,source||':'||ref AS bill_key,

@@ -311,6 +311,15 @@ export function getBillPaymentMethodLabel(
   return translateBillGateway(row.gateway, locale)
 }
 
+export function getBillGatewayOrderRef(
+  row: Pick<PaymentBillListItem, 'gateway_order_no' | 'intent_no'>
+): string | null {
+  const primary = row.gateway_order_no?.trim()
+  if (primary) return primary
+  const legacy = row.intent_no?.trim()
+  return legacy || null
+}
+
 export function translateReceiptEventState(
   state: PaymentBillReceiptEvent['state'] | string,
   locale: AdminLocale = 'zh-CN'

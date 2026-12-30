@@ -40,6 +40,7 @@ import {
   getAuthorizedBillSources,
   billListTimeHint,
   billSearchSubmission,
+  getBillGatewayOrderRef,
   getBillPaymentMethodLabel,
   getLinkedOrderRefsFromBill,
   isBillPdfExportable,
@@ -1061,8 +1062,8 @@ function PaymentBillsContent() {
                   value={searchInput}
                   onChange={e => setSearchInput(e.target.value)}
                   placeholder={t(
-                    '单号 / CD 订单号 / 客户号 / 邮箱 / 交易号...',
-                    'Bill #, CD order #, customer #, email, tx ID...'
+                    '单号 / 支付方单号 / CD 订单号 / 客户号 / 邮箱 / 交易号...',
+                    'Bill #, gateway order #, CD order #, customer #, email, tx ID...'
                   )}
                   className="pl-8 pr-8 h-9 text-xs bg-background"
                   data-testid="bills-search-input"
@@ -1418,6 +1419,7 @@ function PaymentBillsContent() {
                     const exportable = isBillPdfExportable(row)
                     const selected = exportable && selectedMap.has(row.bill_key)
                     const txId = row.transaction_id || row.paypal_order_id
+                    const gatewayOrderRef = getBillGatewayOrderRef(row)
                     const primaryEmail = row.payer_email || row.recipient_email
                     const displayLabel = formatBillNumber(row.source, row.display_number)
                     const linkedOrders = getLinkedOrderRefsFromBill(row)
@@ -1528,10 +1530,42 @@ function PaymentBillsContent() {
                             </div>
                           )}
                         </TableCell>
-                        <TableCell className="px-2.5 max-w-[140px]">
+                        <TableCell className="px-2.5 max-w-[180px]">
                           <div className="text-xs text-foreground truncate">
                             {getBillPaymentMethodLabel(row, locale)}
                           </div>
+                          {gatewayOrderRef && (
+                            <div
+                              className="flex items-center gap-1 text-[11px] text-foreground mt-0.5"
+                              onClick={e => e.stopPropagation()}
+                              data-testid={`bill-gateway-order-${row.bill_key}`}
+                            >
+                              <span className="text-[10px] text-muted-foreground shrink-0">
+                                {t('支付方单号', 'Gateway #')}
+                              </span>
+                              <span className="font-mono font-medium truncate">
+                                {gatewayOrderRef.length > 18 ? truncateId(gatewayOrderRef, 8, 5) : gatewayOrderRef}
+                              </span>
+                              <button
+                                type="button"
+                                className="text-muted-foreground hover:text-foreground shrink-0 cursor-pointer"
+                                onClick={() =>
+                                  void handleCopyText(
+                                    `gw-${row.bill_key}`,
+                                    gatewayOrderRef,
+                                    t('支付方单号已复制', 'Gateway order # copied')
+                                  )
+                                }
+                                aria-label={t('复制支付方单号', 'Copy gateway order #')}
+                              >
+                                {copiedKey === `gw-${row.bill_key}` ? (
+                                  <Check className="h-3 w-3 text-emerald-600" />
+                                ) : (
+                                  <Copy className="h-3 w-3" />
+                                )}
+                              </button>
+                            </div>
+                          )}
                           {txId ? (
                             <div
                               className="flex items-center gap-1 text-[11px] text-muted-foreground mt-0.5"
@@ -1557,9 +1591,9 @@ function PaymentBillsContent() {
                                 )}
                               </button>
                             </div>
-                          ) : (
+                          ) : !gatewayOrderRef ? (
                             <div className="text-[11px] text-muted-foreground">—</div>
-                          )}
+                          ) : null}
                         </TableCell>
                         <TableCell className="px-2.5 max-w-[175px]">
                           <div className="text-xs text-foreground truncate">
@@ -1660,6 +1694,7 @@ function PaymentBillsContent() {
                 const exportable = isBillPdfExportable(row)
                 const selected = exportable && selectedMap.has(row.bill_key)
                 const primaryEmail = row.payer_email || row.recipient_email
+                const gatewayOrderRef = getBillGatewayOrderRef(row)
                 const displayLabel = formatBillNumber(row.source, row.display_number)
                 const linkedOrders = getLinkedOrderRefsFromBill(row)
                 return (
@@ -1769,7 +1804,10 @@ function PaymentBillsContent() {
                         {row.customer_no ? `${row.customer_no} · ` : ''}
                         {primaryEmail || row.customer_name || '—'}
                       </span>
-                      <span className="shrink-0">{getBillPaymentMethodLabel(row, locale)}</span>
+                      <span className="shrink-0">
+                        {getBillPaymentMethodLabel(row, locale)}
+                        {gatewayOrderRef ? ` · ${gatewayOrderRef.length > 18 ? truncateId(gatewayOrderRef, 8, 5) : gatewayOrderRef}` : ''}
+                      </span>
                     </div>
                   </div>
                 )

@@ -39,6 +39,7 @@ export function depositSql(mode: 'list' | 'selected' | 'notice') {
     : 'true'
   return `SELECT o.id AS ref,n.display_id::text AS number,o.medusa_order_id AS medusa_id,o.created_at,t.paid_at,
     t.id AS capture_id,t.provider AS gateway,t.provider_payment_id AS tx,
+    t.payment_card_id AS payment_card_id,t.metadata_json->>'payment_intent_id' AS payment_intent_id,
     t.amount_cents::numeric/100 AS gross,coalesce(r.amount,0)::numeric/100 AS refunded,
     jsonb_build_object(
       'currency_code',t.currency_code,'order_status',o.status,'custom_order_no',o.order_no,

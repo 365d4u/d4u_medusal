@@ -7,7 +7,16 @@ import {sha256} from '../src/modules/payment-shared/security'
 import {UnifiedPspGateway} from '../src/modules/unified-payment/gateway'
 import {UnifiedPaymentCore} from '../src/modules/unified-payment/core'
 import {Migration20261225070901} from '../src/modules/unified-payment/migrations/Migration20261225070901'
+import {Migration20261230100000} from '../src/modules/unified-payment/migrations/Migration20261230100000'
 import type {Quote} from '../src/modules/unified-payment/types'
+
+async function applyUnifiedMigrations(db:PGlite) {
+  for (const M of [Migration20261225070901,Migration20261230100000]) {
+    const m=new M(null!,null!)
+    await m.up()
+    for (const sql of m.getQueries()) await db.exec(String(sql))
+  }
+}
 
 for (const channel of ['klarna','afterpay'] as const) test(channel+' unissued sandbox plans reconcile on replay, replacement and expiry',async t=>{
   const db=new PGlite()
@@ -17,9 +26,7 @@ for (const channel of ['klarna','afterpay'] as const) test(channel+' unissued sa
   process.env={...old,BUSINESS_ENVIRONMENT:'test',COOKIE_SECRET:'cookie-secret',UNIFIED_PAYMENT_CART_ENABLED:'true',
     OCEAN_ENABLED:'true',OCEAN_ENVIRONMENT:'sandbox',OCEAN_ACCOUNT:'main',OCEAN_TERMINAL:'main',OCEAN_SECURE_CODE:'main',
     [prefix+'_ENABLED']:'true',[prefix+'_ACCOUNT']:account,[prefix+'_TERMINAL']:terminal,[prefix+'_SECURE_CODE']:code}
-  const migration=new Migration20261225070901(null!,null!)
-  await migration.up()
-  for (const sql of migration.getQueries()) await db.exec(String(sql))
+  await applyUnifiedMigrations(db)
   await db.exec('CREATE TABLE d4u_catalog_sale_hold(attempt_id text,status text,deleted_at timestamptz,updated_at timestamptz)')
   await db.exec('CREATE TABLE d4u_payment_gateway_evidence(business_env text,session_id text)')
   // Exercise the real intent, hold and sweep SQL. No legacy sessions or contact store in this fixture.
@@ -195,9 +202,7 @@ test('signed Ocean payment_results=17 with payment_id releases inspect, cancel a
   process.env={...old,BUSINESS_ENVIRONMENT:'test',COOKIE_SECRET:'cookie-secret',UNIFIED_PAYMENT_CART_ENABLED:'true',
     OCEAN_ENABLED:'true',OCEAN_ENVIRONMENT:'sandbox',OCEAN_ACCOUNT:'main',OCEAN_TERMINAL:'main',OCEAN_SECURE_CODE:'main',
     OCEAN_KLARNA_ENABLED:'true',OCEAN_KLARNA_ACCOUNT:account,OCEAN_KLARNA_TERMINAL:terminal,OCEAN_KLARNA_SECURE_CODE:code}
-  const migration=new Migration20261225070901(null!,null!)
-  await migration.up()
-  for (const sql of migration.getQueries()) await db.exec(String(sql))
+  await applyUnifiedMigrations(db)
   await db.exec('CREATE TABLE d4u_catalog_sale_hold(attempt_id text,status text,deleted_at timestamptz,updated_at timestamptz)')
   await db.exec('CREATE TABLE d4u_payment_gateway_evidence(business_env text,session_id text)')
   const query=async(sql:string,args?:any[])=>{
@@ -315,9 +320,7 @@ test('B1/B2/B3: unconfirmed Ocean 40016/-1, sandbox card/ApplePay, PayPal transi
     OCEAN_APPLEPAY_TERMINAL:apTerm,OCEAN_APPLEPAY_SECURE_CODE:apCode,APPLEPAY_ENABLED:'true',
     OCEAN_KLARNA_ENABLED:'true',OCEAN_KLARNA_ACCOUNT:kAcc,OCEAN_KLARNA_TERMINAL:kTerm,OCEAN_KLARNA_SECURE_CODE:kCode,
     PAYPAL_ENABLED:'true',PAYPAL_ENVIRONMENT:'sandbox',PAYPAL_CLIENT_ID:'pp-id',PAYPAL_CLIENT_SECRET:'pp-sec',PAYPAL_WEBHOOK_ID:'pp-hook'}
-  const migration=new Migration20261225070901(null!,null!)
-  await migration.up()
-  for (const sql of migration.getQueries()) await db.exec(String(sql))
+  await applyUnifiedMigrations(db)
   await db.exec('CREATE TABLE d4u_catalog_sale_hold(attempt_id text,status text,deleted_at timestamptz,updated_at timestamptz,expires_at timestamptz)')
   await db.exec(`CREATE TABLE d4u_payment_gateway_evidence(
     id bigserial PRIMARY KEY,business_env text NOT NULL,gateway_family text NOT NULL,psp_transaction_id text NOT NULL,
@@ -374,7 +377,7 @@ test('B1/B2/B3: unconfirmed Ocean 40016/-1, sandbox card/ApplePay, PayPal transi
       return new Response('<response>'+xml({...reply,signValue:sha256(Object.values(reply).join('')+cred.code)})+'</response>')
     }
     if (oceanQueryMode==='empty') return new Response('<response/>')
-    const saved=(await db.query('SELECT provider_session_id FROM d4u_payment_intent WHERE intent_no=$1',[f.order_number])).rows[0] as any
+    const saved=(await db.query('SELECT provider_session_id FROM d4u_payment_intent WHERE gateway_order_no=$1 OR intent_no=$1',[f.order_number])).rows[0] as any
     const pid=saved?.provider_session_id?.startsWith('TR')?saved.provider_session_id:'OC'+String(tradeSeq++).padStart(6,'0')
     const row={account:cred.account,terminal:cred.terminal,order_number:f.order_number,order_currency:'USD',order_amount:'399.00',
       order_sourceUrl:'',payment_id:pid,payment_results:'-1',payment_dateTime:'',auth_status:oceanQueryMode==='auth1'?'1':'0'}
@@ -482,19 +485,19 @@ test('B1/B2/B3: unconfirmed Ocean 40016/-1, sandbox card/ApplePay, PayPal transi
     body.signValue=sha256(fields.map(k=>body[k]).join('')+kCode)
     return {body,headers:{}}
   }
-  const late80000=await core.handleOceanWebhook(signNotice(k1Row.intent_no,k1Row.provider_session_id,'-1','80000:Approved'))
+  const late80000=await core.handleOceanWebhook(signNotice(k1Row.gateway_order_no??k1Row.intent_no,k1Row.provider_session_id,'-1','80000:Approved'))
   assert.equal(late80000.status,'awaiting_clearing')
   //    b) second cancelled Klarna k2 receiving late 80000 while k1 is ALREADY awaiting_clearing -> manual_review_required!
   const k2Row=(await db.query('SELECT * FROM d4u_payment_intent WHERE id=$1',[k2.ref])).rows[0] as any
-  const conflict80000=await core.handleOceanWebhook(signNotice(k2Row.intent_no,k2Row.provider_session_id,'-1','80000:Approved'))
+  const conflict80000=await core.handleOceanWebhook(signNotice(k2Row.gateway_order_no??k2Row.intent_no,k2Row.provider_session_id,'-1','80000:Approved'))
   assert.equal(conflict80000.status,'manual_review_required')
   assert.equal(conflict80000.error?.code,'CONCURRENT_APPROVAL')
   //    c) late real capture webhook on k1 settles the order cleanly (zero lost capture!)
-  const settled=await core.handleOceanWebhook(signNotice(k1Row.intent_no,k1Row.provider_session_id,'1','0000:Approved'))
+  const settled=await core.handleOceanWebhook(signNotice(k1Row.gateway_order_no??k1Row.intent_no,k1Row.provider_session_id,'1','0000:Approved'))
   assert.equal(settled.status,'settled')
   assert.equal(fulfilledOrderCount,1)
   //    d) late real capture webhook on k2 after k1 settled isolates as manual_review_required (zero double fulfillment!)
-  const extraCapture=await core.handleOceanWebhook(signNotice(k2Row.intent_no,k2Row.provider_session_id,'1','0000:Approved'))
+  const extraCapture=await core.handleOceanWebhook(signNotice(k2Row.gateway_order_no??k2Row.intent_no,k2Row.provider_session_id,'1','0000:Approved'))
   assert.equal(extraCapture.status,'manual_review_required')
   assert.equal(fulfilledOrderCount,1)
 })
@@ -508,9 +511,7 @@ test('FP-1/FP-2/FP-3: Ocean customer cancel webhooks, code 15, PayPal VOIDED, an
     OCEAN_ENABLED:'true',OCEAN_ENVIRONMENT:'sandbox',OCEAN_ACCOUNT:'o-acc',OCEAN_TERMINAL:'o-term',OCEAN_SECURE_CODE:'o-sec',OCEAN_PUBLIC_KEY:'pub',
     OCEAN_AFTERPAY_ENABLED:'true',OCEAN_AFTERPAY_ACCOUNT:aAcc,OCEAN_AFTERPAY_TERMINAL:aTerm,OCEAN_AFTERPAY_SECURE_CODE:aCode,
     PAYPAL_ENABLED:'true',PAYPAL_ENVIRONMENT:'sandbox',PAYPAL_CLIENT_ID:'pp-id',PAYPAL_CLIENT_SECRET:'pp-sec',PAYPAL_WEBHOOK_ID:'pp-hook'}
-  const migration=new Migration20261225070901(null!,null!)
-  await migration.up()
-  for (const sql of migration.getQueries()) await db.exec(String(sql))
+  await applyUnifiedMigrations(db)
   await db.exec('CREATE TABLE d4u_catalog_sale_hold(attempt_id text,status text,deleted_at timestamptz,updated_at timestamptz,expires_at timestamptz)')
   await db.exec('CREATE TABLE d4u_payment_gateway_evidence(business_env text,session_id text)')
   const query=async(sql:string,args?:any[])=>{
@@ -547,7 +548,7 @@ test('FP-1/FP-2/FP-3: Ocean customer cancel webhooks, code 15, PayPal VOIDED, an
         order_notes:'',payment_id:pid,pay_url:'https://test-secure.oceanpayment.com/redirect',pay_results:'1',pay_details:'0000:Success'}
       return new Response('<respon>'+xml({...reply,signValue:sha256(Object.values(reply).join('')+aCode)})+'</respon>')
     }
-    const saved=(await db.query('SELECT provider_session_id FROM d4u_payment_intent WHERE intent_no=$1',[f.order_number])).rows[0] as any
+    const saved=(await db.query('SELECT provider_session_id FROM d4u_payment_intent WHERE gateway_order_no=$1 OR intent_no=$1',[f.order_number])).rows[0] as any
     const row={account:aAcc,terminal:aTerm,order_number:f.order_number,order_currency:'USD',order_amount:'399.00',
       order_sourceUrl:'',payment_id:saved.provider_session_id,payment_results:queryResult,payment_dateTime:'',auth_status:'0'}
     return new Response('<response><paymentInfo>'+xml({...row,signValue:sha256(Object.values(row).join('')+aCode)})+'</paymentInfo></response>')
@@ -582,7 +583,7 @@ test('FP-1/FP-2/FP-3: Ocean customer cancel webhooks, code 15, PayPal VOIDED, an
     const intentView=await create('afterpay',key)
     const row=(await db.query('SELECT * FROM d4u_payment_intent WHERE id=$1',[intentView.ref])).rows[0] as any
     logs.length=0
-    const res=await core.handleOceanWebhook(signAfterpayWebhook(row.intent_no,row.provider_session_id,details))
+    const res=await core.handleOceanWebhook(signAfterpayWebhook(row.gateway_order_no??row.intent_no,row.provider_session_id,details))
     assert.equal(res.status,'cancelled')
     assert.equal(res.error,null)
     assert.equal(res.safe_to_retry,true)
@@ -604,7 +605,7 @@ test('FP-1/FP-2/FP-3: Ocean customer cancel webhooks, code 15, PayPal VOIDED, an
   const dec=await create('afterpay','ap-decline')
   const decRow=(await db.query('SELECT * FROM d4u_payment_intent WHERE id=$1',[dec.ref])).rows[0] as any
   logs.length=0
-  const decRes=await core.handleOceanWebhook(signAfterpayWebhook(decRow.intent_no,decRow.provider_session_id,'80010:Transaction Do Not Honour'))
+  const decRes=await core.handleOceanWebhook(signAfterpayWebhook(decRow.gateway_order_no??decRow.intent_no,decRow.provider_session_id,'80010:Transaction Do Not Honour'))
   assert.equal(decRes.status,'failed')
   assert.equal(decRes.error?.code,'PAYMENT_FAILED')
   const decDiag=JSON.parse(logs.find(l=>l.includes('unified_payment_ocean_non_success_webhook'))!)

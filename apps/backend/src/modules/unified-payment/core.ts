@@ -21,6 +21,7 @@ import { absent, changed, enabled, isCustom, isPlan, PaymentError, provider, ret
 import { lockPaymentTargets } from '../payment-shared/cart-protection'
 import { hasUnifiedPayments, lockTarget } from '../payment-shared/target'
 import { proveUnpaid, type LegacyBatch } from './legacy-retirement'
+import { allocateGatewayOrderNo, baseOrderNoFromGateway } from './order-ref'
 import { current, freeze, guardLegacy, intent, retire, transaction } from './store'
 
 type AdapterFor=(type:Intent['target_type'])=>FulfillmentAdapter
@@ -147,18 +148,20 @@ export class UnifiedPaymentCore {
         if (probe) return {probe}
         const id='upi_'+randomBytes(18).toString('base64url')
         const no='d4u_pi_'+randomBytes(14).toString('hex')
+        const allocated=await allocateGatewayOrderNo(db,this.env,q)
+        const gatewayOrderNo=allocated?.gatewayOrderNo??null
         const expires=new Date(Math.min(q.expires?.getTime()??Infinity,Date.now()+(q.type==='cart'?15:30)*60000))
         const {rows:[row]}=await db.query<Intent>(`INSERT INTO d4u_payment_intent
           (id,business_env,intent_no,target_type,target_id,target_display_ref,target_revision,resource_keys,plan_json,
            customer_id,owner_email,payer_email,channel,provider_id,amount_cents,currency_code,idempotency_key,request_fingerprint,
            payment_config_version,environment_config_json,return_token_hash,return_until,capability_hash,platform,cancel_path,
-           expires_at,next_recovery_at)
+           expires_at,gateway_order_no,next_recovery_at)
           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,now()+interval '2 hours',
-            $22,$23,$24,$25,now()+interval '30 seconds') RETURNING *`,
+            $22,$23,$24,$25,$26,now()+interval '30 seconds') RETURNING *`,
           [id,this.env,no,q.type,q.id,q.display,q.revision,q.resources,q.plan,q.customer,q.owner,q.contact!.email,r.channel,
            checkoutProviderId(provider(r.channel)),q.cents,q.currency,key,fingerprint,config.version,
            config.environmentSnapshot==null?null:JSON.stringify(config.environmentSnapshot),sha256(this.token(id,'urt')),
-           sha256(this.token(id,'upc')),r.platform,r.cancel_path,expires])
+           sha256(this.token(id,'upc')),r.platform,r.cancel_path,expires,gatewayOrderNo])
         await adapter.reserve?.(db,q,row)
         await freeze(db,q,row,this.ctx.payerClient,consentRecord)
         return {row}
@@ -211,7 +214,8 @@ export class UnifiedPaymentCore {
         return issuedView(updated??await intent(pool,i.id))
       } catch (error) {
         const paypal=error instanceof PayPalRequestError || error instanceof PayPalAuthenticationError
-        const duplicate=error instanceof PayPalDuplicateInvoice && i.target_type==='invoice'
+        const hasPayPalInvoice=i.target_type==='invoice' || Boolean(baseOrderNoFromGateway(i.gateway_order_no))
+        const duplicate=error instanceof PayPalDuplicateInvoice && hasPayPalInvoice
         const local=trace.stage==='configuration' || trace.stage==='prepare' || trace.stage==='paypal_oauth'
         const rejected=error instanceof StartRejected || (trace.stage==='paypal_create' && paypal &&
           [400,401,403,404,405,415,422].includes(error.status))
@@ -269,7 +273,10 @@ export class UnifiedPaymentCore {
   async handlePayPalWebhook(no:string,notice:GatewayNotification) {return this.webhook('paypal',no,notice)}
   private async webhook(family:string,no:string,notice:GatewayNotification) {
     const {rows:[i]}=await this.ctx.pool.query<Intent>(
-      'SELECT * FROM d4u_payment_intent WHERE business_env=$1 AND intent_no=$2',[this.env,no])
+      family==='ocean'
+        ? 'SELECT * FROM d4u_payment_intent WHERE business_env=$1 AND (gateway_order_no=$2 OR intent_no=$2)'
+        : 'SELECT * FROM d4u_payment_intent WHERE business_env=$1 AND intent_no=$2',
+      [this.env,no])
     if (!i || (i.channel==='paypal')!==(family==='paypal')) absent()
     if (i.status==='created' && (isPlan(i.channel)||i.channel==='paypal')) throw new PaymentError('SESSION_NOT_READY',503)
     return this.view(await this.advance(i,'webhook',notice))
@@ -372,7 +379,8 @@ export class UnifiedPaymentCore {
       observation=await gateway.inspect(i,{notice,onTradeObserved:()=>{tradeObserved=true},close:retiring && i.status==='awaiting_customer',
         beforeCapture:allowCapture?async()=>{i=await this.beginCapture(i)}:undefined})
     } catch (error) {
-      if (error instanceof PayPalDuplicateInvoice && i.target_type==='invoice') return this.duplicateInvoice(i)
+      if (error instanceof PayPalDuplicateInvoice && (i.target_type==='invoice' || Boolean(baseOrderNoFromGateway(i.gateway_order_no))))
+        return this.duplicateInvoice(i)
       if (error instanceof LostLease) return intent(pool,i.id)
       if (notice) throw error
       if (mode==='cancel' && i.status==='awaiting_customer' && transientInspectError(error))

@@ -5,10 +5,29 @@ import { paypalEventCapture, paypalException } from '../payment-shared/external-
 import { database } from '../payment-shared/security'
 import { paymentCore } from './runtime'
 import { PaymentError } from './types'
-import { unifiedPayPalReference } from './reference'
+import { unifiedPayPalReference, unifiedReference } from './reference'
 export { unifiedReference } from './reference'
 
 // Only picks the verifier. No callback body is trusted before verification.
+export async function oceanReference(no:unknown,db?:Connection) {
+  if (typeof no!=='string' || !no.trim() || no.length>64) return
+  if (unifiedReference(no)) return no
+  if (!db && !process.env.DATABASE_URL) return
+  try {
+    const {rows}=await (db??database(process.env.DATABASE_URL!)).query(
+      `SELECT intent_no FROM d4u_payment_intent
+       WHERE business_env=$1 AND (gateway_order_no=$2 OR intent_no=$2) LIMIT 2`,
+      [businessEnvironment(),no])
+    if (rows.length>1) throw new PaymentError('AMBIGUOUS_REFERENCE')
+    return rows[0]?.intent_no as string|undefined
+  } catch (error) {
+    // A rolling migration must not interrupt legacy notifications.
+    const code=(error as {code?:string})?.code
+    if (code==='42P01' || code==='42703') return
+    throw error
+  }
+}
+
 export async function paypalReference(event:Row,db?:Connection) {
   const r=event?.resource,approval=event?.event_type==='CHECKOUT.ORDER.APPROVED'
   const no=unifiedPayPalReference(r)

@@ -23,6 +23,7 @@ export type VerifiedCapture = { provider_payment_id: string; captured_amount_cen
   payment_method: string; captured_at?: string; installment_metadata?: InstallmentMetadata }
 export type GatewaySession = { id: string; merchant_id?: string; paypal_environment?:string; checkout: Row; recovery?: Recovery }
 export interface PaymentIntent extends Row {
+  oceanOrderNumber?: string
   paypalInvoiceNumber?: string
   id: string; intent_no: string; target_type: 'custom_order' | 'payment_card'
   custom_order_id: string | null; payment_card_id: string | null; customer_id: string; customer_email: string
@@ -105,6 +106,7 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
   const connections = options.connections ?? (revision => paymentConnections(process.env.DATABASE_URL!, revision))
   const enable = options.assertEnabled ?? (id => assertMethodEnabled(id, process.env.DATABASE_URL!))
   const isPaypal = (p: CustomProvider) => p.startsWith('paypal_')
+  const oceanOrderNo = (i: PaymentIntent) => i.oceanOrderNumber ?? i.intent_no
   const oceanCredentials = (c: Connections, p: CustomProvider) => {
     const terminal = p === 'ocean_applepay' ? c.applepay : c.ocean
     const credentials = { account: c.ocean?.account, terminal: terminal?.terminal, code: terminal?.secure_code }
@@ -301,8 +303,9 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
           amountMatches(unit.amount?.value,unit.amount?.currency_code,i.amount_cents,i.currency_code))
       }
       const plan = customPlan(i.payment_provider)
-      if (plan ? session.checkout?.method !== plan.method || session.checkout.mode !== 'installment' : id !== i.intent_no || session.checkout?.mode === 'installment') return false
-      return retiredOcean(await cancelOceanOrder(oceanCredentials(c,i.payment_provider),i.intent_no,
+      const oceanNo = oceanOrderNo(i)
+      if (plan ? session.checkout?.method !== plan.method || session.checkout.mode !== 'installment' : id !== oceanNo || session.checkout?.mode === 'installment') return false
+      return retiredOcean(await cancelOceanOrder(oceanCredentials(c,i.payment_provider),oceanNo,
         i.currency_code.toUpperCase(),formatCentsToMajorString(i.amount_cents),c.ocean.environment === 'production',
         { retirement:true, trade:plan ? id : undefined, send:transport, timeout }))
     },
@@ -347,12 +350,13 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
       const backend = httpOrigin(options.backend ?? process.env.PUBLIC_BACKEND_URL)
       if (!backend) throw new CustomizationError(503, 'PAYMENT_CONFIG_UNAVAILABLE', 'Public backend URL is unavailable')
       const credentials = oceanCredentials(c, i.payment_provider)
-      const input = { id: i.intent_no, amount, currency_code: i.currency_code,
+      const oceanNo = oceanOrderNo(i)
+      const input = { id: oceanNo, amount, currency_code: i.currency_code,
         email: i.payment_card_id ? billing.email : i.customer_email, address: billing, ip, method: paymentMethod, storefront, backUrl: returnUrl.href,
         noticeUrl: backend + '/webhooks/oceanpayment' }
       if (plan) {
         const fields = installmentRequest(credentials, input, plan.method, shipping ?? billing, items ?? [
-          { type: '1', title: '365D4U Jewelry', sku: i.intent_no, quantity: 1, cents: i.amount_cents, tax: 0 },
+          { type: '1', title: '365D4U Jewelry', sku: oceanNo, quantity: 1, cents: i.amount_cents, tax: 0 },
         ])
         ocean?.onDispatch?.()
         const { paymentId, approval_url } = await sendTrade(fields, credentials.code, transport, c.ocean.environment, trace)
@@ -370,11 +374,11 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
           input.backUrl = callback.href
         }
         const fields = oceanSessionFields(credentials, { ...input, publicKey: c.ocean.public_key })
-        return { id: i.intent_no, checkout: { mode: 'embedded', fields, sandbox, method: cardMethod } satisfies CardOceanSession }
+        return { id: oceanNo, checkout: { mode: 'embedded', fields, sandbox, method: cardMethod } satisfies CardOceanSession }
       }
       const fields = oceanHostedSessionFields(credentials, input)
       const action_url = sandbox ? 'https://test-secure.oceanpayment.com/gateway/service/pay' : 'https://secure.oceanpayment.com/gateway/service/pay'
-      return { id: i.intent_no, checkout: { mode: 'hosted', action_url, fields, sandbox, method: paymentMethod } }
+      return { id: oceanNo, checkout: { mode: 'hosted', action_url, fields, sandbox, method: paymentMethod } }
     },
     async closeTrade(i, trade, allowSandbox = false) {
       const c = await pinnedConnections(i)
@@ -382,7 +386,7 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
       if (!trade || isPaypal(i.payment_provider) || (plan
         ? i.provider_session_id !== trade || i.gateway_session_json?.id !== trade
         : !allowSandbox && c.ocean.environment !== 'production')) invalid()
-      return closePendingTrade(oceanCredentials(c,i.payment_provider),i.intent_no,trade,transport,c.ocean.environment)
+      return closePendingTrade(oceanCredentials(c,i.payment_provider),oceanOrderNo(i),trade,transport,c.ocean.environment)
     },
     async capture(i, options = {}) {
       const { notification, authorizeCapture, returning, observe, inspectTrace } = options
@@ -394,9 +398,10 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
       if (isPaypal(i.payment_provider)) return paypalCapture(i, c, notification, authorizeCapture, returning, observe, options)
       const credentials = oceanCredentials(c, i.payment_provider)
       const plan = customPlan(i.payment_provider)
+      const oceanNo = oceanOrderNo(i)
       const embedded = embeddedOcean(i)
-      if (embedded && (i.provider_session_id !== i.intent_no || i.gateway_session_json?.id !== i.intent_no ||
-          i.gateway_session_json.checkout.fields?.order_number !== i.intent_no)) invalid()
+      if (embedded && (i.provider_session_id !== oceanNo || i.gateway_session_json?.id !== oceanNo ||
+          i.gateway_session_json.checkout.fields?.order_number !== oceanNo)) invalid()
       let data: Row
       let capturedAt: string | undefined
       if (notification) {
@@ -404,7 +409,7 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
         const nonTransaction = data.notice_type && data.notice_type !== 'transaction'
         const verify = nonTransaction ? verifyNotificationSignature : verifyNotification
         try { verify(data, credentials.account, credentials.terminal, credentials.code) } catch { invalid() }
-        if (data.order_number !== i.intent_no) invalid()
+        if (data.order_number !== oceanNo) invalid()
         if (nonTransaction) return null
         if (plan) {
           if (!i.provider_session_id) pending()
@@ -413,7 +418,7 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
           } catch { invalid() }
         }
         const state = oceanFinality('notification',data,plan ? {
-          session_id:i.intent_no,method:plan.method,trade_id:i.provider_session_id,
+          session_id:i.intent_no,order_number:oceanNo,method:plan.method,trade_id:i.provider_session_id,
         } : undefined)
         if (!amountMatches(data.order_amount,data.order_currency,i.amount_cents,i.currency_code)) {
           if (options.reportMismatchedCapture && state==='captured')
@@ -433,8 +438,8 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
         if (i.provider_session_id && (session?.id !== i.provider_session_id ||
             (plan ? session.checkout?.mode !== 'installment' || session.checkout.method !== plan.method ||
               i.payment_method !== i.payment_provider
-              : session.checkout?.mode === 'installment' || i.provider_session_id !== i.intent_no))) invalid()
-        const rows = await oceanOrderRequest('check/normal',{order_number:i.intent_no},credentials,
+              : session.checkout?.mode === 'installment' || i.provider_session_id !== oceanNo))) invalid()
+        const rows = await oceanOrderRequest('check/normal',{order_number:oceanNo},credentials,
           c.ocean.environment === 'production',transport,timeout,'card-recovery',undefined,inspectTrace)
         if (!rows.length) { observe({classification:'incomplete_or_empty'}); return null }
         const currency = i.currency_code.toUpperCase()
@@ -445,7 +450,7 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
           return null
         }
         if (options.reportMismatchedCapture && rows.length===1 && oceanFinality('query',rows[0])==='captured' &&
-            rows[0].order_number===i.intent_no && (!plan || rows[0].payment_id===i.provider_session_id) &&
+            rows[0].order_number===oceanNo && (!plan || rows[0].payment_id===i.provider_session_id) &&
             !amountMatches(rows[0].order_amount,rows[0].order_currency,i.amount_cents,i.currency_code))
           return mismatchedCapture(rows[0].payment_id,rows[0].order_amount,rows[0].order_currency,i.payment_provider)
         if (rows.some(row => signedOceanInterfaceBlocked(row, currency, amount)
@@ -485,7 +490,7 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
         if (/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(debitTime))
           capturedAt = debitTime.replace(' ','T') + '+08:00'
       } else {
-        const sale = await oceanOrderRequest('check/normal', { order_number: i.intent_no }, credentials,
+        const sale = await oceanOrderRequest('check/normal', { order_number: oceanNo }, credentials,
           c.ocean.environment === 'production', transport, timeout, returning || embedded,
           embedded ? { amount: formatCentsToMajorString(i.amount_cents), currency: i.currency_code.toUpperCase() } : undefined)
         if (!sale) return null
@@ -497,7 +502,7 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
         if (/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(debitTime))
           capturedAt = debitTime.replace(' ', 'T') + '+08:00'
       }
-      if ((i.provider_session_id && i.provider_session_id !== (plan ? data.payment_id : i.intent_no)) || data.order_number !== i.intent_no ||
+      if ((i.provider_session_id && i.provider_session_id !== (plan ? data.payment_id : oceanNo)) || data.order_number !== oceanNo ||
           !amountMatches(data.order_amount, data.order_currency, i.amount_cents, i.currency_code)) invalid()
       return { provider_payment_id: externalId(data.payment_id), captured_amount_cents: i.amount_cents, captured_at: capturedAt,
         currency_code: i.currency_code, payment_method: plan ? i.payment_provider : i.payment_provider === 'ocean_applepay' ? 'apple_pay' : 'credit_card',

@@ -14,7 +14,7 @@ export type Quote = {
 }
 
 export type Intent = {
-  id:string; business_env:string; intent_no:string; target_type:UnifiedTargetType; target_id:string
+  id:string; business_env:string; intent_no:string; gateway_order_no:string|null; target_type:UnifiedTargetType; target_id:string
   target_display_ref:string; target_revision:string; amount_cents:string; currency_code:string
   resource_keys:string[]; plan_json:Row; customer_id:string|null; owner_email:string|null; payer_email:string
   channel:UnifiedPaymentChannel; provider_id:string; status:UnifiedIntentStatus; platform:UnifiedCreate['platform']

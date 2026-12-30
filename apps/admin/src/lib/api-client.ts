@@ -1772,7 +1772,7 @@ export const adminApi = {
 
   // Finance Reconciliation, Refunds, Outbox
   listPaymentAnomalies(
-    params: { limit?: number; offset?: number } = {},
+    params: { q?: string; limit?: number; offset?: number } = {},
     signal?: AbortSignal
   ): Promise<{ anomalies: PaymentAnomalyRecord[]; limit: number; offset: number }> {
     return requestJson(`/api/admin/payment-reconciliation/anomalies${qs(params)}`, { signal })

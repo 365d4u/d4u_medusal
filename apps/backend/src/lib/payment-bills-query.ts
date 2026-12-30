@@ -8,7 +8,7 @@ import {
   type PaymentBillRef, type PaymentBillsListResponse, type PaymentBillSource,
 } from '../shared/contracts'
 import { invoiceReportDate, INVOICE_TIMEZONE } from './invoice-reporting'
-import { hasUnifiedPayments } from '../modules/payment-shared/target'
+import { unifiedPaymentSchema } from '../modules/payment-shared/target'
 import { billProjection } from './payment-bills-sql'
 import { billItem, cents } from './payment-bills-view'
 import { currentStaffGrant, type StaffGrant } from './staff-access'
@@ -54,7 +54,7 @@ export function parseBillQuery(input: Row, now = new Date()) {
     preset==='last_7d' ? new Date(Date.parse(today)-6*86400000).toISOString().slice(0,10) : ''
   const end = preset==='custom' ? to : preset==='all' ? '' : today
   return {
-    q: field('q').replace(/^(?:(?:#|INV-)(?=\d+$)|#(?=CO_))/i,''), today, start: start || null, end: end || null,
+    q: field('q').replace(/^(?:(?:#|INV-)(?=\d+(?:-\d+)?$)|#(?=CO_))/i,''), today, start: start || null, end: end || null,
     status: field('status',PAYMENT_BILL_STATUSES), risk: field('risk',['clear','review']),
     source: input.source==='woo_receipt' ? 'woo_legacy' : field('source',PAYMENT_BILL_SOURCES), origin: field('origin',PAYMENT_BILL_ORIGINS),
     gateway: field('gateway'), sort: field('sort',PAYMENT_BILL_SORTS) || 'paid_desc',
@@ -88,7 +88,9 @@ async function projection(access: BillAccess, search: boolean, selected?: Paymen
   const legacy = invoices && access.sources.includes('woo_legacy') && (await db().query(`SELECT
     to_regclass('public.d4u_woo_receipt') IS NOT NULL AND
     to_regclass('public.d4u_woo_payment_link') IS NOT NULL AS ready`)).rows[0].ready
-  const unified = native && await hasUnifiedPayments(db())
+  const unified = (native || deposits || checkout)
+    ? await unifiedPaymentSchema(db())
+    : { installed: false, hasIntentNo: false, hasGatewayOrderNo: false, hasOrderCart: false }
   return {legacy,sql:native || legacy || deposits || checkout ? billProjection(native,legacy,search,!!selected,deposits,checkout,true,orders,unified) : null}
 }
 

@@ -164,6 +164,8 @@ export default function FinanceReconciliationPage() {
   // Anomalies
   const [anomalies, setAnomalies] = React.useState<PaymentAnomalyRecord[]>([])
   const [anomOffset, setAnomOffset] = React.useState(0)
+  const [anomSearchInput, setAnomSearchInput] = React.useState('')
+  const [anomQ, setAnomQ] = React.useState('')
   const [anomLoading, setAnomLoading] = React.useState(true)
   const [anomError, setAnomError] = React.useState<string | null>(null)
 
@@ -243,7 +245,11 @@ export default function FinanceReconciliationPage() {
     setAnomLoading(true)
     setAnomError(null)
     try {
-      const res = await adminApi.listPaymentAnomalies({ limit: PAGE_SIZE, offset: anomOffset })
+      const res = await adminApi.listPaymentAnomalies({
+        ...(anomQ.trim() ? { q: anomQ.trim() } : {}),
+        limit: PAGE_SIZE,
+        offset: anomOffset,
+      })
       setAnomalies(res.anomalies || [])
       return { ok: true }
     } catch (err) {
@@ -254,7 +260,7 @@ export default function FinanceReconciliationPage() {
     } finally {
       setAnomLoading(false)
     }
-  }, [permissions.canAccessFinance, anomOffset])
+  }, [permissions.canAccessFinance, anomOffset, anomQ])
 
   const loadRefunds = React.useCallback(async (): Promise<{ ok: boolean; error?: string }> => {
     if (!canAccessCustomFinance) {
@@ -800,6 +806,48 @@ export default function FinanceReconciliationPage() {
         {/* Tab 1: Anomalies */}
         <TabsContent value="anomalies">
           <div className="rounded-xl border border-border bg-card overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border p-3.5">
+              <form
+                onSubmit={e => {
+                  e.preventDefault()
+                  setAnomOffset(0)
+                  setAnomQ(anomSearchInput.trim())
+                }}
+                className="flex items-center gap-2 flex-1 min-w-[220px] max-w-md"
+              >
+                <div className="relative flex-1">
+                  <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
+                  <Input
+                    value={anomSearchInput}
+                    onChange={e => setAnomSearchInput(e.target.value)}
+                    placeholder={t(
+                      '搜索支付方单号 / 流水号 / 关联目标...',
+                      'Search gateway order #, tx ID, target...'
+                    )}
+                    className="pl-8 h-8 text-xs bg-background"
+                    data-testid="finance-anomalies-search-input"
+                  />
+                </div>
+                <Button type="submit" variant="outline" size="sm" className="h-8 text-xs">
+                  {t('搜索', 'Search')}
+                </Button>
+                {anomQ && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-8 text-xs text-muted-foreground"
+                    onClick={() => {
+                      setAnomSearchInput('')
+                      setAnomQ('')
+                      setAnomOffset(0)
+                    }}
+                  >
+                    {t('重置', 'Reset')}
+                  </Button>
+                )}
+              </form>
+            </div>
             {anomLoading ? (
               <div className="p-5 space-y-2.5">
                 <Skeleton className="h-10 w-full" />
@@ -833,6 +881,7 @@ export default function FinanceReconciliationPage() {
                   <TableRow>
                     <TableHead>{t('异常类型', 'Kind')}</TableHead>
                     <TableHead>{t('支付通道 / PSP 流水号', 'Gateway / PSP Tx')}</TableHead>
+                    <TableHead>{t('支付方单号', 'Gateway Order #')}</TableHead>
                     <TableHead>{t('关联目标', 'Target Ref')}</TableHead>
                     <TableHead>{t('金额', 'Amount')}</TableHead>
                     <TableHead>{t('状态', 'Status')}</TableHead>
@@ -853,6 +902,11 @@ export default function FinanceReconciliationPage() {
                         <div className="text-xs font-medium">{item.gateway_family || '—'}</div>
                         <div className="font-mono text-[11px] text-muted-foreground">
                           {item.psp_transaction_id || '—'}
+                        </div>
+                      </TableCell>
+                      <TableCell>
+                        <div className="font-mono text-xs font-medium text-foreground">
+                          {item.gateway_order_no || item.intent_no || '—'}
                         </div>
                       </TableCell>
                       <TableCell>

@@ -9,6 +9,7 @@ import type { Observation as LegacyObservation } from '../customization/card-rec
 import { isOceanAdjustment, isPayPalAdjustment } from '../payment-shared/external-notices'
 import { installmentApproved, isOceanCustomerCancellation } from '../payment-shared/ocean-finality'
 import { denyAutomaticRefund } from '../payment-shared/refund-guard'
+import { baseOrderNoFromGateway } from './order-ref'
 import { isPlan, provider, type Intent, type Observation, type Psp, type Quote } from './types'
 
 export function eligible(q:Quote,ch:UnifiedPaymentChannel) {
@@ -23,8 +24,11 @@ export function eligible(q:Quote,ch:UnifiedPaymentChannel) {
 // No session fields or merchant details are accepted from a caller.
 export function gatewayInput(i:Intent):PaymentIntent {
   const plan=i.plan_json
+  const oceanOrderNumber=i.gateway_order_no ?? i.intent_no
+  const paypalInvoiceNumber=baseOrderNoFromGateway(i.gateway_order_no) ??
+    (i.target_type==='invoice'?i.target_display_ref:undefined)
   return {
-    ...i,paypalInvoiceNumber:i.target_type==='invoice'?i.target_display_ref:undefined,
+    ...i,oceanOrderNumber,paypalInvoiceNumber,
     target_type:i.target_type==='custom_order'?'custom_order':'payment_card',
     payment_card_id:i.target_type==='custom_order'?null:i.target_id,
     custom_order_id:i.target_type==='custom_order'?i.target_id:null,
@@ -157,7 +161,7 @@ export class UnifiedPspGateway implements Psp {
       // The shared client raises PAYMENT_PENDING only after checking the original
       // merchant, signature, payment id, plan, amount and currency.
       if (data && isPlan(i.channel) && data.payment_status==='-1' && installmentApproved(i.intent_no,i.provider_id,{
-        session_id:i.intent_no,trade_id:i.provider_session_id,method:i.gateway_session_json?.checkout.method,
+        session_id:i.intent_no,order_number:i.gateway_order_no??i.intent_no,trade_id:i.provider_session_id,method:i.gateway_session_json?.checkout.method,
         currency:i.currency_code.toUpperCase(),amount:formatCentsToMajorString(Number(i.amount_cents)),
       },data)) return {kind:'pending',trade:data.payment_id}
     }

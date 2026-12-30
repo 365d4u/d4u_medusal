@@ -625,6 +625,8 @@ export interface PaymentAnomalyRecord {
   target_type: string | null
   target_ref: string | null
   session_id: string | null
+  gateway_order_no?: string | null
+  intent_no?: string | null
   amount_minor: number | string | null
   currency_code: string | null
   status: string | null

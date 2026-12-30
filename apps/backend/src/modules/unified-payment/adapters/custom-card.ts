@@ -1,6 +1,7 @@
 import type { PaymentIntent } from '../../../adapters/custom-payment-gateway'
 import { paymentCardPolicy } from '../../../lib/custom-payment-policy'
-import { assertCardPaymentContact, assertSelfServeDepositRequest, unifiedCardSummarySchema, paymentTargetId, type UnifiedCreate, type UnifiedResolve } from '../../../shared/contracts'
+import { assertCardPaymentContact, assertSelfServeDepositRequest, formatCentsToMajorString, unifiedCardSummarySchema, paymentTargetId, type UnifiedCreate, type UnifiedResolve } from '../../../shared/contracts'
+import { installmentItems } from '../../oceanpayment/installments'
 import { allocate, correctGuestContact, prepareAllocation, validateSingle } from '../../../workflows/customization/intents'
 import { cardRequest, prepareCard } from '../../../workflows/customization/card-allocation'
 import { requestFingerprint } from '../../../workflows/customization/payment-allocation'
@@ -81,8 +82,10 @@ export class CustomCardAdapter implements FulfillmentAdapter {
       const remaining=(await progress(rt.reader,order)).remaining_balance_cents
       const cents=target.amount_cents??remaining
       await validateSingle(rt,rt.reader,order,{...fields,amount_cents:cents})
+      const items=installmentItems({items:[{id:order.order_no,title:order.title||'Custom jewelry',
+        quantity:1,unit_price:formatCentsToMajorString(cents)}]})
       return {type:'custom_order',id:order.id,display:order.order_no,cents,currency:order.currency_code,
-        owner:order.customer_email,customer:order.customer_id,contact:payer,
+        owner:order.customer_email,customer:order.customer_id,contact:payer,items,
         revision:sha256(JSON.stringify([order.id,order.version,cents,remaining,order.currency_code])),
         resources:customKeys(null,[order.id]),plan:{selected:[order.id],versions:{[order.id]:order.version}}}
     }
@@ -113,8 +116,16 @@ export class CustomCardAdapter implements FulfillmentAdapter {
     const edit=isGuestDepositCard(card) && payer && payer.email!==card.customer_email.trim().toLowerCase()
     if (edit) for (const id of Object.keys(versions)) versions[id]++
     const fingerprint=payer && cardContactFingerprint(card.id,method,fields.payment_mode,selected,card.currency_code,'/',payer)
+    const selectedItems=card.items_json.filter(item=>selected.includes(paymentTargetId(item)))
+    const items=selectedItems.length?installmentItems({items:selectedItems.map(item=>({
+      ...(item.item_type==='flow_order_milestone'
+        ? {id:item.physical_sku||item.order_no,title:'Custom jewelry'}
+        : {id:item.item_type==='shipping_fee_bill'?item.bill_no:(item.physical_anchor?.physical_sku||item.custom_order_no),
+          title:item.label||'Custom jewelry'}),
+      quantity:1,unit_price:formatCentsToMajorString(item.suggested_amount_cents),
+    }))}):undefined
     return {...base,cents:plan.total_charged_cents,revision,owner:edit?payer.email:card.customer_email,
-      customer:edit?card.id:card.customer_id,expires:card.expires_at?new Date(card.expires_at):undefined,
+      customer:edit?card.id:card.customer_id,expires:card.expires_at?new Date(card.expires_at):undefined,items,
       plan:{selected,versions,fingerprint,edit:!!edit,cardVersion:card.version+(edit?1:0),exempt:!!card.ocean_exempt_by_staff_id}}
   }
   async reserve(db:Connection,q:Quote,i:Intent) {

@@ -47,6 +47,7 @@ import {
   formatPaymentBillPdfError,
   formatPaymentBillsError,
   formatShanghaiDateTime,
+  getBillGatewayOrderRef,
   getBillPaymentMethodLabel,
   getSafeReferenceImageUrl,
   isBillPdfExportable,
@@ -1027,6 +1028,32 @@ export function PaymentBillDetailSheet({
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-[11px] text-muted-foreground">
+          {(item.gateway_order_no || item.intent_no) && (
+            <div className="flex items-center gap-1 min-w-0">
+              <span className="shrink-0">{t('支付方单号', 'Gateway Order #')}:</span>
+              <span className="font-mono text-foreground truncate">
+                {item.gateway_order_no || item.intent_no}
+              </span>
+              <button
+                type="button"
+                className="text-muted-foreground hover:text-foreground shrink-0 cursor-pointer"
+                onClick={() =>
+                  void copyText(
+                    `gw-${item.id}`,
+                    (item.gateway_order_no || item.intent_no)!,
+                    t('支付方单号已复制', 'Gateway order # copied')
+                  )
+                }
+                aria-label={t('复制支付方单号', 'Copy gateway order #')}
+              >
+                {copiedKey === `gw-${item.id}` ? (
+                  <Check className="h-3 w-3 text-emerald-600" />
+                ) : (
+                  <Copy className="h-3 w-3" />
+                )}
+              </button>
+            </div>
+          )}
           {item.transaction_id && (
             <div className="flex items-center gap-1 min-w-0">
               <span className="shrink-0">{t('流水号', 'Tx ID')}:</span>
@@ -1262,6 +1289,7 @@ export function PaymentBillDetailSheet({
                 (() => {
                   const deposit = matchedDetail.self_serve_deposit
                   const paymentMethodLabel = getBillPaymentMethodLabel(matchedDetail, locale)
+                  const gatewayOrderRef = getBillGatewayOrderRef(matchedDetail)
                   const txId = matchedDetail.transaction_id || matchedDetail.paypal_order_id
                   const notesText = displayOrUnfilled(
                     deposit?.customization_notes ?? matchedDetail.note,
@@ -1360,6 +1388,34 @@ export function PaymentBillDetailSheet({
                               {formatShanghaiDateTime(matchedDetail.paid_at, locale, { withSeconds: true })}
                             </span>
                           </div>
+                          {gatewayOrderRef && (
+                            <div className="sm:col-span-2 flex items-center gap-1.5 min-w-0" data-testid="detail-self-serve-gateway-order-no">
+                              <span className="text-muted-foreground shrink-0">
+                                {t('支付方单号', 'Gateway Order #')}:
+                              </span>
+                              <span className="font-mono font-medium text-foreground truncate">
+                                {gatewayOrderRef}
+                              </span>
+                              <button
+                                type="button"
+                                className="text-muted-foreground hover:text-foreground shrink-0 cursor-pointer"
+                                onClick={() =>
+                                  void copyText(
+                                    'self-serve-gw',
+                                    gatewayOrderRef,
+                                    t('支付方单号已复制', 'Gateway order # copied')
+                                  )
+                                }
+                                aria-label={t('复制支付方单号', 'Copy gateway order #')}
+                              >
+                                {copiedKey === 'self-serve-gw' ? (
+                                  <Check className="h-3.5 w-3.5 text-emerald-600" />
+                                ) : (
+                                  <Copy className="h-3.5 w-3.5" />
+                                )}
+                              </button>
+                            </div>
+                          )}
                           {txId && (
                             <div className="sm:col-span-2 flex items-center gap-1.5 min-w-0">
                               <span className="text-muted-foreground shrink-0">
@@ -1732,12 +1788,68 @@ export function PaymentBillDetailSheet({
                           )}
                         </div>
                       )}
+                      {getBillGatewayOrderRef(matchedDetail) && (
+                        <div className="sm:col-span-2 flex items-center gap-1.5 min-w-0" data-testid="detail-gateway-order-no">
+                          <span className="text-muted-foreground shrink-0">
+                            {t('支付方单号', 'Gateway Order #')}:
+                          </span>
+                          <span className="font-mono font-medium text-foreground truncate">
+                            {getBillGatewayOrderRef(matchedDetail)}
+                          </span>
+                          <button
+                            type="button"
+                            className="text-muted-foreground hover:text-foreground shrink-0 cursor-pointer"
+                            onClick={() =>
+                              void copyText(
+                                'detail-gw',
+                                getBillGatewayOrderRef(matchedDetail)!,
+                                t('支付方单号已复制', 'Gateway order # copied')
+                              )
+                            }
+                            aria-label={t('复制支付方单号', 'Copy gateway order #')}
+                          >
+                            {copiedKey === 'detail-gw' ? (
+                              <Check className="h-3 w-3 text-emerald-600" />
+                            ) : (
+                              <Copy className="h-3 w-3" />
+                            )}
+                          </button>
+                        </div>
+                      )}
                       {isPathD && (
                         <div>
                           <span className="text-muted-foreground">{t('支付方式', 'Payment Method')}: </span>
                           <span className="font-medium text-foreground">
                             {getBillPaymentMethodLabel(matchedDetail, locale)}
                           </span>
+                        </div>
+                      )}
+                      {getBillGatewayOrderRef(matchedDetail) && (
+                        <div className="sm:col-span-2 flex items-center gap-1.5 min-w-0" data-testid="detail-gateway-order-no">
+                          <span className="text-muted-foreground shrink-0">
+                            {t('支付方单号', 'Gateway Order #')}:
+                          </span>
+                          <span className="font-mono font-medium text-foreground truncate">
+                            {getBillGatewayOrderRef(matchedDetail)}
+                          </span>
+                          <button
+                            type="button"
+                            className="text-muted-foreground hover:text-foreground shrink-0 cursor-pointer"
+                            onClick={() =>
+                              void copyText(
+                                'detail-gw',
+                                getBillGatewayOrderRef(matchedDetail)!,
+                                t('支付方单号已复制', 'Gateway order # copied')
+                              )
+                            }
+                            aria-label={t('复制支付方单号', 'Copy gateway order #')}
+                          >
+                            {copiedKey === 'detail-gw' ? (
+                              <Check className="h-3 w-3 text-emerald-600" />
+                            ) : (
+                              <Copy className="h-3 w-3" />
+                            )}
+                          </button>
                         </div>
                       )}
                       {isPathD && (matchedDetail.transaction_id || matchedDetail.paypal_order_id) && (

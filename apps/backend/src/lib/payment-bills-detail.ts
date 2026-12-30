@@ -5,6 +5,7 @@ import { currentShippingAddress, submittedCardContact } from '../modules/customi
 import type { Row } from '../modules/customization/store'
 import { businessEnvironment } from '../modules/payment-shared/environment'
 import { database } from '../modules/payment-shared/security'
+import { unifiedPaymentSchema } from '../modules/payment-shared/target'
 import { oceanPaidTimeSql, oceanHeldTimeSql } from '../modules/payment-shared/ocean-payment-time'
 import type { PaymentBillAttempt, PaymentBillAuditValue, PaymentBillDetail } from '../shared/contracts'
 import { invoiceHistory, invoiceNotifications, paymentDetails } from './invoice-reporting'
@@ -43,7 +44,10 @@ function attempt(row: Row): PaymentBillAttempt {
     amount_cents:cents(row.amount),currency_code:row.currency_code,status:text(row.status),
     created_at:iso(row.created_at),authorized_at:iso(row.authorized_at),captured_at:iso(row.captured_at),
     canceled_at:iso(row.canceled_at),deleted_at:iso(row.deleted_at),
-    transaction_id:text(safe.transaction_id ?? row.data?.binding?.trade_id),paypal_order_id:text(safe.provider_order_id),
+    transaction_id:text(safe.transaction_id ?? row.data?.binding?.trade_id),
+    gateway_order_no:text(row.gateway_order_no ?? r?.order_number),
+    intent_no:text(row.intent_no),
+    paypal_order_id:text(safe.provider_order_id),
     refund_id:text(safe.refund_id),receipt:r ? {
       payment_id:text(r.payment_id),order_number:text(r.order_number),order_currency:text(r.order_currency),
       order_amount:text(r.order_amount),payment_status:text(r.payment_status),payment_authType:text(r.payment_authType),
@@ -109,15 +113,25 @@ export async function paymentBillDetail(access: BillAccess, params: Row, before?
   }
   const checkout=item.source==='standard_checkout'
   const collection = [checkout?row.info.collections:[row.payload.payment_collection_id]]
+  const uSchema = await unifiedPaymentSchema(db)
+  const hasUpiRefs = uSchema.installed && (uSchema.hasIntentNo || uSchema.hasGatewayOrderNo)
+  const upiGwExpr = uSchema.hasGatewayOrderNo ? 'u.gateway_order_no' : 'NULL::text'
+  const upiIntentExpr = uSchema.hasIntentNo ? 'u.intent_no' : 'NULL::text'
   const [sessions,payments,captures,refunds,notifications,history,names] = await Promise.all([
-    db.query(`SELECT s.*,r.payload AS receipt,${checkout?'NULL':oceanHeldTimeSql('s')} AS held_at
+    db.query(`SELECT s.*,r.payload AS receipt,${checkout?'NULL':oceanHeldTimeSql('s')} AS held_at,
+        ${hasUpiRefs ? `${upiGwExpr} AS gateway_order_no,${upiIntentExpr} AS intent_no` : 'NULL::text AS gateway_order_no,NULL::text AS intent_no'}
       FROM payment_session s LEFT JOIN d4u_content_record r
       ON r.key='ocean-receipt:'||s.id AND r.deleted_at IS NULL
-      WHERE s.payment_collection_id=ANY($1::text[]) ORDER BY s.created_at DESC,s.id`,collection),
-    db.query(`SELECT p.*,r.payload AS receipt,${checkout?'NULL':oceanPaidTimeSql} AS callback_at
+      ${hasUpiRefs ? `LEFT JOIN d4u_payment_intent u ON u.business_env=$2 AND (u.id=s.data->>'unified_posting' OR u.posting_session_id=s.id)` : ''}
+      WHERE s.payment_collection_id=ANY($1::text[]) ORDER BY s.created_at DESC,s.id`,
+      hasUpiRefs ? [...collection, businessEnvironment()] : collection),
+    db.query(`SELECT p.*,r.payload AS receipt,${checkout?'NULL':oceanPaidTimeSql} AS callback_at,
+        ${hasUpiRefs ? `${upiGwExpr} AS gateway_order_no,${upiIntentExpr} AS intent_no` : 'NULL::text AS gateway_order_no,NULL::text AS intent_no'}
       FROM payment p LEFT JOIN d4u_content_record r
       ON r.key='ocean-receipt:'||coalesce(p.payment_session_id,p.data#>>'{binding,session_id}') AND r.deleted_at IS NULL
-      WHERE p.payment_collection_id=ANY($1::text[]) ORDER BY p.created_at DESC,p.id`,collection),
+      ${hasUpiRefs ? `LEFT JOIN d4u_payment_intent u ON u.business_env=$2 AND (u.id=p.data->>'unified_posting' OR u.posting_session_id=p.payment_session_id)` : ''}
+      WHERE p.payment_collection_id=ANY($1::text[]) ORDER BY p.created_at DESC,p.id`,
+      hasUpiRefs ? [...collection, businessEnvironment()] : collection),
     db.query(`SELECT c.id,c.payment_id,c.amount,c.created_at FROM capture c JOIN payment p ON p.id=c.payment_id
       WHERE p.payment_collection_id=ANY($1::text[]) AND c.deleted_at IS NULL AND p.deleted_at IS NULL ORDER BY c.created_at,c.id`,collection),
     db.query(`SELECT r.id,r.payment_id,r.amount,r.status,r.created_at,r.note,g.psp_refund_id

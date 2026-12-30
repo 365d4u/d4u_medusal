@@ -10,6 +10,7 @@ import { cartRevision, checkoutNative } from '../../storefront-checkout/cart'
 import { CheckoutError } from '../../storefront-checkout/database'
 import { reserveSales, settleCapturedHolds } from '../../storefront-checkout/holds'
 import { postingFact } from '../payment-fact'
+import { baseOrderNoFromGateway } from '../order-ref'
 import { cartKey } from '../../payment-shared/target'
 import { postLocally, retireCartSessions } from '../posting'
 import { transaction } from '../store'
@@ -82,6 +83,26 @@ export class CartCheckoutAdapter implements FulfillmentAdapter {
       if (!payment.captured_at) await capturePaymentWorkflow(this.scope).run({input:{payment_id:payment.id}})
       if (!await postingFact(this.pool,session,orderId)) throw new Error('Order missing verified posting')
     })
+    if (i.gateway_order_no) {
+      const base = baseOrderNoFromGateway(i.gateway_order_no)
+      try {
+        const orderService = this.scope.resolve(Modules.ORDER)
+        const liveOrder = await orderService.retrieveOrder(order.id)
+        const existing = (liveOrder?.metadata ?? {}) as Record<string, unknown>
+        if (existing.gateway_order_no !== i.gateway_order_no) {
+          await orderService.updateOrders(order.id, {
+            metadata: {
+              ...existing,
+              gateway_order_no: i.gateway_order_no,
+              ...(base ? { gateway_base_order_no: base } : {}),
+            },
+          })
+        }
+      } catch (error) {
+        console.warn('Cart order gateway_order_no metadata write deferred', order.id,
+          error instanceof Error ? error.message : 'error')
+      }
+    }
     return {orderId:order.id,display:String(order.display_id)}
   }
 }
