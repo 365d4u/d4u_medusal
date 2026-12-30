@@ -15,7 +15,12 @@ import {
   sanitizeChatTracking,
 } from '@d4u/contracts/live-chat'
 import { getAttributionSnapshot } from '../tracking/attribution'
-import { isLiveChatPaymentRoute, sanitizeLiveChatUrl, setLiveChatAuthHint } from './guards'
+import {
+  isLiveChatPaymentRoute,
+  sanitizeLiveChatUrl,
+  setLiveChatAuthHint,
+  setLiveChatEligibilityHint,
+} from './guards'
 import type {
   ActiveChatSession,
   ChatBootstrap,
@@ -76,11 +81,40 @@ export async function requestChatSession(
     }
 
     if (response.status === 401) {
-      if (syncAuthHint) setLiveChatAuthHint(false, options?.storage)
+      if (syncAuthHint) {
+        setLiveChatAuthHint(false, options?.storage)
+        setLiveChatEligibilityHint(null, options?.storage)
+      }
       return { status: 'unauthenticated' }
     }
 
     if (response.status === 403) {
+      let code: string | null = null
+      let message: string | undefined
+      try {
+        const errJson = (await response.json()) as {
+          code?: unknown
+          message?: unknown
+        }
+        if (typeof errJson?.code === 'string' && errJson.code.trim()) {
+          code = errJson.code.trim()
+        }
+        if (typeof errJson?.message === 'string' && errJson.message.trim()) {
+          message = errJson.message.trim()
+        }
+      } catch {
+        // Ignore non-JSON 403 error responses.
+      }
+      if (code === 'LIVE_CHAT_ORDER_REQUIRED') {
+        if (syncAuthHint) {
+          setLiveChatAuthHint(true, options?.storage)
+          setLiveChatEligibilityHint(false, options?.storage)
+        }
+        return {
+          status: 'order_required',
+          ...(message ? { message } : {}),
+        }
+      }
       return { status: 'forbidden' }
     }
 
@@ -114,7 +148,10 @@ export async function requestChatSession(
       return { status: 'unavailable' }
     }
 
-    if (syncAuthHint) setLiveChatAuthHint(true, options?.storage)
+    if (syncAuthHint) {
+      setLiveChatAuthHint(true, options?.storage)
+      setLiveChatEligibilityHint(true, options?.storage)
+    }
     return {
       status: 'enabled',
       session: {
@@ -161,7 +198,7 @@ export class LiveChatTokenManager {
     return this.generation
   }
 
-  clear(): void {
+  clear(options?: { preserveAuthHint?: boolean }): void {
     this.attributionEnabled = false
     this.generation += 1
     this.clearGeneration += 1
@@ -169,7 +206,10 @@ export class LiveChatTokenManager {
     this.inflightController = null
     this.session = null
     this.inflightRefresh = null
-    setLiveChatAuthHint(false, this.storage)
+    if (!options?.preserveAuthHint) {
+      setLiveChatAuthHint(false, this.storage)
+      setLiveChatEligibilityHint(null, this.storage)
+    }
     controller?.abort()
   }
 
@@ -216,9 +256,15 @@ export class LiveChatTokenManager {
         if (result.status === 'enabled') {
           this.session = result.session
           setLiveChatAuthHint(true, this.storage)
+          setLiveChatEligibilityHint(true, this.storage)
+        } else if (result.status === 'order_required') {
+          this.session = null
+          setLiveChatAuthHint(true, this.storage)
+          setLiveChatEligibilityHint(false, this.storage)
         } else if (result.status === 'unauthenticated') {
           this.session = null
           setLiveChatAuthHint(false, this.storage)
+          setLiveChatEligibilityHint(null, this.storage)
         } else if (result.status === 'disabled' || result.status === 'forbidden') {
           this.session = null
         }
@@ -257,6 +303,13 @@ export class LiveChatTokenManager {
     const reqClearGen = this.clearGeneration
     const ensured = await this.ensureSession(false)
     if (ensured.status !== 'enabled' || this.clearGeneration !== reqClearGen) {
+      if (ensured.status === 'order_required' && this.clearGeneration === reqClearGen) {
+        throw new LiveChatApiError(
+          403,
+          'LIVE_CHAT_ORDER_REQUIRED',
+          ensured.message
+        )
+      }
       throw new LiveChatApiError(
         ensured.status === 'unauthenticated' || this.clearGeneration !== reqClearGen
           ? 401

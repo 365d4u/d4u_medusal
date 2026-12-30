@@ -1,0 +1,629 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import { describe, it } from 'node:test'
+import React from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import ts from 'typescript'
+import {
+  isCustomerLiveChatEligible,
+  type AccountCustomerProfile,
+} from '../src/lib/account-api.ts'
+import {
+  LiveChatApiError,
+  LiveChatTokenManager,
+  requestChatSession,
+} from '../src/lib/live-chat/client.ts'
+import {
+  buildLoginRedirectForLiveChat,
+  evaluateLiveChatAutoProbe,
+  readLiveChatAuthHint,
+  readLiveChatEligibilityHint,
+  sanitizeProductContext,
+  setLiveChatAuthHint,
+  setLiveChatEligibilityHint,
+} from '../src/lib/live-chat/guards.ts'
+
+const WEB_SRC = path.resolve(import.meta.dirname, '../src')
+
+function readSrc(relPath: string): string {
+  return fs.readFileSync(path.join(WEB_SRC, relPath), 'utf8')
+}
+
+function createMemoryStorage() {
+  const map = new Map<string, string>()
+  return {
+    map,
+    getItem: (key: string) => map.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      map.set(key, value)
+    },
+    removeItem: (key: string) => {
+      map.delete(key)
+    },
+  }
+}
+
+function loadContactChannelMenuPanel() {
+  const menuSrc = readSrc('components/storefront/ContactChannelMenuPanel.tsx')
+  const { outputText } = ts.transpileModule(menuSrc, {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+      jsx: ts.JsxEmit.React,
+    },
+  })
+
+  let mockLiveChat: {
+    availability?: string
+    enabled: boolean
+    isAuthenticated: boolean
+    unreadCount?: number
+    openLiveChat: (ctx?: unknown) => void
+    preloadLiveChat: () => void
+  } | null = null
+  let mockFlag = true
+
+  const channelDefs: Record<
+    string,
+    {
+      id: string
+      label: string
+      displayValue: string
+      href: string
+      external?: boolean
+    }
+  > = {
+    sms: {
+      id: 'sms',
+      label: 'iMessage / SMS',
+      displayValue: '+1 (929) 872-7151',
+      href: 'sms:+19298727151',
+    },
+    whatsapp: {
+      id: 'whatsapp',
+      label: 'WhatsApp',
+      displayValue: '+1 (617) 309-7363',
+      href: 'https://wa.me/16173097363',
+      external: true,
+    },
+    phone: {
+      id: 'phone',
+      label: 'Call Us',
+      displayValue: '+1 (617) 309-7891',
+      href: 'tel:+16173097891',
+    },
+  }
+
+  const mocks: Record<string, unknown> = {
+    react: React,
+    'next/link': {
+      default: ({
+        href,
+        children,
+        ...rest
+      }: {
+        href: string
+        children: React.ReactNode
+      }) => React.createElement('a', { href, ...rest }, children),
+    },
+    'lucide-react': new Proxy(
+      {},
+      {
+        get: () => (props: Record<string, unknown>) =>
+          React.createElement('svg', props),
+      }
+    ),
+    '@/components/live-chat/ChatIcons': new Proxy(
+      {},
+      {
+        get: () => (props: Record<string, unknown>) =>
+          React.createElement('svg', props),
+      }
+    ),
+    '@/components/contact/ContactChannelsProvider': {
+      useContactChannels: () => ({
+        surfaces: { quick: ['sms', 'whatsapp', 'phone'] },
+        channels: channelDefs,
+      }),
+    },
+    '@/components/live-chat/LiveChatProvider': {
+      useOptionalLiveChat: () => mockLiveChat,
+    },
+    '@/components/tracking/TrackedContactLink': {
+      TrackedContactLink: ({
+        href,
+        children,
+        ...rest
+      }: {
+        href: string
+        children: React.ReactNode
+      }) => React.createElement('a', { href, ...rest }, children),
+    },
+    '@/lib/contact-channels': {
+      getResolvedChannelDefinition: (_ctx: unknown, id: string) =>
+        channelDefs[id] ?? null,
+    },
+    '@/content/pages/contact-config': {
+      PROTECTED_CONTACT_CONFIG: {
+        smsConsent: { href: '/sms-consent' },
+      },
+    },
+    '@/lib/live-chat': {
+      buildLoginRedirectForLiveChat,
+      isLiveChatFeatureEnabled: () => mockFlag,
+      sanitizeProductContext,
+    },
+  }
+
+  const mod = {} as {
+    ContactChannelMenuPanel: React.FC<{
+      id: string
+      pageType: string
+      trackingPlacement: string
+      testIdPrefix?: string
+      productId?: string
+      productHandle?: string
+    }>
+  }
+  new Function('require', 'exports', 'React', outputText)(
+    (name: string) => mocks[name] ?? {},
+    mod,
+    React
+  )
+
+  return {
+    ContactChannelMenuPanel: mod.ContactChannelMenuPanel,
+    setState(flag: boolean, liveChatVal: typeof mockLiveChat) {
+      mockFlag = flag
+      mockLiveChat = liveChatVal
+    },
+  }
+}
+
+describe('Item 1091: Order-Gated Live Chat frontend contract & 3-state UI routing', () => {
+  it('treats customer.live_chat_eligible as true unless explicitly false and skips auto-probe when ineligible', () => {
+    assert.equal(isCustomerLiveChatEligible({ live_chat_eligible: false }), false)
+    assert.equal(isCustomerLiveChatEligible({ live_chat_eligible: true }), true)
+    assert.equal(isCustomerLiveChatEligible({}), true)
+    assert.equal(isCustomerLiveChatEligible(null), true)
+    assert.equal(isCustomerLiveChatEligible(undefined), true)
+
+    const storage = createMemoryStorage()
+    assert.equal(readLiveChatEligibilityHint(storage), null)
+    setLiveChatEligibilityHint(false, storage)
+    assert.equal(readLiveChatEligibilityHint(storage), false)
+    setLiveChatEligibilityHint(true, storage)
+    assert.equal(readLiveChatEligibilityHint(storage), true)
+    setLiveChatEligibilityHint(null, storage)
+    assert.equal(readLiveChatEligibilityHint(storage), null)
+
+    // Authenticated 0-order customer on storefront or /account/* skips chat-session probe completely
+    assert.deepEqual(
+      evaluateLiveChatAutoProbe({
+        pathname: '/',
+        sessionVersion: 0,
+        hasAuthHint: true,
+        eligibilityHint: false,
+        availability: 'idle',
+        lastProbedKey: null,
+      }),
+      { action: 'mark_order_required', probeKey: null }
+    )
+    assert.deepEqual(
+      evaluateLiveChatAutoProbe({
+        pathname: '/account/messages',
+        sessionVersion: 0,
+        hasAuthHint: true,
+        eligibilityHint: false,
+        availability: 'order_required',
+        lastProbedKey: null,
+      }),
+      { action: 'skip', probeKey: null }
+    )
+  })
+
+  it('recognizes 403 LIVE_CHAT_ORDER_REQUIRED without logging out while preserving 401 and generic 403', async () => {
+    const storage = createMemoryStorage()
+    setLiveChatAuthHint(true, storage)
+
+    const orderRequiredFetch: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({
+          code: 'LIVE_CHAT_ORDER_REQUIRED',
+          message: 'Order Support Chat is available for customers with an order.',
+        }),
+        { status: 403, headers: { 'Content-Type': 'application/json' } }
+      )
+
+    const res = await requestChatSession(orderRequiredFetch, undefined, {
+      syncAuthHint: true,
+      storage,
+    })
+    assert.deepEqual(res, {
+      status: 'order_required',
+      message: 'Order Support Chat is available for customers with an order.',
+    })
+    // Must NOT treat 403 LIVE_CHAT_ORDER_REQUIRED as logout
+    assert.equal(readLiveChatAuthHint(storage), true)
+    assert.equal(readLiveChatEligibilityHint(storage), false)
+
+    // TokenManager preserves authHint and throws LIVE_CHAT_ORDER_REQUIRED from fetchAuthorized
+    const manager = new LiveChatTokenManager({
+      fetchImpl: orderRequiredFetch,
+      storage,
+    })
+    const ensured = await manager.ensureSession(true)
+    assert.equal(ensured.status, 'order_required')
+    assert.equal(readLiveChatAuthHint(storage), true)
+    assert.equal(readLiveChatEligibilityHint(storage), false)
+    await assert.rejects(
+      () => manager.fetchAuthorized('/bootstrap'),
+      (err: unknown) =>
+        err instanceof LiveChatApiError &&
+        err.status === 403 &&
+        err.code === 'LIVE_CHAT_ORDER_REQUIRED'
+    )
+
+    // Generic 403 remains forbidden
+    const generic403Fetch: typeof fetch = async () =>
+      new Response(JSON.stringify({ code: 'ACCOUNT_SUSPENDED' }), {
+        status: 403,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    assert.deepEqual(
+      await requestChatSession(generic403Fetch, undefined, { storage }),
+      { status: 'forbidden' }
+    )
+
+    // 401 still clears authHint and returns unauthenticated
+    const unauth401Fetch: typeof fetch = async () =>
+      new Response(JSON.stringify({ code: 'UNAUTHORIZED' }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    assert.deepEqual(
+      await requestChatSession(unauth401Fetch, undefined, {
+        syncAuthHint: true,
+        storage,
+      }),
+      { status: 'unauthenticated' }
+    )
+    assert.equal(readLiveChatAuthHint(storage), false)
+    assert.equal(readLiveChatEligibilityHint(storage), null)
+  })
+
+  it('implements 3-state Message Us & PDP Custom Quote routing in ContactChannelMenuPanel', () => {
+    const { ContactChannelMenuPanel, setState } = loadContactChannelMenuPanel()
+
+    // State A: Guest -> 3 direct channels + minimal bottom text link (no big black button, no "Live Chat")
+    setState(true, null)
+    const guestHtml = renderToStaticMarkup(
+      React.createElement(ContactChannelMenuPanel, {
+        id: 'panel-guest',
+        pageType: 'floating_contact_widget',
+        trackingPlacement: 'floating_contact_widget',
+        testIdPrefix: 'floating-contact',
+      })
+    )
+    assert.match(guestHtml, /floating-contact-channel-sms/)
+    assert.match(guestHtml, /floating-contact-channel-whatsapp/)
+    assert.match(guestHtml, /floating-contact-channel-phone/)
+    assert.match(guestHtml, /floating-contact-signin-live-chat/)
+    assert.match(guestHtml, /Have an order\?/)
+    assert.match(guestHtml, /Sign in to track &amp; chat →/)
+    assert.doesNotMatch(guestHtml, /Live Chat/)
+    assert.doesNotMatch(guestHtml, /bg-\[#0B0B0B\].*Sign in to track/)
+    assert.doesNotMatch(guestHtml, /floating-contact-channel-live-chat/)
+
+    // State B: Logged in, live_chat_eligible === false (0 orders) -> ONLY 3 channels, completely hides chat row & guest prompt
+    setState(true, {
+      availability: 'order_required',
+      enabled: false,
+      isAuthenticated: true,
+      unreadCount: 5,
+      openLiveChat: () => {},
+      preloadLiveChat: () => {},
+    })
+    const zeroOrderHtml = renderToStaticMarkup(
+      React.createElement(ContactChannelMenuPanel, {
+        id: 'panel-zero-order',
+        pageType: 'pdp_custom',
+        trackingPlacement: 'pdp_custom_cta',
+        testIdPrefix: 'pdp-custom-quote',
+        productId: 'prod_1',
+        productHandle: 'custom-chain',
+      })
+    )
+    assert.match(zeroOrderHtml, /pdp-custom-quote-channel-sms/)
+    assert.match(zeroOrderHtml, /pdp-custom-quote-channel-whatsapp/)
+    assert.match(zeroOrderHtml, /pdp-custom-quote-channel-phone/)
+    assert.doesNotMatch(zeroOrderHtml, /pdp-custom-quote-channel-live-chat/)
+    assert.doesNotMatch(zeroOrderHtml, /pdp-custom-quote-signin-live-chat/)
+    assert.doesNotMatch(zeroOrderHtml, /Order Support Chat/)
+    assert.doesNotMatch(zeroOrderHtml, /Have an order\?/)
+
+    // State C: Logged in, live_chat_eligible !== false -> white row "Order Support Chat" / "24/7 Support · Order History" + green dot + unread
+    setState(true, {
+      availability: 'enabled',
+      enabled: true,
+      isAuthenticated: true,
+      unreadCount: 2,
+      openLiveChat: () => {},
+      preloadLiveChat: () => {},
+    })
+    const eligibleHtml = renderToStaticMarkup(
+      React.createElement(ContactChannelMenuPanel, {
+        id: 'panel-eligible',
+        pageType: 'floating_contact_widget',
+        trackingPlacement: 'floating_contact_widget',
+        testIdPrefix: 'floating-contact',
+      })
+    )
+    assert.match(eligibleHtml, /floating-contact-channel-live-chat/)
+    assert.match(eligibleHtml, /Order Support Chat/)
+    assert.match(eligibleHtml, /24\/7 Support · Order History/)
+    assert.match(eligibleHtml, /floating-contact-live-chat-online-dot/)
+    assert.match(eligibleHtml, /floating-contact-live-chat-unread/)
+    assert.doesNotMatch(eligibleHtml, /floating-contact-signin-live-chat/)
+  })
+
+  it('hides Messages nav item in AccountShellFrame when customer.live_chat_eligible === false and shows it otherwise', () => {
+    const shellSrc = readSrc('components/account/AccountShell.tsx')
+    const { outputText } = ts.transpileModule(shellSrc, {
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2022,
+        jsx: ts.JsxEmit.React,
+      },
+    })
+
+    const mocks: Record<string, unknown> = {
+      react: React,
+      'next/link': {
+        default: ({
+          href,
+          children,
+          ...rest
+        }: {
+          href: string
+          children: React.ReactNode
+        }) => React.createElement('a', { href, ...rest }, children),
+      },
+      'next/navigation': {
+        usePathname: () => '/account',
+        useRouter: () => ({ replace: () => {} }),
+      },
+      'lucide-react': new Proxy(
+        {},
+        {
+          get: () => (props: Record<string, unknown>) =>
+            React.createElement('svg', props),
+        }
+      ),
+      '@/lib/account-api': {},
+      '@/lib/account-session-guard': {},
+      '@/lib/store-api': { subscribeSessionChanges: () => () => {} },
+      '@/components/cart/CartProvider': { useCart: () => ({ clearCartLocal: () => {} }) },
+      '@/components/live-chat/LiveChatProvider': {
+        useOptionalLiveChat: () => ({ enabled: true, unreadCount: 4 }),
+      },
+      '@/lib/live-chat': { isLiveChatFeatureEnabled: () => true },
+      '@/components/layout/PageContainer': {
+        PageContainer: ({ children }: { children: React.ReactNode }) =>
+          React.createElement('div', null, children),
+      },
+      '@/components/ui/Alert': { Alert: () => null },
+      '@/components/ui/Button': { Button: () => null },
+      '@/components/ui/Card': { Card: () => null },
+    }
+
+    const mod = {} as {
+      AccountShellFrame: React.FC<{
+        customer: AccountCustomerProfile
+        activeTab: string
+        children?: React.ReactNode
+      }>
+    }
+    new Function('require', 'exports', 'React', outputText)(
+      (name: string) => mocks[name] ?? {},
+      mod,
+      React
+    )
+
+    const baseCustomer: AccountCustomerProfile = {
+      id: 'cust_1091',
+      email: 'client@example.test',
+      first_name: 'Elena',
+      last_name: 'Vance',
+      phone: null,
+      has_password: true,
+      linked_providers: [],
+      active_session_count: 1,
+      custom_orders_summary: { active_count: 0, pending_review_count: 0 },
+    }
+
+    // live_chat_eligible === false -> hides Messages from both desktop & mobile nav and hides unread badge
+    const hiddenHtml = renderToStaticMarkup(
+      React.createElement(
+        mod.AccountShellFrame,
+        {
+          customer: { ...baseCustomer, live_chat_eligible: false },
+          activeTab: 'overview',
+        },
+        'Content'
+      )
+    )
+    assert.doesNotMatch(hiddenHtml, /href="\/account\/messages"/)
+    assert.doesNotMatch(hiddenHtml, /data-account-mobile-nav-key="chat-history"/)
+    assert.doesNotMatch(hiddenHtml, /account-sidebar-messages-unread/)
+
+    // live_chat_eligible === true -> shows Messages
+    const shownHtml = renderToStaticMarkup(
+      React.createElement(
+        mod.AccountShellFrame,
+        {
+          customer: { ...baseCustomer, live_chat_eligible: true },
+          activeTab: 'overview',
+        },
+        'Content'
+      )
+    )
+    assert.match(shownHtml, /href="\/account\/messages"/)
+    assert.match(shownHtml, /Messages/)
+
+    // live_chat_eligible omitted -> compatible fallback (shows Messages)
+    const fallbackHtml = renderToStaticMarkup(
+      React.createElement(
+        mod.AccountShellFrame,
+        {
+          customer: baseCustomer,
+          activeTab: 'overview',
+        },
+        'Content'
+      )
+    )
+    assert.match(fallbackHtml, /href="\/account\/messages"/)
+  })
+
+  it('renders Haute Atelier pre-sales gate card on /account/messages direct visit for 0-order customers with zero backdrop-blur', () => {
+    const messagesSrc = readSrc('components/account/AccountMessagesClient.tsx')
+    assert.equal(
+      /backdrop-blur|backdrop-filter/i.test(messagesSrc),
+      false,
+      'AccountMessagesClient must contain zero backdrop-blur'
+    )
+
+    const { outputText } = ts.transpileModule(messagesSrc, {
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2022,
+        jsx: ts.JsxEmit.React,
+      },
+    })
+
+    const mocks: Record<string, unknown> = {
+      react: React,
+      'next/dynamic': { default: () => () => 'Live composer' },
+      'next/link': {
+        default: ({
+          href,
+          children,
+          ...rest
+        }: {
+          href: string
+          children: React.ReactNode
+        }) => React.createElement('a', { href, ...rest }, children),
+      },
+      'next/navigation': { useSearchParams: () => new URLSearchParams() },
+      'lucide-react': new Proxy({}, { get: () => () => null }),
+      '@/components/contact/ContactChannelsProvider': {
+        useContactChannels: () => ({ surfaces: { quick: [] }, channels: {} }),
+      },
+      '@/components/storefront/ContactChannelMenuPanel': {
+        ChannelGlyph: () => null,
+        getChannelDisplayLabel: (c: { id: string; label: string }) =>
+          c.id === 'phone' && c.label === 'Call Us' ? 'Call us' : c.label,
+      },
+      '@/components/tracking/TrackedContactLink': {
+        TrackedContactLink: ({
+          href,
+          children,
+          ...rest
+        }: {
+          href: string
+          children: React.ReactNode
+        }) => React.createElement('a', { href, ...rest }, children),
+      },
+      '@/content/pages/contact-config': {
+        SITE_CONTACT_CONFIG: {
+          whatsapp: {
+            id: 'whatsapp',
+            label: 'WhatsApp',
+            displayValue: '+1 (617) 309-7363',
+            href: 'https://wa.me/16173097363',
+            external: true,
+          },
+          imessageSms: {
+            id: 'sms',
+            label: 'iMessage / SMS',
+            displayValue: '+1 (929) 872-7151',
+            href: 'sms:+19298727151',
+          },
+          call: {
+            id: 'phone',
+            label: 'Call Us',
+            displayValue: '+1 (617) 309-7891',
+            href: 'tel:+16173097891',
+          },
+          email: {
+            id: 'email',
+            label: 'Email Support',
+            displayValue: 'support@365d4u.com',
+            href: 'mailto:support@365d4u.com',
+          },
+        },
+      },
+      '@/lib/contact-channels': {
+        getResolvedChannelDefinition: () => null,
+      },
+      '@/lib/chat-notice': { consumeChatFocus: () => null },
+      '@/components/live-chat/LiveChatMessageSkeleton': {
+        LiveChatMessageSkeleton: () => null,
+      },
+      '@/components/live-chat/LiveChatProvider': {
+        useOptionalLiveChat: () => ({
+          availability: 'order_required',
+          enabled: false,
+          isAuthenticated: true,
+        }),
+      },
+      '@/lib/live-chat': {
+        LiveChatTokenManager: class {},
+        isLiveChatFeatureEnabled: () => true,
+        parseProductContextFromSearchParams: () => null,
+      },
+      './AccountShell': {
+        AccountShell: ({
+          children,
+        }: {
+          children: (ctx: unknown) => React.ReactNode
+        }) =>
+          children({
+            customer: { id: 'cust_zero', live_chat_eligible: false },
+          }),
+      },
+      './AccountChatHistory': { AccountChatHistory: () => 'Legacy history' },
+    }
+
+    const mod = {} as { AccountMessagesClient: React.FC }
+    new Function('require', 'exports', 'React', outputText)(
+      (name: string) => mocks[name] ?? {},
+      mod,
+      React
+    )
+
+    const html = renderToStaticMarkup(React.createElement(mod.AccountMessagesClient))
+    assert.match(html, /data-testid="account-messages-order-gate"/)
+    assert.match(html, /Order Support Chat/)
+    assert.match(html, /messages-gate-channel-whatsapp/)
+    assert.match(html, /messages-gate-channel-sms/)
+    assert.match(html, /messages-gate-channel-phone/)
+    assert.match(html, /messages-gate-channel-email/)
+    assert.match(html, /support@365d4u\.com/)
+    assert.match(html, /messages-gate-browse-cta/)
+    assert.match(html, /messages-gate-account-cta/)
+    assert.doesNotMatch(html, /Live composer/)
+    assert.doesNotMatch(html, /role="alert"/)
+  })
+
+  it('keeps Plan B2 NoticeLiveChatDrawer independent of order_required gating in LiveChatProvider', () => {
+    const providerSrc = readSrc('components/live-chat/LiveChatProvider.tsx')
+    assert.match(
+      providerSrc,
+      /\{activeNoticeHandoff && !drawerOpen && !onPaymentRoute && !onFullScreenMessagesRoute \? \(\s*<NoticeLiveChatDrawer/
+    )
+    assert.match(providerSrc, /syncCustomerEligibility/)
+    assert.match(providerSrc, /mark_order_required/)
+  })
+})

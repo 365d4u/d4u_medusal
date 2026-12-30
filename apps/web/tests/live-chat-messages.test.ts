@@ -15,8 +15,37 @@ test('account messages renders legacy history only after an explicit disabled re
   const mocks: Record<string, unknown> = {
     react: React,
     'next/dynamic': { default: () => () => 'Live composer' },
+    'next/link': {
+      default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) =>
+        React.createElement('a', { href, ...rest }, children),
+    },
     'next/navigation': { useSearchParams: () => new URLSearchParams() },
-    'lucide-react': { Loader2: () => null },
+    'lucide-react': new Proxy({}, { get: () => () => null }),
+    '@/components/contact/ContactChannelsProvider': {
+      useContactChannels: () => ({ surfaces: { quick: [] }, channels: {} }),
+    },
+    '@/components/storefront/ContactChannelMenuPanel': {
+      ChannelGlyph: () => null,
+      getChannelDisplayLabel: (c: { label: string }) => c.label,
+    },
+    '@/components/tracking/TrackedContactLink': {
+      TrackedContactLink: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) =>
+        React.createElement('a', { href, ...rest }, children),
+    },
+    '@/content/pages/contact-config': {
+      SITE_CONTACT_CONFIG: {
+        whatsapp: { id: 'whatsapp', label: 'WhatsApp', displayValue: '+1 (617) 309-7363', href: 'https://wa.me/16173097363', external: true },
+        imessageSms: { id: 'sms', label: 'iMessage / SMS', displayValue: '+1 (929) 872-7151', href: 'sms:+19298727151' },
+        call: { id: 'phone', label: 'Call Us', displayValue: '+1 (617) 309-7891', href: 'tel:+16173097891' },
+        email: { id: 'email', label: 'Email Support', displayValue: 'support@365d4u.com', href: 'mailto:support@365d4u.com' },
+      },
+    },
+    '@/lib/contact-channels': {
+      getResolvedChannelDefinition: () => null,
+    },
+    '@/lib/chat-notice': {
+      consumeChatFocus: () => null,
+    },
     '@/components/live-chat/LiveChatMessageSkeleton': { LiveChatMessageSkeleton: () => null },
     '@/components/live-chat/LiveChatProvider': {
       useOptionalLiveChat: () => availability && { availability, enabled: availability === 'enabled' },

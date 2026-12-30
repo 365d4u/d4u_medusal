@@ -34,6 +34,7 @@ const PAYMENT_AND_ISOLATED_PREFIXES = [
 ] as const
 
 const LIVE_CHAT_AUTH_HINT_KEY = 'd4u_live_chat_auth_hint_v1'
+const LIVE_CHAT_ELIGIBILITY_HINT_KEY = 'd4u_live_chat_eligible_hint_v1'
 const LIVE_CHAT_PRODUCT_CACHE_KEY = 'd4u_live_chat_product_ctx_v1'
 const MAX_CACHED_PRODUCTS = 24
 
@@ -179,22 +180,24 @@ export function isTrackOrIsolatedNoAuthProbePath(
 }
 
 export interface LiveChatAutoProbeDecision {
-  action: 'skip' | 'mark_guest' | 'probe'
+  action: 'skip' | 'mark_guest' | 'mark_order_required' | 'probe'
   probeKey: string | null
 }
 
 /**
  * Pure single-probe gate for `LiveChatProvider`:
  * - Guarantees zero probes on isolated/payment routes and for guests with no auth hint.
+ * - Guarantees zero probes when authenticated customer is known to have `live_chat_eligible === false`.
  * - Guarantees at most ONE auto-probe per `(sessionVersion, normalizedPathname)` even when
- *   `/account/api/chat-session` returns `401` (`guest`) or `403` (`forbidden`).
- * - Never re-probes when the current session is already `enabled`, `disabled`, `forbidden`, or `unavailable`.
+ *   `/account/api/chat-session` returns `401` (`guest`) or `403` (`forbidden` / `order_required`).
+ * - Never re-probes when the current session is already `enabled`, `disabled`, `order_required`, `forbidden`, or `unavailable`.
  */
 export function evaluateLiveChatAutoProbe(input: {
   pathname: string | null | undefined
   browserPathname?: string | null | undefined
   sessionVersion: number
   hasAuthHint: boolean
+  eligibilityHint?: boolean | null
   availability: import('./types').LiveChatAvailability
   lastProbedKey: string | null
 }): LiveChatAutoProbeDecision {
@@ -213,9 +216,18 @@ export function evaluateLiveChatAutoProbe(input: {
     }
   }
 
+  if (input.eligibilityHint === false) {
+    return {
+      action:
+        input.availability === 'order_required' ? 'skip' : 'mark_order_required',
+      probeKey: null,
+    }
+  }
+
   if (
     input.availability === 'enabled' ||
     input.availability === 'disabled' ||
+    input.availability === 'order_required' ||
     input.availability === 'forbidden' ||
     input.availability === 'unavailable' ||
     input.availability === 'loading'
@@ -463,6 +475,61 @@ export function setLiveChatAuthHint(
       target.setItem(LIVE_CHAT_AUTH_HINT_KEY, '1')
     } else {
       target.removeItem(LIVE_CHAT_AUTH_HINT_KEY)
+    }
+  } catch {
+    // Ignore storage quota/privacy-mode errors.
+  }
+}
+
+/**
+ * Backend-driven order-gate eligibility check (App-First):
+ * Only treats an authenticated customer as ineligible for full Order Support Chat
+ * when `live_chat_eligible` is explicitly `false`. Missing/undefined defaults to `true`.
+ */
+export function isCustomerLiveChatEligible(
+  customer: { live_chat_eligible?: boolean } | null | undefined
+): boolean {
+  return customer?.live_chat_eligible !== false
+}
+
+export function readLiveChatEligibilityHint(
+  storage?: Pick<Storage, 'getItem'> | null
+): boolean | null {
+  const target =
+    storage !== undefined
+      ? storage
+      : typeof window !== 'undefined'
+        ? window.localStorage
+        : null
+  if (!target) return null
+  try {
+    const raw = target.getItem(LIVE_CHAT_ELIGIBILITY_HINT_KEY)
+    if (raw === '1') return true
+    if (raw === '0') return false
+    return null
+  } catch {
+    return null
+  }
+}
+
+export function setLiveChatEligibilityHint(
+  eligible: boolean | null,
+  storage?: Pick<Storage, 'setItem' | 'removeItem'> | null
+): void {
+  const target =
+    storage !== undefined
+      ? storage
+      : typeof window !== 'undefined'
+        ? window.localStorage
+        : null
+  if (!target) return
+  try {
+    if (eligible === true) {
+      target.setItem(LIVE_CHAT_ELIGIBILITY_HINT_KEY, '1')
+    } else if (eligible === false) {
+      target.setItem(LIVE_CHAT_ELIGIBILITY_HINT_KEY, '0')
+    } else {
+      target.removeItem(LIVE_CHAT_ELIGIBILITY_HINT_KEY)
     }
   } catch {
     // Ignore storage quota/privacy-mode errors.

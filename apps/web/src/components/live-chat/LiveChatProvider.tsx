@@ -48,9 +48,11 @@ import {
   readDesktopNotificationsEnabled,
   readDocumentPresenceVisibility,
   readLiveChatAuthHint,
+  readLiveChatEligibilityHint,
   readMessageSoundEnabled,
   rememberProductContextMeta,
   sanitizeProductContext,
+  setLiveChatEligibilityHint,
   setWarmBootstrapSnapshot,
   setWarmChannelSnapshot,
   stripUnreadTitlePrefix,
@@ -138,6 +140,7 @@ export interface LiveChatContextValue {
   clearPendingProductContext: () => void
   setUnreadCount: (count: number, version?: string | null) => void
   refreshAvailability: (options?: { force?: boolean }) => Promise<LiveChatAvailability>
+  syncCustomerEligibility: (eligible: boolean | undefined) => void
   markSessionExpired: () => void
   notifyIncomingSupportMessage: (message: OmniChatMessage) => void
   seedKnownMessageIds: (ids: readonly string[]) => void
@@ -322,12 +325,23 @@ function LiveChatProviderInner({ children }: { children: ReactNode }) {
 
   const refreshAvailability = useCallback(
     async (options?: { force?: boolean }): Promise<LiveChatAvailability> => {
+      if (
+        !options?.force &&
+        readLiveChatAuthHint() &&
+        readLiveChatEligibilityHint() === false
+      ) {
+        setAvailabilitySync('order_required')
+        resetUnreadCount()
+        setDrawerOpen(false)
+        setActiveToast(null)
+        return 'order_required'
+      }
       const epoch = ++probeEpochRef.current
       if (options?.force) {
         warmPrefetchInflightRef.current = null
         unreadTrackerRef.current.reset()
         clearLiveChatWarmCache(tokenManager)
-        tokenManager.clear()
+        tokenManager.clear({ preserveAuthHint: readLiveChatAuthHint() })
       }
       if (availabilityRef.current !== 'enabled' || options?.force) {
         setAvailabilitySync('loading')
@@ -358,6 +372,13 @@ function LiveChatProviderInner({ children }: { children: ReactNode }) {
           setActiveToast(null)
           return 'disabled'
         }
+        if (result.status === 'order_required') {
+          setAvailabilitySync('order_required')
+          resetUnreadCount()
+          setDrawerOpen(false)
+          setActiveToast(null)
+          return 'order_required'
+        }
         if (result.status === 'forbidden') {
           setAvailabilitySync('forbidden')
           resetUnreadCount()
@@ -387,14 +408,50 @@ function LiveChatProviderInner({ children }: { children: ReactNode }) {
     [resetUnreadCount, setAvailabilitySync, setUnreadCount, tokenManager]
   )
 
-  // Strictly zero requests for unauthenticated visitors and strictly single probe per
-  // (sessionVersion, pathname) so 401/403 on /account/* can never trigger a probe loop.
+  const syncCustomerEligibility = useCallback(
+    (eligible: boolean | undefined) => {
+      if (eligible === false) {
+        setLiveChatEligibilityHint(false)
+        probeEpochRef.current += 1
+        warmPrefetchInflightRef.current = null
+        sitePresenceReporterRef.current?.reportLeaving('site')
+        notificationDeduperRef.current.clear()
+        clearLiveChatWarmCache(tokenManager)
+        tokenManager.clear({ preserveAuthHint: true })
+        resetUnreadCount()
+        setDrawerOpen(false)
+        setPendingFocusMessageId(null)
+        setActiveToast(null)
+        setAvailabilitySync('order_required')
+        return
+      }
+      setLiveChatEligibilityHint(true)
+      if (
+        availabilityRef.current === 'order_required' &&
+        !isTrackOrIsolatedNoAuthProbePath(pathname, browserPathname)
+      ) {
+        void refreshAvailability({ force: true })
+      }
+    },
+    [
+      browserPathname,
+      pathname,
+      refreshAvailability,
+      resetUnreadCount,
+      setAvailabilitySync,
+      tokenManager,
+    ]
+  )
+
+  // Strictly zero requests for unauthenticated visitors and 0-order authenticated users,
+  // and strictly single probe per (sessionVersion, pathname) so 401/403 on /account/* can never loop.
   useEffect(() => {
     const decision = evaluateLiveChatAutoProbe({
       pathname,
       browserPathname,
       sessionVersion,
       hasAuthHint: readLiveChatAuthHint(),
+      eligibilityHint: readLiveChatEligibilityHint(),
       availability: availabilityRef.current,
       lastProbedKey: lastAutoProbedKeyRef.current,
     })
@@ -403,21 +460,36 @@ function LiveChatProviderInner({ children }: { children: ReactNode }) {
       setAvailability((prev) => (prev === 'idle' ? 'guest' : prev))
       return
     }
+    if (decision.action === 'mark_order_required') {
+      resetUnreadCount()
+      setDrawerOpen(false)
+      setActiveToast(null)
+      setAvailabilitySync('order_required')
+      return
+    }
     lastAutoProbedKeyRef.current = decision.probeKey
     void refreshAvailability({ force: false })
-  }, [browserPathname, pathname, refreshAvailability, sessionVersion])
+  }, [
+    browserPathname,
+    pathname,
+    refreshAvailability,
+    resetUnreadCount,
+    sessionVersion,
+    setAvailabilitySync,
+  ])
 
   // Keep synchronized with cross-tab and in-tab sign-in / sign-out events.
   useEffect(() => {
     return subscribeSessionChanges(() => {
       if (!mountedRef.current) return
       const hasAuthHintAfterEvent = readLiveChatAuthHint()
+      const eligibilityHintAfterEvent = readLiveChatEligibilityHint()
       probeEpochRef.current += 1
       warmPrefetchInflightRef.current = null
       sitePresenceReporterRef.current?.reportLeaving('site')
       notificationDeduperRef.current.clear()
       clearLiveChatWarmCache(tokenManager)
-      tokenManager.clear()
+      tokenManager.clear({ preserveAuthHint: hasAuthHintAfterEvent })
       lastAutoProbedKeyRef.current = null
       setDrawerOpen(false)
       setActiveToast(null)
@@ -426,6 +498,10 @@ function LiveChatProviderInner({ children }: { children: ReactNode }) {
 
       if (isTrackOrIsolatedNoAuthProbePath(pathname, browserPathname)) {
         setAvailabilitySync('guest')
+        return
+      }
+      if (hasAuthHintAfterEvent && eligibilityHintAfterEvent === false) {
+        setAvailabilitySync('order_required')
         return
       }
       if (hasAuthHintAfterEvent || isAccountProtectedLiveChatPath(pathname)) {
@@ -987,6 +1063,7 @@ function LiveChatProviderInner({ children }: { children: ReactNode }) {
       isAuthenticated:
         availability === 'enabled' ||
         availability === 'disabled' ||
+        availability === 'order_required' ||
         availability === 'forbidden',
       unreadCount,
       drawerOpen,
@@ -1002,6 +1079,7 @@ function LiveChatProviderInner({ children }: { children: ReactNode }) {
       clearPendingProductContext,
       setUnreadCount,
       refreshAvailability,
+      syncCustomerEligibility,
       markSessionExpired,
       notifyIncomingSupportMessage,
       seedKnownMessageIds,
@@ -1024,6 +1102,7 @@ function LiveChatProviderInner({ children }: { children: ReactNode }) {
       clearPendingProductContext,
       setUnreadCount,
       refreshAvailability,
+      syncCustomerEligibility,
       markSessionExpired,
       notifyIncomingSupportMessage,
       seedKnownMessageIds,

@@ -181,9 +181,11 @@ describe('Item 1037: Message Us guest Sign in to Live Chat & View History pinned
     assert.ok(moreIdx > emailIdx, 'More contact options should follow direct channels')
     assert.ok(
       signInIdx > moreIdx,
-      'Sign in to Live Chat & View History must render below all displayed contact channels'
+      'Guest order sign-in prompt must render below all displayed contact channels'
     )
-    assert.match(guestHtml, /Sign in to Live Chat &amp; View History/)
+    assert.match(guestHtml, /Have an order\?/)
+    assert.match(guestHtml, /Sign in to track &amp; chat →/)
+    assert.doesNotMatch(guestHtml, /Sign in to Live Chat/)
 
     // When authenticated, Start Live Chat remains available and guest sign-in prompt is hidden
     const authHtml = renderPanel(true, {

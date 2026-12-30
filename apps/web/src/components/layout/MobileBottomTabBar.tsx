@@ -524,8 +524,11 @@ export function MobileBottomTabBar() {
     }
     if (checkingMessageSession || !visibleRef.current) return
 
-    // Fast path: already verified authenticated & Live Chat enabled -> open multi-channel menu with Live Chat entry!
-    if (liveChat?.availability === 'enabled') {
+    // Fast path: already verified authenticated (eligible or order-gated) -> open multi-channel menu!
+    if (
+      liveChat?.availability === 'enabled' ||
+      liveChat?.availability === 'order_required'
+    ) {
       setGuestSheetOpen(false)
       cart?.setDrawerOpen(false)
       notifyContactMenuOpened('mobile_tabbar_message')
@@ -574,6 +577,12 @@ export function MobileBottomTabBar() {
       if (session.authenticated && session.customer) {
         setGuestSheetOpen(false)
         cart?.setDrawerOpen(false)
+        if (session.customer.live_chat_eligible === false) {
+          liveChat?.syncCustomerEligibility(false)
+          notifyContactMenuOpened('mobile_tabbar_message')
+          setAuthMenuOpen(true)
+          return
+        }
         if (liveChat) {
           if (liveChat.availability === 'disabled') {
             navigateToChatDestination(MOBILE_TABBAR_MESSAGE_HREF, false)
@@ -581,7 +590,7 @@ export function MobileBottomTabBar() {
           }
           const status = await liveChat.refreshAvailability({ force: false })
           if (!isOpStillActive()) return
-          if (status === 'enabled') {
+          if (status === 'enabled' || status === 'order_required') {
             notifyContactMenuOpened('mobile_tabbar_message')
             setAuthMenuOpen(true)
             return
@@ -620,7 +629,7 @@ export function MobileBottomTabBar() {
   ])
 
   const handleGuestAuthenticated = useCallback(
-    async (_customer: AccountCustomerProfile) => {
+    async (customer: AccountCustomerProfile) => {
       const opSeq = ++messageOpSeqRef.current
       const startPath = effectivePathnameRef.current
       const authEpochAfterLogin = getAccountAuthEpoch()
@@ -657,11 +666,20 @@ export function MobileBottomTabBar() {
 
       if (sessionOrRouteChanged()) return
       setGuestSheetOpen(false)
+      if (customer.live_chat_eligible === false) {
+        liveChat?.syncCustomerEligibility(false)
+        navigateToChatDestination(MOBILE_TABBAR_MESSAGES_LIVE_HREF, true)
+        return
+      }
       if (liveChat) {
         const status = await liveChat.refreshAvailability({ force: true })
         if (sessionOrRouteChanged()) return
         if (status === 'enabled') {
           liveChat.openLiveChat(null)
+          return
+        }
+        if (status === 'order_required') {
+          navigateToChatDestination(MOBILE_TABBAR_MESSAGES_LIVE_HREF, true)
           return
         }
       }

@@ -4808,7 +4808,7 @@ describe('Item 915 Master Switch: NEXT_PUBLIC_LIVE_CHAT_ENABLED (default false)'
       'Guest Sign in to Live Chat prompt must appear below displayed contact channels'
     )
 
-    // Flag ON + Authenticated: shows Live Chat obsidian primary card
+    // Flag ON + Authenticated: shows Order Support Chat row
     const onAuthHtml = renderPanel(true, {
       enabled: true,
       isAuthenticated: true,
@@ -4816,8 +4816,8 @@ describe('Item 915 Master Switch: NEXT_PUBLIC_LIVE_CHAT_ENABLED (default false)'
       preloadLiveChat: () => {},
     })
     assert.match(onAuthHtml, /floating-contact-channel-live-chat/)
-    assert.match(onAuthHtml, /Live Chat/)
-    assert.match(onAuthHtml, /24\/7 Support · View History/)
+    assert.match(onAuthHtml, /Order Support Chat/)
+    assert.match(onAuthHtml, /24\/7 Support · Order History/)
   })
 
   it('skips LiveChatProvider & chat-session probing when disabled, gates Account nav/fallback, and injects default-false env var in deploy-production.yml', () => {

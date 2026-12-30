@@ -719,7 +719,7 @@ test('NoticeLiveChatDrawer renders multi-image attachments in a single-column ve
     ),
     'utf8'
   )
-  assert.match(contactMenuSource, /24\/7 Support · View History/)
+  assert.match(contactMenuSource, /24\/7 Support · Order History/)
   assert.doesNotMatch(contactMenuSource, /24\/7 Concierge · View History/)
 
   // MobileBottomTabBar preserves floating pill capsule with transparent non-blocking outer wrapper and approved light frosted-glass pill dock.

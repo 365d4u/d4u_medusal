@@ -44,12 +44,16 @@ import { Card } from '@/components/ui/Card'
 
 const RECENT_ORDERS_LIMIT = 5
 
-function getQuickLinks() {
+function getQuickLinks(showMessages: boolean) {
   return [
     { title: 'Product Orders', href: '/account/orders' },
-    isLiveChatFeatureEnabled()
-      ? { title: 'Messages', href: '/account/messages' }
-      : { title: 'Chat History', href: '/account/chat-history' },
+    ...(showMessages
+      ? [
+          isLiveChatFeatureEnabled()
+            ? { title: 'Messages', href: '/account/messages' }
+            : { title: 'Chat History', href: '/account/chat-history' },
+        ]
+      : []),
     { title: 'Address Book', href: '/account/addresses' },
     { title: 'Profile & Security', href: '/account/profile' },
   ] as const
@@ -743,7 +747,7 @@ function OverviewContent({ ctx }: { ctx: AccountShellContext }) {
           Quick Access
         </h2>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {getQuickLinks().map((item) => (
+          {getQuickLinks(customer.live_chat_eligible !== false).map((item) => (
             <Link
               key={item.href}
               href={item.href}

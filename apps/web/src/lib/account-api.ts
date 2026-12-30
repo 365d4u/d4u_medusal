@@ -1,4 +1,9 @@
-import { setLiveChatAuthHint } from './live-chat/guards.ts'
+import {
+  isCustomerLiveChatEligible,
+  setLiveChatAuthHint,
+  setLiveChatEligibilityHint,
+} from './live-chat/guards.ts'
+export { isCustomerLiveChatEligible } from './live-chat/guards.ts'
 import { SITE_CONTACT_CONFIG } from '../content/pages/contact-config.ts'
 import { readChatWithRetry } from './chat-retry.ts'
 import { previewChannel, previewHistoryPage, type PreviewHistoryPage } from '@d4u/contracts/chat-preview'
@@ -74,6 +79,7 @@ export interface AccountCustomerProfile {
   has_password: boolean
   linked_providers: AccountProvider[]
   active_session_count: number
+  live_chat_eligible?: boolean
   custom_orders_summary: {
     active_count: number
     pending_review_count: number
@@ -838,6 +844,7 @@ export async function fetchAccountSession(
         : null
     if (res.authenticated && resolvedId) {
       setLiveChatAuthHint(true)
+      setLiveChatEligibilityHint(isCustomerLiveChatEligible(res.customer))
       if (accountSessionCustomerId && accountSessionCustomerId !== resolvedId) {
         bumpAccountAuthEpoch(true, resolvedId)
       } else {
@@ -852,6 +859,7 @@ export async function fetchAccountSession(
       }
     } else if (!res.authenticated) {
       setLiveChatAuthHint(false)
+      setLiveChatEligibilityHint(null)
       if (accountSessionActive === true || accountSessionCustomerId !== null) {
         bumpAccountAuthEpoch(false, null)
       } else {
@@ -890,6 +898,9 @@ function onAccountAuthSuccess(
       ? result.customer.id.trim()
       : null
   setLiveChatAuthHint(Boolean(customerId))
+  setLiveChatEligibilityHint(
+    customerId ? isCustomerLiveChatEligible(result.customer) : null
+  )
   bumpAccountAuthEpoch(true, customerId)
 
   emittingLocalAccountSessionChange = true
@@ -1089,6 +1100,7 @@ export async function logoutAccount(
   if (localCleared || ok) {
     ensureAccountAuthEpochSubscription()
     setLiveChatAuthHint(false)
+    setLiveChatEligibilityHint(null)
     bumpAccountAuthEpoch(false, null)
     clearLegacyCustomerSessionStorage()
     clearConfirmedWishlistState()
@@ -1122,10 +1134,14 @@ export async function logoutAccount(
 export async function fetchAccountProfile(
   fetchImpl?: typeof fetch
 ): Promise<AccountCustomerProfile> {
-  return bffRequest<AccountCustomerProfile>('/account/api/profile', {
+  const profile = await bffRequest<AccountCustomerProfile>('/account/api/profile', {
     method: 'GET',
     fetchImpl,
   })
+  if (typeof profile?.live_chat_eligible === 'boolean') {
+    setLiveChatEligibilityHint(profile.live_chat_eligible)
+  }
+  return profile
 }
 
 export async function updateAccountProfile(

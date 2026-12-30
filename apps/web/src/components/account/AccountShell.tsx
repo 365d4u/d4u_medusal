@@ -176,13 +176,20 @@ export function AccountShellFrame({
   const displayName = getCustomerDisplayName(customer)
   const initials = getCustomerInitials(customer)
   const liveChat = useOptionalLiveChat()
+  const customerLiveChatEligible = customer.live_chat_eligible !== false
   const liveChatNavEnabled = !previewMode && isLiveChatFeatureEnabled()
-  const unreadMessages = liveChatNavEnabled && liveChat?.enabled ? liveChat.unreadCount : 0
+  const unreadMessages =
+    liveChatNavEnabled && customerLiveChatEligible && liveChat?.enabled
+      ? liveChat.unreadCount
+      : 0
   const previewBlockedTitle = previewMode ? '仅支持客户只读预览' : undefined
-  const visibleNavItems =
-    previewMode && previewHiddenTabs
-      ? NAV_ITEMS.filter((item) => !previewHiddenTabs.has(item.key))
-      : NAV_ITEMS
+  const visibleNavItems = NAV_ITEMS.filter((item) => {
+    if (previewMode && previewHiddenTabs?.has(item.key)) return false
+    if (!previewMode && item.key === 'chat-history' && !customerLiveChatEligible) {
+      return false
+    }
+    return true
+  })
   // Strictly gate mobile standalone chrome hiding to real storefront sessions (never Admin preview).
   const effectiveHideMobileChrome = !previewMode && hideMobileChrome
 
@@ -437,6 +444,7 @@ export function AccountShell({
   const router = useRouter()
   const pathname = usePathname()
   const { clearCartLocal } = useCart()
+  const liveChat = useOptionalLiveChat()
 
   const [customer, setCustomer] = useState<AccountCustomerProfile | null>(null)
   const [loading, setLoading] = useState(true)
@@ -536,6 +544,11 @@ export function AccountShell({
   useEffect(() => {
     void refreshSession()
   }, [refreshSession])
+
+  useEffect(() => {
+    if (!customer || !liveChat) return
+    liveChat.syncCustomerEligibility(customer.live_chat_eligible)
+  }, [customer, customer?.id, customer?.live_chat_eligible, liveChat])
 
   // Sync account identity across tabs (BroadcastChannel / storage signal) and on tab focus/visibility.
   useEffect(() => {

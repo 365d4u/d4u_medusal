@@ -111,6 +111,7 @@ export interface ActiveChatSession {
 export type ChatSessionProbeResult =
   | { status: 'enabled'; session: ActiveChatSession }
   | { status: 'disabled' }
+  | { status: 'order_required'; message?: string }
   | { status: 'forbidden' }
   | { status: 'unauthenticated' }
   | { status: 'unavailable' }
@@ -120,6 +121,7 @@ export type LiveChatAvailability =
   | 'loading'
   | 'enabled'
   | 'disabled'
+  | 'order_required'
   | 'forbidden'
   | 'guest'
   | 'unavailable'
