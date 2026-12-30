@@ -1,0 +1,41 @@
+---
+import type { LpBlock } from '../../../../packages/contracts/src/lp-blocks'
+import HeroBlock from './hero/HeroBlock.astro'
+import TrustBarBlock from './trust-bar/TrustBarBlock.astro'
+import ProcessStepsBlock from './process-steps/ProcessStepsBlock.astro'
+import MediaGalleryBlock from './media-gallery/MediaGalleryBlock.astro'
+import MaterialCompareBlock from './material-compare/MaterialCompareBlock.astro'
+import ReviewsGridBlock from './reviews-grid/ReviewsGridBlock.astro'
+import EstimatorCtaBlock from './estimator-cta/EstimatorCtaBlock.astro'
+import FaqAccordionBlock from './faq-accordion/FaqAccordionBlock.astro'
+import ClosingCtaBlock from './closing-cta/ClosingCtaBlock.astro'
+
+export interface Props {
+  blocks: readonly LpBlock[]
+}
+
+const { blocks } = Astro.props
+---
+
+{blocks.map((block) => {
+  switch (block.type) {
+    case 'hero':
+      return <HeroBlock block={block} />
+    case 'trust-bar':
+      return <TrustBarBlock block={block} />
+    case 'process-steps':
+      return <ProcessStepsBlock block={block} />
+    case 'media-gallery':
+      return <MediaGalleryBlock block={block} />
+    case 'material-compare':
+      return <MaterialCompareBlock block={block} />
+    case 'reviews-grid':
+      return <ReviewsGridBlock block={block} />
+    case 'estimator-cta':
+      return <EstimatorCtaBlock block={block} />
+    case 'faq-accordion':
+      return <FaqAccordionBlock block={block} />
+    case 'closing-cta':
+      return <ClosingCtaBlock block={block} />
+  }
+})}

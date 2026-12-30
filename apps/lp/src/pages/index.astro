@@ -1,41 +1,33 @@
 ---
 import LpBaseLayout from '../kit/LpBaseLayout.astro'
+import { lpPageSchema } from '../../../../packages/contracts/src/lp-blocks'
 
-const collections = [
-  {
-    slug: 'custom-pendant',
-    eyebrow: 'Bespoke Pendants',
-    title: 'Custom Solid Gold & VVS Pendants',
-    description: '48-hour 3D CAD rendering, interactive metal and stone estimator, and master micro-pavé craftsmanship.',
-    imageUrl: '/lp/images/pendant-crest.svg',
-    href: '/lp/custom-pendant',
-  },
-  {
-    slug: 'pinterest-custom-rings',
-    eyebrow: 'Visual Ring Archive',
-    title: 'Custom Rings Lookbook — Signet & Eternity',
-    description: 'Filter curated signet, pavé, milestone, and sculptural custom rings with solid gold purity comparisons.',
-    imageUrl: '/lp/images/ring-signet.svg',
-    href: '/lp/pinterest-custom-rings',
-  },
-] as const
+const modules = import.meta.glob<{ default?: unknown }>('../content/pages/*.json', { eager: true })
+const collections = Object.values(modules)
+  .map((mod) => {
+    const raw = mod && typeof mod === 'object' && 'default' in mod ? mod.default : mod
+    return lpPageSchema.parse(raw)
+  })
+  .filter((page) => !page.noindex)
+  .sort((a, b) => a.slug.localeCompare(b.slug))
 ---
 
 <LpBaseLayout
   slug=""
   title="Bespoke Fine Jewelry Campaigns"
   description="Explore curated 365D4U high-custom fine jewelry showcases for bespoke pendants and made-to-measure rings."
+  headerMode="standard"
 >
   <section class="w-full bg-[#FFFFFF] py-14 sm:py-20">
-    <div class="mx-auto max-w-[1200px] px-4 sm:px-6 lg:px-8 space-y-10">
+    <div class="mx-auto max-w-[1240px] px-4 sm:px-6 lg:px-8 space-y-10">
       <div class="max-w-2xl space-y-3">
-        <p class="m-0 text-[12px] font-semibold uppercase tracking-[0.16em] text-[#737373]">
+        <p class="m-0 text-[12px] font-semibold uppercase tracking-[0.16em] text-[#8A6C34]">
           365D4U Curated Showcases
         </p>
         <h1 class="m-0 text-[34px] sm:text-[44px] font-semibold leading-tight text-[#0B0B0B]">
           Bespoke Fine Jewelry Editions
         </h1>
-        <p class="m-0 text-[15px] leading-relaxed text-[#595959]">
+        <p class="m-0 text-[15px] leading-relaxed text-[#555555]">
           Explore our private atelier highlights crafted in hallmarked 14K/18K solid gold, 925 sterling silver, and VVS stones.
         </p>
       </div>
@@ -43,16 +35,16 @@ const collections = [
       <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
         {collections.map((item) => (
           <a
-            href={item.href}
+            href={`/lp/${item.slug}`}
             data-d4u-cta={`lp_index_${item.slug}`}
             data-d4u-event="view_item"
             data-d4u-placement="pdp_custom_cta"
             data-track-id="lp_primary_cta"
-            class="group rounded-xl border border-[#E5E5E5] bg-[#FFFFFF] overflow-hidden no-underline flex flex-col hover:border-[#0B0B0B] transition-colors"
+            class="group rounded-xl border border-[#E7E2DA] bg-[#FFFFFF] overflow-hidden no-underline flex flex-col hover:border-[#0B0B0B] transition-colors"
           >
-            <div class="aspect-[16/10] bg-[#F6F6F6] border-b border-[#E5E5E5] overflow-hidden">
+            <div class="aspect-[16/10] bg-[#F7F6F3] border-b border-[#E7E2DA] overflow-hidden">
               <img
-                src={item.imageUrl}
+                src={item.ogImage}
                 alt={item.title}
                 width={640}
                 height={400}
@@ -60,11 +52,11 @@ const collections = [
               />
             </div>
             <div class="p-6 space-y-2.5">
-              <p class="m-0 text-[11px] font-semibold uppercase tracking-[0.14em] text-[#737373]">
-                {item.eyebrow}
+              <p class="m-0 text-[11px] font-semibold uppercase tracking-[0.14em] text-[#8A6C34]">
+                {item.slug.replaceAll('-', ' ')}
               </p>
               <h2 class="m-0 text-[22px] font-semibold text-[#0B0B0B]">{item.title}</h2>
-              <p class="m-0 text-[14px] leading-relaxed text-[#595959]">{item.description}</p>
+              <p class="m-0 text-[14px] leading-relaxed text-[#555555]">{item.description}</p>
               <span class="inline-flex items-center pt-2 text-[13px] font-semibold text-[#0B0B0B]">
                 Explore Edition →
               </span>

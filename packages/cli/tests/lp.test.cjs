@@ -35,7 +35,7 @@ function tempLpWorkspace(t) {
   return dir
 }
 
-test('d4u lp list discovers flagship landing pages in apps/lp', async () => {
+test('d4u lp list discovers flagship JSON landing pages in apps/lp', async () => {
   const run = makeRunner(realLpDir)
   const res = await run(['lp', 'list'])
   assert.equal(res.total, 2)
@@ -47,8 +47,117 @@ test('d4u lp list discovers flagship landing pages in apps/lp', async () => {
     assert.equal(page.canonical_path, `/lp/${page.slug}`)
     assert.equal(page.canonical_url, `https://www.365d4u.com/lp/${page.slug}`)
     assert.equal(page.uses_base_layout, true)
+    assert.equal(page.source, 'json')
+    assert.ok(page.block_count >= 4)
     assert.ok(page.title.length > 5)
   }
+})
+
+test('d4u lp blocks returns all 9 standard building blocks with variants', async () => {
+  const run = makeRunner(realLpDir)
+  const res = await run(['lp', 'blocks'])
+  assert.equal(res.schema_version, 1)
+  assert.equal(res.total, 9)
+  assert.equal(res.catalog_path, '/lp/_catalog/')
+  assert.deepEqual(
+    res.blocks.map((b) => b.type),
+    [
+      'hero',
+      'trust-bar',
+      'process-steps',
+      'media-gallery',
+      'material-compare',
+      'reviews-grid',
+      'estimator-cta',
+      'faq-accordion',
+      'closing-cta',
+    ],
+  )
+})
+
+test('d4u lp compose creates schema-valid JSON pages for all presets and check rejects bad JSON', async (t) => {
+  const lpDir = tempLpWorkspace(t)
+  const run = makeRunner(lpDir)
+
+  const badPreset = await run(['lp', 'compose', 'valentine-drop', '--preset', 'invalid'], { expectCode: 1 })
+  assert.equal(badPreset.code, 'INVALID_PRESET')
+
+  const composed1 = await run(['lp', 'compose', 'valentine-drop', '--preset', 'custom-jewelry'])
+  assert.equal(composed1.created, true)
+  assert.equal(composed1.preset, 'custom-jewelry')
+  assert.equal(composed1.file, 'src/content/pages/valentine-drop.json')
+  assert.ok(composed1.block_count >= 5)
+
+  const composed2 = await run(['lp', 'compose', 'pin-bracelets', '--preset', 'pinterest-lookbook'])
+  assert.equal(composed2.created, true)
+  assert.equal(composed2.header_mode, 'standard')
+
+  const composed3 = await run(['lp', 'compose', 'vip-minimal', '--preset', 'blank'])
+  assert.equal(composed3.created, true)
+  assert.equal(composed3.block_count, 2)
+
+  // Duplicate rejected
+  const dup = await run(['lp', 'compose', 'valentine-drop'], { expectCode: 1 })
+  assert.equal(dup.code, 'SLUG_EXISTS')
+
+  // All 3 pass static + schema validation
+  const okCheck = await run(['lp', 'check', '--static-only'])
+  assert.equal(okCheck.ok, true)
+  assert.equal(okCheck.static_guardrails.violation_count, 0)
+
+  // Invalid block type / variant / URL / vendor copy blocked by check
+  const badJsonPath = join(lpDir, 'src', 'content', 'pages', 'broken-campaign.json')
+  fs.writeFileSync(
+    badJsonPath,
+    JSON.stringify({
+      schemaVersion: 1,
+      slug: 'broken-campaign',
+      title: 'Powered by Cloudflare',
+      description: 'Invalid test page',
+      blocks: [
+        {
+          type: 'closing-cta',
+          variant: 'unknown-variant',
+          title: 'Bad',
+          primaryCta: { label: 'Bad', href: 'javascript:alert(1)' },
+        },
+      ],
+    }),
+    'utf8',
+  )
+  const badCheck = await run(['lp', 'check', 'broken-campaign', '--static-only'], { expectCode: 1 })
+  assert.equal(badCheck.code, 'LP_CHECK_FAILED')
+  const codes = new Set(badCheck.static_guardrails.violations.map((v) => v.code))
+  assert.ok(codes.has('INVALID_LP_PAGE_SCHEMA'))
+  assert.ok(codes.has('VENDOR_WORD_IN_COPY'))
+})
+
+test('d4u lp block scaffold generates schema, Astro, and preview files with registration guide', async (t) => {
+  const lpDir = tempLpWorkspace(t)
+  const run = makeRunner(lpDir)
+
+  const existing = await run(['lp', 'block', 'scaffold', 'hero'], { expectCode: 1 })
+  assert.equal(existing.code, 'BLOCK_EXISTS')
+
+  const invalid = await run(['lp', 'block', 'scaffold', 'Bad_Block'], { expectCode: 1 })
+  assert.equal(invalid.code, 'INVALID_BLOCK_ID')
+
+  const res = await run(['lp', 'block', 'scaffold', 'atelier-video-reel'])
+  assert.equal(res.created, true)
+  assert.equal(res.block_id, 'atelier-video-reel')
+  assert.equal(res.component_name, 'AtelierVideoReelBlock')
+  assert.deepEqual(res.files, [
+    'src/blocks/atelier-video-reel/schema.ts',
+    'src/blocks/atelier-video-reel/AtelierVideoReelBlock.astro',
+    'src/blocks/atelier-video-reel/preview.ts',
+  ])
+  for (const rel of res.files) {
+    assert.ok(fs.existsSync(join(lpDir, rel)))
+  }
+  assert.ok(res.registration_steps.length >= 4)
+
+  const dup = await run(['lp', 'block', 'scaffold', 'atelier-video-reel'], { expectCode: 1 })
+  assert.equal(dup.code, 'BLOCK_DIR_EXISTS')
 })
 
 test('d4u lp check --static-only passes cleanly on real apps/lp pages', async () => {

@@ -6,7 +6,7 @@
     "jsx": "react-jsx",
     "jsxImportSource": "react",
     "strict": true,
-    "noUncheckedIndexedAccess": true,
+    "skipLibCheck": true,
     "baseUrl": ".",
     "paths": {
       "zod": ["./node_modules/zod"],

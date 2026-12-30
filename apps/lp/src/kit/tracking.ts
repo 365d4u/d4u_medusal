@@ -220,6 +220,7 @@ let runtimeStatus: LpTrackingRuntimeStatus | null = null
 let activeConfig: StoreTrackingPublicConfig | null = null
 let activeRulesHandle: LpRulesEngineHandle | null = null
 let initialized = false
+const reportedPageViewEventIds = new Map<string, string>()
 
 function sanitizeValue(key: keyof LpAttributionTouch, raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined
@@ -643,7 +644,9 @@ function loadEnabledPixels(config: StoreTrackingPublicConfig, loadedChannels: st
       'd4u-pixel-gtag'
     )
     if (ga4Id) {
-      window.gtag('config', ga4Id, { send_page_view: true })
+      // Disable automatic gtag page_view so the single deterministic trackLpEvent('page_view')
+      // below reports once across GA4, Meta, Pinterest, TikTok, and first-party CAPI.
+      window.gtag('config', ga4Id, { send_page_view: false })
       loadedChannels.push('ga4')
     }
     if (gadsId) {
@@ -671,7 +674,6 @@ function loadEnabledPixels(config: StoreTrackingPublicConfig, loadedChannels: st
     }
     injectExternalScript('https://connect.facebook.net/en_US/fbevents.js', 'd4u-pixel-meta')
     window.fbq('init', channels.meta.pixel_id)
-    window.fbq('track', 'PageView')
     loadedChannels.push('meta')
   }
 
@@ -687,7 +689,6 @@ function loadEnabledPixels(config: StoreTrackingPublicConfig, loadedChannels: st
     }
     injectExternalScript('https://s.pinimg.com/ct/core.js', 'd4u-pixel-pinterest')
     window.pintrk('load', channels.pinterest.tag_id)
-    window.pintrk('page')
     loadedChannels.push('pinterest')
   }
 
@@ -728,7 +729,18 @@ function loadEnabledPixels(config: StoreTrackingPublicConfig, loadedChannels: st
 
 export function trackLpEvent(input: TrackLpEventInput): string {
   const status = runtimeStatus
+  const pageKey = typeof window !== 'undefined' ? window.location.pathname : input.slug || 'index'
+  if (input.event_name === 'page_view') {
+    const existingEventId = reportedPageViewEventIds.get(pageKey)
+    if (existingEventId) {
+      return existingEventId
+    }
+  }
+
   const eventId = buildDeterministicEventId(input, status?.anonymousId ?? null)
+  if (input.event_name === 'page_view') {
+    reportedPageViewEventIds.set(pageKey, eventId)
+  }
   const metadata: Record<string, string> = {}
   if (input.placement && /^[a-z][a-z0-9_-]{0,63}$/.test(input.placement)) {
     metadata.placement = input.placement
@@ -780,10 +792,14 @@ export function trackLpEvent(input: TrackLpEventInput): string {
         input.event_name === 'lead' || input.event_name === 'contact' ? 'lead' : 'pagevisit'
       window.pintrk('track', pinEvent, { event_id: eventId, ...metadata })
     }
-    if (window.ttq?.track) {
-      const ttEvent =
-        input.event_name === 'lead' ? 'SubmitForm' : input.event_name === 'contact' ? 'Contact' : 'ViewContent'
-      window.ttq.track(ttEvent, { event_id: eventId, ...metadata })
+    if (window.ttq) {
+      if (input.event_name === 'page_view') {
+        window.ttq.page?.()
+      } else if (window.ttq.track) {
+        const ttEvent =
+          input.event_name === 'lead' ? 'SubmitForm' : input.event_name === 'contact' ? 'Contact' : 'ViewContent'
+        window.ttq.track(ttEvent, { event_id: eventId, ...metadata })
+      }
     }
   } catch {
     // Isolate third-party pixel errors
@@ -869,6 +885,7 @@ export function initLpTracking(options?: {
   configUrl?: string
   eventsUrl?: string
   allowedHosts?: string
+  disabled?: boolean
 }): LpTrackingRuntimeStatus | null {
   if (typeof window === 'undefined' || typeof document === 'undefined') return null
   if (initialized && runtimeStatus) return runtimeStatus
@@ -878,9 +895,13 @@ export function initLpTracking(options?: {
   const configEndpoint = options?.configUrl || '/api/store/tracking/config'
   const eventsEndpoint = options?.eventsUrl || '/api/tracking/events'
 
-  // Always capture first-party same-domain attribution cookies (_d4u_aid & _d4u_attr)
-  const { anonymousId, attribution } = captureFirstPartyAttribution()
-  const gate = evaluateTrackingGate(window.location.hostname, window.location.search, options?.allowedHosts)
+  // Always capture first-party same-domain attribution cookies (_d4u_aid & _d4u_attr) unless explicitly disabled
+  const { anonymousId, attribution } = options?.disabled
+    ? { anonymousId: null, attribution: {} }
+    : captureFirstPartyAttribution()
+  const gate = options?.disabled
+    ? { previewBlocked: true, reason: 'page_tracking_disabled' }
+    : evaluateTrackingGate(window.location.hostname, window.location.search, options?.allowedHosts)
 
   runtimeStatus = {
     mode: gate.previewBlocked ? 'preview_blocked' : 'production',

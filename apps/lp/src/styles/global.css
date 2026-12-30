@@ -44,11 +44,16 @@
   --d4u-canvas: #ffffff;
   --d4u-ink: #0b0b0b;
   --d4u-ink-primary: #111111;
-  --d4u-ink-secondary: #595959;
+  --d4u-ink-secondary: #555555;
   --d4u-ink-muted: #737373;
-  --d4u-surface: #f6f6f6;
-  --d4u-border: #e5e5e5;
-  --d4u-border-strong: #d4d4d4;
+  --d4u-surface: #f7f6f3;
+  --d4u-surface-muted: #f2efe9;
+  --d4u-border: #e7e2da;
+  --d4u-border-subtle: #efece6;
+  --d4u-border-strong: #d4cdc2;
+  --d4u-gold: #c9a96e;
+  --d4u-gold-ink: #8a6c34;
+  --d4u-gold-wash: #faf7f0;
   --d4u-footer-bg: #0b0b0b;
   --font-d4u-sans: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
@@ -58,9 +63,11 @@
   --color-d4u-canvas: #ffffff;
   --color-d4u-ink: #0b0b0b;
   --color-d4u-ink-primary: #111111;
-  --color-d4u-ink-secondary: #595959;
-  --color-d4u-surface: #f6f6f6;
-  --color-d4u-border: #e5e5e5;
+  --color-d4u-ink-secondary: #555555;
+  --color-d4u-surface: #f7f6f3;
+  --color-d4u-border: #e7e2da;
+  --color-d4u-gold: #c9a96e;
+  --color-d4u-gold-wash: #faf7f0;
 }
 
 @layer base {
@@ -93,4 +100,26 @@
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+@keyframes d4u-support-dot-pulse {
+  0%,
+  100% {
+    opacity: 0.6;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.12;
+    transform: scale(1.85);
+  }
+}
+
+.d4u-support-dot-halo {
+  animation: d4u-support-dot-pulse 2.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .d4u-support-dot-halo {
+    animation: none;
+  }
 }

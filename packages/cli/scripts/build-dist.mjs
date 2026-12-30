@@ -51,6 +51,7 @@ try {
   if (!existsSync(join(pkg, 'skills/d4u-tracking/SKILL.md'))) throw new Error('Missing d4u-tracking Skill')
   if (!existsSync(join(pkg, 'skills/d4u-feeds/SKILL.md'))) throw new Error('Missing d4u-feeds Skill')
   if (!existsSync(join(pkg, 'skills/d4u-lp/SKILL.md'))) throw new Error('Missing d4u-lp Skill')
+  if (!existsSync(join(pkg, 'skills/d4u-lp-block/SKILL.md'))) throw new Error('Missing d4u-lp-block Skill')
   if (!existsSync(join(pkg, 'skills/d4u-pay/SKILL.md'))) throw new Error('Missing d4u-pay Skill')
   const readme = readFileSync(join(root, 'README.md'), 'utf8').replaceAll('\r\n', '\n').split(/^## /m)
   writeFileSync(join(pkg, 'README.md'), readme.filter((part, i) =>

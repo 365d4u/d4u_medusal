@@ -1,0 +1,112 @@
+---
+import type { LpMediaGalleryBlock } from '../../../../../packages/contracts/src/lp-blocks'
+import MediaGalleryIsland from './MediaGalleryIsland'
+
+export interface Props {
+  block: LpMediaGalleryBlock
+}
+
+const { block } = Astro.props
+const variant = block.variant ?? 'filterable-lookbook'
+const trackId = block.trackId ?? 'lp_media_gallery'
+const bgClass = block.surface === 'white' ? 'bg-[#FFFFFF]' : 'bg-[#F7F6F3]'
+---
+
+<section
+  id={block.id}
+  data-lp-block="media-gallery"
+  data-lp-variant={variant}
+  data-track-id={trackId}
+  class={`w-full ${bgClass} py-16 sm:py-20 border-b border-[#E7E2DA]`}
+>
+  <div class="mx-auto max-w-[1240px] px-4 sm:px-6 lg:px-8">
+    <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-9 sm:mb-10">
+      <div class="max-w-2xl">
+        {block.eyebrow && (
+          <p class="m-0 text-[12px] font-semibold uppercase tracking-[0.14em] text-[#8A6C34]">
+            {block.eyebrow}
+          </p>
+        )}
+        <h2 class="mt-2 mb-0 text-[28px] sm:text-[36px] font-semibold leading-tight text-[#0B0B0B]">
+          {block.title}
+        </h2>
+        {block.subtitle && (
+          <p class="mt-2.5 mb-0 text-[14px] sm:text-[15px] leading-relaxed text-[#555555]">
+            {block.subtitle}
+          </p>
+        )}
+      </div>
+
+      {block.headerCta && (
+        <a
+          href={block.headerCta.href}
+          data-d4u-cta={block.headerCta.ctaId ?? 'gallery_header_cta'}
+          data-d4u-event={block.headerCta.event ?? 'view_item'}
+          data-d4u-placement={block.headerCta.placement ?? 'pdp_custom_cta'}
+          data-track-id={block.headerCta.trackId ?? 'lp_secondary_cta'}
+          class="inline-flex items-center justify-center rounded-full border border-[#0B0B0B] bg-[#FFFFFF] px-5 py-2.5 text-[13px] font-medium text-[#0B0B0B] hover:bg-[#0B0B0B] hover:text-white transition-colors no-underline self-start sm:self-auto whitespace-nowrap"
+        >
+          {block.headerCta.label}
+        </a>
+      )}
+    </div>
+
+    {variant === 'filterable-lookbook' ? (
+      <MediaGalleryIsland
+        client:load
+        items={block.items}
+        filters={block.filters}
+        enableFilters={block.enableFilters}
+        countUnitLabel={block.countUnitLabel}
+      />
+    ) : (
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
+        {block.items.map((piece) => (
+          <article class="rounded-xl border border-[#E7E2DA] bg-[#FFFFFF] overflow-hidden flex flex-col">
+            <div class="aspect-square bg-[#F7F6F3] border-b border-[#E7E2DA]">
+              <img
+                src={piece.imageUrl}
+                alt={piece.imageAlt || piece.title}
+                width={640}
+                height={640}
+                loading="lazy"
+                decoding="async"
+                class="w-full h-full object-cover block"
+              />
+            </div>
+            <div class="p-6 flex-1 flex flex-col justify-between space-y-5">
+              <div class="space-y-2">
+                <p class="m-0 text-[11px] font-semibold uppercase tracking-[0.12em] text-[#8A6C34]">
+                  {piece.metaPrimary}
+                </p>
+                <h3 class="m-0 text-[19px] font-semibold text-[#0B0B0B]">{piece.title}</h3>
+                <p class="m-0 text-[13.5px] leading-relaxed text-[#555555]">{piece.caption}</p>
+              </div>
+              <div class="pt-4 border-t border-[#EFECE6] flex items-center justify-between gap-3">
+                <div class="min-w-0">
+                  {piece.metaSecondary && (
+                    <p class="m-0 text-[11px] text-[#737373] truncate">{piece.metaSecondary}</p>
+                  )}
+                  <p class="m-0 text-[15px] font-semibold text-[#0B0B0B] tabular-nums">
+                    {piece.priceLabel}
+                  </p>
+                </div>
+                <a
+                  href={piece.href}
+                  data-d4u-cta={piece.ctaId || `gallery_card_${piece.id}`}
+                  data-d4u-event={piece.ctaEvent || 'view_item'}
+                  data-d4u-placement={piece.placement || 'pdp_custom_cta'}
+                  data-d4u-product-handle={piece.productHandle}
+                  data-track-id="lp_primary_cta"
+                  class="inline-flex items-center justify-center rounded-full bg-[#0B0B0B] px-4 py-2 text-[12px] font-medium text-white hover:bg-[#222222] transition-colors no-underline whitespace-nowrap shrink-0"
+                >
+                  {piece.ctaLabel || 'Commission Similar'}
+                </a>
+              </div>
+            </div>
+          </article>
+        ))}
+      </div>
+    )}
+  </div>
+</section>

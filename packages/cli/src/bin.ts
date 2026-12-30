@@ -73,6 +73,9 @@ const usage = [
   'd4u landing preview <file> [--watch] [--draft-id <id>] [--revision <n>]',
   'd4u landing get|status|refresh|revoke <id>',
   'd4u lp list',
+  'd4u lp blocks',
+  'd4u lp compose <slug> [--preset custom-jewelry|pinterest-lookbook|blank]',
+  'd4u lp block scaffold <block-id>',
   'd4u lp scaffold <slug> [--template custom-jewelry|pinterest-lookbook]',
   'd4u lp check [slug] [--static-only]',
   'd4u lp preview <slug> [--dry-run] [--static-only]',
@@ -181,7 +184,7 @@ async function main() {
       'require-prebuilt': { type: 'boolean' }, 'force-compress': { type: 'boolean' },
       'source-platform': { type: 'string' },
       'dry-run': { type: 'boolean' }, concurrency: { type: 'string' }, from: { type: 'string' }, yes: { type: 'boolean' },
-      template: { type: 'string' }, confirm: { type: 'boolean' }, to: { type: 'string' }, 'static-only': { type: 'boolean' },
+      template: { type: 'string' }, preset: { type: 'string' }, confirm: { type: 'boolean' }, to: { type: 'string' }, 'static-only': { type: 'boolean' },
       title: { type: 'string' }, amount: { type: 'string' }, email: { type: 'string' },
       short: { type: 'boolean' }, 'no-short': { type: 'boolean' },
     },
@@ -220,6 +223,7 @@ async function main() {
   const key = command === 'tracking' ? 'tracking '+args.slice(0,['test-event','replay','schema','audit','summary','preview'].includes(args[0]) ? 1 : 2).join(' ')
     : command === 'stories' && args[0] === 'media' ? 'stories '+args.slice(0,2).join(' ')
     : command === 'category' && ['page','media'].includes(args[0]) ? 'category '+args.slice(0,2).join(' ')
+    : command === 'lp' && args[0] === 'block' ? 'lp ' + args.slice(0, 2).join(' ')
     : ['config', ...domains, 'skill', 'media'].includes(command) ? command + ' ' + args[0] : command
   landingMode = !management && Object.hasOwn(landingFlags, key)
   if (!Object.hasOwn(allowed, key)) throw new Error('Unknown command. Run d4u --help')
@@ -245,7 +249,7 @@ async function main() {
   if (command === 'pins') return pinsCommand(args[0],args.slice(1),values)
   if (command === 'stories') return storiesCommand(key,args.slice(key.split(' ').length-1),values)
   if (command === 'category') return categoryCommand(key,args.slice(key.split(' ').length-1),values)
-  if (command === 'lp') return lpCommand(args[0], args.slice(1), values)
+  if (command === 'lp') return lpCommand(key.slice(3), args.slice(key.split(' ').length - 1), values)
   if (landingMode) return landingCommand(key, args.slice(1), values)
   if (command === 'skill') return args[0] === 'list' ? skillList() : skillSync(values.target)
   if (command === 'daily' || command === 'reviews') return content(command, args, values)

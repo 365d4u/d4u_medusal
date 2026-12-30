@@ -1,0 +1,349 @@
+{
+  "schemaVersion": 1,
+  "slug": "custom-pendant",
+  "title": "Custom Diamond & Solid Gold Pendants Crafted to Order",
+  "description": "Turn your logo, crest, or sketch into a bespoke 14K/18K solid gold and VVS moissanite or diamond pendant. 48-hour 3D CAD rendering and insured worldwide delivery.",
+  "ogImage": "/lp/images/pendant-hero.svg",
+  "ogType": "website",
+  "noindex": false,
+  "shell": {
+    "headerMode": "minimal",
+    "headerTagline": "High Custom Fine Jewelry Atelier · 48h 3D CAD",
+    "headerCtaLabel": "Start Inquiry",
+    "headerCtaHref": "/contact?intent=custom-pendant",
+    "showMessageUs": true
+  },
+  "blocks": [
+    {
+      "type": "hero",
+      "variant": "editorial-split",
+      "eyebrow": "365D4U High Custom Atelier",
+      "badgeStyle": "pill",
+      "headline": "Your Emblem. Sculpted in Solid Gold & VVS Fire.",
+      "subheadline": "From rough sketch to hallmarked heirloom pendant. Approve every millimeter in photoreal 3D CAD before our master jewelers cast and hand-set a single stone.",
+      "primaryCta": {
+        "label": "Start Your Custom Pendant",
+        "href": "/product-category/high-custom",
+        "ctaId": "pendant_hero_primary",
+        "event": "lead",
+        "placement": "pdp_custom_cta",
+        "trackId": "lp_primary_cta"
+      },
+      "secondaryCta": {
+        "label": "Consult a Master Jeweler",
+        "href": "/contact?intent=custom-pendant",
+        "ctaId": "pendant_hero_consult",
+        "event": "contact",
+        "placement": "pdp_custom_quote",
+        "channel": "email",
+        "trackId": "lp_secondary_cta"
+      },
+      "footnote": "No obligation on initial concept review · 14K / 18K Solid Gold & 925 Silver · Worldwide Insured Courier",
+      "media": {
+        "src": "/lp/images/pendant-hero.svg",
+        "alt": "365D4U bespoke custom diamond pendant atelier CAD plate",
+        "width": 800,
+        "height": 920,
+        "darkFrame": false,
+        "trackId": "lp_video_player"
+      }
+    },
+    {
+      "type": "trust-bar",
+      "variant": "inline-metrics",
+      "ariaLabel": "Atelier Craftsmanship Metrics",
+      "items": [
+        {
+          "value": "48 Hours",
+          "label": "First 3D CAD render turnaround"
+        },
+        {
+          "value": "100%",
+          "label": "Hand-set micro-pavé under microscope"
+        },
+        {
+          "value": "585 / 750",
+          "label": "Hallmarked 14K & 18K solid gold"
+        },
+        {
+          "value": "12–20 Days",
+          "label": "Insured worldwide studio delivery"
+        }
+      ]
+    },
+    {
+      "type": "process-steps",
+      "variant": "four-step-grid",
+      "eyebrow": "The Bespoke Workflow",
+      "title": "Four Transparent Stages. Zero Guesswork.",
+      "steps": [
+        {
+          "step": "01",
+          "title": "Flat Concept & Sketch",
+          "summary": "Share a drawing, crest, monogram, or reference photo. Our designers confirm proportion, bail fit, and metal options within 24 hours."
+        },
+        {
+          "step": "02",
+          "title": "3D CAD Render Approval",
+          "summary": "Review photoreal 3D angles with exact millimeter dimensions and stone counts. Unlimited refinements until you sign off."
+        },
+        {
+          "step": "03",
+          "title": "Master Casting & Hand-Setting",
+          "summary": "Lost-wax cast in hallmarked 14K/18K solid gold or 925 silver, then micro-pavé set under microscope by senior bench jewelers."
+        },
+        {
+          "step": "04",
+          "title": "Insured Worldwide Delivery",
+          "summary": "Dispatched with quality macro photos, XRF purity verification, and fully insured express delivery to your door."
+        }
+      ]
+    },
+    {
+      "type": "media-gallery",
+      "variant": "masonry-showcase",
+      "eyebrow": "Recent Atelier Commissions",
+      "title": "Engineered to Catch Every Angle of Light",
+      "headerCta": {
+        "label": "View All Custom Works",
+        "href": "/product-category/high-custom",
+        "ctaId": "pendant_gallery_all",
+        "event": "view_item",
+        "placement": "pdp_custom_cta",
+        "trackId": "lp_secondary_cta"
+      },
+      "enableFilters": false,
+      "items": [
+        {
+          "id": "lp_pend_crest",
+          "title": "Bespoke Crest Medallion",
+          "caption": "Hand-engraved multi-level relief with micro-pavé halo",
+          "metaPrimary": "14K Solid Yellow Gold",
+          "metaSecondary": "D-Color VVS Moissanite",
+          "priceLabel": "From $1,680",
+          "imageUrl": "/lp/images/pendant-crest.svg",
+          "href": "/product-category/high-custom",
+          "ctaLabel": "Commission Similar",
+          "ctaId": "pendant_card_custom-family-crest-pendant",
+          "ctaEvent": "view_item",
+          "placement": "pdp_custom_cta",
+          "productHandle": "custom-family-crest-pendant"
+        },
+        {
+          "id": "lp_pend_monogram",
+          "title": "Sculpted 3D Monogram",
+          "caption": "Architectural two-tone letterform with hidden bail",
+          "metaPrimary": "18K Solid White & Yellow Gold",
+          "metaSecondary": "VVS Lab-Grown Diamond",
+          "priceLabel": "From $2,450",
+          "imageUrl": "/lp/images/pendant-monogram.svg",
+          "href": "/product-category/high-custom",
+          "ctaLabel": "Commission Similar",
+          "ctaId": "pendant_card_custom-3d-monogram-pendant",
+          "ctaEvent": "view_item",
+          "placement": "pdp_custom_cta",
+          "productHandle": "custom-3d-monogram-pendant"
+        },
+        {
+          "id": "lp_pend_portrait",
+          "title": "Heirloom Portrait Frame",
+          "caption": "Laser-sculpted bas-relief bordered in baguette cuts",
+          "metaPrimary": "925 Sterling Silver / 14K Gold",
+          "metaSecondary": "Baguette & Round VVS",
+          "priceLabel": "From $890",
+          "imageUrl": "/lp/images/pendant-portrait.svg",
+          "href": "/product-category/high-custom",
+          "ctaLabel": "Commission Similar",
+          "ctaId": "pendant_card_custom-memory-portrait-pendant",
+          "ctaEvent": "view_item",
+          "placement": "pdp_custom_cta",
+          "productHandle": "custom-memory-portrait-pendant"
+        }
+      ]
+    },
+    {
+      "type": "estimator-cta",
+      "variant": "split-calculator",
+      "eyebrow": "Specification Reference",
+      "title": "Estimate Your Custom Pendant Range",
+      "subtitle": "Select your preferred metal, stone grade, and scale to preview a typical studio reference range before starting your 3D CAD design.",
+      "intent": "custom-pendant",
+      "metalHeading": "1. Precious Metal",
+      "stoneHeading": "2. Stone Setting",
+      "sizeHeading": "3. Pendant Scale",
+      "metals": [
+        {
+          "id": "silver925",
+          "label": "925 Sterling Silver",
+          "detail": "Rhodium or 18K vermeil finish",
+          "minUsd": 480,
+          "maxUsd": 720
+        },
+        {
+          "id": "gold14k",
+          "label": "14K Solid Gold",
+          "detail": "Yellow, White, or Rose · 585 Hallmark",
+          "minUsd": 1380,
+          "maxUsd": 2150
+        },
+        {
+          "id": "gold18k",
+          "label": "18K Solid Gold",
+          "detail": "Rich luxury tone · 750 Hallmark",
+          "minUsd": 1920,
+          "maxUsd": 2980
+        }
+      ],
+      "stones": [
+        {
+          "id": "moissanite",
+          "label": "VVS1 Moissanite",
+          "detail": "D-color diamond tester pass",
+          "minUsd": 220,
+          "maxUsd": 480
+        },
+        {
+          "id": "lab_diamond",
+          "label": "Lab-Grown Diamond",
+          "detail": "DEF VVS-VS certified melee",
+          "minUsd": 680,
+          "maxUsd": 1350
+        },
+        {
+          "id": "natural_diamond",
+          "label": "Natural Diamond",
+          "detail": "Hand-matched F-G VS/VVS",
+          "minUsd": 1450,
+          "maxUsd": 2850
+        }
+      ],
+      "sizes": [
+        {
+          "id": "medium",
+          "label": "35 mm Daily",
+          "detail": "Refined weight, pairs with 3–5mm chains",
+          "minUsd": 0,
+          "maxUsd": 120
+        },
+        {
+          "id": "statement",
+          "label": "50 mm Statement",
+          "detail": "Signature silhouette, balanced bail",
+          "minUsd": 280,
+          "maxUsd": 520
+        },
+        {
+          "id": "oversized",
+          "label": "65 mm Showpiece",
+          "detail": "Multi-level 3D sculptural depth",
+          "minUsd": 650,
+          "maxUsd": 1180
+        }
+      ],
+      "defaultMetalId": "gold14k",
+      "defaultStoneId": "moissanite",
+      "defaultSizeId": "statement",
+      "standardLeadTime": "12–18 Days",
+      "extendedLeadTime": "16–22 Days",
+      "guarantees": [
+        "Includes 48-hour 3D CAD rendering & dimension check",
+        "Custom bail sized to your exact chain width",
+        "Insured worldwide express courier included"
+      ],
+      "primaryCtaLabel": "Request Exact 3D Quote",
+      "primaryCtaId": "pendant_estimator_quote",
+      "secondaryCta": {
+        "label": "Explore High Custom Collection",
+        "href": "/product-category/high-custom",
+        "ctaId": "pendant_estimator_browse",
+        "event": "view_item",
+        "placement": "pdp_custom_cta",
+        "trackId": "lp_secondary_cta"
+      },
+      "disclaimer": "Indicative studio estimate. Exact quote confirmed after reviewing your artwork and final gram weight."
+    },
+    {
+      "type": "faq-accordion",
+      "variant": "clean-divider",
+      "trackId": "lp_faq_section",
+      "eyebrow": "Bespoke Questions",
+      "title": "Before You Commission Your Piece",
+      "defaultOpenIndex": 0,
+      "items": [
+        {
+          "question": "How does the 3D CAD approval work before casting?",
+          "answer": "Within 48 hours of receiving your sketch, logo, or photo, our bench modelers deliver multi-angle 3D renders showing exact dimensions, bail clearance, and stone layout. You can request revisions until every proportion is signed off—production never starts without your written approval."
+        },
+        {
+          "question": "What is the full turnaround time from concept to delivery?",
+          "answer": "Most custom pendants are completed in 12 to 20 days after 3D CAD sign-off, depending on stone setting complexity. You receive workshop progress photos at wax, raw metal casting, and final polish milestones."
+        },
+        {
+          "question": "Are precious metals hallmarked and stones verified?",
+          "answer": "Yes. Every 14K (585) and 18K (750) solid gold commission is stamped and XRF-verified prior to dispatch. All VVS moissanite and diamond pavé settings undergo loupe inspection and thermal/optical verification before leaving the studio."
+        },
+        {
+          "question": "Is worldwide shipping insured and trackable?",
+          "answer": "Every bespoke order ships via express courier with full transit insurance and signature confirmation. You receive live tracking updates directly from our studio concierge."
+        }
+      ]
+    },
+    {
+      "type": "reviews-grid",
+      "variant": "editorial-quotes",
+      "reviews": [
+        {
+          "id": "rev_marcus_atl",
+          "author": "Marcus T.",
+          "location": "Atlanta, US",
+          "rating": 5,
+          "piece": "14K Solid Gold Custom Crest Pendant",
+          "quote": "Sent a rough sketch on Tuesday and had a photoreal 3D render by Thursday. The stone setting under natural light is cleaner than pieces I paid twice as much for locally.",
+          "verifiedLabel": "Verified Bespoke Client"
+        },
+        {
+          "id": "rev_elena_ldn",
+          "author": "Elena R.",
+          "location": "London, UK",
+          "rating": 5,
+          "piece": "18K Architectural Signet Ring",
+          "quote": "They adjusted the shank thickness twice during the 3D stage until the balance felt exact. Arrived hallmarked and insured ahead of our anniversary.",
+          "verifiedLabel": "Verified Bespoke Client"
+        },
+        {
+          "id": "rev_devon_tor",
+          "author": "Devon K.",
+          "location": "Toronto, CA",
+          "rating": 5,
+          "piece": "Two-Tone Custom Nameplate Ring",
+          "quote": "Every milestone had real workshop photos—wax mold, raw casting, and final polish. Zero guesswork from deposit to insured delivery.",
+          "verifiedLabel": "Verified Bespoke Client"
+        }
+      ]
+    },
+    {
+      "type": "closing-cta",
+      "variant": "obsidian-atelier",
+      "eyebrow": "Private Custom Commission",
+      "title": "Send Your Concept Today. Review Your 3D Pendant in 48 Hours.",
+      "subtitle": "Speak directly with a 365D4U studio specialist to lock metal purity, stone layout, and chain fit with transparent milestone photos.",
+      "primaryCta": {
+        "label": "Start Custom Pendant Order",
+        "href": "/product-category/high-custom",
+        "ctaId": "pendant_footer_primary",
+        "event": "lead",
+        "placement": "pdp_custom_cta",
+        "trackId": "lp_primary_cta"
+      },
+      "secondaryCta": {
+        "label": "Message Our Atelier",
+        "href": "/contact?intent=custom-pendant",
+        "ctaId": "pendant_footer_contact",
+        "event": "contact",
+        "placement": "contact_page",
+        "channel": "email",
+        "trackId": "lp_secondary_cta"
+      }
+    }
+  ]
+}

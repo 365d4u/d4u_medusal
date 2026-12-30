@@ -1,0 +1,246 @@
+---
+import type { LpMaterialCompareBlock } from '../../../../../packages/contracts/src/lp-blocks'
+
+export interface Props {
+  block: LpMaterialCompareBlock
+}
+
+const { block } = Astro.props
+const variant = block.variant ?? 'comparison-table'
+const trackId = block.trackId ?? 'lp_material_compare'
+const bgClass = block.surface === 'stone' ? 'bg-[#F7F6F3]' : 'bg-[#FFFFFF]'
+const cardBgClass = block.surface === 'stone' ? 'bg-[#FFFFFF]' : 'bg-[#F7F6F3]'
+const specRows = block.items[0]?.specs.map((spec) => spec.label) ?? []
+---
+
+<section
+  id={block.id}
+  data-lp-block="material-compare"
+  data-lp-variant={variant}
+  data-track-id={trackId}
+  class={`w-full ${bgClass} py-16 sm:py-20 border-b border-[#E7E2DA]`}
+>
+  <div class="mx-auto max-w-[1240px] px-4 sm:px-6 lg:px-8">
+    <div class="max-w-2xl mb-10">
+      {block.eyebrow && (
+        <p class="m-0 text-[12px] font-semibold uppercase tracking-[0.14em] text-[#8A6C34]">
+          {block.eyebrow}
+        </p>
+      )}
+      <h2 class="mt-2 mb-0 text-[28px] sm:text-[36px] font-semibold leading-tight text-[#0B0B0B]">
+        {block.title}
+      </h2>
+      {block.subtitle && (
+        <p class="mt-2.5 mb-0 text-[14.5px] leading-relaxed text-[#555555]">
+          {block.subtitle}
+        </p>
+      )}
+    </div>
+
+    {variant === 'two-card-versus' ? (
+      <div class="space-y-6">
+        <!-- Desktop clean matrix table -->
+        <div class="hidden md:block overflow-x-auto rounded-xl border border-[#E7E2DA] bg-[#FFFFFF]">
+          <table class="w-full border-collapse text-left">
+            <thead>
+              <tr class="border-b border-[#E7E2DA]">
+                <th class="w-1/4 px-6 py-5 text-[11px] font-semibold uppercase tracking-[0.14em] text-[#737373] bg-[#F7F6F3]">
+                  Specification
+                </th>
+                {block.items.map((item) => (
+                  <th
+                    class={`px-6 py-5 align-top ${
+                      item.featured
+                        ? 'bg-[#0B0B0B] text-white'
+                        : 'bg-[#FFFFFF] text-[#0B0B0B]'
+                    }`}
+                  >
+                    <div class="flex items-center justify-between gap-2">
+                      <span class="text-[17px] font-semibold">{item.name}</span>
+                      {item.badge && (
+                        <span
+                          class={`rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold ${
+                            item.featured
+                              ? 'bg-[#C9A96E] text-[#0B0B0B]'
+                              : 'bg-[#FAF7F0] text-[#8A6C34] border border-[#E5D7BC]'
+                          }`}
+                        >
+                          {item.badge}
+                        </span>
+                      )}
+                    </div>
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-[#EFECE6] text-[13.5px]">
+              {specRows.map((label, specIdx) => (
+                <tr>
+                  <th class="px-6 py-4 font-semibold text-[#111111] bg-[#F7F6F3] text-[12.5px]">
+                    {label}
+                  </th>
+                  {block.items.map((item) => (
+                    <td
+                      class={`px-6 py-4 ${
+                        item.featured
+                          ? 'bg-[#FAF7F0] font-medium text-[#0B0B0B]'
+                          : 'bg-[#FFFFFF] text-[#555555]'
+                      }`}
+                    >
+                      {item.specs[specIdx]?.value ?? '—'}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+              <tr>
+                <th class="px-6 py-5 font-semibold text-[#111111] bg-[#F7F6F3] text-[12.5px]">
+                  Starting Reference
+                </th>
+                {block.items.map((item) => (
+                  <td
+                    class={`px-6 py-5 ${
+                      item.featured ? 'bg-[#FAF7F0]' : 'bg-[#FFFFFF]'
+                    }`}
+                  >
+                    <div class="flex items-center justify-between gap-3">
+                      <span class="text-[16px] font-semibold text-[#0B0B0B] tabular-nums">
+                        {item.startingPrice}
+                      </span>
+                      {item.cta && (
+                        <a
+                          href={item.cta.href}
+                          data-d4u-cta={item.cta.ctaId}
+                          data-d4u-event={item.cta.event ?? 'lead'}
+                          data-d4u-placement={item.cta.placement ?? 'pdp_custom_quote'}
+                          data-track-id={item.cta.trackId ?? 'lp_secondary_cta'}
+                          class="inline-flex items-center justify-center rounded-full bg-[#0B0B0B] px-4 py-2 text-[12px] font-medium text-white hover:bg-[#222222] transition-colors no-underline whitespace-nowrap"
+                        >
+                          {item.cta.label}
+                        </a>
+                      )}
+                    </div>
+                  </td>
+                ))}
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- Mobile stacked cards -->
+        <div class="grid grid-cols-1 gap-5 md:hidden">
+          {block.items.map((item) => (
+            <div
+              class={`rounded-xl border p-6 space-y-5 ${
+                item.featured
+                  ? 'border-[#0B0B0B] bg-[#0B0B0B] text-white'
+                  : 'border-[#E7E2DA] bg-[#F7F6F3] text-[#111111]'
+              }`}
+            >
+              <div class="flex items-center justify-between gap-2">
+                <h3 class={`m-0 text-[19px] font-semibold ${item.featured ? 'text-white' : 'text-[#0B0B0B]'}`}>
+                  {item.name}
+                </h3>
+                {item.badge && (
+                  <span class="rounded-full bg-[#FFFFFF] px-3 py-1 text-[11px] font-semibold text-[#0B0B0B]">
+                    {item.badge}
+                  </span>
+                )}
+              </div>
+              <dl class={`m-0 space-y-3 text-[13.5px] pt-4 border-t ${item.featured ? 'border-white/15' : 'border-[#E7E2DA]'}`}>
+                {item.specs.map((spec) => (
+                  <div>
+                    <dt class={`text-[11px] uppercase tracking-[0.12em] ${item.featured ? 'text-white/55' : 'text-[#737373]'}`}>
+                      {spec.label}
+                    </dt>
+                    <dd class="m-0 mt-0.5 font-medium">{spec.value}</dd>
+                  </div>
+                ))}
+              </dl>
+              <div class={`pt-4 border-t flex items-center justify-between gap-3 ${item.featured ? 'border-white/15' : 'border-[#E7E2DA]'}`}>
+                <span class="text-[16px] font-semibold tabular-nums">{item.startingPrice}</span>
+                {item.cta && (
+                  <a
+                    href={item.cta.href}
+                    data-d4u-cta={item.cta.ctaId}
+                    data-d4u-event={item.cta.event ?? 'lead'}
+                    data-d4u-placement={item.cta.placement ?? 'pdp_custom_quote'}
+                    data-track-id={item.cta.trackId ?? 'lp_secondary_cta'}
+                    class={`inline-flex items-center justify-center rounded-full px-4 py-2 text-[12px] font-medium transition-colors no-underline ${
+                      item.featured
+                        ? 'bg-[#FFFFFF] text-[#0B0B0B]'
+                        : 'bg-[#0B0B0B] text-white'
+                    }`}
+                  >
+                    {item.cta.label}
+                  </a>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    ) : (
+      <div class={`grid grid-cols-1 ${block.items.length === 2 ? 'lg:grid-cols-2' : 'lg:grid-cols-3'} gap-6`}>
+        {block.items.map((row) => (
+          <div
+            class={`rounded-xl border p-6 sm:p-7 flex flex-col justify-between space-y-6 ${
+              row.featured
+                ? 'border-[#0B0B0B] bg-[#0B0B0B] text-white'
+                : `border-[#E7E2DA] ${cardBgClass} text-[#111111]`
+            }`}
+          >
+            <div class="space-y-4">
+              <div class="flex items-center justify-between gap-2">
+                <h3 class={`m-0 text-[20px] font-semibold ${row.featured ? 'text-white' : 'text-[#0B0B0B]'}`}>
+                  {row.name}
+                </h3>
+                {row.badge && (
+                  <span
+                    class={`rounded-full px-3 py-1 text-[11px] font-semibold shrink-0 ${
+                      row.featured
+                        ? 'bg-[#FFFFFF] text-[#0B0B0B]'
+                        : 'bg-[#FAF7F0] border border-[#E5D7BC] text-[#8A6C34]'
+                    }`}
+                  >
+                    {row.badge}
+                  </span>
+                )}
+              </div>
+
+              <dl class={`m-0 space-y-3 text-[13.5px] pt-4 border-t ${row.featured ? 'border-white/15' : 'border-[#E7E2DA]'}`}>
+                {row.specs.map((spec) => (
+                  <div>
+                    <dt class={`text-[11px] uppercase tracking-[0.12em] ${row.featured ? 'text-white/55' : 'text-[#737373]'}`}>
+                      {spec.label}
+                    </dt>
+                    <dd class="m-0 mt-0.5 font-medium">{spec.value}</dd>
+                  </div>
+                ))}
+              </dl>
+            </div>
+
+            <div class={`pt-4 border-t flex items-center justify-between gap-3 ${row.featured ? 'border-white/15' : 'border-[#E7E2DA]'}`}>
+              <span class="text-[16px] font-semibold tabular-nums">{row.startingPrice}</span>
+              {row.cta && (
+                <a
+                  href={row.cta.href}
+                  data-d4u-cta={row.cta.ctaId}
+                  data-d4u-event={row.cta.event ?? 'lead'}
+                  data-d4u-placement={row.cta.placement ?? 'pdp_custom_quote'}
+                  data-track-id={row.cta.trackId ?? 'lp_secondary_cta'}
+                  class={`inline-flex items-center justify-center rounded-full px-4 py-2 text-[12px] font-medium transition-colors no-underline whitespace-nowrap ${
+                    row.featured
+                      ? 'bg-[#FFFFFF] text-[#0B0B0B] hover:bg-[#EFECE6]'
+                      : 'bg-[#0B0B0B] text-white hover:bg-[#222222]'
+                  }`}
+                >
+                  {row.cta.label}
+                </a>
+              )}
+            </div>
+          </div>
+        ))}
+      </div>
+    )}
+  </div>
+</section>

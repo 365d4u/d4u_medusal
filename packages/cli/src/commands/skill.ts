@@ -14,6 +14,22 @@ function destinations(target?: string) {
   return dirs
 }
 
+export const BUILTIN_SKILL_NAMES = [
+  'd4u-catalog',
+  'd4u-category',
+  'd4u-daily',
+  'd4u-feeds',
+  'd4u-landing',
+  'd4u-lp',
+  'd4u-lp-block',
+  'd4u-media',
+  'd4u-pay',
+  'd4u-pins',
+  'd4u-reviews',
+  'd4u-stories',
+  'd4u-tracking',
+] as const
+
 export interface SyncedSkill { name: string; path: string }
 
 function syncSkills(target?: string): SyncedSkill[] {
