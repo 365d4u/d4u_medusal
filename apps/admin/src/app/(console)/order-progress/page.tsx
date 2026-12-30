@@ -27,11 +27,13 @@ import type {
   AdminOrderProgressQueueItem,
   AdminOrderProgressQueueResponse,
   AdminProgressOrderDetail,
+  OrderProgressFocusStage,
   OrderProgressNotifyBucket,
 } from '@d4u/contracts'
 import { adminApi, AdminApiError } from '@/lib/api-client'
 import { formatMoney } from '@/lib/format'
 import { useAdminI18n } from '@/lib/i18n'
+import { resolveQueueRowLiveChatBadge } from '@/lib/stage-live-chat-notice-helpers'
 import { formatBigIntUsd } from '@/lib/unified-orders-api'
 import {
   buildCustomerProgressMessage,
@@ -72,6 +74,7 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
+import { StageLiveChatNoticeModal } from '@/components/orders/StageLiveChatNoticeModal'
 
 type TopTab = 'pending' | 'notified' | 'confirmed' | 'history'
 type HistoryStatusFilter = 'all' | 'active' | 'revoked' | 'expired'
@@ -194,6 +197,14 @@ function OrderProgressWorkbenchInner() {
   const [manualDrafts, setManualDrafts] = React.useState<Record<string, ProgressLinkOrderDraft>>({})
   const [manualCreateError, setManualCreateError] = React.useState<string | null>(null)
   const [manualCreating, setManualCreating] = React.useState(false)
+
+  // Live Chat Stage Notice Modal state
+  const [liveChatModal, setLiveChatModal] = React.useState<{
+    open: boolean
+    orderId: string | null
+    stageBucket?: OrderProgressFocusStage | null
+    versionNo?: number | null
+  }>({ open: false, orderId: null })
 
   const deepLinkHandledRef = React.useRef(false)
   const manualOrdersAbortRef = React.useRef<AbortController | null>(null)
@@ -1392,6 +1403,7 @@ function OrderProgressWorkbenchInner() {
                           locale === 'en' ? 'en' : 'zh'
                         )
                         const thresholdGap = computeThresholdShortfallCents(order)
+                        const liveChatBadge = resolveQueueRowLiveChatBadge(order)
                         const suggestedInput =
                           activeDraft.suggested_amount_input ??
                           createDraftFromQueueItem(order, group.can_collect, progressPaymentEnabled)
@@ -1450,6 +1462,34 @@ function OrderProgressWorkbenchInner() {
                                   <span className="inline-flex items-center rounded-full border border-[#E5E2DC] bg-[#FFFFFF] px-2 py-0.5 text-[11px] text-muted-foreground dark:border-border dark:bg-background">
                                     {t(triggerMeta.zh, triggerMeta.en)}
                                   </span>
+                                  {liveChatBadge ? (
+                                    liveChatBadge.clickable ? (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setLiveChatModal({
+                                            open: true,
+                                            orderId: order.order_id,
+                                            stageBucket: order.notify_bucket,
+                                            versionNo: order.version_no,
+                                          })
+                                        }
+                                        data-testid={`queue-live-chat-badge-${order.order_id}`}
+                                        data-live-chat-kind={liveChatBadge.kind}
+                                        className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer ${liveChatBadge.className}`}
+                                      >
+                                        {t(liveChatBadge.zh, liveChatBadge.en)}
+                                      </button>
+                                    ) : (
+                                      <span
+                                        data-testid={`queue-live-chat-badge-${order.order_id}`}
+                                        data-live-chat-kind={liveChatBadge.kind}
+                                        className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium ${liveChatBadge.className}`}
+                                      >
+                                        {t(liveChatBadge.zh, liveChatBadge.en)}
+                                      </span>
+                                    )
+                                  ) : null}
                                 </div>
 
                                 {/* Money summary line */}
@@ -1532,106 +1572,123 @@ function OrderProgressWorkbenchInner() {
                               </div>
                             </div>
 
-                            {/* Right: Suggested Amount Input + $0 Toggle + Dismiss (amount controls hidden when payment disabled) */}
-                            {progressPaymentEnabled || activeTab === 'pending' ? (
-                              <div className="flex flex-col items-start gap-1.5 pl-7 lg:items-end lg:pl-0 shrink-0">
-                                <div className="flex flex-wrap items-center gap-2">
-                                  {progressPaymentEnabled ? (
-                                    <>
-                                      <div className="relative w-28">
-                                        <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">
-                                          $
-                                        </span>
-                                        <Input
-                                          type="text"
-                                          inputMode="decimal"
-                                          disabled={lockedZero}
-                                          value={lockedZero ? '0' : activeDraft.amount_input}
-                                          onChange={(e) =>
-                                            updateQueueDraft(group, order, {
-                                              amount_input: e.target.value,
-                                            })
-                                          }
-                                          aria-label={t(
-                                            `订单 ${order.order_no} 本次收款金额`,
-                                            `Amount for ${order.order_no}`
-                                          )}
-                                          data-testid={`queue-amount-input-${order.order_id}`}
-                                          className={`h-8 bg-[#FFFFFF] pl-6 text-xs font-mono tabular-nums ${
-                                            parsedCents === null || isOverRemaining
-                                              ? 'border-red-500 focus-visible:ring-red-500'
-                                              : 'border-[#E5E2DC]'
-                                          }`}
-                                        />
-                                      </div>
-
-                                      {!lockedZero ? (
-                                        <Button
-                                          type="button"
-                                          size="sm"
-                                          variant={parsedCents === 0 ? 'default' : 'outline'}
-                                          onClick={() => {
-                                            const nextVal =
-                                              parsedCents === 0 && suggestedInput !== '0'
-                                                ? suggestedInput
-                                                : '0'
-                                            updateQueueDraft(group, order, { amount_input: nextVal })
-                                          }}
-                                          data-testid={`queue-zero-toggle-${order.order_id}`}
-                                          className={
-                                            parsedCents === 0
-                                              ? 'h-8 bg-[#0B0B0B] px-2.5 text-xs text-white hover:bg-[#0B0B0B]/90'
-                                              : 'h-8 border-[#E5E2DC] bg-[#FFFFFF] px-2.5 text-xs'
-                                          }
-                                        >
-                                          $0
-                                        </Button>
-                                      ) : null}
-                                    </>
-                                  ) : null}
-
-                                  {activeTab === 'pending' ? (
-                                    <Button
-                                      type="button"
-                                      size="sm"
-                                      variant="ghost"
-                                      disabled={dismissingOrderId !== null}
-                                      onClick={() => void handleDismissQueueItem(order)}
-                                      data-testid={`queue-dismiss-btn-${order.order_id}`}
-                                      className="h-8 px-2 text-xs text-muted-foreground hover:text-foreground"
-                                    >
-                                      {dismissingOrderId === order.order_id
-                                        ? t('忽略中...', 'Dismissing...')
-                                        : t('忽略', 'Dismiss')}
-                                    </Button>
-                                  ) : null}
-                                </div>
-
-                                {/* Inline hints (only relevant when progress payment collection is enabled) */}
+                            {/* Right: Suggested Amount Input + $0 Toggle + Live Chat Notice + Dismiss */}
+                            <div className="flex flex-col items-start gap-1.5 pl-7 lg:items-end lg:pl-0 shrink-0">
+                              <div className="flex flex-wrap items-center gap-2">
                                 {progressPaymentEnabled ? (
-                                  isUnpriced ? (
-                                    <span
-                                      data-testid={`queue-unpriced-hint-${order.order_id}`}
-                                      className="text-[11px] text-amber-800 dark:text-amber-300"
-                                    >
-                                      {t('未定价仅支持 $0 确认', 'Unpriced · $0 confirmation only')}
-                                    </span>
-                                  ) : !group.can_collect ? (
-                                    <span className="text-[11px] text-amber-800 dark:text-amber-300">
-                                      {t('缺收款邮箱，仅支持 $0 确认', 'No billing email · $0 only')}
-                                    </span>
-                                  ) : parsedCents === null ? (
-                                    <span className="text-[11px] text-red-600">
-                                      {t('金额格式无效', 'Invalid amount')}
-                                    </span>
-                                  ) : isOverRemaining ? (
-                                    <span className="text-[11px] text-red-600">
-                                      {t('超出剩余待付金额', 'Exceeds remaining balance')}
-                                    </span>
-                                  ) : null
+                                  <>
+                                    <div className="relative w-28">
+                                      <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">
+                                        $
+                                      </span>
+                                      <Input
+                                        type="text"
+                                        inputMode="decimal"
+                                        disabled={lockedZero}
+                                        value={lockedZero ? '0' : activeDraft.amount_input}
+                                        onChange={(e) =>
+                                          updateQueueDraft(group, order, {
+                                            amount_input: e.target.value,
+                                          })
+                                        }
+                                        aria-label={t(
+                                          `订单 ${order.order_no} 本次收款金额`,
+                                          `Amount for ${order.order_no}`
+                                        )}
+                                        data-testid={`queue-amount-input-${order.order_id}`}
+                                        className={`h-8 bg-[#FFFFFF] pl-6 text-xs font-mono tabular-nums ${
+                                          parsedCents === null || isOverRemaining
+                                            ? 'border-red-500 focus-visible:ring-red-500'
+                                            : 'border-[#E5E2DC]'
+                                        }`}
+                                      />
+                                    </div>
+
+                                    {!lockedZero ? (
+                                      <Button
+                                        type="button"
+                                        size="sm"
+                                        variant={parsedCents === 0 ? 'default' : 'outline'}
+                                        onClick={() => {
+                                          const nextVal =
+                                            parsedCents === 0 && suggestedInput !== '0'
+                                              ? suggestedInput
+                                              : '0'
+                                          updateQueueDraft(group, order, { amount_input: nextVal })
+                                        }}
+                                        data-testid={`queue-zero-toggle-${order.order_id}`}
+                                        className={
+                                          parsedCents === 0
+                                            ? 'h-8 bg-[#0B0B0B] px-2.5 text-xs text-white hover:bg-[#0B0B0B]/90'
+                                            : 'h-8 border-[#E5E2DC] bg-[#FFFFFF] px-2.5 text-xs'
+                                        }
+                                      >
+                                        $0
+                                      </Button>
+                                    ) : null}
+                                  </>
+                                ) : null}
+
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() =>
+                                    setLiveChatModal({
+                                      open: true,
+                                      orderId: order.order_id,
+                                      stageBucket: order.notify_bucket,
+                                      versionNo: order.version_no,
+                                    })
+                                  }
+                                  data-testid={`queue-send-live-chat-btn-${order.order_id}`}
+                                  className="h-8 border-[#0B0B0B] bg-[#FFFFFF] px-2.5 text-xs font-medium text-[#0B0B0B] hover:bg-[#0B0B0B] hover:text-white dark:border-foreground dark:bg-background dark:text-foreground"
+                                >
+                                  <Send className="h-3 w-3" />
+                                  {t('发 Live Chat 通知', 'Send Live Chat')}
+                                </Button>
+
+                                {activeTab === 'pending' ? (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="ghost"
+                                    disabled={dismissingOrderId !== null}
+                                    onClick={() => void handleDismissQueueItem(order)}
+                                    data-testid={`queue-dismiss-btn-${order.order_id}`}
+                                    className="h-8 px-2 text-xs text-muted-foreground hover:text-foreground"
+                                  >
+                                    {dismissingOrderId === order.order_id
+                                      ? t('忽略中...', 'Dismissing...')
+                                      : t('忽略', 'Dismiss')}
+                                  </Button>
                                 ) : null}
                               </div>
-                            ) : null}
+
+                              {/* Inline hints (only relevant when progress payment collection is enabled) */}
+                              {progressPaymentEnabled ? (
+                                isUnpriced ? (
+                                  <span
+                                    data-testid={`queue-unpriced-hint-${order.order_id}`}
+                                    className="text-[11px] text-amber-800 dark:text-amber-300"
+                                  >
+                                    {t('未定价仅支持 $0 确认', 'Unpriced · $0 confirmation only')}
+                                  </span>
+                                ) : !group.can_collect ? (
+                                  <span className="text-[11px] text-amber-800 dark:text-amber-300">
+                                    {t('缺收款邮箱，仅支持 $0 确认', 'No billing email · $0 only')}
+                                  </span>
+                                ) : parsedCents === null ? (
+                                  <span className="text-[11px] text-red-600">
+                                    {t('金额格式无效', 'Invalid amount')}
+                                  </span>
+                                ) : isOverRemaining ? (
+                                  <span className="text-[11px] text-red-600">
+                                    {t('超出剩余待付金额', 'Exceeds remaining balance')}
+                                  </span>
+                                ) : null
+                              ) : null}
+                            </div>
                           </div>
                         )
                       })}
@@ -2464,6 +2521,27 @@ function OrderProgressWorkbenchInner() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* Live Chat Stage Progress Notice Modal */}
+      <StageLiveChatNoticeModal
+        open={liveChatModal.open}
+        onOpenChange={(nextOpen) =>
+          setLiveChatModal((prev) => ({ ...prev, open: nextOpen }))
+        }
+        orderId={liveChatModal.orderId}
+        initialStageBucket={liveChatModal.stageBucket}
+        initialVersionNo={liveChatModal.versionNo}
+        onSent={() => {
+          if (activeTab !== 'history') {
+            void loadQueue({
+              status: activeTab,
+              bucket: bucketFilter,
+              q: debouncedQuery,
+              offset: queueOffset,
+            })
+          }
+        }}
+      />
     </div>
   )
 }

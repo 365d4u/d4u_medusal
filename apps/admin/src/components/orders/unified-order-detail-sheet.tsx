@@ -26,9 +26,15 @@ import {
 } from 'lucide-react'
 import type {
   AdminOrderProgressCreateResponse,
+  AdminOrderProgressNoticesResponse,
   LatestProgressStatus,
+  OrderProgressFocusStage,
 } from '@d4u/contracts'
 import { adminApi, AdminApiError } from '@/lib/api-client'
+import {
+  formatNoticeStageVersion,
+  translateNoticeDeliveryStatus,
+} from '@/lib/stage-live-chat-notice-helpers'
 import {
   buildCustomerProgressMessage,
   buildProgressLinkCreatePayload,
@@ -112,6 +118,7 @@ import {
 } from '@/components/ui/table'
 import { CreatePaymentBillSheet } from '@/components/payment-bills/create-payment-bill-sheet'
 import { ManualRefundDialog } from '@/components/orders/manual-refund-dialog'
+import { StageLiveChatNoticeModal } from '@/components/orders/StageLiveChatNoticeModal'
 import { StageMediaManager } from '@/components/orders/stage-media-manager'
 import { AnchoredPopover } from '@/components/ui/anchored-popover'
 
@@ -196,10 +203,19 @@ export function UnifiedOrderDetailSheet({
   const [milestonesVersionConflict, setMilestonesVersionConflict] = React.useState(false)
   const [milestonesPaymentBlocked, setMilestonesPaymentBlocked] = React.useState(false)
 
-  // Stage Media Lightbox, Create Bill & Manual Refund State
+  // Stage Media Lightbox, Create Bill, Manual Refund & Live Chat Stage Notice Modal State
   const [lightboxMedia, setLightboxMedia] = React.useState<UnifiedOrderStageMedia | null>(null)
   const [createBillOpen, setCreateBillOpen] = React.useState(false)
   const [manualRefundOpen, setManualRefundOpen] = React.useState(false)
+  const [stageNoticeModal, setStageNoticeModal] = React.useState<{
+    open: boolean
+    stageBucket?: OrderProgressFocusStage | null
+    versionNo?: number | null
+  }>({ open: false })
+  const [noticeHistorySummary, setNoticeHistorySummary] = React.useState<
+    AdminOrderProgressNoticesResponse['notices']
+  >([])
+  const noticeSummaryAbortRef = React.useRef<AbortController | null>(null)
 
   // In-place Quick Order Progress Link Panel State
   const [quickProgressOpen, setQuickProgressOpen] = React.useState(false)
@@ -261,6 +277,21 @@ export function UnifiedOrderDetailSheet({
     }
   }, [orderId, locale, onOrderChanged, syncFormsFromOrder])
 
+  const loadNoticeSummary = React.useCallback(async () => {
+    if (!orderId) return
+    noticeSummaryAbortRef.current?.abort()
+    const controller = new AbortController()
+    noticeSummaryAbortRef.current = controller
+    try {
+      const res = await adminApi.getUnifiedOrderProgressNotices(orderId, controller.signal)
+      if (!controller.signal.aborted) {
+        setNoticeHistorySummary(res.notices ?? [])
+      }
+    } catch {
+      // Non-blocking summary; full details load inside StageLiveChatNoticeModal
+    }
+  }, [orderId])
+
   React.useEffect(() => {
     if (!open || !orderId) return
     setQuickProgressOpen(false)
@@ -268,12 +299,16 @@ export function UnifiedOrderDetailSheet({
     setQuickProgressDirty(false)
     setQuickProgressError(null)
     setQuickProgressResult(null)
+    setNoticeHistorySummary([])
+    setStageNoticeModal({ open: false })
     void loadDetail()
+    void loadNoticeSummary()
     return () => {
       abortRef.current?.abort()
       quickProgressCheckAbortRef.current?.abort()
+      noticeSummaryAbortRef.current?.abort()
     }
-  }, [open, orderId, loadDetail])
+  }, [open, orderId, loadDetail, loadNoticeSummary])
 
   const copyText = async (key: string, text: string, customToast?: string) => {
     try {
@@ -1372,6 +1407,77 @@ export function UnifiedOrderDetailSheet({
                         })() : null}
                       </div>
                     ) : null}
+                    {/* Live Chat 阶段通知记录摘要入口 */}
+                    <div
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E5E2DC] bg-[#FFFFFF] px-3 py-2 text-xs dark:border-border dark:bg-background"
+                      data-testid="detail-live-chat-notice-summary"
+                    >
+                      <div className="flex flex-wrap items-center gap-2 min-w-0">
+                        <span className="font-medium text-muted-foreground">
+                          {t('Live Chat 阶段通知记录', 'Live Chat Stage Notices')}
+                        </span>
+                        {noticeHistorySummary.length > 0 ? (
+                          (() => {
+                            const latest = noticeHistorySummary[0]
+                            const statusMeta = translateNoticeDeliveryStatus(latest.status)
+                            const pillClass =
+                              statusMeta.tone === 'sent'
+                                ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                                : statusMeta.tone === 'failed'
+                                  ? 'border-red-200 bg-red-50 text-red-800'
+                                  : statusMeta.tone === 'sending'
+                                    ? 'border-amber-200 bg-amber-50 text-amber-900'
+                                    : 'border-[#E5E2DC] bg-[#F7F6F3] text-muted-foreground'
+                            return (
+                              <>
+                                <span className="font-medium text-[#0B0B0B] dark:text-foreground">
+                                  {formatNoticeStageVersion(
+                                    latest.stage_bucket,
+                                    latest.version_no,
+                                    locale
+                                  )}
+                                </span>
+                                <span
+                                  className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium ${pillClass}`}
+                                  data-testid="detail-live-chat-latest-status"
+                                >
+                                  {t(statusMeta.zh, statusMeta.en)}
+                                </span>
+                                <span className="text-[11px] text-muted-foreground tabular-nums">
+                                  {t(
+                                    `共 ${noticeHistorySummary.length} 条`,
+                                    `${noticeHistorySummary.length} total`
+                                  )}
+                                </span>
+                              </>
+                            )
+                          })()
+                        ) : (
+                          <span className="text-muted-foreground">
+                            {t('暂无发送记录', 'No notices sent yet')}
+                          </span>
+                        )}
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() =>
+                          setStageNoticeModal({
+                            open: true,
+                            stageBucket: null,
+                            versionNo: null,
+                          })
+                        }
+                        className="h-7 border-[#0B0B0B] bg-[#FFFFFF] px-2.5 text-xs text-[#0B0B0B] hover:bg-[#F7F6F3] dark:border-foreground dark:bg-background dark:text-foreground"
+                        data-testid="detail-open-live-chat-notice-btn"
+                      >
+                        <MessageSquareText className="h-3 w-3" />
+                        {noticeHistorySummary.length > 0
+                          ? t('查看记录 / 发送通知', 'History / Send Notice')
+                          : t('发送 Live Chat 通知', 'Send Live Chat Notice')}
+                      </Button>
+                    </div>
                   </section>
 
                   {/* 2. 价格与支付区块（标品展示金额与状态，定制展示实付池进度条） */}
@@ -2175,6 +2281,13 @@ export function UnifiedOrderDetailSheet({
                       groups={stageMediaGroups}
                       onRefreshOrder={loadDetail}
                       onOpenLightbox={media => setLightboxMedia(media)}
+                      onOpenStageNotice={(stageBucket, versionNo) =>
+                        setStageNoticeModal({
+                          open: true,
+                          stageBucket,
+                          versionNo,
+                        })
+                      }
                     />
                   ) : null}
 
@@ -2579,6 +2692,21 @@ export function UnifiedOrderDetailSheet({
           }}
         />
       ) : null}
+
+      {/* Live Chat Stage Progress Notice Modal */}
+      <StageLiveChatNoticeModal
+        open={stageNoticeModal.open}
+        onOpenChange={nextOpen =>
+          setStageNoticeModal(prev => ({ ...prev, open: nextOpen }))
+        }
+        orderId={detail?.id ?? null}
+        initialStageBucket={stageNoticeModal.stageBucket}
+        initialVersionNo={stageNoticeModal.versionNo}
+        onSent={() => {
+          void loadDetail()
+          void loadNoticeSummary()
+        }}
+      />
 
       {/* Solid Media Lightbox Dialog */}
       <Dialog open={Boolean(lightboxMedia)} onOpenChange={openState => !openState && setLightboxMedia(null)}>

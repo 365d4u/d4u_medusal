@@ -12,6 +12,7 @@ import {
   MessageSquareText,
   Play,
   Plus,
+  Send,
   Trash2,
   Upload,
 } from 'lucide-react'
@@ -35,6 +36,7 @@ import {
 } from '@/lib/stage-media-upload'
 import { formatDateTime } from '@/lib/format'
 import { useAdminI18n } from '@/lib/i18n'
+import { countVisibleMediaInVersion } from '@/lib/stage-live-chat-notice-helpers'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -54,6 +56,7 @@ export interface StageMediaManagerProps {
   groups: OrderStageMediaGroup[]
   onRefreshOrder: () => Promise<void>
   onOpenLightbox: (media: UnifiedOrderStageMedia) => void
+  onOpenStageNotice?: (stageBucket: OrderStageMediaBucket, versionNo: number) => void
 }
 
 interface BucketUploadState {
@@ -69,6 +72,7 @@ export function StageMediaManager({
   groups,
   onRefreshOrder,
   onOpenLightbox,
+  onOpenStageNotice,
 }: StageMediaManagerProps) {
   const { locale, t } = useAdminI18n()
 
@@ -407,6 +411,7 @@ export function StageMediaManager({
               group.max_items_per_version
             )
             const versionVisibility = resolveStageVersionVisibility(activeVersion.media)
+            const visibleCountInVersion = countVisibleMediaInVersion(activeVersion.media)
             const isBulkShowing =
               togglingVersion?.bucket === group.bucket &&
               togglingVersion.versionNo === activeVersion.version_no &&
@@ -584,6 +589,30 @@ export function StageMediaManager({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5">
+                      {onOpenStageNotice ? (
+                        <button
+                          type="button"
+                          disabled={visibleCountInVersion === 0 || isUploading}
+                          title={
+                            visibleCountInVersion > 0
+                              ? t(
+                                  '将该版本公开素材直发至客户官网 Live Chat',
+                                  'Send visible media from this version to customer Live Chat'
+                                )
+                              : t(
+                                  '当前版本暂无公开素材，添加并公开后可发送阶段通知',
+                                  'Add visible media to this version before sending'
+                                )
+                          }
+                          onClick={() => onOpenStageNotice(group.bucket, activeVersion.version_no)}
+                          data-testid={`stage-send-notice-btn-${group.bucket}`}
+                          className="inline-flex items-center gap-1 rounded border border-[#0B0B0B] bg-[#0B0B0B] px-2 py-0.5 text-[11px] font-medium text-white hover:bg-[#0B0B0B]/90 disabled:border-[#E5E2DC] disabled:bg-[#F7F6F3] disabled:text-muted-foreground disabled:cursor-not-allowed cursor-pointer dark:border-primary dark:bg-primary dark:text-primary-foreground"
+                        >
+                          <Send className="h-3 w-3" />
+                          {t('发送阶段通知', 'Send Stage Notice')}
+                        </button>
+                      ) : null}
+
                       {versionVisibility.showShowAll ? (
                         <button
                           type="button"

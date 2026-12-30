@@ -62,6 +62,8 @@ const CUSTOMER_IDENTITY_ID_RE = /^CID_[0-9A-F]{32}$/
 const STANDARD_CHECKOUT_REF_RE = /^[1-9]\d{0,15}$/
 const UNIFIED_ORDER_ID_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/
 const STAGE_MEDIA_ID_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/
+const PROGRESS_NOTICE_DELIVERY_ID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const PRODUCT_ID_SEGMENT_RE = /^prod_[\w-]{1,80}$/
 const PRODUCT_OPTION_ID_SEGMENT_RE = /^opt_[\w-]{1,80}$/
 const PRODUCT_STATUS_PATH_RE = /^\/admin\/products\/prod_[\w-]{1,80}\/status$/
@@ -526,11 +528,25 @@ export function validateAdminProxySegments(
       normalized[1] !== 'products' &&
       normalized[1] !== 'manual-refunds' &&
       normalized[1] !== 'stage-media' &&
+      normalized[1] !== 'progress-notices' &&
       UNIFIED_ORDER_ID_SEGMENT_RE.test(normalized[1])
     const isDetail = len === 2 && isValidOrderId
     const isPricing = len === 3 && isValidOrderId && normalized[2] === 'pricing'
     const isMilestones = len === 3 && isValidOrderId && normalized[2] === 'milestones'
     const isManualRefunds = len === 3 && isValidOrderId && normalized[2] === 'manual-refunds'
+    const isProgressNotices = len === 3 && isValidOrderId && normalized[2] === 'progress-notices'
+    const isProgressNoticeRetry =
+      len === 5 &&
+      isValidOrderId &&
+      normalized[2] === 'progress-notices' &&
+      PROGRESS_NOTICE_DELIVERY_ID_RE.test(normalized[3]) &&
+      normalized[4] === 'retry'
+    const isProgressNoticeLink =
+      len === 5 &&
+      isValidOrderId &&
+      normalized[2] === 'progress-notices' &&
+      PROGRESS_NOTICE_DELIVERY_ID_RE.test(normalized[3]) &&
+      normalized[4] === 'notice-link'
     const isStageMediaCommit = len === 3 && isValidOrderId && normalized[2] === 'stage-media'
     const isStageMediaVersions =
       len === 4 &&
@@ -563,6 +579,9 @@ export function validateAdminProxySegments(
       !isPricing &&
       !isMilestones &&
       !isManualRefunds &&
+      !isProgressNotices &&
+      !isProgressNoticeRetry &&
+      !isProgressNoticeLink &&
       !isStageMediaCommit &&
       !isStageMediaVersions &&
       !isStageMediaVersionVisibility &&
@@ -575,7 +594,7 @@ export function validateAdminProxySegments(
         status: 403,
         code: 'PROXY_PREFIX_FORBIDDEN',
         message:
-          'Only allowlisted unified-orders routes (list/create, products, detail, pricing, milestones, manual-refunds, stage-media, and payment-links/claim) are permitted.',
+          'Only allowlisted unified-orders routes (list/create, products, detail, pricing, milestones, manual-refunds, progress-notices, stage-media, and payment-links/claim) are permitted.',
       }
     }
   }
@@ -902,7 +921,8 @@ export function validateAdminProxyMethod(
       rest.startsWith('/payment-links/') ||
       rest.startsWith('/products/') ||
       rest.startsWith('/manual-refunds/') ||
-      rest.startsWith('/stage-media/')
+      rest.startsWith('/stage-media/') ||
+      rest.startsWith('/progress-notices/')
     const isDetail =
       /^\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(rest) &&
       rest !== '/pricing' &&
@@ -910,13 +930,21 @@ export function validateAdminProxyMethod(
       rest !== '/payment-links' &&
       rest !== '/products' &&
       rest !== '/manual-refunds' &&
-      rest !== '/stage-media'
+      rest !== '/stage-media' &&
+      rest !== '/progress-notices'
     const isPatchAction =
       /^\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}\/(?:pricing|milestones)$/.test(rest) &&
       !hasReservedOrderId
     const isManualRefunds =
       /^\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}\/manual-refunds$/.test(rest) &&
       !hasReservedOrderId
+    const isProgressNotices =
+      /^\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}\/progress-notices$/.test(rest) &&
+      !hasReservedOrderId
+    const isProgressNoticeAction =
+      /^\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}\/progress-notices\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/(?:retry|notice-link)$/i.test(
+        rest
+      ) && !hasReservedOrderId
     const isStageMediaPost =
       /^\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}\/stage-media(?:\/(?:versions|presign))?$/.test(rest) &&
       !hasReservedOrderId
@@ -930,7 +958,7 @@ export function validateAdminProxyMethod(
       !isStageMediaPost &&
       !hasReservedOrderId
 
-    if (isPaymentLinkClaim || isManualRefunds || isStageMediaPost) {
+    if (isPaymentLinkClaim || isManualRefunds || isStageMediaPost || isProgressNoticeAction) {
       if (method !== 'POST') {
         return {
           ok: false,
@@ -954,7 +982,7 @@ export function validateAdminProxyMethod(
       }
       return { ok: true }
     }
-    if (isListOrCreate) {
+    if (isListOrCreate || isProgressNotices) {
       if (method !== 'GET' && method !== 'POST') {
         return {
           ok: false,

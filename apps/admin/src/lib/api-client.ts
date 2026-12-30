@@ -26,11 +26,19 @@ import {
   type AdminOrderProgressDismissResponse,
   type AdminOrderProgressListRequest,
   type AdminOrderProgressListResponse,
+  type AdminOrderProgressNoticeLinkResponse,
+  type AdminOrderProgressNoticeRequest,
+  type AdminOrderProgressNoticeResponse,
+  type AdminOrderProgressNoticeRetryResponse,
+  type AdminOrderProgressNoticesResponse,
   type AdminOrderProgressOrdersResponse,
   type AdminOrderProgressQueueRequest,
   type AdminOrderProgressQueueResponse,
   type AdminOrderProgressRevokeResponse,
   type AdminOrderProgressSearchResponse,
+  type LatestChatDelivery,
+  type LiveChatRecipientMode,
+  type ProgressNoticeRecipientResolution,
   type AdminShortLinkCreateRequest,
   type AdminShortLinkCreateResponse,
   type AdminShortLinkListRequest,
@@ -68,7 +76,10 @@ export type {
   CardPaymentAddress,
   CardPaymentChannel,
   CardPaymentSubmittedContact,
+  LatestChatDelivery,
+  LiveChatRecipientMode,
   PaymentBillAddress,
+  ProgressNoticeRecipientResolution,
 }
 import { stripBasePath, withBasePath } from './base-path'
 import {
@@ -295,6 +306,15 @@ const CODE_MESSAGES: Record<string, string> = {
   SHORTLINK_CREATE_FAILED: '短链生成失败，请稍后重试 / Short link unavailable.',
   SHORTLINK_REVOKE_FAILED: '进度链接已失效，但短链回收暂未完成，请重试吊销 / Progress link revoked; retry to finish revoking the short link.',
   INVALID_SEARCH: '请输入邮箱、CRM ID、CUS 编号或订单号 / Enter an email, CRM ID, CUS ID, or order number.',
+  INVALID_PROGRESS_NOTICE: '请核对通知阶段、素材与文案内容后再发送 / Please check the stage, media selection, and message before sending.',
+  INVALID_NOTICE_RECIPIENT: '所选官网账号无效或已变更，请刷新后重新选择 / Selected customer account is invalid or changed. Refresh and select again.',
+  NOTICE_MEDIA_CHANGED: '所选阶段的素材已发生变动，请刷新后重新确认发送 / Stage media changed while preparing the notice. Refresh and retry.',
+  INVALID_NOTICE_MEDIA: '所选素材中包含已隐藏或暂不支持直发的文件，请刷新后重新勾选 / Selected media includes hidden or unsupported files. Refresh and reselect.',
+  MEDIA_METADATA_UNAVAILABLE: '素材核验暂时不可用，请稍后重试 / Media verification is temporarily unavailable. Please retry shortly.',
+  MEDIA_METADATA_MISMATCH: '素材信息核验未通过，请刷新后重新勾选 / Media verification failed. Refresh and reselect.',
+  NOTICE_NOT_FOUND: '未找到该条发送记录，请刷新后查看 / Notice record not found.',
+  NOTICE_UNAVAILABLE: '该条发送记录已取消，无法继续操作 / This notice was cancelled and can no longer be updated.',
+  NOTICE_NOT_FAILED: '该条记录当前并非失败状态，无需重试 / Only failed notices can be retried.',
   PROGRESS_PAYMENT_DISABLED: getTransitionDeniedMessage('PROGRESS_PAYMENT_DISABLED', 'zh-CN'),
   TRANSITION_MANAGED_BY_FLOW: getTransitionDeniedMessage('TRANSITION_MANAGED_BY_FLOW', 'zh-CN'),
   [SELF_SERVE_PDF_ERROR]:
@@ -1356,6 +1376,54 @@ export const adminApi = {
       {
         method: 'PATCH',
         body: body as unknown as Record<string, unknown>,
+        strictJson: true,
+      }
+    )
+  },
+  getUnifiedOrderProgressNotices(
+    id: string,
+    signal?: AbortSignal
+  ): Promise<AdminOrderProgressNoticesResponse> {
+    return requestJson<AdminOrderProgressNoticesResponse>(
+      `/api/admin/unified-orders/${encodeURIComponent(id)}/progress-notices`,
+      { signal, strictJson: true }
+    )
+  },
+  sendUnifiedOrderProgressNotice(
+    id: string,
+    body: AdminOrderProgressNoticeRequest
+  ): Promise<AdminOrderProgressNoticeResponse> {
+    return requestJson<AdminOrderProgressNoticeResponse>(
+      `/api/admin/unified-orders/${encodeURIComponent(id)}/progress-notices`,
+      {
+        method: 'POST',
+        body: body as unknown as Record<string, unknown>,
+        strictJson: true,
+      }
+    )
+  },
+  retryUnifiedOrderProgressNotice(
+    id: string,
+    deliveryId: string
+  ): Promise<AdminOrderProgressNoticeRetryResponse> {
+    return requestJson<AdminOrderProgressNoticeRetryResponse>(
+      `/api/admin/unified-orders/${encodeURIComponent(id)}/progress-notices/${encodeURIComponent(deliveryId)}/retry`,
+      {
+        method: 'POST',
+        body: {},
+        strictJson: true,
+      }
+    )
+  },
+  issueUnifiedOrderProgressNoticeLink(
+    id: string,
+    deliveryId: string
+  ): Promise<AdminOrderProgressNoticeLinkResponse> {
+    return requestJson<AdminOrderProgressNoticeLinkResponse>(
+      `/api/admin/unified-orders/${encodeURIComponent(id)}/progress-notices/${encodeURIComponent(deliveryId)}/notice-link`,
+      {
+        method: 'POST',
+        body: {},
         strictJson: true,
       }
     )
