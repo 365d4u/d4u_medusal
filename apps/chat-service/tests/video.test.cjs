@@ -157,7 +157,9 @@ test('video upload, delivery and protected playback on real PostgreSQL and Redis
       const [mime_type,ext] = samples[i]
       assert.equal(event.kind,'video')
       const [{url,expires_at}] = event.attachments
-      assert.deepEqual(event.attachments,[{type:'video',mime_type,file_name:'demo.'+ext,size_bytes:max,url,expires_at}])
+      const r2_key = 'live-chat-private/video/'+ids[i]+'.'+ext
+      assert.equal(new URL(url).pathname,'/private/'+r2_key)
+      assert.deepEqual(event.attachments,[{type:'video',r2_key,mime_type,file_name:'demo.'+ext,size_bytes:max,url,expires_at}])
       assert.equal(new URL(url).searchParams.get('X-Amz-Expires'),'1800')
       assert.ok(Date.parse(expires_at)>Date.now()+1790_000)
       for (const bad of [{file_name:''},{expires_at:undefined},{type:'image'},{poster:'x'}])
@@ -177,7 +179,7 @@ test('video upload, delivery and protected playback on real PostgreSQL and Redis
       }
     }
   })
-  await t.test('recall revokes only the last reference to images and videos and deletes the R2 objects',async()=>{
+  await t.test('recall revokes only the last reference to images and videos and retains the R2 objects',async()=>{
     c.LIVE_CHAT_EDIT_RECALL_ENABLED = true
     const video = (await req('messages')).messages.find(m=>m.attachments[0]?.uploadId===ids[0])
     const copy = await req('messages',{client_message_id:'share',upload_ids:[ids[0]]},201)
@@ -200,8 +202,16 @@ test('video upload, delivery and protected playback on real PostgreSQL and Redis
       const id = m.attachments[0].uploadId
       const path = 'media/'+id
       assert.ok((await pool.query('SELECT revoked_at FROM chat_media_uploads WHERE id=$1',[id])).rows[0].revoked_at)
-      await req(path,null,404)
-      await req(path+'/url',null,404)
+      for (const suffix of ['','/url','/stream']) {
+        const denied = await app.inject({method:'GET',url:'/v1/chat/'+path+suffix,headers:{authorization:owner}})
+        assert.equal(denied.statusCode,404)
+        assert.equal(denied.headers.location,undefined)
+        assert.doesNotMatch(denied.body,/https?:|X-Amz-|live-chat-private/)
+      }
+      await assert.rejects(media.previewUpload('video',id),/MEDIA_UNAVAILABLE/)
+      const tombstone = (await req('messages')).messages.find(row=>row.id===m.id)
+      assert.equal(tombstone.isDeleted,true)
+      assert.deepEqual(tombstone.attachments,[])
       await req(path+'/complete',{},404)
       await req('uploads/complete',{upload_id:id},404)
       await req('messages',{client_message_id:'reuse',upload_ids:[id]},404)
@@ -214,7 +224,7 @@ test('video upload, delivery and protected playback on real PostgreSQL and Redis
       assert.equal(refresh.statusCode,404)
     }
     for (let i=0;i<3;i++) await runOnce({pgPool:pool,taskList:tasks(pool,c,media,streams),noHandleSignals:true})
-    assert.equal(removed,before+2)
+    assert.equal(removed,before)
     assert.equal(sent.length,4)
     assert.equal(sent.at(-1).event_type,'customer.message.recalled')
     assert.equal(sent.at(-1).external_message_id,sent[0].external_message_id)

@@ -39,3 +39,24 @@ test('provider IDs reject controls before trimming, empty or oversized values an
   for (const field of ['crm_message_id','crm_conversation_id','canonical_crm_id','external_conversation_id'])
     assert.equal(crmVisibleMessage.safeParse({...message,[field]:'wamid.HBgM=='}).success,false)
 })
+
+test('customer media accepts legacy grants and only safe private R2 keys',()=>{
+  const event = {
+    schema_version:1,event_type:'customer.message.created',external_event_id:'msg',external_message_id:'msg',
+    external_conversation_id:'conv',account_id:'365d4u.com',medusa_customer_id:'cus_1',crm_id:null,cus_code:null,
+    customer_profile:{display_name:'Customer',verified_email:null},text:null,reply_to_external_message_id:null,
+    context:null,occurred_at:message.occurred_at,
+  }
+  for (const [kind,mime_type] of [['image','image/png'],['video','video/mp4']]) {
+    const file = {type:kind,mime_type,url:'https://example.org/file',expires_at:message.occurred_at,file_name:'file',size_bytes:1}
+    const parse = (extra:object)=>crmInbound.safeParse({...event,kind,attachments:[{...file,...extra}]}).success
+    assert.ok(parse({}))
+    assert.ok(parse({r2_key:null}))
+    const prefix = 'live-chat-private/'
+    assert.ok(parse({r2_key:' '+prefix+'transcoded/cus_1/movie-1.mp4 '}))
+    assert.ok(parse({r2_key:prefix+'a'.repeat(512-prefix.length)}))
+    for (const r2_key of ['', 'public/file',prefix,prefix+'a'.repeat(513-prefix.length),
+      ...['../x','a/./b','a/..','a..b','a//b','a?b','a#b','a%20b','a@b','a/'].map(path=>prefix+path)])
+      assert.equal(parse({r2_key}),false,r2_key)
+  }
+})

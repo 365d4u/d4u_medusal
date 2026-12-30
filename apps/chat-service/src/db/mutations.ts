@@ -20,18 +20,9 @@ async function revokeUploads(tx:PoolClient,m:QueryResultRow) {
           AND other.attachments_json @> jsonb_build_array(jsonb_build_object('uploadId',u.id)))
     RETURNING u.id,u.transcode_status`,[m.medusa_customer_id,ids,m.id])
   for (const {id,transcode_status} of rows) {
-    // A job is visible only after commit. R2 failures must not roll back revocation.
-    await tx.query(`SELECT graphile_worker.add_job('delete_revoked_chat_media',
-      json_build_object('id',$1::text),job_key:='revoke:'||$1)`,[id])
-    if (['pending','processing','fallback_original'].includes(transcode_status)) {
-      // Stop polling. A locked job still checks revoked_at after HTTP. Sweep
-      // again in case the final R2 PUT outlives a lost processor response.
+    // Retain original and transcoded objects for CRM audit. In-flight polls recheck revoked_at.
+    if (['pending','processing','fallback_original'].includes(transcode_status))
       await tx.query("SELECT graphile_worker.remove_job('video:'||$1)",[id])
-      await tx.query(`SELECT graphile_worker.add_job('delete_revoked_chat_media',
-        json_build_object('id',$1::text),job_key:='late-revoke:'||$1,
-        run_at:=greatest(clock_timestamp(),transcode_deadline_at)+interval '5 minutes')
-        FROM chat_media_uploads WHERE id=$1`,[id])
-    }
   }
 }
 

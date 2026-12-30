@@ -75,7 +75,7 @@ Testing 使用 `CRM_WORKSPACE_ID=2`、`CRM_MQ_SYNC_ENABLED=true`、`CRM_MQ_PASSI
 2. 上传完成仍需 HEAD 和首 128 字节验真。开启后对不超过 20 MiB 的 MP4 额外读取首尾各最多 64 KiB。仅当确认 `moov` 在 `mdat` 前、视频为 `avc1` 且音频为 `mp4a` 或无音轨，直接发送原件。其余视频先返回 201，附件为 `mediaState: "pending"`，同一上传只排一个 `transcode_chat_video` 任务。
 3. Worker 只向处理器 POST `{"source_r2_key":"live-chat-private/{owner}/{uuid}.mov"}` 等私桶键。每次请求重新生成 Unix 秒 `X-Timestamp`，`X-Signature` 为对时间戳、方法、路径、原始正文按 LF 拼接的 HMAC-SHA256 小写 hex。202 收单后每 2 秒 GET `/chat-video/jobs/{slot}/{job_id}`，空正文保留末尾 LF。429 等待 3 至 5 秒重排。仅接受同一客户和上传的 `live-chat-private/transcoded/{owner}/{uuid}.mp4`，大小不超过 CRM 上限 50 MiB。失败、超时或输出无效时以原件继续投递。
 4. 成功或回退均在事务内更新仍有效的附件并排入 CRM 首投，提交后广播 `message.upserted`。客户端按消息 ID 合并，保持 `uploadId`，从 `pending` 变为 `ready` 时释放本地预览、清除同 ID 的播放地址缓存并重新请求 `/url`。回退后 MIME 和大小可能不变。断线重连刷新当前页。已转码的播放、CRM 投递和续签始终选择 MP4，即使之后关闭开关。
-5. 最后一条引用撤回时停止后续轮询，拒绝签发 URL，异步删除原件与固定输出键。在途任务收到响应后再次核对撤回状态并补删，处理中的上传在截止后另做一次延迟清理。已被 CRM 认领的消息按原撤回协议补发撤回事件。
+5. 最后一条引用撤回时停止后续轮询，拒绝签发 URL，保留原件与转码件供 CRM 审计。在途任务收到响应后再次核对撤回状态，禁止重新投递。已被 CRM 认领的消息按原撤回协议补发撤回事件。
 
 **视频上传与播放**
 
@@ -98,7 +98,7 @@ JWT 可选字段 `login_email` 来自当前客户的规范化登录邮箱，旧�
 - 带客户 Bearer 调用 PATCH `/v1/chat/messages/:id`，提交 `{"text":"更新后的正文"}`。仅支持本人从本站或 App 发出的 Live Chat 纯文本，去掉首尾空白后长度为 1 至 2000。带附件、卡片或商品和订单上下文返回 400 `EDIT_NOT_SUPPORTED`。已撤回返回 409 `MESSAGE_RECALLED`。
 - POST `/v1/chat/messages/:id/recall` 无需请求体，支持本人发送的文本、图片和视频。两个接口共用每客每分钟 30 次限额，以本地消息 `id` 定位，越权或非本地消息返回 404。数据库锁定后按 `created_at` 判定时间窗，超时返回 409 `WINDOW_EXPIRED`。成功均返回 `{message: OmniChatMessage}`。相同正文和重复撤回不会重复发事件。
 - SSE `message.upserted` 更新正文、`isEdited`、`editedAt` 和引用预览。收到 `message.deleted`（`id`、`isDeleted: true`、`recalledAt`）后清除该消息及所有引用中的内容，忽略迟到的旧版本。列表仅为 Live Chat 保留撤回占位，正文 `text`、`context`、`replyTo` 为 null，附件、卡片、表情为空数组，外渠道删除仍隐藏。重连请刷新当前页。
-- 首投认领前编辑合并至创建事件，撤回取消首投。认领后由 Graphile 以固定事件 ID 和单调版本串行补发 `customer.message.edited` 与 `customer.message.recalled`，复用入站 URL 和 HMAC。首投响应丢失且消息已撤回时，仅按外部消息 ID 补发撤回。最后一条引用撤回后立即禁止重新取址和复用，提交后由 Worker 异步删除 R2 对象。此前签发的直链在对象删除或链接到期前仍可能有效。
+- 首投认领前编辑合并至创建事件，撤回取消首投。认领后由 Graphile 以固定事件 ID 和单调版本串行补发 `customer.message.edited` 与 `customer.message.recalled`，复用入站 URL 和 HMAC。首投响应丢失且消息已撤回时，仅按外部消息 ID 补发撤回。最后一条引用撤回后立即禁止重新取址和复用，保留 R2 对象。此前签发的直链在到期前仍可能有效。
 
 ## 客户已读回执
 
@@ -143,5 +143,5 @@ Redis 按工作区、账号与客户分片隔离，Lua 原子聚合及领取投�
 - MQ 和历史回补中的 `reactions` 只保留 `emoji`、`actor_role`、`reacted_at`。新消息缺省为空数组。已有消息仅在 MQ 版本更高且显式携带数组时替换，空数组清除，省略保留。下行更新不会触发上行作业。
 - POST /internal/webhooks/crm/outbound 还需 Idempotency-Key 与正文一致。相同命令重复提交返回原 external_message_id，内容冲突返回 409。GET /internal/webhooks/crm/outbound/:idempotencyKey 用于超时对账。
 - CRM 引用可带 `reply_to_external_message_id` 或 `reply_to_crm_message_id`。两者同时存在时须指向同一条消息。旧版未保存引用的回调，可用原幂等键、相同 JSON 内容和新时间戳重新签名投递。服务只补齐缺失的引用，返回原回执且不重复推送，客户端刷新列表后可见。仅靠历史哈希无法恢复引用。
-- POST /internal/webhooks/crm/media-refresh 使用 upload_id 或 external_message_id 与可选零基 attachment_index，仅允许重签已关联有效消息的上传。CRM 归档链接有效 1800 秒，带 expires_at。
+- POST /internal/webhooks/crm/media-refresh 使用 upload_id 或 external_message_id 与可选零基 attachment_index，仅允许重签已关联有效消息的上传。成功返回 `{ok:true,url,expires_at}`，链接有效 1800 秒。客户上行图片与视频附件的 `r2_key` 与签名 URL 指向同一私桶对象（就绪时用转码件）。最后一条引用撤回后续签返回 404，CRM 审计使用已保存的键在同桶直签。
 - 事件按路由名及 data / payload 解析，支持消息更新、删除、合并和身份重分配。低版本忽略，删除保留墓碑。Flow 合并使用独立映射直到新会话刷新。身份变更不转移其他 Medusa 客户的消息或图片。

@@ -95,12 +95,9 @@ export function tasks(pool:Pool,config:Config,media:Media,streams:Streams):TaskL
     }
   }}
   if (config.CRM_LIVE_CHAT_MIRROR_OUTBOUND_ENABLED) list.mirror_order_notice = mirrorOrderNotice(pool,config)
-  list.transcode_chat_video = transcodeTask(pool,config,media,streams)
-  list.delete_revoked_chat_media = async payload=>{
-    const {id} = z.object({id:z.string()}).parse(payload)
-    try { await media.deleteRevoked(id) }
-    catch { throw Error('Revoked media cleanup failed') }
-  }
+  list.transcode_chat_video = transcodeTask(pool,config,streams)
+  // Drain legacy immediate and delayed cleanup jobs without deleting CRM audit objects.
+  list.delete_revoked_chat_media = async()=>{}
   if (config.LIVE_CHAT_EDIT_RECALL_ENABLED) list.deliver_message_mutation_to_crm = async payload=>{
     if (!config.LIVE_CHAT_EDIT_RECALL_ENABLED || config.CRM_LIVE_CHAT_DRY_RUN || !config.CRM_LIVE_CHAT_INBOUND_WEBHOOK_URL) return
     try {

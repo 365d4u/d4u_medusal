@@ -16,7 +16,10 @@ export const crmLiveChatAccount = z.enum(['365d4u.com','testmedusa.365d4u.com','
 const kind = z.enum(['text','image','video','audio','file'])
 const mediaState = z.enum(['pending','ready','unavailable'])
 const grant = z.object({url:z.url(),expires_at:instant})
-const namedGrant = grant.extend({file_name:z.string().trim().min(1).max(255)}).strict()
+const privateKey = z.string().trim().min(1).max(512)
+  .regex(/^live-chat-private\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/)
+  .refine(key=>!key.includes('..') && !key.split('/').includes('.'))
+const namedGrant = grant.extend({r2_key:privateKey.nullish(),file_name:z.string().trim().min(1).max(255)}).strict()
 const uploadedFile = z.discriminatedUnion('type',[
   namedGrant.extend({
     type:z.literal('image'),mime_type:liveChatImageMime,size_bytes:z.int().positive().max(liveChatMaxBytes),

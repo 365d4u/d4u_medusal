@@ -208,6 +208,7 @@ test('Graphile private video processing with real PG, Redis and mock R2, process
       assert.equal(file.mime_type,'video/mp4')
       assert.equal(file.size_bytes,12345)
       assert.equal(file.file_name,'clip.mp4')
+      assert.equal(file.r2_key,output(id))
       assert.equal(new URL(file.url).pathname,'/private/'+output(id))
       assert.equal(new URL(file.url).searchParams.get('X-Amz-Expires'),'1800')
       const payload = JSON.stringify({external_message_id:sent.at(-1).external_message_id,attachment_index:0})
@@ -263,21 +264,18 @@ test('Graphile private video processing with real PG, Redis and mock R2, process
       assert.equal(sent.at(-1).attachments[0].file_name,'clip.mov')
     }
   })
-  await t.test('recall before poll, during the final PUT and after ready cancels creation and removes both keys',async()=>{
+  await t.test('recall before poll, during the final PUT and after ready cancels creation and retains both keys',async()=>{
     for (const mode of ['before','during','after']) {
       const before = sent.length
       const {id,m} = await upload()
       await start(id)
-      const path = '/private/'+output(id)
-      const original = '/private/'+(await state(id)).object_key
+      const deletesBefore = deleted.length
       const count = requests.length
       if (mode==='before') await recall(m)
       processRequest = async()=>{
         if (mode==='during') {
           await recall(m)
-          await run('delete_revoked_chat_media')
-          assert.ok(deleted.includes(path))
-          deleted.splice(deleted.indexOf(path),1) // a late processor PUT recreates this object
+          assert.equal(deleted.length,deletesBefore)
         }
         return ready(id)
       }
@@ -287,16 +285,19 @@ test('Graphile private video processing with real PG, Redis and mock R2, process
         assert.equal((await state(id)).transcode_status,'ready')
         await recall(m)
       }
+      assert.ok(!(await jobs()).some(j=>j.task_identifier==='delete_revoked_chat_media'))
+      // A cleanup job queued before the upgrade must be harmless, too.
+      await pool.query("SELECT graphile_worker.add_job('delete_revoked_chat_media',json_build_object('id',$1::text))",[id])
       await run('delete_revoked_chat_media')
       await deliver()
       assert.ok((await state(id)).revoked_at)
-      assert.ok(deleted.includes(original) && deleted.includes(path))
+      assert.equal(deleted.length,deletesBefore)
       assert.equal(sent.length,before)
       await req('media/'+id+'/url',null,404)
       const tombstone = (await req('messages')).messages.find(x=>x.id===m.id)
       assert.equal(tombstone.isDeleted,true)
       assert.deepEqual(tombstone.attachments,[])
-      assert.ok(!(await jobs()).some(j=>j.task_identifier!=='delete_revoked_chat_media'))
+      assert.equal((await jobs()).length,0)
     }
   })
 })

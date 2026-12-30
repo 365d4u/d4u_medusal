@@ -276,6 +276,8 @@ test('Live Chat on isolated PostgreSQL, Open API, Redis and HTTP', {timeout:9000
     await run()
     assert.equal(new URL(sent.at(-1).attachments[0].url).searchParams.get('X-Amz-Expires'),'1800')
     assert.equal(sent.at(-1).kind,'image')
+    assert.equal(sent.at(-1).attachments[0].r2_key,'live-chat-private/alice/'+id+'.png')
+    assert.equal(new URL(sent.at(-1).attachments[0].url).pathname,url.pathname)
     assert.ok(Date.parse(sent.at(-1).attachments[0].expires_at)>Date.now()+1790_000)
     for (const query of [{upload_id:id},{external_message_id:sent.at(-1).external_message_id,attachment_index:0}]) {
       const r = await webhook(query,undefined,secret,'media-refresh')

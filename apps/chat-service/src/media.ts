@@ -6,7 +6,7 @@ import { S3Client, DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, Put
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { liveChatUploadType, type ChatUploadPrepare, type LiveChatClaims, type ChatMediaUrlResponse, type CrmMediaGrant } from './contracts'
 import { fastVideo, verifyVideo } from './video'
-import { outputKey, playable } from './db/video-upload'
+import { playable } from './db/video-upload'
 import { externalGrant, origin, streamPlayback } from './playback'
 import { ChatError, type Config } from './config'
 import { scope, visible } from './db/messages'
@@ -23,15 +23,6 @@ export class Media {
         requestChecksumCalculation:'WHEN_REQUIRED',responseChecksumValidation:'WHEN_REQUIRED',maxAttempts:1})
   }
   close() { this.client?.destroy() }
-  async deleteRevoked(id:string) {
-    const {rows:[m]} = await this.pool.query('SELECT * FROM chat_media_uploads WHERE id=$1 AND revoked_at IS NOT NULL',[id])
-    if (!m) return
-    const keys = [m.object_key]
-    // A late processor write may exist even when its response was lost.
-    if (m.transcode_status!=='not_needed') keys.push(outputKey(m))
-    await Promise.all(keys.map(Key=>this.storage().send(
-      new DeleteObjectCommand({Bucket:this.config.LIVE_CHAT_R2_PRIVATE_BUCKET,Key}),{abortSignal:AbortSignal.timeout(5000)})))
-  }
   private storage() {
     if (!this.client) throw new ChatError(503,'UPLOAD_UNAVAILABLE')
     return this.client
@@ -89,7 +80,7 @@ export class Media {
     if (!upload) throw missing()
     const m = playable(upload)
     const expires_at = new Date(Date.now()+1800_000).toISOString()
-    return {type:liveChatUploadType(m.mime_type),url:await this.signed(m.object_key,1800),expires_at,mime_type:m.mime_type,size_bytes:m.size_bytes,file_name:m.file_name}
+    return {type:liveChatUploadType(m.mime_type),r2_key:m.object_key,url:await this.signed(m.object_key,1800),expires_at,mime_type:m.mime_type,size_bytes:m.size_bytes,file_name:m.file_name}
   }
   async refresh(input:{external_message_id:string;attachment_index:number}|{upload_id:string}):Promise<CrmMediaGrant> {
     const byId = 'upload_id' in input

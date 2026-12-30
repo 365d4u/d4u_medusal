@@ -7,7 +7,6 @@ import { liveChatKey, liveChatMaxVideoBytes } from '../contracts'
 import { publicMessages, queueDelivery } from '../db/messages'
 import { transaction } from '../db/migrate'
 import { attachment, outputKey, scheduleVideo, waiting } from '../db/video-upload'
-import type { Media } from '../media'
 import type { Streams } from '../stream'
 
 const extensions = new Map([['video/mp4','mp4'],['video/webm','webm'],['video/quicktime','mov']])
@@ -57,13 +56,11 @@ const pendingMessages = `FROM chat_messages WHERE medusa_customer_id=$1 AND is_l
   AND channel='live_chat' AND delivery_status='queued' AND crm_delivery_claimed_at IS NULL
   AND attachments_json @> jsonb_build_array(jsonb_build_object('uploadId',$2::text,'mediaState','pending'))`
 
-export function transcodeTask(pool:Pool,c:Config,media:Media,streams:Streams):Task {
+export function transcodeTask(pool:Pool,c:Config,streams:Streams):Task {
   return async payload=>{
     const {id} = z.object({id:z.uuid()}).parse(payload)
     const {rows:[upload]} = await pool.query(`SELECT * FROM chat_media_uploads WHERE id=$1 AND status='completed'`,[id])
-    if (!upload) return
-    if (upload.revoked_at) return media.deleteRevoked(id)
-    if (!waiting(upload)) return
+    if (!upload || upload.revoked_at || !waiting(upload)) return
     const owner = upload.medusa_customer_id
     if (!(await pool.query('SELECT 1 '+pendingMessages+' LIMIT 1',[owner,id])).rowCount) return
     const next = await step(c,upload).catch(()=>fallback)
@@ -74,7 +71,7 @@ export function transcodeTask(pool:Pool,c:Config,media:Media,streams:Streams):Ta
       const {rows:messages} = await tx.query('SELECT id,external_message_id '+pendingMessages+' ORDER BY sequence_id FOR UPDATE',[owner,id])
       const {rows:[current]} = await tx.query(`SELECT *,clock_timestamp()>=transcode_deadline_at AS expired
         FROM chat_media_uploads WHERE medusa_customer_id=$1 AND id=$2 FOR UPDATE`,[owner,id])
-      if (current.revoked_at) return 'revoked'
+      if (current.revoked_at) return
       if (!messages.length || !waiting(current) || current.transcode_job_id!==upload.transcode_job_id) return
       const decision = current.expired ? fallback : next
       if (decision.state==='wait') {
@@ -95,7 +92,6 @@ export function transcodeTask(pool:Pool,c:Config,media:Media,streams:Streams):Ta
       const auth = {sub:owner,flow_crm_id:binding.flow_crm_id,allow_crm_history:binding.allow_crm_history}
       return {auth,messages:await publicMessages(tx,auth,rows)}
     })
-    if (change==='revoked') return media.deleteRevoked(id)
     if (change) for (const message of change.messages)
       await streams.publish(owner,change.auth,{type:'message.upserted',message})
   }
