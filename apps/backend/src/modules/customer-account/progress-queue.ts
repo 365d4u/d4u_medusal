@@ -33,10 +33,10 @@ export async function enqueueProgressMedia(db:Connection,id:string,bucket:OrderP
     ), ${queueRoots}
     INSERT INTO public.d4u_order_progress_queue
       (order_id,customer_no,notify_bucket,stage_version_id,version_no,trigger_source,latest_media_at)
-    SELECT $1,customer_no,$2,$3,$4,$5,now() FROM roots
+    SELECT $1,customer_no,$2,$3,$4,$5,clock_timestamp() FROM roots
     ON CONFLICT(order_id) DO UPDATE SET customer_no=excluded.customer_no,notify_bucket=excluded.notify_bucket,
       stage_version_id=excluded.stage_version_id,version_no=excluded.version_no,trigger_source=excluded.trigger_source,
-      status='pending',latest_media_at=now(),updated_at=now(),latest_link_id=NULL,notified_at=NULL,
+      status='pending',latest_media_at=clock_timestamp(),updated_at=now(),latest_link_id=NULL,latest_chat_delivery_id=NULL,notified_at=NULL,
       confirmed_at=NULL,dismissed_at=NULL,dismissed_by=NULL
     WHERE NOT $6 OR d4u_order_progress_queue.status='pending'`,
     [id,bucket,versionId,version,version>1?'new_version':'stage_media_commit',preserveNotice])

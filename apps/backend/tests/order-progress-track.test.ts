@@ -48,6 +48,8 @@ import { Migration20261224052304 } from '../src/modules/customer-account/migrati
 import { Migration20261224052305 } from '../src/modules/customer-account/migrations/Migration20261224052305'
 import { Migration20261224052400 } from '../src/modules/customer-account/migrations/Migration20261224052400'
 import { Migration20261224064800 } from '../src/modules/customer-account/migrations/Migration20261224064800'
+import { Migration20261229220000 } from '../src/modules/customer-account/migrations/Migration20261229220000'
+import { Migration20261230150000 } from '../src/modules/customer-account/migrations/Migration20261230150000'
 import { projectPaidOrder } from '../src/modules/customer-account/paid-order-projection'
 import { assertPaymentCurrent } from '../src/modules/customer-account/order-payment-links'
 import { redactWooUrl } from '../src/lib/woocommerce-logging'
@@ -138,7 +140,7 @@ async function setup(t: TestContext) {
   delete rt.gateway
   for (const Migration of [Migration20261223010000,Migration20261223051700,Migration20261223052300,
     Migration20261223052301,Migration20261223052303,Migration20261224052304,Migration20261224052305,Migration20261224052400,Migration20261224052400,
-    Migration20261224064800,Migration20261224064800]) {
+    Migration20261224064800,Migration20261224064800,Migration20261229220000,Migration20261230150000]) {
     const m = new Migration(null!,null!)
     await m.up()
     for (const sql of m.getQueries()) await db.query(String(sql))

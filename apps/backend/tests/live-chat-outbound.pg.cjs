@@ -51,7 +51,9 @@ test('PG17 website outbox, dispatch and revocable notice links',async t=>{
     await migration.up()
     for (const sql of migration.getQueries()) await db.query(String(sql))
   }
-  await db.query(`CREATE TABLE customer(id text,email text,has_account bool,deleted_at timestamptz,metadata jsonb);
+  await db.query(`CREATE TABLE d4u_order_progress_queue(order_id text,latest_chat_delivery_id text,status text,
+      notified_at timestamptz,updated_at timestamptz);
+    CREATE TABLE customer(id text,email text,has_account bool,deleted_at timestamptz,metadata jsonb);
     INSERT INTO customer VALUES ('alice','alice@example.test',true),('bob','bob@example.test',true);
     CREATE TABLE d4u_order(id text,customer_no text,deleted_at timestamptz,is_test bool,status text,
       detail_json jsonb,origin text,medusa_order_id text);

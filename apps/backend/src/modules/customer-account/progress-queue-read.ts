@@ -11,6 +11,8 @@ import { resolveOrderRoot } from './customer-root'
 import { billingOwner, progressEligible, progressOrders, remainingCents, type ProgressOrder } from './progress-owner'
 import { mediaGroups, display } from './progress-read'
 import { progressStatusColumns, queueRoots } from './progress-queue'
+import { progressNoticeOrigin } from './live-chat-outbound'
+import { deliveryColumns, deliverySummary, noticeAccounts, recipientMode, type DeliveryRow } from './progress-notice-read'
 
 type Suggestion = Pick<AdminOrderProgressQueueItem,'threshold_status'|'target_threshold_cents'|'suggested_amount_cents'>
 function suggestion(order:ProgressOrder,bucket:OrderProgressNotifyBucket,remaining:bigint|null):Suggestion {
@@ -74,11 +76,13 @@ export async function listProgressQueue(db:Connection,input:AdminOrderProgressQu
   const groups:AdminOrderProgressQueueCustomerGroup[]=[]
   if (!customers.length) return {...totals,groups}
   const ids=customers.flatMap(c=>c.ids)
-  const {rows}=await db.query<ProgressOrder & AdminOrderProgressQueueItem>(`SELECT o.*,${progressStatusColumns},
+  const {rows}=await db.query<ProgressOrder & AdminOrderProgressQueueItem & DeliveryRow>(`SELECT o.*,${progressStatusColumns},${deliveryColumns},
       q.stage_version_id,q.trigger_source,q.latest_media_at,q.updated_at
     FROM (${progressOrders} AND o.id=ANY($1::text[])) o
     JOIN public.d4u_order_progress_queue q ON q.order_id=o.order_id
-    LEFT JOIN ${progressLinks} l ON l.id=q.latest_link_id`,[ids])
+    LEFT JOIN public.d4u_live_chat_outbound_delivery d
+      ON d.id=q.latest_chat_delivery_id AND d.order_id=q.order_id AND d.automation_origin=$2
+    LEFT JOIN ${progressLinks} l ON l.id=q.latest_link_id`,[ids,progressNoticeOrigin])
   const byId=new Map(rows.map(o=>[o.order_id,o]))
   const media=await mediaGroups(db,rows)
   for (const {customer_no,customer_name,latest_media_at,ids} of customers) {
@@ -86,6 +90,7 @@ export async function listProgressQueue(db:Connection,input:AdminOrderProgressQu
     const native=byId.get(ids[0])?.native_email
     const root=native ? null : await resolveOrderRoot(db,{customer_no})
     const owner=root && await billingOwner(db,root)
+    const accounts=await noticeAccounts(db,root,byId.get(ids[0])?.native_id??null,native??null)
     const orders=ids.map((order_id):AdminOrderProgressQueueItem=>{
       const o=byId.get(order_id)!
       const view=display(o)
@@ -102,6 +107,7 @@ export async function listProgressQueue(db:Connection,input:AdminOrderProgressQu
         media_count:media.groups.get(order_id)!.find(g=>g.kind===o.notify_bucket)!.media.length,
         preview_url:stage?.preview_url??view.thumbnail_url,latest_media_at:o.latest_media_at,
         latest_link_id:o.latest_link_id,latest_short_url:o.latest_short_url,notified_at:o.notified_at,
+        latest_chat_delivery:deliverySummary(o),live_chat_recipient_mode:recipientMode(accounts),
         confirmed_at:o.confirmed_at,updated_at:o.updated_at}
     })
     groups.push({customer_no,customer_name,customer_email:native??owner?.customer_email??null,can_collect:!!owner?.customer_email,

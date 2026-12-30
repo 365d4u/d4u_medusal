@@ -73,6 +73,8 @@ export interface LatestProgressStatus {
 
 /** Money uses exact decimal cents strings, as in unified orders. */
 export interface AdminOrderProgressQueueItem extends LatestProgressStatus {
+  latest_chat_delivery?: import('./order-progress-notices').LatestChatDelivery | null
+  live_chat_recipient_mode?: import('./order-progress-notices').LiveChatRecipientMode
   fulfillment_mode?: import('./order-master').UnifiedFulfillmentMode
   order_id: string
   order_no: string

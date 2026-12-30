@@ -22,6 +22,10 @@ function matchesMedia(file:{url:string;mime_type:string},type:string) {
   return !!ext && file.mime_type.startsWith(type+'/') && Object.prototype.hasOwnProperty.call(extensions,file.mime_type) &&
     extensions[file.mime_type].includes(ext)
 }
+export function isChatOrderMedia(url:string,kind:'image'|'video') {
+  return chatOrderMediaUrl.safeParse(url).success &&
+    Object.keys(extensions).some(mime_type=>matchesMedia({url,mime_type},kind))
+}
 const dimension = z.int().positive()
 const attachments = z.array(z.strictObject({
   ...media,kind:z.enum(['image','video']),width:dimension.optional(),height:dimension.optional(),

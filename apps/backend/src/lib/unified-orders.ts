@@ -5,6 +5,8 @@ import { recordManualRefund } from '../modules/customer-account/manual-refunds'
 import { searchProducts } from '../modules/customer-account/order-products'
 import { accountDatabase } from '../modules/customer-account/database'
 import { AccountError } from '../modules/customer-account/errors'
+import { listProgressNotices } from '../modules/customer-account/progress-notice-read'
+import { sendProgressNotice, retryProgressNotice, issueProgressNoticeLink } from '../modules/customer-account/progress-notices'
 import { createUnifiedOrder, getUnifiedOrderDetail, listUnifiedOrders,
   updateUnifiedOrderMilestones, updateUnifiedOrderPricing } from '../modules/customer-account/order-master'
 import { billAccess, selectedBills } from './payment-bills-query'
@@ -50,7 +52,8 @@ const claimRequest = z.object({
 }).strict()
 
 type MediaAction = 'media-version'|'media-version-visibility'|'media-presign'|'media-commit'|'media-visibility'|'media-delete'
-export function unifiedOrders(action:MediaAction|'manual-refunds'|'products'|'claim'|'list'|'detail'|'create'|'pricing'|'milestones') {
+type NoticeAction = 'notices'|'send-notice'|'retry-notice'|'notice-link'
+export function unifiedOrders(action:MediaAction|NoticeAction|'manual-refunds'|'products'|'claim'|'list'|'detail'|'create'|'pricing'|'milestones') {
   return async (req:AuthenticatedMedusaRequest & {staff_grant?:StaffGrant},res:MedusaResponse)=>{
     res.setHeader('Cache-Control','private, no-store')
     try {
@@ -78,6 +81,15 @@ export function unifiedOrders(action:MediaAction|'manual-refunds'|'products'|'cl
           return searchProducts(work,q??'',limit??20)
         }
         if (action!=='list') z.object({}).strict().parse(req.query)
+        if (action==='send-notice') return sendProgressNotice(work,field.parse(req.params.id),req.body,{
+          operator_user_id:iam.context.actor_id,operator_name:staffAuditIdentity(req).actor_name,
+        })
+        if (action==='retry-notice' || action==='notice-link') {
+          z.object({}).strict().parse(req.body??{})
+          const id=field.parse(req.params.id),deliveryId=z.string().uuid().parse(req.params.deliveryId)
+          if (action==='retry-notice') return work.transaction(db=>retryProgressNotice(db,id,deliveryId))
+          return work.transaction(db=>issueProgressNoticeLink(db,id,deliveryId))
+        }
         if (action==='media-version' || action==='media-version-visibility' || action==='media-presign' || action==='media-commit' || action==='media-visibility' || action==='media-delete') {
           const id = field.parse(req.params.id)
           const actor = {actor_id:iam.context.actor_id,identity:staffAuditIdentity(req),started:performance.now()}
@@ -97,6 +109,7 @@ export function unifiedOrders(action:MediaAction|'manual-refunds'|'products'|'cl
         return work.transaction(async db=>{
           await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
           if (action==='list') return listUnifiedOrders(db,search.parse(req.query))
+          if (action==='notices') return listProgressNotices(db,field.parse(req.params.id))
           const order=await getUnifiedOrderDetail(db,field.parse(req.params.id))
           return {order,latest_progress_status:order.latest_progress_status}
         })

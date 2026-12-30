@@ -8,9 +8,14 @@ import { enqueueWebsiteJob, websiteTransaction } from '../../worker/enqueue'
 import type { Connection } from '../customization/store'
 import { resolveOrderRoot } from './customer-root'
 import { nativeProgressJoin } from './native-order-owner'
+import { snapshotMediaVisible } from './progress-notice-media'
 import { AccountError } from './errors'
 
 export const outboundTask = 'live_chat_outbound_dispatch'
+export const progressNoticeOrigin = 'order_progress_notice'
+export function queueOutboundDispatch(tx:Connection,deliveryId:string) {
+  return enqueueWebsiteJob(tx,outboundTask,{deliveryId},{jobKey:outboundTask+':'+deliveryId,maxAttempts:8})
+}
 const hash = (value:string)=>createHash('sha256').update(value).digest('hex')
 const delivery = 'public.d4u_live_chat_outbound_delivery'
 const links = 'public.d4u_chat_notice_link'
@@ -58,7 +63,7 @@ export async function enqueueLiveChatOutboundNotice(tx:Connection,input:Input) {
     return {deliveryId:String(same.id),deduplicated:true,notice:null}
   }
   const notice = notice_ttl_seconds===undefined ? null : await createChatNoticeLink(tx,id,notice_ttl_seconds)
-  await enqueueWebsiteJob(tx,outboundTask,{deliveryId:id},{jobKey:outboundTask+':'+id,maxAttempts:8})
+  await queueOutboundDispatch(tx,id)
   return {deliveryId:id,deduplicated:false,notice}
 }
 
@@ -122,6 +127,11 @@ export async function dispatchLiveChatOutbound(pool:Pool,payload:unknown,finalAt
       await tx.query(`UPDATE ${delivery} SET status='cancelled',last_error='OWNER_UNAVAILABLE',updated_at=now() WHERE id=$1`,[id])
       return
     }
+    if (d.automation_origin===progressNoticeOrigin && d.operator_user_id &&
+        !await snapshotMediaVisible(tx,d.order_id,d.payload_snapshot_json)) {
+      await tx.query(`UPDATE ${delivery} SET status='cancelled',last_error='MEDIA_UNAVAILABLE',updated_at=now() WHERE id=$1`,[id])
+      return
+    }
     await tx.query(`UPDATE ${delivery} SET status='sending',attempt_count=attempt_count+1,updated_at=now() WHERE id=$1`,[id])
     return d
   })
@@ -154,6 +164,11 @@ export async function dispatchLiveChatOutbound(pool:Pool,payload:unknown,finalAt
         WHERE id=$1 AND status IN ('sending','queued')`,
       [id,result.message_id,result.external_message_id,result.conversation_id])
       if (rowCount) await tx.query(`UPDATE ${links} SET chat_message_id=$2 WHERE delivery_id=$1`,[id,result.message_id])
+      if (rowCount && row.order_id && row.automation_origin===progressNoticeOrigin) {
+        await tx.query(`UPDATE public.d4u_order_progress_queue
+          SET status='notified',notified_at=now(),updated_at=now()
+          WHERE order_id=$1 AND latest_chat_delivery_id=$2 AND status='pending'`,[row.order_id,id])
+      }
     })
   } catch {
     await pool.query(`UPDATE ${delivery} SET status=$2,last_error=$3,updated_at=now()

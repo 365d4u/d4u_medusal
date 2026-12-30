@@ -167,6 +167,8 @@ export function allowsStaffRequest(grant:StaffGrant|null,method:string,path:stri
   if (/^\/admin\/unified-orders(?:\/|$)/.test(resource)) {
     if (!unified) return false
     const path = resource.slice('/admin/unified-orders'.length).replace(/\/$/,'')
+    if (/^\/[\w-]{1,128}\/progress-notices$/.test(path)) return method==='GET' || method==='POST'
+    if (/^\/[\w-]{1,128}\/progress-notices\/[\w-]{1,128}\/(retry|notice-link)$/.test(path)) return method==='POST'
     if (/^\/[^/]+\/manual-refunds$/.test(path)) return method==='POST' && financeGrant(grant)
     if (/^\/[A-Za-z0-9_-]{1,128}\/stage-media(?:\/(?:versions|presign))?$/.test(path)) return method==='POST'
     if (/^\/[A-Za-z0-9_-]{1,128}\/stage-media\/versions\/visibility$/.test(path)) return method==='PATCH'
