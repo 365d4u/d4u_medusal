@@ -2,12 +2,13 @@ import { iamIssues } from '../modules/staff-iam/config'
 import { isIP } from 'node:net'
 import { Pool } from 'pg'
 import type { Connection } from '../modules/customization/store'
+import { accountSmtpKeys, accountSmtpSettings } from './paid-smtp'
 
 const required = [
   'BUSINESS_ENVIRONMENT','DATABASE_URL','REDIS_URL','JWT_SECRET','COOKIE_SECRET','CUSTOMER_AUTH_OTP_SECRET',
   'STOREFRONT_URL','CUSTOM_STOREFRONT_URL','PUBLIC_BACKEND_URL','STORE_CORS','ADMIN_CORS','AUTH_CORS',
   'CUSTOMER_AUTH_TRUSTED_PROXIES','STAFF_ACCESS_ENABLED','R2_ENDPOINT','R2_BUCKET','R2_ACCESS_KEY_ID',
-  'R2_SECRET_ACCESS_KEY','PAID_SMTP_HOST','PAID_SMTP_USER','PAID_SMTP_PASSWORD','PAID_SMTP_FROM',
+  'R2_SECRET_ACCESS_KEY','PAID_SMTP_HOST','PAID_SMTP_FROM',
 ]
 export function productionRuntime(env: NodeJS.ProcessEnv) {
   return env.NODE_ENV==='production' || env.BUSINESS_ENVIRONMENT==='production'
@@ -22,7 +23,27 @@ export function runtimeIssues(env: NodeJS.ProcessEnv) {
   if (env.CUSTOM_ORDER_AMQP_URL || env.CUSTOM_ORDER_AMQP_QUEUE) keys.push('CUSTOM_ORDER_AMQP_URL','CUSTOM_ORDER_AMQP_QUEUE')
   if (env.PAYPAL_ENABLED==='true') keys.push('PAYPAL_CLIENT_ID','PAYPAL_CLIENT_SECRET','PAYPAL_WEBHOOK_ID','PAYPAL_ENVIRONMENT')
   if (env.OCEAN_ENABLED==='true' || env.APPLEPAY_ENABLED==='true') keys.push('OCEAN_ACCOUNT','OCEAN_TERMINAL','OCEAN_SECURE_CODE','OCEAN_ENVIRONMENT')
+  if (env.PAID_SMTP_USER?.trim() || env.PAID_SMTP_PASSWORD?.trim()) keys.push('PAID_SMTP_USER','PAID_SMTP_PASSWORD')
   const issues = new Set(keys.filter(k=>!env[k]?.trim()))
+  const hasAccountSmtp = accountSmtpKeys.some(k=>Boolean(env[k]?.trim()))
+  if (hasAccountSmtp) {
+    if (!env.ACCOUNT_SMTP_FROM?.trim()) issues.add('ACCOUNT_SMTP_FROM')
+    if (env.ACCOUNT_SMTP_USER?.trim() || env.ACCOUNT_SMTP_PASSWORD?.trim()) {
+      if (!env.ACCOUNT_SMTP_USER?.trim()) issues.add('ACCOUNT_SMTP_USER')
+      if (!env.ACCOUNT_SMTP_PASSWORD?.trim()) issues.add('ACCOUNT_SMTP_PASSWORD')
+    }
+    if (!accountSmtpSettings(env)) {
+      if (!env.ACCOUNT_SMTP_USER?.trim() && !env.ACCOUNT_SMTP_PASSWORD?.trim()
+        && !env.ACCOUNT_SMTP_HOST?.trim()
+        && (env.PAID_SMTP_USER?.trim() || env.PAID_SMTP_PASSWORD?.trim())) {
+        issues.add('ACCOUNT_SMTP_USER')
+        issues.add('ACCOUNT_SMTP_PASSWORD')
+      } else if (!issues.has('ACCOUNT_SMTP_FROM') && !issues.has('ACCOUNT_SMTP_USER')
+        && !issues.has('ACCOUNT_SMTP_PASSWORD') && !issues.has('PAID_SMTP_HOST')) {
+        issues.add('ACCOUNT_SMTP')
+      }
+    }
+  }
   for (const key of iamIssues(env, true)) issues.add(key)
   if (!['test','production'].includes(env.BUSINESS_ENVIRONMENT ?? '')) issues.add('BUSINESS_ENVIRONMENT')
   if (env.STAFF_ACCESS_ENABLED!=='true') issues.add('STAFF_ACCESS_ENABLED')
@@ -34,8 +55,12 @@ export function runtimeIssues(env: NodeJS.ProcessEnv) {
     secrets.add(value)
   }
   if (env.CUSTOMER_AUTH_TRUSTED_PROXIES?.split(',').some(ip=>!isIP(ip.trim()))) issues.add('CUSTOMER_AUTH_TRUSTED_PROXIES')
-  if (env.PAID_SMTP_PORT && !(/^[0-9]+$/.test(env.PAID_SMTP_PORT) && +env.PAID_SMTP_PORT>0 && +env.PAID_SMTP_PORT<=65535))
-    issues.add('PAID_SMTP_PORT')
+  const validPort = (value: string | undefined) => {
+    const trimmed = value?.trim()
+    return !trimmed || (/^[0-9]+$/.test(trimmed) && +trimmed>0 && +trimmed<=65535)
+  }
+  if (!validPort(env.PAID_SMTP_PORT)) issues.add('PAID_SMTP_PORT')
+  if (!validPort(env.ACCOUNT_SMTP_PORT)) issues.add('ACCOUNT_SMTP_PORT')
   for (const key of ['CUSTOM_STOREFRONT_URL','STOREFRONT_URL','PUBLIC_BACKEND_URL','R2_ENDPOINT','CUSTOM_ORDER_WEBHOOK_URL','REDIS_URL','DATABASE_URL']) {
     if (!env[key]) continue
     try {

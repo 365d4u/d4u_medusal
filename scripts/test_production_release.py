@@ -199,3 +199,77 @@ class ProductionRelease(unittest.TestCase):
         del backend['CUSTOMER_AUTH_OTP_SECRET']
         with self.assertRaisesRegex(ValueError, '^CUSTOMER_AUTH_OTP_SECRET$'):
             check(backend, web)
+
+    def test_preflight_allows_passwordless_smtp_relay_and_rejects_partial_credentials(self):
+        origin = 'https://www.365d4u.com'
+        backend = dict.fromkeys(deploy['BACKEND_KEYS'], 'backend-value')
+        backend.update(BUSINESS_ENVIRONMENT='production', STAFF_ACCESS_ENABLED='true', CUSTOM_STOREFRONT_URL=origin)
+        web = dict.fromkeys(deploy['WEB_KEYS'], 'web-value')
+        web.update(STOREFRONT_COOKIE_SECRET='s'*32, APP_ORIGIN=origin, NEXT_PUBLIC_SITE_URL=origin)
+        check = deploy['check_environment']
+
+        # Both omitted or both blank -> valid IP-allowlisted TLS relay.
+        check(backend, web)
+        check({**backend, 'PAID_SMTP_USER': '', 'PAID_SMTP_PASSWORD': '   '}, web)
+        # Both set -> valid authenticated SMTP.
+        check({**backend, 'PAID_SMTP_USER': 'orders@365d4u.com', 'PAID_SMTP_PASSWORD': 'secret'}, web)
+
+        # Half-configured PAID_SMTP or ACCOUNT_SMTP fails closed without leaking values.
+        for patch_env, expected in [
+            ({'PAID_SMTP_USER': 'orders@365d4u.com', 'PAID_SMTP_PASSWORD': ''}, '^PAID_SMTP_PASSWORD$'),
+            ({'PAID_SMTP_USER': '', 'PAID_SMTP_PASSWORD': 'secret'}, '^PAID_SMTP_USER$'),
+            ({'ACCOUNT_SMTP_USER': 'noreply@365d4u.com'}, '^ACCOUNT_SMTP_PASSWORD$'),
+            ({'ACCOUNT_SMTP_PASSWORD': 'secret'}, '^ACCOUNT_SMTP_USER$'),
+            ({'PAID_SMTP_HOST': ''}, '^PAID_SMTP_HOST$'),
+            ({'PAID_SMTP_FROM': ''}, '^PAID_SMTP_FROM$'),
+        ]:
+            with self.subTest(patch_env=patch_env), self.assertRaisesRegex(ValueError, expected):
+                check({**backend, **patch_env}, web)
+
+    def test_verify_production_services_smtp_options_support_relay_and_auth(self):
+        import subprocess
+        probe = """
+            const assert = require('node:assert/strict');
+            const { buildVerifySmtpOptions } = require('./verify-production-services.cjs');
+
+            const relay = buildVerifySmtpOptions({
+                PAID_SMTP_HOST: 'smtp-relay.gmail.com',
+                PAID_SMTP_PORT: '587',
+                PAID_SMTP_SECURE: 'false',
+                PAID_SMTP_FROM: 'orders@365d4u.com',
+                PAID_SMTP_USER: '',
+                PAID_SMTP_PASSWORD: '',
+            });
+            assert.equal(relay.auth_mode, 'ip_relay_tls');
+            assert.equal(relay.options.host, 'smtp-relay.gmail.com');
+            assert.equal(relay.options.port, 587);
+            assert.equal(relay.options.secure, false);
+            assert.equal(relay.options.requireTLS, true);
+            assert.equal(relay.options.name, '365d4u.com');
+            assert.equal('auth' in relay.options, false);
+
+            const auth = buildVerifySmtpOptions({
+                PAID_SMTP_HOST: 'smtp.gmail.com',
+                PAID_SMTP_PORT: '465',
+                PAID_SMTP_SECURE: 'true',
+                PAID_SMTP_FROM: 'orders@365d4u.com',
+                PAID_SMTP_USER: 'orders@365d4u.com',
+                PAID_SMTP_PASSWORD: 'app-password',
+            });
+            assert.equal(auth.auth_mode, 'smtp_auth');
+            assert.equal(auth.options.requireTLS, true);
+            assert.deepEqual(auth.options.auth, { user: 'orders@365d4u.com', pass: 'app-password' });
+
+            assert.throws(() => buildVerifySmtpOptions({
+                PAID_SMTP_HOST: 'smtp-relay.gmail.com',
+                PAID_SMTP_USER: 'orders@365d4u.com',
+                PAID_SMTP_PASSWORD: '',
+            }), /both be set or both be empty/);
+            assert.throws(() => buildVerifySmtpOptions({
+                PAID_SMTP_HOST: 'smtp-relay.gmail.com',
+                PAID_SMTP_USER: '',
+                PAID_SMTP_PASSWORD: 'only-password',
+            }), /both be set or both be empty/);
+            assert.throws(() => buildVerifySmtpOptions({}), /PAID_SMTP_HOST/);
+        """
+        subprocess.run(['node', '-e', probe], cwd=ROOT, check=True)

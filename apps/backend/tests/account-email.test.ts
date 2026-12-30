@@ -533,3 +533,172 @@ test('accountMailer and order mailers use isolated credentials, senders and tran
   assert.equal(transports[1].messages.length, 2)
   assert.equal(transports[1].closed, 0)
 })
+
+test('paidSmtpSettings and accountSmtpSettings support passwordless IP-allowlisted TLS relay while guarding against partial credentials', () => {
+  const relayEnv: NodeJS.ProcessEnv = {
+    PAID_SMTP_HOST: 'smtp-relay.gmail.com', PAID_SMTP_PORT: '587', PAID_SMTP_SECURE: 'false',
+    PAID_SMTP_USER: '', PAID_SMTP_PASSWORD: '', PAID_SMTP_FROM: 'orders@365d4u.com',
+  }
+  const paidRelay = paidSmtpSettings(relayEnv)
+  assert.ok(paidRelay)
+  assert.deepEqual(paidRelay.from, { name: '365D4U', address: 'orders@365d4u.com' })
+  assert.equal(paidRelay.options.host, 'smtp-relay.gmail.com')
+  assert.equal(paidRelay.options.port, 587)
+  assert.equal(paidRelay.options.secure, false)
+  assert.equal(paidRelay.options.requireTLS, true)
+  assert.equal(paidRelay.options.name, '365d4u.com')
+  assert.equal('auth' in paidRelay.options, false)
+  assert.equal(paidRelay.options.auth, undefined)
+
+  // Explicit EHLO override and non-FQDN from fallback.
+  assert.equal(paidSmtpSettings({ ...relayEnv, PAID_SMTP_EHLO_NAME: ' relay.365d4u.com ' })?.options.name, 'relay.365d4u.com')
+  const nonFqdn = paidSmtpSettings({ ...relayEnv, PAID_SMTP_FROM: 'orders@localhost' })
+  assert.ok(nonFqdn)
+  assert.equal('name' in nonFqdn.options, false)
+
+  // Trimmed empty host or from fails closed.
+  assert.equal(paidSmtpSettings({ ...relayEnv, PAID_SMTP_HOST: '   ' }), null)
+  assert.equal(paidSmtpSettings({ ...relayEnv, PAID_SMTP_FROM: '   ' }), null)
+
+  // Half-configured PAID_SMTP_USER / PAID_SMTP_PASSWORD fails closed.
+  assert.equal(paidSmtpSettings({ ...relayEnv, PAID_SMTP_USER: 'orders@365d4u.com', PAID_SMTP_PASSWORD: '' }), null)
+  assert.equal(paidSmtpSettings({ ...relayEnv, PAID_SMTP_USER: '   ', PAID_SMTP_PASSWORD: 'secret' }), null)
+
+  // Scenario 1: all ACCOUNT_SMTP_* empty -> falls back to passwordless PAID_SMTP_*.
+  assert.deepEqual(accountSmtpSettings(relayEnv), paidRelay)
+  assert.deepEqual(accountSmtpSettings({
+    ...relayEnv, ACCOUNT_SMTP_HOST: ' ', ACCOUNT_SMTP_PORT: '', ACCOUNT_SMTP_SECURE: '',
+    ACCOUNT_SMTP_USER: '', ACCOUNT_SMTP_PASSWORD: '', ACCOUNT_SMTP_FROM: ' ',
+  }), paidRelay)
+
+  // Scenario 2: passwordless relay with separate ACCOUNT_SMTP_FROM inherits host/port/secure/ehlo and omits auth.
+  const accountRelay = accountSmtpSettings({
+    ...relayEnv, PAID_SMTP_EHLO_NAME: 'mail.365d4u.com', ACCOUNT_SMTP_FROM: 'noreply@365d4u.com',
+  })
+  assert.ok(accountRelay)
+  assert.deepEqual(accountRelay.from, { name: '365D4U', address: 'noreply@365d4u.com' })
+  assert.equal(accountRelay.options.host, 'smtp-relay.gmail.com')
+  assert.equal(accountRelay.options.port, 587)
+  assert.equal(accountRelay.options.secure, false)
+  assert.equal(accountRelay.options.requireTLS, true)
+  assert.equal(accountRelay.options.name, 'mail.365d4u.com')
+  assert.equal('auth' in accountRelay.options, false)
+
+  // Scenario 3 (Item 920 red line): inheriting an authenticated PAID_SMTP_HOST without ACCOUNT_SMTP credentials fails closed.
+  const paidAuthEnv: NodeJS.ProcessEnv = {
+    PAID_SMTP_HOST: 'smtp.gmail.com', PAID_SMTP_PORT: '465', PAID_SMTP_SECURE: 'true',
+    PAID_SMTP_USER: 'orders@365d4u.com', PAID_SMTP_PASSWORD: 'paid-password', PAID_SMTP_FROM: 'orders@365d4u.com',
+  }
+  assert.equal(accountSmtpSettings({ ...paidAuthEnv, ACCOUNT_SMTP_FROM: 'noreply@365d4u.com' }), null)
+  assert.equal(accountSmtpSettings({
+    ...paidAuthEnv, ACCOUNT_SMTP_USER: '', ACCOUNT_SMTP_PASSWORD: '', ACCOUNT_SMTP_FROM: 'noreply@365d4u.com',
+  }), null)
+
+  // Independent ACCOUNT_SMTP_HOST override to a passwordless relay works even when PAID_SMTP_* uses auth.
+  const independentRelay = accountSmtpSettings({
+    ...paidAuthEnv, ACCOUNT_SMTP_HOST: 'smtp-relay.gmail.com', ACCOUNT_SMTP_PORT: '587',
+    ACCOUNT_SMTP_SECURE: 'false', ACCOUNT_SMTP_FROM: 'noreply@365d4u.com',
+  })
+  assert.ok(independentRelay)
+  assert.equal(independentRelay.options.host, 'smtp-relay.gmail.com')
+  assert.equal('auth' in independentRelay.options, false)
+
+  // Scenario 4: half-configured ACCOUNT_SMTP credentials fail closed under both relay and auth primary channels.
+  assert.equal(accountSmtpSettings({ ...relayEnv, ACCOUNT_SMTP_USER: 'noreply@365d4u.com', ACCOUNT_SMTP_FROM: 'noreply@365d4u.com' }), null)
+  assert.equal(accountSmtpSettings({ ...relayEnv, ACCOUNT_SMTP_PASSWORD: 'otp-password', ACCOUNT_SMTP_FROM: 'noreply@365d4u.com' }), null)
+  assert.equal(accountSmtpSettings({ ...paidAuthEnv, ACCOUNT_SMTP_PASSWORD: 'otp-password', ACCOUNT_SMTP_FROM: 'noreply@365d4u.com' }), null)
+
+  // Scenario 5: independent authenticated ACCOUNT_SMTP_* overrides passwordless relay when both user and pass are set.
+  const accountAuth = accountSmtpSettings({
+    ...relayEnv, ACCOUNT_SMTP_USER: 'noreply@365d4u.com', ACCOUNT_SMTP_PASSWORD: 'otp-password',
+    ACCOUNT_SMTP_FROM: 'noreply@365d4u.com',
+  })
+  assert.ok(accountAuth)
+  assert.deepEqual(accountAuth.options.auth, { user: 'noreply@365d4u.com', pass: 'otp-password' })
+  assert.equal(accountAuth.from.address, 'noreply@365d4u.com')
+})
+
+test('passwordless TLS relay isolates OTP pools by sender and auth mode without leaking diagnostics', async t => {
+  configureSmtp(t)
+  setEnv(t, 'PAID_SMTP_HOST', 'smtp-relay.gmail.com')
+  setEnv(t, 'PAID_SMTP_PORT', '587')
+  setEnv(t, 'PAID_SMTP_SECURE', 'false')
+  setEnv(t, 'PAID_SMTP_USER', '')
+  setEnv(t, 'PAID_SMTP_PASSWORD', '')
+  setEnv(t, 'PAID_SMTP_FROM', 'orders@365d4u.com')
+  setEnv(t, 'CUSTOM_ORDER_EMAIL_ENABLED', 'true')
+  setEnv(t, 'CUSTOM_STOREFRONT_URL', 'https://www.365d4u.com')
+
+  const transports: { options: SMTPPoolOptions; closed: number; messages: SendMailOptions[] }[] = []
+  let failNext = false
+  const warn = t.mock.method(console, 'warn', () => {})
+  t.mock.method(nodemailer, 'createTransport', (options: SMTPPoolOptions) => {
+    const entry = { options, closed: 0, messages: [] as SendMailOptions[] }
+    transports.push(entry)
+    return {
+      use() {},
+      close() { entry.closed++ },
+      async sendMail(message: SendMailOptions) {
+        if (failNext) {
+          failNext = false
+          throw Object.assign(new Error(`550 5.7.1 IP not allowed ${recipient}`), { code: 'EENVELOPE', responseCode: 550 })
+        }
+        entry.messages.push(message)
+        const address = typeof message.to === 'string'
+          ? message.to
+          : (message.to as { address?: string } | undefined)?.address ?? recipient
+        return { accepted: [address], messageId: message.messageId ?? '<relay-ok>' }
+      },
+    }
+  })
+
+  const { signal } = new AbortController()
+  // 1) Fallback to passwordless PAID_SMTP_* (orders@).
+  await accountMailer()(recipient, 'login', '008705', signal, Date.now() + 6000)
+  assert.equal(transports.length, 1)
+  assert.equal('auth' in transports[0].options, false)
+  assert.equal(transports[0].options.requireTLS, true)
+  assert.equal(transports[0].options.name, '365d4u.com')
+  assert.deepEqual(transports[0].messages[0].from, { name: '365D4U', address: 'orders@365d4u.com' })
+
+  // 2) Separate sender ACCOUNT_SMTP_FROM=noreply@365d4u.com gets a distinct SHA-256 pool key and retires the old pool.
+  setEnv(t, 'ACCOUNT_SMTP_FROM', 'noreply@365d4u.com')
+  await accountMailer()(recipient, 'login', '008705', signal, Date.now() + 6000)
+  assert.equal(transports.length, 2)
+  assert.equal(transports[0].closed, 1)
+  assert.equal('auth' in transports[1].options, false)
+  assert.deepEqual(transports[1].messages[0].from, { name: '365D4U', address: 'noreply@365d4u.com' })
+
+  // 3) Order outbox and custom order mailers send without auth using orders@365d4u.com.
+  await sendOutboxMail({ subject: 'Order paid', html: '<p>Paid</p>', text: 'Paid', messageId: '<ord-relay@365d4u.com>' }, recipient)
+  assert.equal(transports.length, 3)
+  assert.equal('auth' in transports[2].options, false)
+  assert.deepEqual(transports[2].messages[0].from, { name: '365D4U', address: 'orders@365d4u.com' })
+
+  const sendCustom = customEmailSender(process.env, nodemailer.createTransport)!
+  await sendCustom('custom-relay', {
+    recipient, currency_code: 'usd',
+    items: [{ order_id: 'co_2', order_no: 'C2', label: 'Band', amount_cents: 500, total_paid_cents: 500, grand_total_cents: 1000, stage: 1 }],
+  })
+  assert.equal(transports.length, 4)
+  assert.equal('auth' in transports[3].options, false)
+  assert.deepEqual(transports[3].messages[0].from, { name: '365D4U', address: 'orders@365d4u.com' })
+
+  // 4) Switching from passwordless relay to authenticated ACCOUNT_SMTP_* changes the pool hash key.
+  setEnv(t, 'ACCOUNT_SMTP_USER', 'noreply@365d4u.com')
+  setEnv(t, 'ACCOUNT_SMTP_PASSWORD', 'otp-secret')
+  await accountMailer()(recipient, 'login', '008705', signal, Date.now() + 6000)
+  assert.equal(transports.length, 5)
+  assert.equal(transports[1].closed, 1)
+  assert.deepEqual(transports[4].options.auth, { user: 'noreply@365d4u.com', pass: 'otp-secret' })
+
+  // 5) Structured error logging without auth never throws or leaks recipient/details.
+  setEnv(t, 'ACCOUNT_SMTP_USER', '')
+  setEnv(t, 'ACCOUNT_SMTP_PASSWORD', '')
+  failNext = true
+  await assert.rejects(accountMailer()(recipient, 'login', '008705', signal, Date.now() + 6000), unavailable)
+  assert.equal(warn.mock.callCount(), 1)
+  assert.equal(warn.mock.calls[0].arguments[0].error_code, 'EENVELOPE')
+  assert.equal(warn.mock.calls[0].arguments[0].smtp_response_code, 550)
+  assert.doesNotMatch(JSON.stringify(warn.mock.calls[0].arguments), /customer@example\.test|IP not allowed/i)
+})

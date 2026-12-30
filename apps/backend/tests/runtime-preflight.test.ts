@@ -31,6 +31,48 @@ test('production preflight validates the exact proxy list, origins and independe
   await runtimePreflight(env,{query:async()=>({rows:[{healthy:true}]})} as any)
 })
 
+test('production preflight supports passwordless TLS relay and validates PAID_SMTP/ACCOUNT_SMTP consistency', () => {
+  const relayEnv = { ...env, PAID_SMTP_HOST: 'smtp-relay.gmail.com', PAID_SMTP_PORT: '587', PAID_SMTP_SECURE: 'false', PAID_SMTP_USER: '', PAID_SMTP_PASSWORD: '' }
+  assert.deepEqual(runtimeIssues(relayEnv), [])
+  const omittedCreds = { ...relayEnv }
+  delete (omittedCreds as Record<string, string | undefined>).PAID_SMTP_USER
+  delete (omittedCreds as Record<string, string | undefined>).PAID_SMTP_PASSWORD
+  assert.deepEqual(runtimeIssues(omittedCreds), [])
+
+  // Half-configured PAID_SMTP credentials and missing host/from block startup.
+  assert.deepEqual(runtimeIssues({ ...relayEnv, PAID_SMTP_USER: 'orders@365d4u.com' }), ['PAID_SMTP_PASSWORD'])
+  assert.deepEqual(runtimeIssues({ ...relayEnv, PAID_SMTP_PASSWORD: 'secret' }), ['PAID_SMTP_USER'])
+  assert.deepEqual(runtimeIssues({ ...relayEnv, PAID_SMTP_HOST: '  ' }), ['PAID_SMTP_HOST'])
+  assert.deepEqual(runtimeIssues({ ...relayEnv, PAID_SMTP_FROM: '  ' }), ['PAID_SMTP_FROM'])
+  assert.deepEqual(runtimeIssues({ ...relayEnv, PAID_SMTP_PORT: '70000' }), ['PAID_SMTP_PORT'])
+
+  // Scenario 2: passwordless relay with separate ACCOUNT_SMTP_FROM passes.
+  assert.deepEqual(runtimeIssues({ ...relayEnv, ACCOUNT_SMTP_FROM: 'noreply@365d4u.com' }), [])
+  assert.deepEqual(runtimeIssues({ ...relayEnv, ACCOUNT_SMTP_PORT: '587', ACCOUNT_SMTP_FROM: 'noreply@365d4u.com' }), [])
+
+  // Scenario 3: authenticated PAID_SMTP_* + ACCOUNT_SMTP_FROM without ACCOUNT_SMTP credentials blocks startup.
+  assert.deepEqual(runtimeIssues({ ...env, ACCOUNT_SMTP_FROM: 'noreply@365d4u.com' }), ['ACCOUNT_SMTP_PASSWORD', 'ACCOUNT_SMTP_USER'])
+
+  // Independent ACCOUNT_SMTP_HOST passwordless relay passes even when PAID_SMTP_* uses auth.
+  assert.deepEqual(runtimeIssues({
+    ...env, ACCOUNT_SMTP_HOST: 'smtp-relay.gmail.com', ACCOUNT_SMTP_PORT: '587',
+    ACCOUNT_SMTP_SECURE: 'false', ACCOUNT_SMTP_FROM: 'noreply@365d4u.com',
+  }), [])
+
+  // Scenario 4 & invalid ACCOUNT_SMTP_* fields block startup.
+  assert.deepEqual(runtimeIssues({ ...relayEnv, ACCOUNT_SMTP_USER: 'noreply@365d4u.com', ACCOUNT_SMTP_FROM: 'noreply@365d4u.com' }), ['ACCOUNT_SMTP_PASSWORD'])
+  assert.deepEqual(runtimeIssues({ ...relayEnv, ACCOUNT_SMTP_PASSWORD: 'secret', ACCOUNT_SMTP_FROM: 'noreply@365d4u.com' }), ['ACCOUNT_SMTP_USER'])
+  assert.deepEqual(runtimeIssues({ ...relayEnv, ACCOUNT_SMTP_HOST: 'smtp-relay.gmail.com' }), ['ACCOUNT_SMTP_FROM'])
+  assert.deepEqual(runtimeIssues({ ...relayEnv, ACCOUNT_SMTP_PORT: '0', ACCOUNT_SMTP_FROM: 'noreply@365d4u.com' }), ['ACCOUNT_SMTP_PORT'])
+  assert.deepEqual(runtimeIssues({ ...relayEnv, ACCOUNT_SMTP_PORT: '65536', ACCOUNT_SMTP_FROM: 'noreply@365d4u.com' }), ['ACCOUNT_SMTP_PORT'])
+  assert.deepEqual(runtimeIssues({ ...relayEnv, ACCOUNT_SMTP_PORT: 'abc', ACCOUNT_SMTP_FROM: 'noreply@365d4u.com' }), ['ACCOUNT_SMTP_PORT'])
+
+  // Scenario 5: independent authenticated ACCOUNT_SMTP_* passes.
+  assert.deepEqual(runtimeIssues({
+    ...env, ACCOUNT_SMTP_USER: 'noreply@365d4u.com', ACCOUNT_SMTP_PASSWORD: 'otp-password', ACCOUNT_SMTP_FROM: 'noreply@365d4u.com',
+  }), [])
+})
+
 test('readiness returns only status on failed audit or missing config',async t=>{
   const prev=process.env
   process.env={...env}

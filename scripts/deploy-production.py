@@ -31,7 +31,7 @@ BACKEND_KEYS = (
     'BUSINESS_ENVIRONMENT', 'STAFF_ACCESS_ENABLED', 'CUSTOMER_AUTH_TRUSTED_PROXIES',
     'CUSTOM_STOREFRONT_URL', 'STOREFRONT_URL', 'PUBLIC_BACKEND_URL', 'ADMIN_CORS', 'STORE_CORS', 'AUTH_CORS',
     'R2_ENDPOINT', 'R2_BUCKET', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY',
-    'PAID_SMTP_HOST', 'PAID_SMTP_USER', 'PAID_SMTP_PASSWORD', 'PAID_SMTP_FROM',
+    'PAID_SMTP_HOST', 'PAID_SMTP_FROM',
 )
 WEB_KEYS = (
     'APP_ORIGIN', 'MEDUSA_BACKEND_URL', 'MEDUSA_PUBLISHABLE_KEY',
@@ -47,6 +47,11 @@ def check_environment(backend, web):
     # This function also runs on the host. Only invalid names leave the host.
     invalid = {k for values, keys in ((backend, BACKEND_KEYS), (web, WEB_KEYS))
                for k in keys if not values.get(k, '').strip()}
+    for user_key, pass_key in (('PAID_SMTP_USER', 'PAID_SMTP_PASSWORD'), ('ACCOUNT_SMTP_USER', 'ACCOUNT_SMTP_PASSWORD')):
+        has_user = bool(backend.get(user_key, '').strip())
+        has_pass = bool(backend.get(pass_key, '').strip())
+        if has_user != has_pass:
+            invalid.add(pass_key if has_user else user_key)
     for key, expected in [('BUSINESS_ENVIRONMENT', 'production'), ('STAFF_ACCESS_ENABLED', 'true')]:
         if backend.get(key) != expected:
             invalid.add(key)
