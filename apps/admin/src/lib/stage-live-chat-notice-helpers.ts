@@ -17,6 +17,19 @@ export type NoticeDeliveryStatus = LatestChatDelivery['status']
 
 export const MAX_LIVE_CHAT_NOTICE_MEDIA = 20
 
+/**
+ * Feature flag controlling all Item 1055 "Order Stage Live Chat Notice" UI entry points
+ * and status labels inside `apps/admin`.
+ *
+ * Defaults to `false` (hidden) unless `NEXT_PUBLIC_ADMIN_ORDER_STAGE_LIVE_CHAT_NOTICE_ENABLED`
+ * is explicitly set to `"true"`.
+ */
+export function isAdminOrderStageLiveChatNoticeEnabled(
+  envValue = process.env.NEXT_PUBLIC_ADMIN_ORDER_STAGE_LIVE_CHAT_NOTICE_ENABLED
+): boolean {
+  return envValue === 'true'
+}
+
 export const STAGE_NOTICE_LABELS: Readonly<
   Record<OrderProgressFocusStage, { zh: string; en: string }>
 > = Object.freeze({

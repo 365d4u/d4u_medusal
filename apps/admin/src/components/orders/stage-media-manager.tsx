@@ -36,7 +36,10 @@ import {
 } from '@/lib/stage-media-upload'
 import { formatDateTime } from '@/lib/format'
 import { useAdminI18n } from '@/lib/i18n'
-import { countVisibleMediaInVersion } from '@/lib/stage-live-chat-notice-helpers'
+import {
+  countVisibleMediaInVersion,
+  isAdminOrderStageLiveChatNoticeEnabled,
+} from '@/lib/stage-live-chat-notice-helpers'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -75,6 +78,7 @@ export function StageMediaManager({
   onOpenStageNotice,
 }: StageMediaManagerProps) {
   const { locale, t } = useAdminI18n()
+  const stageLiveChatNoticeEnabled = isAdminOrderStageLiveChatNoticeEnabled()
 
   const [selectedVersions, setSelectedVersions] = React.useState<
     Partial<Record<OrderStageMediaBucket, number>>
@@ -589,7 +593,7 @@ export function StageMediaManager({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5">
-                      {onOpenStageNotice ? (
+                      {stageLiveChatNoticeEnabled && onOpenStageNotice ? (
                         <button
                           type="button"
                           disabled={visibleCountInVersion === 0 || isUploading}

@@ -20,6 +20,7 @@ import {
   findPriorNoticeForStageVersion,
   formatNoticeStageLabel,
   formatNoticeStageVersion,
+  isAdminOrderStageLiveChatNoticeEnabled,
   listAvailableNoticeStages,
   listVersionsForNoticeStage,
   MAX_LIVE_CHAT_NOTICE_MEDIA,
@@ -490,4 +491,87 @@ test('StageLiveChatNoticeModal and wired entry files enforce zero backdrop-blur,
   // Typecheck-level sanity for AdminOrderProgressNoticesResponse shape usage
   const _typeCheck: AdminOrderProgressNoticesResponse['recipient_resolution']['mode'] = 'single_account'
   assert.equal(_typeCheck, 'single_account')
+})
+
+test('isAdminOrderStageLiveChatNoticeEnabled defaults to false and enables only when explicitly "true"', () => {
+  const prevEnv = process.env.NEXT_PUBLIC_ADMIN_ORDER_STAGE_LIVE_CHAT_NOTICE_ENABLED
+  try {
+    // Default (unset) -> false
+    delete process.env.NEXT_PUBLIC_ADMIN_ORDER_STAGE_LIVE_CHAT_NOTICE_ENABLED
+    assert.equal(isAdminOrderStageLiveChatNoticeEnabled(), false)
+    assert.equal(isAdminOrderStageLiveChatNoticeEnabled(undefined), false)
+    assert.equal(isAdminOrderStageLiveChatNoticeEnabled(''), false)
+    assert.equal(isAdminOrderStageLiveChatNoticeEnabled('false'), false)
+    assert.equal(isAdminOrderStageLiveChatNoticeEnabled('1'), false)
+    assert.equal(isAdminOrderStageLiveChatNoticeEnabled('TRUE'), false)
+
+    // Explicit "true" -> true
+    assert.equal(isAdminOrderStageLiveChatNoticeEnabled('true'), true)
+    process.env.NEXT_PUBLIC_ADMIN_ORDER_STAGE_LIVE_CHAT_NOTICE_ENABLED = 'true'
+    assert.equal(isAdminOrderStageLiveChatNoticeEnabled(), true)
+
+    // Explicit "false" via env -> false
+    process.env.NEXT_PUBLIC_ADMIN_ORDER_STAGE_LIVE_CHAT_NOTICE_ENABLED = 'false'
+    assert.equal(isAdminOrderStageLiveChatNoticeEnabled(), false)
+  } finally {
+    if (prevEnv === undefined) {
+      delete process.env.NEXT_PUBLIC_ADMIN_ORDER_STAGE_LIVE_CHAT_NOTICE_ENABLED
+    } else {
+      process.env.NEXT_PUBLIC_ADMIN_ORDER_STAGE_LIVE_CHAT_NOTICE_ENABLED = prevEnv
+    }
+  }
+})
+
+test('all admin UI entry points and modal mounts are gated behind isAdminOrderStageLiveChatNoticeEnabled', () => {
+  const stageMediaSrc = readFileSync(
+    path.join(ADMIN_SRC, 'components/orders/stage-media-manager.tsx'),
+    'utf8'
+  )
+  const detailSrc = readFileSync(
+    path.join(ADMIN_SRC, 'components/orders/unified-order-detail-sheet.tsx'),
+    'utf8'
+  )
+  const queueSrc = readFileSync(
+    path.join(ADMIN_SRC, 'app/(console)/order-progress/page.tsx'),
+    'utf8'
+  )
+
+  // StageMediaManager gates per-version "发送阶段通知" button
+  assert.equal(stageMediaSrc.includes('isAdminOrderStageLiveChatNoticeEnabled()'), true)
+  assert.equal(stageMediaSrc.includes('stageLiveChatNoticeEnabled && onOpenStageNotice'), true)
+
+  // UnifiedOrderDetailSheet gates summary card, StageMediaManager callback, notice summary fetch, and modal mount
+  assert.equal(detailSrc.includes('isAdminOrderStageLiveChatNoticeEnabled()'), true)
+  assert.equal(detailSrc.includes('if (!stageLiveChatNoticeEnabled || !orderId) return'), true)
+  assert.equal(
+    /stageLiveChatNoticeEnabled\s*\?\s*\(\s*<div[^>]*detail-live-chat-notice-summary/s.test(detailSrc),
+    true
+  )
+  assert.equal(
+    /stageLiveChatNoticeEnabled\s*\?\s*\(\s*<StageLiveChatNoticeModal/s.test(detailSrc),
+    true
+  )
+
+  // Order Progress page gates queue row Live Chat badges, send button, right-side container, and modal mount
+  assert.equal(queueSrc.includes('isAdminOrderStageLiveChatNoticeEnabled()'), true)
+  assert.equal(
+    /const liveChatBadge = stageLiveChatNoticeEnabled\s*\?\s*resolveQueueRowLiveChatBadge\(order\)\s*:\s*null/.test(
+      queueSrc
+    ),
+    true
+  )
+  assert.equal(
+    /stageLiveChatNoticeEnabled\s*\?\s*\(\s*<Button[\s\S]*?queue-send-live-chat-btn-/.test(queueSrc),
+    true
+  )
+  assert.equal(
+    /stageLiveChatNoticeEnabled\s*\?\s*\(\s*<StageLiveChatNoticeModal/s.test(queueSrc),
+    true
+  )
+  assert.equal(
+    /progressPaymentEnabled\s*\|\|\s*stageLiveChatNoticeEnabled\s*\|\|\s*activeTab === 'pending'/.test(
+      queueSrc
+    ),
+    true
+  )
 })
