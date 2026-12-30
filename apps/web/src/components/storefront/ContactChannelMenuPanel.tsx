@@ -413,7 +413,7 @@ export function ContactChannelMenuPanel({
         </div>
       ) : null}
 
-      {/* Scrollable Body (Live Chat Entry + Ordered Enabled Channels + More Contact Options + Minimal Opt-in Link) */}
+      {/* Scrollable Body (Live Chat Entry + Ordered Enabled Channels + More Contact Options + Guest Live Chat Sign-in + Minimal Opt-in Link) */}
       <div
         ref={bodyRef}
         data-testid={`${testIdPrefix}-body`}
@@ -455,23 +455,6 @@ export function ContactChannelMenuPanel({
             {quickEntries.length > 0 ? (
               <div aria-hidden="true" className="mx-5 h-px bg-[#EFECE6]" />
             ) : null}
-          </div>
-        ) : showGuestLiveChatPrompt ? (
-          <div className="px-5 pt-2 pb-2.5">
-            <Link
-              href={guestLoginHref}
-              prefetch={false}
-              tabIndex={tabIndex}
-              onClick={() => onNavigateLinkClick?.()}
-              data-testid={`${testIdPrefix}-signin-live-chat`}
-              className="flex w-full items-center justify-between gap-2 rounded-xl border border-[#0B0B0B] bg-[#0B0B0B] px-3 py-2.5 text-left text-[12px] font-semibold text-white no-underline transition-colors hover:bg-[#222222] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-1"
-            >
-              <span className="inline-flex min-w-0 items-center gap-1.5">
-                <MessageBubbleIcon className="h-4 w-4 shrink-0 text-[#22c55e]" strokeWidth={1.7} />
-                <span className="leading-snug">Sign in to Live Chat &amp; View History</span>
-              </span>
-              <ChevronRight className="h-3.5 w-3.5 shrink-0 text-white/80" aria-hidden="true" />
-            </Link>
           </div>
         ) : null}
 
@@ -554,6 +537,26 @@ export function ContactChannelMenuPanel({
             →
           </span>
         </Link>
+
+        {/* Bottom-pinned Guest Live Chat Sign-In Prompt (strictly below all contact channels) */}
+        {showGuestLiveChatPrompt ? (
+          <div className="mx-5 mt-1 border-t border-[#EFECE6] pt-3 pb-2">
+            <Link
+              href={guestLoginHref}
+              prefetch={false}
+              tabIndex={tabIndex}
+              onClick={() => onNavigateLinkClick?.()}
+              data-testid={`${testIdPrefix}-signin-live-chat`}
+              className="flex w-full items-center justify-between gap-2 rounded-xl border border-[#0B0B0B] bg-[#0B0B0B] px-3.5 py-2.5 text-left text-[12px] font-semibold text-white no-underline transition-colors hover:bg-[#222222] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-1"
+            >
+              <span className="inline-flex min-w-0 items-center gap-1.5">
+                <MessageBubbleIcon className="h-4 w-4 shrink-0 text-[#22c55e]" strokeWidth={1.7} />
+                <span className="leading-snug">Sign in to Live Chat &amp; View History</span>
+              </span>
+              <ChevronRight className="h-3.5 w-3.5 shrink-0 text-white/80" aria-hidden="true" />
+            </Link>
+          </div>
+        ) : null}
 
         {/* Minimal Centered SMS Opt-in Link */}
         <div className="bg-white px-5 pt-1.5 pb-3.5 text-center">

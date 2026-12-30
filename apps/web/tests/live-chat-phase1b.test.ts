@@ -4796,10 +4796,15 @@ describe('Item 915 Master Switch: NEXT_PUBLIC_LIVE_CHAT_ENABLED (default false)'
     assert.doesNotMatch(offAuthHtml, /floating-contact-signin-live-chat/)
     assert.match(offAuthHtml, /floating-contact-channel-whatsapp/)
 
-    // Flag ON + Guest: shows guest login guide
+    // Flag ON + Guest: shows guest login guide below displayed contact channels
     const onGuestHtml = renderPanel(true, null)
     assert.match(onGuestHtml, /floating-contact-signin-live-chat/)
     assert.doesNotMatch(onGuestHtml, /floating-contact-channel-live-chat/)
+    assert.ok(
+      onGuestHtml.indexOf('floating-contact-signin-live-chat') >
+        onGuestHtml.indexOf('floating-contact-channel-whatsapp'),
+      'Guest Sign in to Live Chat prompt must appear below displayed contact channels'
+    )
 
     // Flag ON + Authenticated: shows Start Live Chat button
     const onAuthHtml = renderPanel(true, {
