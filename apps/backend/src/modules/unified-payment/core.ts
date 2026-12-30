@@ -403,21 +403,39 @@ export class UnifiedPaymentCore {
     const retiringCancel=observation.kind==='cancelled' ||
       (observation.kind==='unpaid' && (retiring||i.status==='created') && ['created','awaiting_customer'].includes(i.status))
     if (retiringDecline || retiringCancel) {
-      // Never stamp PAYMENT_FAILED onto a customer-initiated cancel/switch/back,
-      // an expiry sweep, or an Ocean hosted/installment return where check/normal
-      // omits payment_details and cannot distinguish customer cancel from decline.
-      const markFailed=retiringDecline && (
-        Boolean(notice) ||
-        (mode==='return' && (i.channel==='ocean_card' || i.channel==='paypal')) ||
-        (mode==='recover' && i.status==='awaiting_clearing')
-      )
-      const nextStatus:'failed'|'expired'|'cancelled'=markFailed?'failed':mode==='expiry'||i.status==='created'?'expired':'cancelled'
       const result=await transaction(pool,async db=>{
         if (i.resource_keys?.length) await lockPaymentTargets(db,i.resource_keys)
-        // An approval may commit while we verify a decline or cancellation for the
-        // same provider trade. A stale browser cancellation must never clear it.
+        // Always lock and re-read latest state so a concurrent 80000/clearing approval
+        // or capture can never be downgraded by a stale browser return, cancel or expiry.
+        const latest=await intent(db,i.id,true)
+        if (final(latest) || ['failed','expired','cancelled'].includes(latest.status)) return latest
+        if (latest.status==='awaiting_clearing') {
+          // A browser return, cancel, or expiry must never overwrite awaiting_clearing
+          // (especially ocean_80000 with an authorized_trade) into cancelled or clear
+          // next_recovery_at. Only a verified gateway terminal webhook matching the
+          // authorized_trade or a recovery check confirming Void/decline may end it,
+          // and always explicitly as failed with PAYMENT_FAILED.
+          const webhookTerminal=mode==='webhook' && Boolean(notice) &&
+            (observation.kind==='declined' || observation.kind==='cancelled') &&
+            (latest.channel==='paypal'
+              ? !(latest.authorized_trade && notice?.body.payment_id && notice.body.payment_id!==latest.authorized_trade)
+              : !latest.authorized_trade || (Boolean(notice?.body.payment_id) && notice!.body.payment_id===latest.authorized_trade))
+          const recoveryTerminal=mode==='recover' && observation.kind==='declined'
+          if (!webhookTerminal && !recoveryTerminal) return latest
+          const evidence=await db.query(`SELECT 1 FROM d4u_payment_gateway_evidence
+            WHERE business_env=$1 AND session_id=$2 LIMIT 1`,[latest.business_env,latest.intent_no])
+          if (evidence.rows.length) return latest
+          return retire(db,latest,'failed','PAYMENT_FAILED')
+        }
+        // Never stamp PAYMENT_FAILED onto a customer-initiated cancel/switch/back,
+        // an expiry sweep, or an Ocean hosted/installment return where check/normal
+        // omits payment_details and cannot distinguish customer cancel from decline.
+        const markFailed=retiringDecline && (
+          Boolean(notice) ||
+          (mode==='return' && (latest.channel==='ocean_card' || latest.channel==='paypal'))
+        )
+        const nextStatus:'failed'|'expired'|'cancelled'=markFailed?'failed':mode==='expiry'||latest.status==='created'?'expired':'cancelled'
         const needsCheck=retiringDecline || observation.kind==='cancelled'
-        const latest=needsCheck?await intent(db,i.id,true):i
         if (needsCheck && latest.authorized_trade && notice?.body.payment_id &&
             notice.body.payment_id!==latest.authorized_trade) return latest
         if (needsCheck) {

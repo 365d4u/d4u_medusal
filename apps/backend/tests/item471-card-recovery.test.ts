@@ -115,7 +115,7 @@ test('471 • Draft across devices, signed miss vs malformed, 3DS, confirmed clo
   psp.oceanOrders.set(active.intent_no,['0','15'].map(payment_results=>({...activeRow,payment_results})))
   assert.equal((await check(active.id)).safe_to_retry,true)
   const next=await start('next','ocean_card')
-  psp.oceanOrders.set(next.intent_no,{...next.session!.fields,payment_id:'hold',payment_results:'1',auth_status:'1'})
+  psp.oceanOrders.set(next.intent_no,{...next.session!.fields,payment_id:'hold',payment_results:'1',auth_status:'2'})
   assert.equal((await check(next.id)).status_classification,'in_flight_or_authorized')
   psp.oceanOrders.set(next.intent_no,{...next.session!.fields,payment_id:'x',payment_results:'0',auth_status:'0'})
   assert.equal((await check(next.id,{cancelled:true})).safe_to_retry,false)

@@ -114,7 +114,7 @@ test('only a signed sale for the pinned card, intent, amount and currency settle
   }
   for (const patch of [{order_number:other.intent_no},{order_amount:'74.99',payment_status:'0'},{order_currency:'EUR'}])
     await assert.rejects(confirmCustomWebhook(rt,'ocean',order_number,psp.oceanNotice(i.session!.fields,'wrong',patch)),{code:'UNVERIFIED_PAYMENT'})
-  psp.oceanOrders.set(order_number,{...sale,auth_status:'1'})
+  psp.oceanOrders.set(order_number,{...sale,auth_status:'2'})
   await assert.rejects(capture(i.id),{code:'PAYMENT_PENDING'})
   assert.equal((await getOrder(pg,order.id)).paid_total_cents,0)
   assert.equal((await getIntent(pg,i.id)).status,'pending_gateway')

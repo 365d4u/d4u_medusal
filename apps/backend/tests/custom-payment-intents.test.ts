@@ -535,7 +535,7 @@ test('Ocean server-side lookup requires a signed final sale for the pinned card 
   const intent = await session(o.id, 'lookup', { payment_provider: 'ocean_card', billing_address: billing })
   const { account, terminal, order_number, order_currency, order_amount } = intent.session!.fields
   const result = { account, terminal, order_number, order_currency, order_amount, order_sourceUrl: 'https://store.example.test',
-    payment_id: 'OP-lookup', payment_results: '1', payment_dateTime: '2026-12-09 12:00:00', auth_status: '1' }
+    payment_id: 'OP-lookup', payment_results: '1', payment_dateTime: '2026-12-09 12:00:00', auth_status: '2' }
   psp.oceanOrders.set(order_number, result)
   psp.rotate()
   await assert.rejects(capturePaymentIntent(rt, { id: intent.id, actor: buyer, body: { payment_status: '1' } }), { code: 'PAYMENT_PENDING' })

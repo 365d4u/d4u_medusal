@@ -34,11 +34,36 @@ export function installmentApproved(session: string, provider: string, binding?:
   catch { return false }
 }
 
-function hasOceanDebitTime(value: unknown): boolean {
+export function isOcean80000Details(paymentDetails: unknown): boolean {
+  return typeof paymentDetails === 'string' && /^80000(?::|$)/.test(paymentDetails.trim())
+}
+
+export function hasOceanDebitTime(value: unknown): boolean {
   if (typeof value !== 'string') return false
   const trimmed = value.trim()
   if (!trimmed || /^0000-00-00/.test(trimmed)) return false
   return /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?$/.test(trimmed)
+}
+
+// Oceanpayment check/normal auth_status semantics (official docs + live 201887 verified):
+//   0 = non-preauth (normal transaction)
+//   1 = Void (preauth voided / cancelled)
+//   2 = Pending (preauth awaiting confirmation / clearing, e.g. Klarna/Afterpay 80000)
+//   3 = Capture (preauth captured / debited)
+export function isOceanPendingPreauthQuery(row?: Record<string, unknown> | null): boolean {
+  if (!row) return false
+  const auth = row.auth_status === undefined || row.auth_status === null ? '' : String(row.auth_status)
+  return auth === '2'
+}
+
+export function isOceanVoidedPreauthQuery(row?: Record<string, unknown> | null): boolean {
+  if (!row) return false
+  const auth = row.auth_status === undefined || row.auth_status === null ? '' : String(row.auth_status)
+  const result = row.payment_results === undefined || row.payment_results === null ? '' : String(row.payment_results)
+  return auth === '1' &&
+    ['1', '0', '15', '-1'].includes(result) &&
+    !isOcean80000Details(row.payment_details) &&
+    !hasOceanDebitTime(row.payment_debitTime)
 }
 
 export function oceanFinality(source: keyof typeof saleCodes, data?: Record<string,unknown> | null,
@@ -53,13 +78,23 @@ export function oceanFinality(source: keyof typeof saleCodes, data?: Record<stri
     return 'pending'
   }
   if (source==='notification' && (auth==='1' || auth===1)) return 'pending'
+  if (source === 'query') {
+    // Only payment_results='1' with auth_status='0' (normal sale) or '3' (captured preauth) proves capture.
+    if ((result === '1' || result === 1) && (typeof auth === 'string' || typeof auth === 'number') &&
+        saleCodes.query.includes(String(auth))) return 'captured'
+    // auth_status='2' (preauth Pending) and ^80000 details are strong clearing-protection signals:
+    // never classify them as declined/cancelled.
+    if (isOceanPendingPreauthQuery(data) || isOcean80000Details(data?.payment_details)) return 'pending'
+    // auth_status='1' (preauth Void) without valid payment_debitTime or 80000 conflict is terminal voided/declined.
+    if (isOceanVoidedPreauthQuery(data)) return 'declined'
+    // Contradictory auth_status='1' with a valid payment_debitTime fails closed to pending (never captured, never silently voided).
+    if ((auth === '1' || auth === 1) && hasOceanDebitTime(data?.payment_debitTime)) return 'pending'
+    if (result === '0' || result === 0) return 'declined'
+    if ((result === '17' || result === 17) &&
+        (auth === undefined || auth === null || auth === '' || auth === '0' || auth === 0)) return 'declined'
+    return 'pending'
+  }
   if (result === '0' || result === 0) return 'declined'
-  if (source === 'query' && (auth === '2' || auth === 2) &&
-      ['1', '0', '15', '-1'].includes(String(result))) return 'declined'
-  if (source === 'query' && (result === '17' || result === 17) &&
-      (auth === undefined || auth === null || auth === '' || auth === '0' || auth === 0)) return 'declined'
-  if (source === 'query' && (result === '1' || result === 1) && (auth === '1' || auth === 1) &&
-      hasOceanDebitTime(data?.payment_debitTime)) return 'captured'
   return (result === '1' || result === 1) && (typeof auth === 'string' || typeof auth === 'number') &&
     saleCodes[source].includes(String(auth)) ? 'captured' : 'pending'
 }

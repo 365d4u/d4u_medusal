@@ -1,6 +1,6 @@
 import type { StartTrace } from '../modules/payment-shared/start-trace'
 import { denyAutomaticRefund } from '../modules/payment-shared/refund-guard'
-import { isOceanCustomerCancellation, oceanFinality } from '../modules/payment-shared/ocean-finality'
+import { hasOceanDebitTime, isOcean80000Details, isOceanCustomerCancellation, isOceanPendingPreauthQuery, isOceanVoidedPreauthQuery, oceanFinality } from '../modules/payment-shared/ocean-finality'
 import { paymentConnections, encryptConnections, decryptConnections, environmentConnections, type Connections } from '../lib/payment-connections'
 import { assertMethodEnabled } from '../lib/store-management'
 import { canEmbedOcean, checkoutProviderId, completePaypal, customPlan } from '../lib/custom-payment-policy'
@@ -460,31 +460,37 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
         const sales = rows.filter(row => oceanFinality('query',row) === 'captured')
         if (new Set(sales.map(row => row.payment_id)).size > 1) invalid()
         if (!sales.length) {
-          const isCancelledPreauth = (row: Row) =>
-            row.auth_status === '2' && ['1', '0', '15', '-1'].includes(row.payment_results)
-          const open = rows.filter(row => !signedOceanInterfaceBlocked(row, currency, amount) &&
-            !isCancelledPreauth(row) &&
-            (!['0','15'].includes(row.payment_results) || !['0','1'].includes(row.auth_status)))
+          const isProtectedRow = (row: Row) =>
+            isOceanPendingPreauthQuery(row) || isOcean80000Details(row.payment_details)
+          const open = rows.filter(row =>
+            isProtectedRow(row) || (
+              !signedOceanInterfaceBlocked(row, currency, amount) &&
+              !isOceanVoidedPreauthQuery(row) &&
+              (!['0','15'].includes(row.payment_results) || row.auth_status !== '0')
+            )
+          )
           if (!open.length) {
             observe({
               classification: 'confirmed_failed_or_closed',
               closedTrades: rows.map(row => row.payment_id).filter(Boolean),
               declined: rows.every(row =>
-                row.payment_results === '0' || row.payment_results === '17' || isCancelledPreauth(row)),
+                row.payment_results === '0' || row.payment_results === '17' || isOceanVoidedPreauthQuery(row)),
             })
           } else {
             const noAuth = (s: unknown) => !s || s === '0'
+            const isAuthorizedRow = (row: Row) =>
+              !noAuth(row.auth_status) || row.payment_results === '1' || isOcean80000Details(row.payment_details)
             const closable = open.length === 1 && ['-1','14'].includes(open[0].payment_results)
-              && noAuth(open[0].auth_status) && open[0].payment_id
+              && noAuth(open[0].auth_status) && !isOcean80000Details(open[0].payment_details) && open[0].payment_id
               && (c.ocean.environment === 'production' || !!plan || options.allowSandboxClose === true)
             observe({classification:'in_flight_or_authorized',closableTrade:closable ? open[0].payment_id : undefined,
-              authorizedTrades:open.filter(row=>!noAuth(row.auth_status) || row.payment_results==='1').map(row=>row.payment_id),
-              authorized:open.some(row => !noAuth(row.auth_status) || row.payment_results === '1')})
+              authorizedTrades:open.filter(isAuthorizedRow).map(row=>row.payment_id),
+              authorized:open.some(isAuthorizedRow)})
           }
           return null
         }
         data = sales[0]
-        const debitTime = /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(data.payment_debitTime ?? '')
+        const debitTime = hasOceanDebitTime(data.payment_debitTime) && /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(data.payment_debitTime)
           ? data.payment_debitTime
           : data.payment_dateTime
         if (/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(debitTime))
@@ -496,7 +502,7 @@ export function createCustomPaymentGateway(options: Options = {}): CustomPayment
         if (!sale) return null
         data = sale
         // Only the order query signs the GMT+8 payment_dateTime.
-        const debitTime = /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(sale.payment_debitTime ?? '')
+        const debitTime = hasOceanDebitTime(sale.payment_debitTime) && /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(sale.payment_debitTime)
           ? sale.payment_debitTime
           : sale.payment_dateTime
         if (/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(debitTime))

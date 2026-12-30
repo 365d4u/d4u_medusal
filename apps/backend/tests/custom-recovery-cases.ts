@@ -57,7 +57,7 @@ export async function verifyInterruptedRecovery(rt: CustomizationRuntime, draft:
   psp.oceanOrders.set(opPaid.intent.intent_no, { ...opPaid.session.checkout.fields, payment_id:'OP-' + opPaid.intent.id,
     payment_results:'1', auth_status:'0' })
   const stillPending = await start(await draft(),'ocean_card','processing')
-  psp.oceanOrders.set(stillPending.intent_no, { ...stillPending.session!.fields, payment_id:'processing',payment_results:'-1',auth_status:'1' })
+  psp.oceanOrders.set(stillPending.intent_no, { ...stillPending.session!.fields, payment_id:'processing',payment_results:'-1',auth_status:'2' })
   psp.orders.get(pending.session!.order_id)!.purchase_units[0].payments.captures[0].create_time = new Date(Date.now()-120_000).toISOString()
   psp.rotate()
   await rt.transaction(async tx => {

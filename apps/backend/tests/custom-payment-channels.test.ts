@@ -144,7 +144,7 @@ for (const plan of plans) test(plan.method + ' card checkout binds the trade, te
   assert.equal((await confirm(absent.return_ref,true)).safe_to_retry,true)
   const approved=await newTrade('approved')
   queryResult='1'
-  authStatus='1'
+  authStatus='2'
   assert.equal((await confirm(approved.return_ref,true)).can_request_cancel,false)
   queryResult='-1'
   authStatus='0'
@@ -206,7 +206,7 @@ for (const plan of plans) test(plan.method + ' card checkout binds the trade, te
   assert.equal(saved.payment_mode, 'installment')
   assert.equal(saved.provider_session_id, 'trade-' + intent.intent_no)
   assert.ok(!JSON.stringify(saved).includes(code))
-  authStatus = '1'
+  authStatus = '2'
   await assert.rejects(start('concurrent'),{code:'PAYMENT_PENDING'})
   authStatus = '0'
   const second = cancelled // A late sale from the first, closed trade still needs a refund.

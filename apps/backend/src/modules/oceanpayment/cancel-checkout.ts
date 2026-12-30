@@ -1,6 +1,6 @@
 import { configuredPaymentOptions } from '../../lib/payment-connections'
 import { decimal, equal, seal } from '../payment-shared/security'
-import { oceanFinality } from '../payment-shared/ocean-finality'
+import { isOcean80000Details, isOceanPendingPreauthQuery, isOceanVoidedPreauthQuery, oceanFinality } from '../payment-shared/ocean-finality'
 import { recordOceanNotice } from '../payment-shared/native-receipts'
 import { closePendingTrade, planCredentials, plans } from './installments'
 import { verifyStoredNotification } from './protocol'
@@ -19,7 +19,7 @@ export async function cancelOceanOrder(credentials: Credentials, order: string, 
   try {
     rows = await oceanOrderRequest('check/normal',{order_number:order},credentials,production,send,options.timeout ?? 6500,'cancellation')
     if (!rows.length) return 'uncertain'
-    if (options.retirement && rows.some(row=>/^80000/.test(row.payment_details??''))) return 'uncertain'
+    if (options.retirement && rows.some(row=>isOcean80000Details(row.payment_details))) return 'uncertain'
     if (signedOceanAbsence(rows,currency,amount)) {
       if (rows[0].payment_results==='14' && (options.trade || options.pendingTrade)) return 'uncertain'
       return 'not_found'
@@ -42,14 +42,18 @@ export async function cancelOceanOrder(credentials: Credentials, order: string, 
   }
   // A failed sibling trade cannot retire a known open authorization.
   if (options.pendingTrade && !rows.some(row=>row.payment_id===options.pendingTrade)) return 'uncertain'
-  const isCancelledPreauth = (row: Fields) =>
-    row.auth_status === '2' && ['1', '0', '15', '-1'].includes(row.payment_results)
-  const open=rows.filter(row=>!signedOceanInterfaceBlocked(row,currency,amount) &&
-    !isCancelledPreauth(row) &&
-    (!['0','15'].includes(row.payment_results) || !['0','1'].includes(row.auth_status)))
+  const isProtectedRow = (row: Fields) =>
+    isOceanPendingPreauthQuery(row) || isOcean80000Details(row.payment_details)
+  const open=rows.filter(row=>
+    isProtectedRow(row) || (
+      !signedOceanInterfaceBlocked(row,currency,amount) &&
+      !isOceanVoidedPreauthQuery(row) &&
+      (!['0','15'].includes(row.payment_results) || row.auth_status !== '0')
+    )
+  )
   if (!open.length) return 'closed'
   if (open.length!==1 || (!production && !options.trade) || options.closePending===false || open[0].auth_status!=='0' ||
-      !['-1','14'].includes(open[0].payment_results)) return 'pending_or_authorized'
+      isOcean80000Details(open[0].payment_details) || !['-1','14'].includes(open[0].payment_results)) return 'pending_or_authorized'
   return await closePendingTrade(credentials,order,open[0].payment_id,send,production?'production':'sandbox') ? 'closed' : 'uncertain'
 }
 

@@ -56,7 +56,7 @@ for (const channel of ['klarna','afterpay'] as const) test(channel+' unissued sa
     if (scenario==='http') return new Response(privateText,{status:503})
     const row={account,terminal,order_number:f.order_number,order_currency:'',order_amount:'',order_sourceUrl:'',
       payment_id:scenario==='trade'?'TRADE':'',payment_results:['17','7'].includes(scenario)?scenario:'2',
-      payment_dateTime:'',auth_status:scenario==='authorized'?'1':'0'}
+      payment_dateTime:'',auth_status:scenario==='authorized'?'2':'0'}
     const body=xml({...row,signValue:scenario==='forged'?'0'.repeat(64):sha256(Object.values(row).join('')+code),payment_details:privateText})
     return new Response('<response>'+(scenario==='flat'?body:'<paymentInfo>'+body+'</paymentInfo>')+'</response>')
   }
@@ -337,7 +337,7 @@ test('B1/B2/B3: unconfirmed Ocean 40016/-1, sandbox card/ApplePay, PayPal transi
   t.mock.method(console,'warn',()=>{})
   const xml=(row:Record<string,string>)=>Object.entries(row).map(([k,v])=>'<'+k+'>'+v+'</'+k+'>').join('')
   let tradeSeq=1
-  let oceanQueryMode:'pending_40016'|'empty'|'auth1'|'forged'='pending_40016'
+  let oceanQueryMode:'pending_40016'|'empty'|'auth2'|'forged'='pending_40016'
   let paypalMode:'unpaid'|'approved'|'captured'|'timeout'|'503'='unpaid'
   let closeCalls=0
   const credFor=(term:string)=>term===kTerm?{account:kAcc,terminal:kTerm,code:kCode}
@@ -380,7 +380,7 @@ test('B1/B2/B3: unconfirmed Ocean 40016/-1, sandbox card/ApplePay, PayPal transi
     const saved=(await db.query('SELECT provider_session_id FROM d4u_payment_intent WHERE gateway_order_no=$1 OR intent_no=$1',[f.order_number])).rows[0] as any
     const pid=saved?.provider_session_id?.startsWith('TR')?saved.provider_session_id:'OC'+String(tradeSeq++).padStart(6,'0')
     const row={account:cred.account,terminal:cred.terminal,order_number:f.order_number,order_currency:'USD',order_amount:'399.00',
-      order_sourceUrl:'',payment_id:pid,payment_results:'-1',payment_dateTime:'',auth_status:oceanQueryMode==='auth1'?'1':'0'}
+      order_sourceUrl:'',payment_id:pid,payment_results:'-1',payment_dateTime:'',auth_status:oceanQueryMode==='auth2'?'2':'0'}
     const signValue=oceanQueryMode==='forged'?'0'.repeat(64):sha256(Object.values(row).join('')+cred.code)
     return new Response('<response><paymentInfo>'+xml({...row,signValue})+'</paymentInfo></response>')
   }
@@ -452,8 +452,8 @@ test('B1/B2/B3: unconfirmed Ocean 40016/-1, sandbox card/ApplePay, PayPal transi
     assert.equal(ppCancelled.safe_to_retry,true)
   }
 
-  // 5. Fail-closed counterexamples: auth_status=1, forged sig, PayPal APPROVED, existing evidence MUST NOT cancel!
-  oceanQueryMode='auth1'
+  // 5. Fail-closed counterexamples: auth_status=2 (Pending preauth), forged sig, PayPal APPROVED, existing evidence MUST NOT cancel!
+  oceanQueryMode='auth2'
   const kAuth=await create('klarna','k-auth')
   assert.equal((await core.cancel(kAuth.ref,kAuth.capability_token!)).status,'awaiting_customer')
   oceanQueryMode='forged'

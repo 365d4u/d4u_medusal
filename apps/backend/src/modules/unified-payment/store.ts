@@ -174,10 +174,14 @@ export async function freeze(db:Connection,q:Quote,i:Intent,payerClient?:Trackin
 }
 
 export async function retire(db:Connection,i:Intent,status:'cancelled'|'expired'|'failed',reason?:string) {
+  if (i.status==='awaiting_clearing' && (status!=='failed' || !reason)) return intent(db,i.id)
   const {rows}=await db.query<Intent>(`UPDATE d4u_payment_intent SET status=$3, failure_code=$4,action_ciphertext=NULL,
     capture_seq=capture_seq+CASE WHEN $3='failed' THEN 1 ELSE 0 END,
     capture_lease_token=NULL,capture_lease_until=NULL,next_recovery_at=NULL,version=version+1,updated_at=now()
-    WHERE id=$1 AND version=$2 AND status IN ('created','awaiting_customer','capturing','awaiting_clearing')
+    WHERE id=$1 AND version=$2 AND (
+      status IN ('created','awaiting_customer','capturing')
+      OR (status='awaiting_clearing' AND $3::text='failed' AND $4::text IS NOT NULL)
+    )
     RETURNING *`,[i.id,i.version,status,reason??null])
   if (rows.length && i.target_type==='cart') await db.query(`UPDATE d4u_catalog_sale_hold SET status=$2,updated_at=now()
     WHERE attempt_id=$1 AND status='held' AND deleted_at IS NULL`,[i.id,status==='expired'?'expired':'released'])
