@@ -307,6 +307,118 @@ test('isolated PG17 PDS Graphile pipeline',async t=>{
   const runTask=(name,payload={})=>tasks['pds.'+name](payload,{job:{attempts:1,max_attempts:10}})
   const receipt=async id=>(await sql('SELECT * FROM d4u_pds_media_file WHERE pds_file_id=$1',[id]))[0]
   const moveStart=files.length
+  await t.test('CD26DEC1586 replay is read-only then idempotent, preserves hidden admin V1 and groups four views',async()=>{
+    const no='CD26DEC1586'
+    await order(no)
+    const hash=digest('hidden')
+    await sql(`INSERT INTO d4u_order_stage_media(id,order_id,order_no,source_system,source_report_id,
+      gallery_kind,media_type,media_url,snapshot_at,is_visible,created_at,updated_at)
+      SELECT 'admin'||i,$1,$1,'website_admin','admin'||i,'sketch','image',
+        'https://img.3654u.top/c365/order-media/sketch/'||$2||'.jpg',now(),i<>1,
+        '2026-12-26 18:28+08','2026-12-26 18:29+08' FROM generate_series(1,4) i`,[no,hash.slice(0,2)+'/'+hash])
+    const before=await media(no)
+    add(no,'boundary','初稿','2026-12-26T19:29:00+08:00')
+    await cycle()
+    assert.equal((await receipt('boundary')).last_error,'skipped_protected_admin_stage')
+    assert.deepEqual(await media(no),before)
+    for (let i=28;i<=31;i++) {
+      add(no,'new'+i,'初稿','2026-12-29T19:22:'+i+'+08:00')
+      const f=files.at(-1)
+      await sql(`INSERT INTO d4u_pds_media_file(drive_id,pds_file_id,order_no,stage_bucket,pds_revision_id,
+        pds_sha1,original_name,source_created_at,source_updated_at,media_kind,status,last_error)
+        VALUES('1070',$1,$2,'sketch','r1',$3,$4,$5,$5,'image','skipped_protected','skipped_protected_admin_stage')`,
+        [f.file_id,no,f.content_hash.toLowerCase(),f.name,f.updated_at])
+    }
+    const replay=(...args)=>JSON.parse(require('node:child_process').execFileSync(process.execPath,
+      ['.medusa/server/src/lib/pds-media/replay.js',...args],{encoding:'utf8'})).count
+    const prior=await receipt('new28')
+    assert.equal(replay('--dry-run','--order-no',no),4)
+    assert.deepEqual(await receipt('new28'),prior)
+    assert.equal((await queued()).length,0)
+    assert.equal(replay('--apply','--order-no',no),4)
+    assert.equal(replay('--apply','--order-no',no),0)
+    assert.equal((await queued()).length,4)
+    assert.equal((await receipt('new28')).status,'pending')
+    await cycle()
+    const after=await media(no)
+    assert.deepEqual(after.filter(m=>m.version_no===1),before)
+    assert.equal(after.filter(m=>m.version_no===2).length,4)
+    assert.equal(after.length,8)
+    add(no,'duplicate-hidden','初稿','2026-12-30T19:22:28+08:00')
+    files.at(-1).outputAlias='hidden'
+    await cycle()
+    assert.equal((await receipt('duplicate-hidden')).last_error,'skipped_protected_admin_stage')
+    assert.deepEqual(await media(no),after)
+    assert.equal(replay('--dry-run','--all'),0)
+    assert.deepEqual(await sql('SELECT * FROM d4u_order_progress_queue'),[])
+  })
+  files.splice(moveStart)
+  await t.test('concurrent independent worker transactions serialize and join the same new admin batch',async()=>{
+    const no='CD26DEC1586'
+    const {commitVerified}=require('../.medusa/server/src/lib/pds-media/commit')
+    const {websiteTransaction}=require('../.medusa/server/src/worker/enqueue')
+    const before=await media(no)
+    await Promise.all([3,0,1,2].map(i=>websiteTransaction(db,async tx=>{
+      const id='concurrent'+i, sha=digest(id)
+      const {rows:[row]}=await tx.query(`INSERT INTO d4u_pds_media_file(drive_id,pds_file_id,order_no,stage_bucket,
+        pds_revision_id,pds_sha1,original_name,source_updated_at,media_kind,status,r2_sha256,r2_key,bytes)
+        VALUES('1070',$1,$2,'sketch','r1',$3,'01.jpg',$4,'image','processed',$5,$6,100) RETURNING generation`,
+        [id,no,digest(id,'sha1'),'2026-12-30T19:22:0'+i+'+08:00',sha,'c365/order-media/sketch/'+sha.slice(0,2)+'/'+sha+'.webp'])
+      await commitVerified(tx,{order_no:no,stage_bucket:'sketch'},new Set([row.generation]),'live')
+    })))
+    const after=await media(no)
+    assert.deepEqual(after.filter(m=>m.version_no<=2),before)
+    assert.equal(after.length,12)
+    assert.equal(after.filter(m=>m.version_no===3).length,4)
+  })
+  await t.test('linked corrections at 1h, four independent late overwrites, directory rank and public root',async()=>{
+    const no='TE1047'
+    await order(no)
+    dirs.set('public',{name:'改稿',parent_file_id:'root'})
+    dirs.set(no,{name:no,parent_file_id:'public'})
+    for (let i=0;i<4;i++) add(no,'linked'+i)
+    await cycle()
+    const initial=await media(no)
+    const batch=files.slice(moveStart)
+    const change=(f,time,revision)=>{
+      f.content_hash=digest(f.file_id+revision,'sha1')
+      f.updated_at='2026-12-26T'+time+'Z'
+      f.revision_id=revision
+    }
+    change(batch[0],'03:00:00','r2')
+    await cycle()
+    const v1=await media(no)
+    assert.deepEqual(v1.map(m=>m.id),initial.map(m=>m.id))
+    assert.equal(v1.filter((m,i)=>m.media_url!==initial[i].media_url).length,1)
+    for (const [i,f] of batch.entries()) {
+      change(f,'04:00:0'+(4-i),'r3')
+      await cycle()
+      const r=await receipt(f.file_id)
+      assert.equal(r.pds_revision_id,'r3')
+      assert.equal(r.pds_sha1,f.content_hash)
+      assert.equal((await media(no)).find(m=>m.id===r.stage_media_id).version_no,2)
+    }
+    const after=await media(no)
+    assert.deepEqual(after.filter(m=>m.version_no===1),v1)
+    assert.equal(after.length,8)
+    dirs.set('revision',{name:'改稿',parent_file_id:no})
+    add('revision','subdir','初稿','2026-12-26T04:01:00Z')
+    files.at(-1).name='01.jpg'
+    await cycle()
+    assert.equal((await receipt('subdir')).version_hint,'改稿')
+    assert.equal((await media(no)).filter(m=>m.version_no===3).length,1)
+    const history=await media(no)
+    change(batch[1],'06:00:00','r4')
+    batch[1].outputAlias=digest(batch[1].file_id+'r3','sha1')
+    await cycle()
+    assert.deepEqual(await media(no),history)
+    assert.equal((await receipt(batch[1].file_id)).last_error,'same_order_duplicate')
+    change(batch[0],'06:00:01','r4')
+    await cycle()
+    assert.equal((await media(no)).filter(m=>m.version_no===4).length,1)
+    assert.deepEqual(await sql('SELECT * FROM d4u_order_progress_queue'),[])
+  })
+  files.splice(moveStart)
   const originalOrder='CD26SEP0388', correctedOrder='CD26MAR0283'
   await t.test('unpublished moves invalidate old jobs, recover source_moved and release processed siblings',async t=>{
     for (const no of [originalOrder,correctedOrder]) {

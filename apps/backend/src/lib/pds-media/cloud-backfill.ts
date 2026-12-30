@@ -118,7 +118,7 @@ async function scan(month:string,kind:Kind,selected:Set<string>,limit:number,pau
         const file = fileSchema.parse(row)
         if (files.has(file_id)) throw Error('Repeated source')
         if (recover && order+':'+result.stage!==recover) continue
-        files.set(file_id,{drive,order,file,kind:media,review:!!review,hint:finished?null:result.version_hint,
+        files.set(file_id,{drive,order,file,kind:media,review:!!review,hint:result.version_hint,
           stage:(finished?'finished':result.stage) as OrderStageMediaBucket})
       }
     })

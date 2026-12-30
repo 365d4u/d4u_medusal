@@ -107,7 +107,7 @@ export async function recent(drive:string, since:Date, enqueue:(item:RecentFile)
       if (!finished && (result.decision!=='include' || result.stage==='finished')) continue
       const stage = (finished?'finished':result.stage) as OrderStageMediaBucket
       const review = finished && /返|重做|补发|rework/i.test(dirs.slice(i).join('/'))
-      const item:RecentFile = {file,kind,stage,order,review,hint:finished?null:result.version_hint}
+      const item:RecentFile = {file,kind,stage,order,review,hint:result.version_hint}
       if (!await enqueue(item)) continue
       files.push(item)
       if (files.length===limit) {

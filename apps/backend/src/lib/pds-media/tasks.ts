@@ -19,7 +19,7 @@ const ref = z.object({drive:z.enum(['1070','1040']),id:z.string(),generation:z.u
 type Ref = z.infer<typeof ref>
 const params = (f:Ref)=>[f.drive,f.id,f.generation]
 const identity = 'drive_id=$1 AND pds_file_id=$2 AND generation=$3'
-async function queueFile(tx:PoolClient, file:Ref, poll=false, delay?:{runAt:Date,maxAttempts:number}) {
+export async function queueFile(tx:PoolClient, file:Ref, poll=false, delay?:{runAt:Date,maxAttempts:number}) {
   const key = file.drive+':'+file.id
   await enqueueWebsiteJob(tx,poll?'pds.poll_file':'pds.process_file',file,poll ?
     {...low,jobKey:'pds_poll:'+key,runAt:new Date(Date.now()+(file.count?8000:5000))} :
@@ -55,6 +55,10 @@ async function scan(db:Pool) {
           if (!moved && prev?.last_error==='pds_recycle_bin' && prev.pds_sha1===file.content_hash &&
             prev.pds_revision_id===(file.revision_id ?? null) && +prev.source_updated_at===Date.parse(file.updated_at)) return false
           if (!moved && prev?.pds_sha1===file.content_hash && !['skipped_ineligible','skipped_protected'].includes(prev.status)) return false
+          // A converted duplicate remains terminal until the source changes.
+          if (!moved && prev?.pds_sha1===file.content_hash && prev.r2_sha256 &&
+            ['skipped_protected_admin_stage','same_order_duplicate'].includes(prev.last_error) &&
+            prev.source_updated_at?.getTime()===Date.parse(file.updated_at)) return false
           // Shared backfill receipts can be committed without a unique stage_media_id.
           // Keep them frozen even after the first scan changes committed to needs_review.
           const published = prev && (prev.stage_media_id!=null || prev.status==='committed' || prev.committed_url!=null)
@@ -62,7 +66,7 @@ async function scan(db:Pool) {
           let {status,reason} = review ? {status:'needs_review',reason:'needs_review_rework'}
             : prev?.stage_media_id && !state?.media.some(m=>m.id===prev.stage_media_id)
               ? {status:'needs_review',reason:'receipt_changed'}
-              : guard(state) ?? {status:'pending',reason:null}
+              : guard(state,new Date(file.updated_at)) ?? {status:'pending',reason:null}
           if (moved && (published || status!=='pending')) {
             await tx.query("UPDATE d4u_pds_media_file SET status='needs_review',last_error='source_moved',updated_at=now() WHERE generation=$1",[prev.generation])
             await queueCommit(tx,prev)
@@ -77,7 +81,8 @@ async function scan(db:Pool) {
             if (matches.some(r=>r.order_no!==order)) {
               status='needs_review'
               reason='shared_content'
-            } else if (!published && matches.some(r=>r.stage_bucket===stage &&
+            } else if (!published && !state.media.some(m=>m.source_system==='website_admin') &&
+              matches.some(r=>r.stage_bucket===stage &&
               (r.status!=='committed' || activeReceipt(state,r)))) {
               if (!moved && prev?.last_error==='same_order_duplicate' && prev.pds_sha1===file.content_hash) return false
               status='skipped_ineligible'

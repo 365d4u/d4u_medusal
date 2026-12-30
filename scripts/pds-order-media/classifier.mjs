@@ -40,9 +40,13 @@ export function skipFinishedFolder(name) {
 export function classify(order, relativePath, protectedSet) {
   const dirs = relativePath.normalize('NFKC').split(/[\\/]/)
   const name = dirs.pop()
+  // Scanners normally pass an order-relative path. Also accept a full path.
+  const boundary = dirs.findIndex(d=>orderNumber(d)===order.toUpperCase())
+  if (boundary>=0) dirs.splice(0,boundary+1)
+  const folderHint = [...dirs].reverse().map(d=>versionHint(d.trim())).find(Boolean)
   const type = mediaType(name)
   const result = (decision, reason, stage = null) => ({
-    decision, reason, stage, version_hint: versionHint(name),
+    decision, reason, stage, version_hint: versionHint(name) ?? folderHint ?? null,
   })
   if (!type) return result('blocked', 'non_media_extension')
   if (internal.test(name) || dirs.some(d => internal.test(d))) return result('blocked', 'internal_factory_file')
@@ -56,7 +60,7 @@ export function classify(order, relativePath, protectedSet) {
   if (wax.test(name) || wax.test(dirs.at(-1))) return include('wax')
   if (type === 'image') {
     if (cad.test(name)) return include('cad')
-    if (!/3d/i.test(name) && (numberedDraft.test(name) || (dirs.length === 0 && productView.test(name)))) {
+    if (!/3d/i.test(name) && (folderHint || numberedDraft.test(name) || (dirs.length === 0 && productView.test(name)))) {
       return include('sketch')
     }
     if (/首稿/.test(name) || (order && orderNumber(name) === order.toUpperCase() && !/3d/i.test(name))

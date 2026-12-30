@@ -27,7 +27,7 @@ test('shared receipts need canonical URL and exact active timestamp, linked rece
   const url=orderStageMediaOrigin+'/c365/order-media/cad/aa/'+hash+'.webp'
   const state:StageState={order:{id:'1',order_no:'TE1',fulfillment_mode:'bespoke'},stage:'cad',versions:[],
     media:[{id:'m',order_id:'1',order_no:'TE1',source_system:'pds_order_media',media_url:url,media_type:'image',
-      source_report_id:'r',version_no:1,stage_version_id:null,is_visible:true,sort_order:0,updated_at:'1.000001',gallery_kind:'cad'}]}
+      source_report_id:'r',version_no:1,stage_version_id:null,is_visible:true,sort_order:0,captured_at:null,created_at:new Date(0),updated_at:'1.000001',gallery_kind:'cad'}]}
   const receipt={status:'committed',media_kind:'image',r2_sha256:hash,committed_url:url,committed_stamp:'1.000001'}
   assert.ok(activeReceipt(state,receipt))
   assert.ok(activeReceipt(state,{...receipt,stage_media_id:'m'}))

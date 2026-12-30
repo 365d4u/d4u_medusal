@@ -46,7 +46,21 @@
 
 Graphile 用结构化 crontab 注册带点任务名。四项优先级均为 80。`pds.scan_recent` 分页搜索 UTC 创建和更新时间，`pds.process_file` 在 `pds_media_dispatch` 队列串行换取 900 秒链接并提交，429 由 Graphile 退避。网站 Worker 只处理 JSON 和 R2 HEAD。首次延迟 5 秒，后续每 8 秒调 `pds.poll_file`，最多 35 次。过期或处理失败允许重新提交两次，坏媒体和轮询耗尽隔离。作业参数不含签名 URL 和文件名。
 
-`pds.commit_stage` 先核对 R2 大小、类型、缓存和可用的校验和，再在订单锁内重读保护状态。人工上传、隐藏和其他来源保留，只有 croper 可被整批替换。改稿复用现有版本判定。同盘同文件仅在已建立唯一媒体映射且旧 URL 和更新时间仍匹配时原地更新。宽高、字节数、时长记录在追踪表。历史手工导入文件需要先通过相同加工哈希建立映射，无法仅凭文件名识别。不会写进度队列。
+`pds.commit_stage` 先核对 R2 大小、类型、缓存和校验和，再在订单行锁内重读素材与回执。增量扫描仅识别订单目录下的改稿子目录及文件名。同盘同文件内容变化时，旧映射、URL 与时间戳必须仍匹配。以原素材 `captured_at` 为基准（缺失时用创建时间），一小时内允许原位修正，超过一小时保留原行并升版。同批文件按源更新时间归入当前最高非保护版本，窗口为一小时，显式更高改稿秩可提前升版。自动写入每版最多 9 张，超限转复核。不会写进度队列或发送通知。
+
+含人工素材的版本和含隐藏行的版本冻结。人工阶段以所有人工行创建、更新时间的最大值为准，只有源更新时间严格超过该时间一小时的文件才进入加工。提交时再次检查时间和全阶段 SHA-256，包括隐藏行。旧版有隐藏行时仍可把全新内容写入新版本，不恢复旧图。含其他受保护来源（如 `legacy_shipping_media`）的阶段仍跳过。历史签名清单和手工月份补导沿用原有人工阶段保护。
+
+### 在 69 重放人工阶段被跳过的文件
+
+发布并重启新版 `d4u-medusa-worker` 后，确认已启用 PDS 增量任务。在 69 使用服务账号和对应 Release 的环境执行预览，再执行入队。
+
+```sh
+cd /var/www/d4u_medusa/apps/backend
+sudo -u d4umedusa /data/d4u_medusal/shared/runtime/node-v22.22.2-linux-x64/bin/node --env-file=.env .medusa/server/src/lib/pds-media/replay.js --dry-run --order-no CD26DEC1586
+sudo -u d4umedusa /data/d4u_medusal/shared/runtime/node-v22.22.2-linux-x64/bin/node --env-file=.env .medusa/server/src/lib/pds-media/replay.js --apply --order-no CD26DEC1586
+```
+
+预期首次预览 `count=4`，若数量变化先核实回执。只选取 `skipped_protected` 且原因为 `skipped_protected_admin_stage`、满足上述时间条件且无已知 SHA-256 重复的文件。`--all` 可替代 `--order-no CD26DEC1586` 检查全部订单。按订单在同一事务内更新为 `pending` 并投递 `pds.process_file`，不重置扫描水位。再次运行应为 0。入队数不代表最终发布数，待处理完成后核对 V1 四张人工图未变、V2 四张图及其回执均已提交。
 
 巡检 `d4u_pds_sync_state` 的水位、计数和错误码，按 `d4u_pds_media_file.status` 汇总失败、卡住和复核数量。文件名可能包含客户信息，避免打印整行或任务请求。仅在新建的空白本机 PG17 库 `media_809` 完成上述迁移及后台构建后，以 `BUSINESS_ENVIRONMENT=test`、`DATABASE_URL` 指向 127.0.0.1 高端口、`PDS_MEDIA_TEST_PG_DIR` 指向该实例数据目录运行 `node --test tests/pds-auto-sync.pg.cjs`。测试使用真实 Graphile 和模拟远端服务，完成后销毁临时实例。
 
