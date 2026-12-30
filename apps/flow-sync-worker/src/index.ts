@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import { apiClient,integer,required,type State } from './api'
-import { readOnly,repairProducts,replayOrders,snapshot,streams,summary,type Watermarks } from './source'
+import { previewProducts,readOnly,repairProducts,replayOrders,snapshot,streams,summary,type Watermarks } from './source'
 import { repairFulfillment } from './repair-fulfillment'
 import { mediaOnce } from './media'
 
@@ -56,6 +56,23 @@ export async function syncOnce(dry=false,reconcile=false,since?:Date) {
 
 async function main(args:string[]) {
   const command=args[0]?.startsWith('-')?'sync':args.shift()??'sync'
+  if (command==='backfill-preview') {
+    if (args.length>1 || (args.length && !['--dry-run','--apply'].includes(args[0]))) throw new Error('Invalid backfill')
+    const {api,url,expected_watermark}=await syncContext('')
+    const {scanned,previews}=await readOnly(url,previewProducts)
+    const size=integer('BATCH_SIZE',100,250),apply=args[0]==='--apply'
+    let changed=0
+    for (let i=0;i<previews.length;i+=size) {
+      if (i) await sleep(250)
+      const page=previews.slice(i,i+size)
+      const result=await api<{changed:number}>('apply-batch',{action:command,apply,expected_watermark,previews:page})
+      if (!Number.isSafeInteger(result.changed) || result.changed<0 || result.changed>page.length)
+        throw new Error('Invalid backfill count')
+      changed+=result.changed
+    }
+    console.log(JSON.stringify({command,dry_run:!apply,scanned,eligible:previews.length,changed}))
+    return
+  }
   if (command==='repair-fulfillment-mode') {
     if (args.length>1 || (args.length && !['--dry-run','--apply'].includes(args[0]))) throw new Error('Invalid repair')
     const {api,url,expected_watermark}=await syncContext('')

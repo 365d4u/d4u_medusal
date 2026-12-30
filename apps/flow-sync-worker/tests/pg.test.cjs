@@ -41,7 +41,7 @@ test('PG17 Flow to real Medusa routes and local object storage',{skip:!process.e
     CREATE TABLE new_product_after_sale_status_cache(product_no text,record_count int);
     CREATE TABLE new_products(product_no text PRIMARY KEY,product_type text,custom_type text,product_name text,customer_no text,
       product_stage text,current_stage_status text,logistics_current_status text,total_price_amount numeric,
-      shipping_fee numeric,received numeric,
+      shipping_fee numeric,received numeric,preview_image_raw text,
       updated_at timestamp DEFAULT (now() AT TIME ZONE 'Asia/Shanghai'));
     CREATE VIEW new_products_with_work_fields AS SELECT p.*,received AS total_received_amount FROM new_products p;
     CREATE TABLE new_product_media(id int,product_no text,url text,category text,created_at timestamp DEFAULT
@@ -66,6 +66,7 @@ test('PG17 Flow to real Medusa routes and local object storage',{skip:!process.e
     INSERT INTO new_product_custom_type_compat VALUES ('O14','半定品',now());
     INSERT INTO new_product_custom_type_compat VALUES ('O9','模版标品',now()),('O1','高定品',now()-interval '1 day');
     UPDATE new_products SET received=17.25,product_name=repeat('T',700)||chr(1) WHERE product_no='O1';
+    UPDATE new_products SET preview_image_raw='[{"url":"https://old.test"},{"url":" https://New.test/a?Sig=1 ","is_primary":true}]' WHERE product_no='O2';
     INSERT INTO new_product_payment_detail_allocations(product_no,allocated_amount) VALUES ('O1',10.25),('O1',2);
     INSERT INTO new_product_media(id,product_no,url,category) VALUES (1,'O1','https://img.365d4u.cn/a.jpg','发货拍照'),
       (2,'O2','https://img.365d4u.cn/b.jpg','发货拍照'),(3,'O1','https://img.365d4u.cn/c.jpg','预览图'),
@@ -131,6 +132,50 @@ test('PG17 Flow to real Medusa routes and local object storage',{skip:!process.e
     INSERT INTO new_product_payment_detail_allocations(product_no,allocated_amount,updated_at) VALUES ('O1',3.60,now()-interval '9 minutes')`)
   await syncOnce()
   assert.equal((await totals()).total_paid_cents,'1875')
+  await t.test('primary updates, media-only invalidation and isolated preview backfill',async()=>{
+    const cover=async no=>(await db.query("SELECT preview_url,version,updated_at FROM d4u_order WHERE order_no=$1",[no])).rows[0]
+    assert.equal((await cover('O2')).preview_url,'https://New.test/a?Sig=1')
+    const old=await cover('O12')
+    await flow.query(`INSERT INTO new_product_media(id,product_no,url,category)
+      VALUES (100,'O12','https://cdn.test/new','预览图')`)
+    await syncOnce()
+    const first=await cover('O12')
+    assert.equal(first.preview_url,'https://cdn.test/new')
+    assert.ok(first.updated_at>old.updated_at)
+    await flow.query("UPDATE new_product_media SET url='http://cdn.test/replaced',updated_at=now() AT TIME ZONE 'Asia/Shanghai' WHERE id=100")
+    await syncOnce()
+    const current=await cover('O12')
+    assert.equal(current.preview_url,'http://cdn.test/replaced')
+    assert.equal(current.version,first.version+1)
+    const payload=source.orders.find(o=>o.order_no==='O2')
+    for (const preview_url of [null,undefined,' ','javascript:bad']) {
+      await request('apply-batch',{orders:[{...payload,preview_url}]})
+      assert.equal((await cover('O2')).preview_url,'https://New.test/a?Sig=1')
+    }
+    // A thumbnail event invalidates the order but its own URL must never become the cover.
+    await flow.query(`UPDATE new_products SET preview_image_raw='[{"url":"https://cdn.test/primary","is_primary":true}]'
+      WHERE product_no='O2';
+      INSERT INTO new_product_media(id,product_no,url,category) VALUES (101,'O2','https://cdn.test/small','thumbnail')`)
+    await syncOnce()
+    assert.equal((await cover('O2')).preview_url,'https://cdn.test/primary')
+    const native=await cover('STD')
+    await request('apply-batch',{orders:[{...payload,order_no:'STD'}]})
+    await flow.query(`INSERT INTO new_products(product_no,preview_image_raw)
+      VALUES ('STD','[{"url":"https://cdn.test/native"}]');
+      UPDATE new_products SET preview_image_raw='[{"url":"https://cdn.test/backfill","is_primary":true}]' WHERE product_no='O2'`)
+    const state=async()=>(await request('state')).streams
+    const marks=await state()
+    assert.equal((await cli('backfill-preview','--dry-run')).changed,1)
+    assert.equal((await cover('O2')).preview_url,'https://cdn.test/primary')
+    assert.equal((await cli('backfill-preview','--apply')).changed,1)
+    const post=await cover('O2')
+    assert.equal(post.preview_url,'https://cdn.test/backfill')
+    assert.equal((await cli('backfill-preview','--apply')).changed,0)
+    assert.deepEqual(await cover('O2'),post)
+    assert.deepEqual(await cover('STD'),native)
+    assert.deepEqual(await state(),marks)
+    await flow.query("DELETE FROM new_products WHERE product_no='STD'")
+  })
   assert.equal((await cli('reconcile','--once')).alert,false)
   await flow.query(`DELETE FROM respond_merge;
     UPDATE new_customers SET merged_into_customer_no='C1',is_deleted=true,deleted_at=now() WHERE customer_no='C2';

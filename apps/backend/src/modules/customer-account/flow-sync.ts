@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { repairFulfillment, withoutGenericLines } from './flow-fulfillment-repair'
-import { flowProductType, type FlowBatch, type FlowRepairBatch, type FlowSyncState } from '../../shared/contracts'
+import { flowProductType, type FlowBatch, type FlowPreviewBatch, type FlowRepairBatch, type FlowSyncState } from '../../shared/contracts'
 import type { Connection } from '../customization/store'
 import { AccountError } from './errors'
 import { genericLine } from './order-products'
@@ -60,13 +60,14 @@ async function syncOrders(db:Connection,batch:FlowBatch) {
     const cancelled=['cancelled','canceled'].some(s=>s===order.status || s===stage)
     await db.query(`INSERT INTO public.d4u_order AS o
         (id,order_no,origin,fulfillment_mode,customer_no,title,current_stage,status,
-          product_total_cents,shipping_fee_cents,grand_total_cents,total_paid_cents,line_items,detail_json)
+          product_total_cents,shipping_fee_cents,grand_total_cents,total_paid_cents,line_items,detail_json,preview_url)
       VALUES ($1,$2,'legacy_flow',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,
         CASE WHEN $4::text IS NULL OR $14 THEN
           (CASE WHEN $4 IS NULL THEN jsonb_build_object('flow_customer_no',$13::text) ELSE '{}'::jsonb END)
           || (CASE WHEN $14 THEN jsonb_build_object('flow_product_type',$15::text) ELSE '{}'::jsonb END)
-        END)
+        END,$16)
       ON CONFLICT(id) DO UPDATE SET fulfillment_mode=excluded.fulfillment_mode,
+        preview_url=coalesce(excluded.preview_url,o.preview_url),
         customer_no=excluded.customer_no,title=excluded.title,current_stage=excluded.current_stage,status=excluded.status,
         product_total_cents=excluded.product_total_cents,shipping_fee_cents=excluded.shipping_fee_cents,
         grand_total_cents=excluded.grand_total_cents,total_paid_cents=excluded.total_paid_cents,
@@ -76,6 +77,7 @@ async function syncOrders(db:Connection,batch:FlowBatch) {
           ELSE (coalesce(o.detail_json,'{}')-'flow_customer_no')||excluded.detail_json END,
         version=o.version+1,updated_at=now()
       WHERE o.origin='legacy_flow' AND o.deleted_at IS NULL AND (
+        (excluded.preview_url IS NOT NULL AND o.preview_url IS DISTINCT FROM excluded.preview_url) OR
         (nullif(o.line_items,'[]'::jsonb) IS NULL AND excluded.line_items IS NOT NULL) OR
         ($14 AND o.detail_json->'flow_product_type' IS DISTINCT FROM excluded.detail_json->'flow_product_type') OR
         (o.detail_json->'flow_customer_no' IS DISTINCT FROM excluded.detail_json->'flow_customer_no') OR
@@ -83,7 +85,7 @@ async function syncOrders(db:Connection,batch:FlowBatch) {
           o.grand_total_cents,o.total_paid_cents) IS DISTINCT FROM ($3,$4,$5,$6,$7,$8,$9,$10,$11))`,
       [id,order.order_no,order.fulfillment_mode,owner,order.title,stage,cancelled?'cancelled':order.status,
         order.product_total_cents,order.shipping_total_cents,order.grand_total_cents,order.total_paid_cents,bespoke?line:null,no,
-        order.product_type!==undefined,type?.product_type??null])
+        order.product_type!==undefined,type?.product_type??null,order.preview_url??null])
     if (terminal.has(order.status) || terminal.has(stage??'')) await closePendingProgress(db,id,cancelled)
   }
   for (const no of batch.deleted_order_nos) {
@@ -100,7 +102,26 @@ async function syncOrders(db:Connection,batch:FlowBatch) {
   }
 }
 
-export async function applyFlowBatch(db:Connection,batch:FlowBatch|FlowRepairBatch) {
+async function backfillPreviews(db:Connection,batch:FlowPreviewBatch) {
+  // Match only unique live order numbers, including native rows in the ambiguity check.
+  const candidates=`WITH matches AS (
+    SELECT o.id,o.origin,o.is_test,o.preview_url previous,p.preview_url,
+      count(*) OVER (PARTITION BY p.order_no) matches
+    FROM jsonb_to_recordset($1::jsonb) p(order_no text,preview_url text)
+    JOIN public.d4u_order o ON upper(btrim(o.order_no))=p.order_no AND o.deleted_at IS NULL
+  ), changes AS (
+    SELECT id,preview_url FROM matches WHERE matches=1 AND origin='legacy_flow' AND NOT is_test
+      AND previous IS DISTINCT FROM preview_url
+  )`
+  const result=await db.query(candidates+(batch.apply?`
+    UPDATE public.d4u_order o SET preview_url=c.preview_url,updated_at=now(),version=o.version+1
+    FROM changes c WHERE o.id=c.id AND o.origin='legacy_flow' AND o.deleted_at IS NULL AND NOT o.is_test
+      AND o.preview_url IS DISTINCT FROM c.preview_url RETURNING o.id`:' SELECT id FROM changes'),
+    [JSON.stringify(batch.previews)])
+  return {changed:result.rows.length}
+}
+
+export async function applyFlowBatch(db:Connection,batch:FlowBatch|FlowRepairBatch|FlowPreviewBatch) {
   // Legacy numbers have no unique index. Serialize batches and reject stale snapshots
   // from another daemon even when a page carries no final checkpoint.
   if ('action' in batch && !batch.apply) await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
@@ -112,7 +133,7 @@ export async function applyFlowBatch(db:Connection,batch:FlowBatch|FlowRepairBat
       FROM public.d4u_flow_sync_state WHERE stream_key<>'reconcile'`,[batch.expected_watermark])
     if (!current.ok) throw new AccountError(409,'FLOW_SNAPSHOT_STALE')
   }
-  if ('action' in batch) return repairFulfillment(db,batch)
+  if ('action' in batch) return batch.action==='backfill-preview'?backfillPreviews(db,batch):repairFulfillment(db,batch)
   await syncFlowCustomers(db,batch.customers,batch.conflict_snapshot)
   await syncOrders(db,batch)
   if (batch.reconcile_summary) {

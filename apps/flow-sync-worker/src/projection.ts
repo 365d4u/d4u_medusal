@@ -1,3 +1,4 @@
+import { flowPreviewUrl } from './flow-preview'
 import { flowProductType } from './flow-product-type'
 
 export interface DirectoryRow {
@@ -21,8 +22,31 @@ export interface ProgressRow {
   after_sale:boolean|null
 }
 
-export interface ProductRow extends ProgressRow {
+export interface PreviewRow {
   product_no:string
+  preview_image_raw:string|null
+  media_preview:string|null
+}
+
+export function preview(row:PreviewRow) {
+  const raw=row.preview_image_raw?.trim()
+  if (!raw) return flowPreviewUrl(row.media_preview)
+  if (/^https?:/i.test(raw)) return flowPreviewUrl(raw)
+  let items:unknown
+  try { items=JSON.parse(raw) } catch { return null }
+  if (!Array.isArray(items)) return null
+  // Flow stores the primary flag inside the attachment, not on the media index.
+  const primary=items.find(item=>item?.is_primary===true)
+  const link=(item:unknown)=>{
+    if (!item || typeof item!=='object') return flowPreviewUrl(item)
+    const file=item as Record<string,unknown>
+    return flowPreviewUrl(file.url || file.media_url || file.link)
+  }
+  if (primary) return link(primary)
+  return items.length?items.map(link).find(Boolean)??null:flowPreviewUrl(row.media_preview)
+}
+
+export interface ProductRow extends ProgressRow,PreviewRow {
   product_type:string|null
   custom_type:string|null
   compat_type:string|null
@@ -94,7 +118,7 @@ export function order(row:ProductRow) {
   if (type==='unknown') throw new Error('Unknown Flow product type')
   const legacy=row.custom_type?.trim() || row.compat_type?.trim() || ''
   const fulfillment_mode=type?.fulfillment_mode ?? (['定制品','高定品','半定品'].includes(legacy)?'bespoke':'standard')
-  return {order_no,customer_no:key(row.customer_no),product_type:type?.product_type??null,fulfillment_mode,title:plain(row.title,500)??'Custom jewelry',
+  return {order_no,preview_url:preview(row),customer_no:key(row.customer_no),product_type:type?.product_type??null,fulfillment_mode,title:plain(row.title,500)??'Custom jewelry',
     ...progress(row),product_total_cents:product,shipping_total_cents:shipping,grand_total_cents:grand,total_paid_cents:paid}
 }
 

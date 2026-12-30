@@ -97,3 +97,15 @@ test('G codes take precedence, blank uses legacy fallback, unknown rejects the s
   }
   assert.throws(()=>order({product_no:'O',product_type:'G30',custom_type:'高定品'}),/Unknown Flow/)
 })
+
+test('Flow primary wins without rewriting the URL or falling back from a broken primary',()=>{
+  const url='http://CDN.example.test:80/A%2fb.jpg?X=1&sig=%Ab'
+  const cover=items=>order({product_no:'O',preview_image_raw:JSON.stringify(items)}).preview_url
+  assert.equal(cover([{url:'https://old.test'},{url:' '+url+' ',is_primary:true}]),url)
+  assert.equal(cover([{media_url:url}]),url)
+  assert.equal(cover([{link:url}]),url)
+  for (const bad of ['',null,'javascript:x','ftp://example.test','https:///x','https://bad host','https://']) {
+    assert.equal(cover([{url},{url:bad,is_primary:true}]),null)
+  }
+  assert.equal(order({product_no:'O',preview_image_raw:'['}).preview_url,null)
+})

@@ -61,6 +61,24 @@ dry-run 只读取水位和源快照。正式同步按客户、订单、发货素
 - 媒体按需逐条领取，租约 15 分钟，超时可重新领取。图片为最长边 2048 的 WebP，质量 82。HEIC、HEIF 和 AVIF 识别为图片，sharp 解码失败后在 macOS 上尝试 sips，再由 ffmpeg 单帧解码。视频转 H.264 / AAC MP4，等比缩放到宽不超过 1080、高不超过 1920 的偶数尺寸、CRF 24、medium、128k、faststart。按压缩内容散列写入 `c365/order-media/finished/<前两位>/<SHA-256>.webp` 或 .mp4。条件 PUT 返回 412 可复用，公网 HEAD 必须为 200。回调重试间隔依次为 1、2、4、8 分钟，第 5 次失败后停止。来源不在白名单时标记 skipped。
 - 单次命令退出码 0 表示成功，1 表示配置或执行错误，2 表示对账告警或本轮有转存失败。daemon 捕获异常后只输出固定错误码并等待下一轮。
 
+## 69 订单主图一次性补齐
+
+先更新后端，再更新 Worker，无需数据库迁移。增量按媒体的创建或更新时间重读订单，预览图、主图、缩略图变化无需产品更新时间变化。取 `preview_image_raw` 中首个标记 `is_primary=true` 的附件，未标记时按原顺序取首个有效链接，原字段为空或空数组时沿用媒体索引中最新的预览图或主图。只接受 HTTP(S)，保留域名、路径、参数原文。无效主图保留旧封面。缩略图只触发重读，阶段图和参考图不参与封面选择。
+
+在 69 暂停 `prod-flow@sync.service`，避免增量推进导致旧快照被拒绝。使用该服务的账号和环境变量，在已构建的 Worker 发布目录执行以下命令。结束后无论成功或失败都恢复同步服务。
+
+```sh
+node dist/index.js backfill-preview --apply
+```
+
+可先将 `--apply` 换成 `--dry-run` 只读核对。示例输出（数量以实际为准）：
+
+```json
+{"command":"backfill-preview","dry_run":false,"scanned":10000,"eligible":9800,"changed":120}
+```
+
+全量扫描符合常规过滤条件的 Flow 订单（含 CD26DEC0747 等旧单），不依赖日期。scanned 为源行数，eligible 为单号唯一且主图有效的源订单数，changed 为实际更新数（预演为预计更新数）。每次从只读游标取 500 行，上传每批默认 100 条（BATCH_SIZE 上限 250），批间等待 250 毫秒。网站仅更新唯一匹配、未删除、非测试的 legacy_flow 订单的 preview_url、updated_at 和 version。不新建订单、不触发通知或媒体任务、不改增量水位。失败可重跑，数据不变时再次执行应为 changed=0。
+
 ## testmedusa 独立 systemd 模板
 
 示例路径为 /opt/testmedusa/flow-sync-worker，使用无登录权限的 flow-sync 系统用户。共用模板放在 /etc/systemd/system/testmedusa-flow@.service。两个实例分别读取 /etc/testmedusa/flow-sync.env 和 /etc/testmedusa/flow-media.env。

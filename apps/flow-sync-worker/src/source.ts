@@ -1,7 +1,7 @@
 import { Client } from 'pg'
 import { createHash } from 'node:crypto'
-import { customer,key,order,progress,shippingMedia,
-  type DirectoryRow,type MediaRow,type ProductRow,type ProgressRow } from './projection'
+import { customer,key,order,preview,progress,shippingMedia,
+  type PreviewRow,type DirectoryRow,type MediaRow,type ProductRow,type ProgressRow } from './projection'
 
 export const streams=['new_customers','respond_merge','new_products','new_product_payment_detail_allocations',
   'new_product_media','new_business_action_events'] as const
@@ -54,11 +54,37 @@ export async function replayOrders(db:Client,since:Date) {
   return productOrders(db,[since,end],[])
 }
 
+const previewFields=`p.preview_image_raw,
+  (SELECT m.url FROM public.new_product_media m
+    WHERE m.product_no=p.product_no AND m.category IN ('预览图','主图','preview')
+    ORDER BY coalesce(m.updated_at,m.created_at) DESC NULLS LAST,m.id DESC LIMIT 1) media_preview`
+
+export async function previewProducts(db:Client) {
+  // Fetch raw attachments in bounded chunks, retaining only compact URL pairs.
+  await db.query(`DECLARE covers NO SCROLL CURSOR FOR
+    SELECT p.product_no,${previewFields} FROM public.new_products p
+    WHERE ${validProduct} ORDER BY p.product_no`)
+  const covers=new Map<string,string|null>()
+  let scanned=0
+  for (;;) {
+    const {rows}=await db.query<PreviewRow>('FETCH 500 FROM covers')
+    scanned+=rows.length
+    for (const row of rows) {
+      const no=key(row.product_no)
+      if (no) covers.set(no,covers.has(no)?null:preview(row))
+    }
+    if (rows.length<500) break
+  }
+  await db.query('CLOSE covers')
+  const previews=[...covers].flatMap(([order_no,preview_url])=>preview_url?[{order_no,preview_url}]:[])
+  return {scanned,previews}
+}
+
 async function productOrders(db:Client,bounds:(string|Date)[],invalidated:string[]) {
   // Detail changes invalidate a whole product. Only the Flow work-fields view
   // knows the authoritative net amount, including non-allocation receipts.
   const {rows:products}=await db.query<ProductRow>(`SELECT p.product_no,p.customer_no,p.product_type,p.custom_type,c.custom_type compat_type,
-      p.product_name title,${statusFields},
+      p.product_name title,${previewFields},${statusFields},
       round(p.total_price_amount*100) product,round(p.shipping_fee*100) shipping,
       round(p.total_received_amount*100) paid
     FROM public.new_products_with_work_fields p ${compat} ${statusJoin}
@@ -132,14 +158,15 @@ export async function snapshot(db:Client,marks:Watermarks,overlap:number,invento
 
   const {rows:payments}=await db.query(`SELECT DISTINCT product_no FROM public.new_product_payment_detail_allocations
     WHERE greatest(updated_at,synced_at) BETWEEN $1 AND $2`,bounds('new_product_payment_detail_allocations'))
-  const {rows:media}=await db.query<MediaRow>(`SELECT p.product_no order_no,m.id::text source_media_id,btrim(m.url) source_url
+  const {rows:media}=await db.query<MediaRow & {category:string}>(`SELECT m.category,p.product_no order_no,m.id::text source_media_id,btrim(m.url) source_url
     FROM public.new_product_media m JOIN public.new_products p USING(product_no)
-    WHERE m.category='发货拍照' AND nullif(btrim(m.url),'') IS NOT NULL AND ${validProduct}
+    WHERE m.category IN ('发货拍照','预览图','主图','缩略图','preview','thumbnail') AND ${validProduct}
       AND (coalesce(m.updated_at,m.created_at) AT TIME ZONE 'Asia/Shanghai') BETWEEN $1 AND $2
     ORDER BY m.id`,bounds('new_product_media'))
-  const shipping_media=media.map(shippingMedia).filter(r=>r!==null)
-  const {orders,skipped:skippedOrders}=await productOrders(db,bounds('new_products'),
-    [...payments.map(r=>r.product_no),...media.map(r=>r.order_no)])
+  const shipping=media.filter(m=>m.category==='发货拍照' && m.source_url)
+  const shipping_media=shipping.map(shippingMedia).filter(r=>r!==null)
+  const dirtyOrderNos=new Set([...payments.map(r=>r.product_no),...media.map(r=>r.order_no)])
+  const {orders,skipped:skippedOrders}=await productOrders(db,bounds('new_products'),[...dirtyOrderNos])
   const {rows:events}=await db.query(`SELECT DISTINCT btrim(n) no FROM public.new_business_action_events e
     CROSS JOIN LATERAL jsonb_array_elements_text(CASE WHEN jsonb_typeof(e.after_data->'deleted_product_nos')='array'
       THEN e.after_data->'deleted_product_nos' ELSE '[]'::jsonb END) n
@@ -148,10 +175,10 @@ export async function snapshot(db:Client,marks:Watermarks,overlap:number,invento
   const deleted_order_nos=events.length?(await db.query(`SELECT no FROM unnest($1::text[]) no
     WHERE NOT EXISTS (SELECT FROM public.new_products p WHERE upper(btrim(p.product_no))=upper(no))`,
     [events.map(r=>r.no)])).rows.map(r=>key(r.no)).filter(n=>n!==null):[]
-  const counts=[customers.length,merges.filter(m=>m.changed).length,orders.length,payments.length,shipping_media.length,events.length]
+  const counts=[customers.length,merges.filter(m=>m.changed).length,orders.length,payments.length,media.length,events.length]
   const stream_cursors=streams.map((stream_key,i)=>({stream_key,cursor_ts:end.toISOString(),rows:counts[i]}))
   const skipped={merges:skipped_merges,customers:directory.length-customers.length,
-    orders:skippedOrders,shipping_media:media.length-shipping_media.length}
+    orders:skippedOrders,shipping_media:shipping.length-shipping_media.length}
   return {conflict_snapshot,customers,orders,shipping_media,deleted_order_nos,stream_cursors,skipped}
 }
 

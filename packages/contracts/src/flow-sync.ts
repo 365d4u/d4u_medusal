@@ -1,3 +1,4 @@
+import { flowPreviewUrl } from './flow-preview'
 import { z } from 'zod'
 import { flowProductType, flowProductTypes } from './flow-product-type'
 
@@ -15,6 +16,7 @@ const customer = z.strictObject({
 const productType = z.string().trim().toUpperCase().transform(value=>value || null)
   .pipe(z.enum(flowProductTypes).nullable())
 const order = z.strictObject({
+  preview_url:z.string().transform(flowPreviewUrl).nullish(),
   product_type:productType.nullish(),
   order_no:key, customer_no:key.nullable(), fulfillment_mode:z.enum(['standard','bespoke']),
   title:text(500), status:text(100).toLowerCase(), current_stage:text(100).toLowerCase().nullable(),
@@ -71,7 +73,16 @@ export const flowBatch = z.strictObject({
 }).refine(b=>!b.conflict_snapshot || (!b.customers.length && b.expected_watermark!==undefined &&
   (b.expected_watermark===null || Date.parse(b.conflict_snapshot.snapshot_at)>=Date.parse(b.expected_watermark))))
 export type FlowBatch = z.infer<typeof flowBatch>
-export const flowApplyRequest = z.union([flowBatch,flowRepairBatch])
+export const flowPreviewBatch = z.strictObject({
+  action:z.literal('backfill-preview'),
+  apply:z.boolean(),
+  expected_watermark:timestamp.nullable(),
+  previews:z.array(z.strictObject({
+    order_no:key,preview_url:z.string().trim().refine(value=>flowPreviewUrl(value)!==null),
+  })).min(1).max(250),
+}).refine(b=>new Set(b.previews.map(p=>p.order_no)).size===b.previews.length)
+export type FlowPreviewBatch = z.infer<typeof flowPreviewBatch>
+export const flowApplyRequest = z.union([flowBatch,flowRepairBatch,flowPreviewBatch])
 export const flowMediaKey = /^c365\/order-media\/finished\/([0-9a-f]{2})\/([0-9a-f]{64})\.(webp|mp4)$/
 const receipt = {job_id:text(128),lease:text(128).optional()}
 export const flowTransfer = z.discriminatedUnion('status',[
