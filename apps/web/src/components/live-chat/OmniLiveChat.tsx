@@ -71,6 +71,9 @@ import {
   DEFAULT_VIRTUAL_OVERSCAN,
   DEFAULT_VIRTUAL_VIEWPORT_HEIGHT,
   LIVE_CHAT_FILE_INPUT_ACCEPT,
+  LIVE_CHAT_MORE_CHANNELS_TOOLTIP_DELAY_MS,
+  LIVE_CHAT_MORE_CHANNELS_TOOLTIP_DURATION_MS,
+  LIVE_CHAT_MORE_CHANNELS_TOOLTIP_EXIT_MS,
   LiveChatTokenManager,
   QUICK_REACTION_EMOJIS,
   aggregateMessageReactions,
@@ -96,11 +99,16 @@ import {
   getCachedChatMediaUrl,
   getCachedChatPlaybackUrl,
   getCustomerReactionEmoji,
+  hasPreviewMoreChannelsTooltipParam,
+  hasSeenMoreChannelsTooltip,
   invalidateCachedChatPlaybackUrl,
   lookupCachedProductContext,
+  markMoreChannelsTooltipSeen,
   readCustomerIdentityFromChatToken,
   sanitizeLiveChatUrl,
   sanitizeProductContext,
+  shouldDismissMoreChannelsTooltipOnScroll,
+  shouldTriggerMoreChannelsTooltip,
   type ChatReplyTo,
   type ClientChatMessage,
   type DesktopNotificationUiState,
@@ -110,6 +118,7 @@ import {
   type LiveChatEditRecallConfig,
   type LiveChatPendingUpload,
   type LiveChatProductContext,
+  type MoreChannelsTooltipPhase,
 } from '@/lib/live-chat'
 import { SITE_BRAND_ASSETS } from '@/lib/site-assets'
 import { subscribeSessionChanges } from '@/lib/store-api'
@@ -1822,6 +1831,7 @@ const LiveChatComposer = memo(function LiveChatComposer({
   onRetryPendingUpload,
   onRemovePendingUpload,
   onCloseOtherMenus,
+  onComposerInteract,
   onSendMessage,
   onSaveEdit,
 }: {
@@ -1849,6 +1859,7 @@ const LiveChatComposer = memo(function LiveChatComposer({
   onRetryPendingUpload: (localId: string) => void
   onRemovePendingUpload: (localId: string) => void
   onCloseOtherMenus: () => void
+  onComposerInteract?: () => void
   onSendMessage: (text: string) => Promise<void>
   onSaveEdit: (messageId: string, trimmedText: string) => Promise<boolean>
 }) {
@@ -2438,7 +2449,11 @@ const LiveChatComposer = memo(function LiveChatComposer({
           ref={textareaRef}
           rows={1}
           value={draft}
-          onChange={(e) => setDraft(e.target.value)}
+          onFocus={() => onComposerInteract?.()}
+          onChange={(e) => {
+            onComposerInteract?.()
+            setDraft(e.target.value)
+          }}
           onKeyDown={handleKeyDown}
           placeholder={editingMessage ? 'Edit your message…' : 'Write a message…'}
           aria-label={editingMessage ? 'Edit message' : 'Message'}
@@ -2518,6 +2533,9 @@ export function OmniLiveChat({
   const [reactionPickerExpanded, setReactionPickerExpanded] = useState(false)
   const [reactionPlacement, setReactionPlacement] = useState<'top' | 'bottom'>('top')
   const [showExternalChannels, setShowExternalChannels] = useState(false)
+  const [moreChannelsTooltipPhase, setMoreChannelsTooltipPhase] =
+    useState<MoreChannelsTooltipPhase>('hidden')
+  const [tooltipArrowLeftPx, setTooltipArrowLeftPx] = useState<number | null>(null)
   const [channelMenuOpen, setChannelMenuOpen] = useState(false)
   const [isAtBottom, setIsAtBottom] = useState(true)
   const [unseenBelowCount, setUnseenBelowCount] = useState(0)
@@ -2610,6 +2628,190 @@ export function OmniLiveChat({
   activeActionMessageIdRef.current = activeActionMessageId
   const reactionPickerExpandedRef = useRef(reactionPickerExpanded)
   reactionPickerExpandedRef.current = reactionPickerExpanded
+  const mountedRef = useRef(true)
+  const moreChannelsTooltipContainerRef = useRef<HTMLDivElement | null>(null)
+  const moreChannelsTooltipPhaseRef =
+    useRef<MoreChannelsTooltipPhase>('hidden')
+  moreChannelsTooltipPhaseRef.current = moreChannelsTooltipPhase
+  const showExternalChannelsRef = useRef(showExternalChannels)
+  showExternalChannelsRef.current = showExternalChannels
+  const previewMoreChannelsTipRef = useRef(false)
+  const tooltipDismissedInViewRef = useRef(false)
+  const tooltipDelayTimerRef = useRef<number | null>(null)
+  const tooltipHideTimerRef = useRef<number | null>(null)
+  const tooltipExitTimerRef = useRef<number | null>(null)
+  const tooltipRafRef = useRef<number | null>(null)
+  const tooltipScrollBaselineRef = useRef<number | null>(null)
+
+  const isChatViewVisible =
+    enabled &&
+    (variant !== 'drawer' || (liveChatCtx ? liveChatCtx.drawerOpen : true))
+  const isChatViewVisibleRef = useRef(isChatViewVisible)
+  isChatViewVisibleRef.current = isChatViewVisible
+
+  const clearMoreChannelsTooltipTimers = useCallback(() => {
+    if (typeof window === 'undefined') return
+    if (tooltipDelayTimerRef.current !== null) {
+      window.clearTimeout(tooltipDelayTimerRef.current)
+      tooltipDelayTimerRef.current = null
+    }
+    if (tooltipHideTimerRef.current !== null) {
+      window.clearTimeout(tooltipHideTimerRef.current)
+      tooltipHideTimerRef.current = null
+    }
+    if (tooltipExitTimerRef.current !== null) {
+      window.clearTimeout(tooltipExitTimerRef.current)
+      tooltipExitTimerRef.current = null
+    }
+    if (tooltipRafRef.current !== null) {
+      window.cancelAnimationFrame(tooltipRafRef.current)
+      tooltipRafRef.current = null
+    }
+  }, [])
+
+  const dismissMoreChannelsTooltip = useCallback(
+    (recordSeen = true, immediate = false) => {
+      clearMoreChannelsTooltipTimers()
+      if (recordSeen) {
+        tooltipDismissedInViewRef.current = true
+        if (!previewMoreChannelsTipRef.current) {
+          markMoreChannelsTooltipSeen()
+        }
+      }
+      const current = moreChannelsTooltipPhaseRef.current
+      if (current === 'hidden') return
+      const prefersReducedMotion =
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      if (immediate || prefersReducedMotion || current === 'entering') {
+        if (mountedRef.current) setMoreChannelsTooltipPhase('hidden')
+        return
+      }
+      if (mountedRef.current) setMoreChannelsTooltipPhase('exiting')
+      if (typeof window !== 'undefined') {
+        tooltipExitTimerRef.current = window.setTimeout(() => {
+          tooltipExitTimerRef.current = null
+          if (mountedRef.current) setMoreChannelsTooltipPhase('hidden')
+        }, LIVE_CHAT_MORE_CHANNELS_TOOLTIP_EXIT_MS)
+      }
+    },
+    [clearMoreChannelsTooltipTimers]
+  )
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      clearMoreChannelsTooltipTimers()
+    }
+  }, [clearMoreChannelsTooltipTimers])
+
+  // Auto-hiding obsidian callout anchored below the top-right three-dots button (800ms delay, 5000ms display).
+  useEffect(() => {
+    if (!isChatViewVisible) {
+      tooltipDismissedInViewRef.current = false
+      dismissMoreChannelsTooltip(false, true)
+      return
+    }
+    if (showExternalChannels) {
+      dismissMoreChannelsTooltip(true, true)
+      return
+    }
+
+    const isPreview =
+      typeof window !== 'undefined' &&
+      hasPreviewMoreChannelsTooltipParam(window.location.search)
+    previewMoreChannelsTipRef.current = isPreview
+
+    if (
+      !shouldTriggerMoreChannelsTooltip({
+        chatVisible: isChatViewVisible,
+        menuOpen: showExternalChannels,
+        seen: hasSeenMoreChannelsTooltip(),
+        preview: isPreview,
+        dismissedInCurrentView: tooltipDismissedInViewRef.current,
+      })
+    ) {
+      return
+    }
+
+    if (typeof window === 'undefined') return
+    tooltipScrollBaselineRef.current = scrollerRef.current?.scrollTop ?? 0
+
+    tooltipDelayTimerRef.current = window.setTimeout(() => {
+      tooltipDelayTimerRef.current = null
+      if (
+        !mountedRef.current ||
+        !isChatViewVisibleRef.current ||
+        showExternalChannelsRef.current ||
+        tooltipDismissedInViewRef.current
+      ) {
+        return
+      }
+
+      tooltipScrollBaselineRef.current = scrollerRef.current?.scrollTop ?? 0
+      if (!isPreview) {
+        markMoreChannelsTooltipSeen()
+      }
+
+      const prefersReducedMotion =
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches
+
+      if (prefersReducedMotion) {
+        setMoreChannelsTooltipPhase('visible')
+      } else {
+        setMoreChannelsTooltipPhase('entering')
+        tooltipRafRef.current = window.requestAnimationFrame(() => {
+          tooltipRafRef.current = null
+          if (
+            mountedRef.current &&
+            moreChannelsTooltipPhaseRef.current === 'entering'
+          ) {
+            setMoreChannelsTooltipPhase('visible')
+          }
+        })
+      }
+
+      tooltipHideTimerRef.current = window.setTimeout(() => {
+        tooltipHideTimerRef.current = null
+        dismissMoreChannelsTooltip(true)
+      }, LIVE_CHAT_MORE_CHANNELS_TOOLTIP_DURATION_MS)
+    }, LIVE_CHAT_MORE_CHANNELS_TOOLTIP_DELAY_MS)
+
+    return () => {
+      clearMoreChannelsTooltipTimers()
+    }
+  }, [
+    isChatViewVisible,
+    showExternalChannels,
+    dismissMoreChannelsTooltip,
+    clearMoreChannelsTooltipTimers,
+  ])
+
+  // Keep the 10px upward arrow centered directly beneath the `...` trigger across desktop/mobile/page layouts.
+  useLayoutEffect(() => {
+    if (moreChannelsTooltipPhase === 'hidden' || showExternalChannels) return
+    const syncArrowAlignment = () => {
+      const triggerEl = externalChannelsTriggerRef.current
+      const containerEl = moreChannelsTooltipContainerRef.current
+      if (!triggerEl || !containerEl) return
+      const triggerRect = triggerEl.getBoundingClientRect()
+      const containerRect = containerEl.getBoundingClientRect()
+      if (containerRect.width <= 0) return
+      const rawLeft =
+        triggerRect.left + triggerRect.width / 2 - containerRect.left
+      const clamped = Math.max(20, Math.min(containerRect.width - 20, rawLeft))
+      setTooltipArrowLeftPx((prev) =>
+        prev !== null && Math.abs(prev - clamped) < 0.5 ? prev : clamped
+      )
+    }
+    syncArrowAlignment()
+    if (typeof window === 'undefined') return
+    window.addEventListener('resize', syncArrowAlignment)
+    return () => window.removeEventListener('resize', syncArrowAlignment)
+  }, [moreChannelsTooltipPhase, showExternalChannels])
 
   // Run lightweight edit/recall window tick ONLY while an action capsule/menu is active
   // so idle/scrolling message lists suffer zero periodic full-list re-renders.
@@ -3209,6 +3411,7 @@ export function OmniLiveChat({
     if (prevCount === 0 && nextCount > 0) {
       anchorBottomRef.current = true
       box.scrollTop = box.scrollHeight
+      tooltipScrollBaselineRef.current = box.scrollTop
       setVirtualScrollTop(Math.max(0, box.scrollHeight - box.clientHeight))
       setIsAtBottom(true)
       setUnseenBelowCount(0)
@@ -3220,6 +3423,7 @@ export function OmniLiveChat({
       if (isAtBottomRef.current || newest?.senderRole === 'customer') {
         anchorBottomRef.current = true
         box.scrollTop = box.scrollHeight
+        tooltipScrollBaselineRef.current = box.scrollTop
         setVirtualScrollTop(Math.max(0, box.scrollHeight - box.clientHeight))
         setIsAtBottom(true)
         setUnseenBelowCount(0)
@@ -3237,6 +3441,7 @@ export function OmniLiveChat({
     const gap = box.scrollHeight - box.clientHeight - box.scrollTop
     if (gap > 2) {
       box.scrollTop = box.scrollHeight
+      tooltipScrollBaselineRef.current = box.scrollTop
     }
   }, [chat.messages.length, measureVersion])
 
@@ -3383,6 +3588,21 @@ export function OmniLiveChat({
     const box = scrollerRef.current
     if (!box) return
     const nextScrollTop = box.scrollTop
+    if (
+      tooltipDelayTimerRef.current !== null ||
+      moreChannelsTooltipPhaseRef.current !== 'hidden'
+    ) {
+      if (tooltipScrollBaselineRef.current === null) {
+        tooltipScrollBaselineRef.current = nextScrollTop
+      } else if (
+        shouldDismissMoreChannelsTooltipOnScroll(
+          tooltipScrollBaselineRef.current,
+          nextScrollTop
+        )
+      ) {
+        dismissMoreChannelsTooltip(true)
+      }
+    }
     const distanceFromBottom = box.scrollHeight - box.clientHeight - nextScrollTop
     const nearBottom = distanceFromBottom <= 96
     anchorBottomRef.current = nearBottom
@@ -3400,7 +3620,13 @@ export function OmniLiveChat({
     if (nextScrollTop <= 120 && chat.hasMore && !chat.loadingOlder && !chat.loading) {
       void handleLoadOlder()
     }
-  }, [chat.hasMore, chat.loading, chat.loadingOlder, handleLoadOlder])
+  }, [
+    chat.hasMore,
+    chat.loading,
+    chat.loadingOlder,
+    dismissMoreChannelsTooltip,
+    handleLoadOlder,
+  ])
 
   const messageById = useMemo(() => {
     const map = new Map<string, ClientChatMessage>()
@@ -3455,6 +3681,24 @@ export function OmniLiveChat({
     setReactionPickerExpanded(false)
     setMoreMenuMessageId(null)
   }, [])
+
+  const handleComposerInteract = useCallback(() => {
+    if (
+      tooltipDelayTimerRef.current !== null ||
+      moreChannelsTooltipPhaseRef.current !== 'hidden'
+    ) {
+      dismissMoreChannelsTooltip(true)
+    }
+  }, [dismissMoreChannelsTooltip])
+
+  const handleMoreChannelsTooltipClick = useCallback(() => {
+    dismissMoreChannelsTooltip(true, true)
+    setChannelMenuOpen(false)
+    composerControlRef.current?.closeEmoji()
+    setActiveActionMessageId(null)
+    setReactionPickerExpanded(false)
+    setShowExternalChannels(true)
+  }, [dismissMoreChannelsTooltip])
 
   const handleComposerClearMutationError = useCallback(() => {
     setMutationError(null)
@@ -3561,6 +3805,7 @@ export function OmniLiveChat({
               ref={externalChannelsTriggerRef}
               type="button"
               onClick={() => {
+                dismissMoreChannelsTooltip(true, true)
                 setChannelMenuOpen(false)
                 composerControlRef.current?.closeEmoji()
                 setActiveActionMessageId(null)
@@ -3622,6 +3867,90 @@ export function OmniLiveChat({
             ) : null}
           </div>
         </div>
+        {/* Auto-hiding Obsidian Callout pointing directly up at the `...` more-channels trigger */}
+        {moreChannelsTooltipPhase !== 'hidden' && !showExternalChannels ? (
+          <div
+            ref={moreChannelsTooltipContainerRef}
+            data-testid="live-chat-more-channels-tooltip-container"
+            data-phase={moreChannelsTooltipPhase}
+            className={`pointer-events-none absolute right-3 top-[calc(100%+4px)] z-30 w-[248px] max-w-[calc(100%-24px)] transition-[opacity,transform] duration-200 ease-out motion-reduce:transition-none ${
+              moreChannelsTooltipPhase === 'visible'
+                ? 'opacity-100 translate-y-0'
+                : 'opacity-0 -translate-y-1.5'
+            }`}
+          >
+            <button
+              type="button"
+              role="status"
+              aria-label="Other Ways to Reach Us — WhatsApp, SMS, Call & Alerts"
+              data-testid="live-chat-more-channels-tooltip"
+              data-phase={moreChannelsTooltipPhase}
+              onClick={handleMoreChannelsTooltipClick}
+              className={`relative flex w-full items-center gap-2.5 overflow-hidden rounded-2xl border border-[#2C2720] bg-[#0B0B0B] px-3 py-2.5 text-left text-white shadow-[0_12px_32px_rgba(0,0,0,0.22)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C9A96E] focus-visible:ring-offset-2 cursor-pointer ${
+                moreChannelsTooltipPhase === 'visible'
+                  ? 'pointer-events-auto'
+                  : 'pointer-events-none'
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                data-testid="live-chat-more-channels-tooltip-badge"
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[#C9A96E]/45 bg-[#191714] text-[#C9A96E]"
+              >
+                <MessageBubbleIcon
+                  className="h-[15px] w-[15px]"
+                  strokeWidth={1.85}
+                />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-[12px] font-semibold leading-tight tracking-[0.01em] text-white">
+                  Other Ways to Reach Us
+                </span>
+                <span className="mt-0.5 block truncate text-[10.5px] leading-snug text-[#B8B3AA]">
+                  WhatsApp, SMS, Call &amp; Alerts
+                </span>
+              </span>
+              <ChevronRightIcon
+                aria-hidden="true"
+                className="h-4 w-4 shrink-0 text-[#C9A96E]"
+                strokeWidth={2}
+              />
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] bg-[#1F1C17]"
+              >
+                <span
+                  data-testid="live-chat-more-channels-tooltip-progress"
+                  style={{
+                    transitionProperty: 'transform',
+                    transitionDuration: `${LIVE_CHAT_MORE_CHANNELS_TOOLTIP_DURATION_MS}ms`,
+                    transitionTimingFunction: 'linear',
+                    transform:
+                      moreChannelsTooltipPhase === 'visible'
+                        ? 'scaleX(0)'
+                        : 'scaleX(1)',
+                  }}
+                  className="block h-full w-full origin-left bg-[#C9A96E] motion-reduce:transition-none motion-reduce:!transform-none"
+                />
+              </span>
+            </button>
+            <span
+              aria-hidden="true"
+              data-testid="live-chat-more-channels-tooltip-arrow"
+              style={
+                tooltipArrowLeftPx !== null
+                  ? { left: `${tooltipArrowLeftPx}px` }
+                  : undefined
+              }
+              className={`pointer-events-none absolute -top-[5px] h-[10px] w-[10px] rotate-45 border-t border-l border-[#2C2720] bg-[#0B0B0B] ${
+                tooltipArrowLeftPx !== null
+                  ? '-translate-x-1/2'
+                  : 'right-[53px] md:right-[83px]'
+              }`}
+            />
+          </div>
+        ) : null}
+
         {/* Floating External Quick Contact Channels + Notification Toggles Popover */}
         <QuickChannelsPopover
           open={showExternalChannels}
@@ -3965,6 +4294,7 @@ export function OmniLiveChat({
         onRetryPendingUpload={handleComposerRetryPendingUpload}
         onRemovePendingUpload={chat.removePendingUpload}
         onCloseOtherMenus={handleComposerCloseOtherMenus}
+        onComposerInteract={handleComposerInteract}
         onSendMessage={handleComposerSendMessage}
         onSaveEdit={handleComposerSaveEdit}
       />
