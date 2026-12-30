@@ -34,6 +34,11 @@ import {
   subscribeContactMenuOpened,
 } from '@/lib/floating-contact-bus'
 import {
+  LIVE_CHAT_BUTTON_PULSE_RESET_MS,
+  prefersReducedMotion,
+  subscribeLiveChatDocked,
+} from '@/lib/live-chat/dock-motion'
+import {
   MOBILE_TABBAR_BAG_HREF,
   MOBILE_TABBAR_HOME_HREF,
   MOBILE_TABBAR_ME_HREF,
@@ -124,8 +129,12 @@ export function MobileBottomTabBar() {
   const [otpState, setOtpState] = useState<OtpCooldownState>(() =>
     createOtpCooldownState()
   )
+  const [dockPulseActive, setDockPulseActive] = useState(false)
+  const [dockPulseSeq, setDockPulseSeq] = useState(0)
 
   const messageButtonRef = useRef<HTMLButtonElement | null>(null)
+  const dockPulseTimerRef = useRef<number | null>(null)
+  const dockPulseRafRef = useRef<number | null>(null)
   const messageOpSeqRef = useRef(0)
   const messageProbeControllerRef = useRef<AbortController | null>(null)
   const mountedRef = useRef(true)
@@ -255,8 +264,53 @@ export function MobileBottomTabBar() {
   useEffect(() => {
     return () => {
       clearOrdersTooltipTimers()
+      if (typeof window !== 'undefined') {
+        if (dockPulseTimerRef.current !== null) {
+          window.clearTimeout(dockPulseTimerRef.current)
+          dockPulseTimerRef.current = null
+        }
+        if (dockPulseRafRef.current !== null) {
+          window.cancelAnimationFrame(dockPulseRafRef.current)
+          dockPulseRafRef.current = null
+        }
+      }
     }
   }, [clearOrdersTooltipTimers])
+
+  useEffect(() => {
+    if (!visible) {
+      setDockPulseActive(false)
+      return
+    }
+    return subscribeLiveChatDocked((detail) => {
+      if (!mountedRef.current || !visibleRef.current) return
+      if (detail?.target === 'desktop') return
+      if (prefersReducedMotion()) return
+
+      if (dockPulseTimerRef.current !== null) {
+        window.clearTimeout(dockPulseTimerRef.current)
+        dockPulseTimerRef.current = null
+      }
+      if (dockPulseRafRef.current !== null) {
+        window.cancelAnimationFrame(dockPulseRafRef.current)
+        dockPulseRafRef.current = null
+      }
+
+      setDockPulseActive(false)
+      dockPulseRafRef.current = window.requestAnimationFrame(() => {
+        dockPulseRafRef.current = null
+        if (!mountedRef.current || !visibleRef.current) return
+        setDockPulseSeq((n) => n + 1)
+        setDockPulseActive(true)
+        dockPulseTimerRef.current = window.setTimeout(() => {
+          dockPulseTimerRef.current = null
+          if (mountedRef.current) {
+            setDockPulseActive(false)
+          }
+        }, LIVE_CHAT_BUTTON_PULSE_RESET_MS)
+      })
+    })
+  }, [visible])
 
   // Cancel any in-flight Message check/post-login redirect and close message menus when route or visibility changes.
   useEffect(() => {
@@ -943,12 +997,24 @@ export function MobileBottomTabBar() {
           >
             <span
               data-testid="mobile-tab-message-medallion"
+              data-live-chat-dock-target="mobile"
+              data-dock-pulsing={dockPulseActive ? 'true' : 'false'}
               className={`relative inline-flex h-[48px] w-[48px] items-center justify-center rounded-full border-[3px] border-white bg-[#0B0B0B] transition-transform duration-150 group-active:scale-95 group-focus-visible:ring-2 group-focus-visible:ring-[#0B0B0B] group-focus-visible:ring-offset-2 ${
                 isMessageHighlighted
                   ? 'text-white shadow-[0_10px_24px_rgba(11,11,11,0.32),0_0_0_2px_#C5A059]'
                   : 'text-white shadow-[0_8px_20px_rgba(11,11,11,0.24),0_0_0_1.5px_#C5A059]'
-              } ${checkingMessageSession ? 'opacity-85' : ''}`}
+              } ${checkingMessageSession ? 'opacity-85' : ''} ${
+                dockPulseActive ? 'd4u-live-chat-dock-bounce' : ''
+              }`}
             >
+              {dockPulseActive ? (
+                <span
+                  key={dockPulseSeq}
+                  aria-hidden="true"
+                  data-testid="mobile-tab-message-dock-halo"
+                  className="d4u-live-chat-dock-halo pointer-events-none absolute -inset-[4px] rounded-full border-[2px] border-[#C9A96E] shadow-[0_0_14px_rgba(201,169,110,0.45)] motion-reduce:hidden"
+                />
+              ) : null}
               {anyMessageMenuOpen ? (
                 <X
                   aria-hidden="true"

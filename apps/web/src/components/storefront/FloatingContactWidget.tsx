@@ -18,6 +18,11 @@ import { ChevronDown, ChevronUp } from 'lucide-react'
 import { useContactChannels } from '@/components/contact/ContactChannelsProvider'
 import { useOptionalLiveChat } from '@/components/live-chat/LiveChatProvider'
 import { shouldShowDesktopAccountLiveChatLauncher } from '@/lib/live-chat'
+import {
+  LIVE_CHAT_BUTTON_PULSE_RESET_MS,
+  prefersReducedMotion,
+  subscribeLiveChatDocked,
+} from '@/lib/live-chat/dock-motion'
 import { MessageBubbleIcon } from '@/components/live-chat/ChatIcons'
 import { ContactChannelMenuPanel } from '@/components/storefront/ContactChannelMenuPanel'
 import { OrderHelp } from './OrderHelp'
@@ -239,6 +244,11 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
   const [focusSeq, setFocusSeq] = useState(0)
   const [pdpBottomOffsetPx, setPdpBottomOffsetPx] = useState<number | null>(null)
   const [pdpMobileZoneHidden, setPdpMobileZoneHidden] = useState(false)
+  const [dockPulseActive, setDockPulseActive] = useState(false)
+  const [dockPulseSeq, setDockPulseSeq] = useState(0)
+  const mountedRef = useRef(true)
+  const dockPulseTimerRef = useRef<number | null>(null)
+  const dockPulseRafRef = useRef<number | null>(null)
 
   // Keep client-mount flag, mobile viewport flag, and fallback browser pathname synced after commit
   // (never read stale window.location.pathname synchronously during render).
@@ -710,10 +720,62 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
   )
 
   useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      if (typeof window !== 'undefined') {
+        if (dockPulseTimerRef.current !== null) {
+          window.clearTimeout(dockPulseTimerRef.current)
+          dockPulseTimerRef.current = null
+        }
+        if (dockPulseRafRef.current !== null) {
+          window.cancelAnimationFrame(dockPulseRafRef.current)
+          dockPulseRafRef.current = null
+        }
+      }
+    }
+  }, [])
+
+  useEffect(() => {
     if (!showOrderHelp) {
       setOrderHelpExpanded(false)
     }
   }, [showOrderHelp])
+
+  useEffect(() => {
+    if (!mounted || !showContact || isMobileViewport) {
+      setDockPulseActive(false)
+      return
+    }
+    return subscribeLiveChatDocked((detail) => {
+      if (!mountedRef.current) return
+      if (detail?.target === 'mobile') return
+      if (prefersReducedMotion()) return
+
+      if (dockPulseTimerRef.current !== null) {
+        window.clearTimeout(dockPulseTimerRef.current)
+        dockPulseTimerRef.current = null
+      }
+      if (dockPulseRafRef.current !== null) {
+        window.cancelAnimationFrame(dockPulseRafRef.current)
+        dockPulseRafRef.current = null
+      }
+
+      setDockPulseActive(false)
+      dockPulseRafRef.current = window.requestAnimationFrame(() => {
+        dockPulseRafRef.current = null
+        if (!mountedRef.current) return
+        setDockPulseSeq((n) => n + 1)
+        setDockPulseActive(true)
+        dockPulseTimerRef.current = window.setTimeout(() => {
+          dockPulseTimerRef.current = null
+          if (mountedRef.current) {
+            setDockPulseActive(false)
+          }
+        }, LIVE_CHAT_BUTTON_PULSE_RESET_MS)
+      })
+    })
+  }, [isMobileViewport, mounted, showContact])
 
   if (!mounted) return null
   const positionClasses = isTrackPath
@@ -766,7 +828,7 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
   const liveChatUnread =
     liveChat?.enabled && liveChat.isAuthenticated ? liveChat.unreadCount : 0
   const hideTriggerForLiveChatDrawer =
-    liveChatActiveDesktop && Boolean(liveChat?.drawerOpen)
+    liveChatActiveDesktop && Boolean(liveChat?.drawerOpen) && !dockPulseActive
   const accountDesktopOnlyLauncher =
     layoutMode === 'hidden' && showDesktopAccountLiveChat
 
@@ -788,13 +850,13 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
       className={`fixed ${positionClasses} ${
         open ? 'z-[44]' : 'z-[38]'
       } ${
-        hideTriggerForLiveChatDrawer
-          ? 'hidden'
-          : (hideTriggerForMobileTabBar && !open) || accountDesktopOnlyLauncher
-            ? 'hidden md:flex'
-            : 'flex'
+        (hideTriggerForMobileTabBar && !open) || accountDesktopOnlyLauncher
+          ? 'hidden md:flex'
+          : 'flex'
       } flex-col items-end gap-3 transition-opacity duration-150 motion-reduce:transition-none ${
-        hideForMobileProtectedZone ? 'opacity-0 pointer-events-none' : 'opacity-100'
+        hideForMobileProtectedZone || hideTriggerForLiveChatDrawer
+          ? 'opacity-0 pointer-events-none invisible'
+          : 'opacity-100'
       }`}
     >
       {open ? (
@@ -818,7 +880,7 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
       <button
         ref={triggerRef}
         type="button"
-        tabIndex={hideForMobileProtectedZone ? -1 : 0}
+        tabIndex={hideForMobileProtectedZone || hideTriggerForLiveChatDrawer ? -1 : 0}
         onPointerEnter={() => {
           if (liveChatActiveDesktop) liveChat?.preloadLiveChat()
         }}
@@ -854,11 +916,23 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
         aria-haspopup="dialog"
         aria-controls={open ? panelId : undefined}
         data-testid="floating-contact-trigger"
+        data-live-chat-dock-target="desktop"
+        data-dock-pulsing={dockPulseActive ? 'true' : 'false'}
         data-track-id="contact_widget_open"
         className={`relative ${
           hideTriggerForMobileTabBar ? 'hidden md:inline-flex' : 'inline-flex'
-        } h-12 w-12 sm:h-[56px] lg:h-[62px] sm:w-auto sm:pl-[16px] sm:pr-[16px] lg:pl-[20px] lg:pr-[20px] items-center justify-center sm:gap-[11px] lg:gap-[13px] rounded-full border border-[#2d2d2d] bg-[#0b0b0b] text-white shadow-[0_14px_34px_rgba(11,11,11,0.34),0_4px_10px_rgba(11,11,11,0.18)] transition-[background-color,border-color,transform,box-shadow] duration-150 hover:bg-[#171717] hover:border-[#423f3a] hover:-translate-y-0.5 hover:shadow-[0_18px_40px_rgba(11,11,11,0.38),0_6px_14px_rgba(11,11,11,0.20)] active:translate-y-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b] focus-visible:ring-offset-2 cursor-pointer`}
+        } h-12 w-12 sm:h-[56px] lg:h-[62px] sm:w-auto sm:pl-[16px] sm:pr-[16px] lg:pl-[20px] lg:pr-[20px] items-center justify-center sm:gap-[11px] lg:gap-[13px] rounded-full border border-[#2d2d2d] bg-[#0b0b0b] text-white shadow-[0_14px_34px_rgba(11,11,11,0.34),0_4px_10px_rgba(11,11,11,0.18)] transition-[background-color,border-color,transform,box-shadow] duration-150 hover:bg-[#171717] hover:border-[#423f3a] hover:-translate-y-0.5 hover:shadow-[0_18px_40px_rgba(11,11,11,0.38),0_6px_14px_rgba(11,11,11,0.20)] active:translate-y-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b] focus-visible:ring-offset-2 cursor-pointer ${
+          dockPulseActive ? 'd4u-live-chat-dock-bounce' : ''
+        }`}
       >
+        {dockPulseActive ? (
+          <span
+            key={dockPulseSeq}
+            aria-hidden="true"
+            data-testid="floating-contact-dock-halo"
+            className="d4u-live-chat-dock-halo pointer-events-none absolute -inset-[3px] rounded-full border-[2px] border-[#C9A96E] shadow-[0_0_16px_rgba(201,169,110,0.42)] motion-reduce:hidden"
+          />
+        ) : null}
         <MobileMedallionGlyph open={open} />
         <MessageBubbleIcon
           data-testid="floating-contact-chat-icon"

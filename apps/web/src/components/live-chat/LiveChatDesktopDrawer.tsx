@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react'
 import { useLiveChat } from './LiveChatProvider'
 import { OmniLiveChat } from './OmniLiveChat'
+import { useLiveChatDrawerMotion } from './useLiveChatDrawerMotion'
 
 /**
  * Responsive solid Live Chat drawer overlay:
@@ -19,6 +20,13 @@ export function LiveChatDesktopDrawer() {
       ? window.matchMedia('(max-width: 767px)').matches
       : false
   )
+
+  const { drawerRef, motionState, transformOrigin, motionClassName, requestClose } =
+    useLiveChatDrawerMotion({
+      isMobileViewport,
+      source: 'live-chat',
+      onClose: liveChat.closeLiveChat,
+    })
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
@@ -46,20 +54,23 @@ export function LiveChatDesktopDrawer() {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !event.defaultPrevented) {
         event.preventDefault()
-        liveChat.closeLiveChat()
+        requestClose()
       }
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [liveChat])
+  }, [requestClose])
 
   return (
     <aside
+      ref={drawerRef}
       role="dialog"
       aria-modal={isMobileViewport ? 'true' : 'false'}
       aria-label="365D4U Support Live Chat"
       data-testid="live-chat-desktop-drawer"
-      className="fixed inset-0 z-[55] flex h-[100dvh] w-full flex-col overflow-hidden bg-white md:inset-auto md:right-6 md:bottom-6 lg:right-[32px] lg:bottom-[28px] xl:right-[36px] xl:bottom-[28px] md:z-[45] md:h-[min(680px,calc(100dvh-100px))] lg:h-[min(680px,calc(100dvh-96px))] md:w-[412px] md:max-w-[calc(100vw-32px)] md:rounded-[18px] md:border md:border-[#dfd9cf] md:shadow-[0_20px_54px_rgba(11,11,11,0.14)]"
+      data-motion-state={motionState}
+      style={transformOrigin ? { transformOrigin } : undefined}
+      className={`fixed inset-0 z-[55] flex h-[100dvh] w-full flex-col overflow-hidden bg-white md:inset-auto md:right-6 md:bottom-6 lg:right-[32px] lg:bottom-[28px] xl:right-[36px] xl:bottom-[28px] md:z-[45] md:h-[min(680px,calc(100dvh-100px))] lg:h-[min(680px,calc(100dvh-96px))] md:w-[412px] md:max-w-[calc(100vw-32px)] md:rounded-[18px] md:border md:border-[#dfd9cf] md:shadow-[0_20px_54px_rgba(11,11,11,0.14)] ${motionClassName}`}
     >
       <OmniLiveChat
         variant="drawer"
@@ -70,7 +81,7 @@ export function LiveChatDesktopDrawer() {
         onProductContextConsumed={liveChat.clearPendingProductContext}
         onUnreadCountChange={liveChat.setUnreadCount}
         onSessionInvalid={liveChat.markSessionExpired}
-        onClose={liveChat.closeLiveChat}
+        onClose={requestClose}
       />
     </aside>
   )

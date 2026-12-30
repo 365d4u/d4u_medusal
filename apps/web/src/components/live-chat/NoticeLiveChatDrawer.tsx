@@ -25,6 +25,7 @@ import {
 } from '@/components/live-chat/ChatIcons'
 import { LiveChatMessageSkeleton } from '@/components/live-chat/LiveChatMessageSkeleton'
 import { useLiveChat } from '@/components/live-chat/LiveChatProvider'
+import { useLiveChatDrawerMotion } from '@/components/live-chat/useLiveChatDrawerMotion'
 import {
   logoutAccount,
   requestChatNoticeCode,
@@ -1702,6 +1703,13 @@ export function NoticeLiveChatDrawer({
       : false
   )
 
+  const { drawerRef, motionState, transformOrigin, motionClassName, requestClose } =
+    useLiveChatDrawerMotion({
+      isMobileViewport,
+      source: 'notice-chat',
+      onClose,
+    })
+
   const mountedRef = useRef(true)
   useEffect(() => {
     mountedRef.current = true
@@ -1735,12 +1743,12 @@ export function NoticeLiveChatDrawer({
     const handleKeyDown = (event: KeyboardEvent | globalThis.KeyboardEvent) => {
       if (event.key === 'Escape' && !event.defaultPrevented) {
         event.preventDefault()
-        onClose()
+        requestClose()
       }
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [onClose])
+  }, [requestClose])
 
   const upgradeToFullChat = useCallback(
     async (anchorMessageId: string | null) => {
@@ -1876,13 +1884,16 @@ export function NoticeLiveChatDrawer({
 
   return (
     <aside
+      ref={drawerRef}
       role="dialog"
       aria-modal={isMobileViewport ? 'true' : 'false'}
       aria-label="365D4U Support Live Chat"
       data-testid="live-chat-notice-drawer"
       data-notice-state={view.kind}
+      data-motion-state={motionState}
       data-clarity-mask="true"
-      className="fixed inset-0 z-[55] flex h-[100dvh] w-full flex-col overflow-hidden bg-white text-[#0b0b0b] md:inset-auto md:right-6 md:bottom-6 lg:right-[32px] lg:bottom-[28px] xl:right-[36px] xl:bottom-[28px] md:z-[45] md:h-[min(680px,calc(100dvh-100px))] lg:h-[min(680px,calc(100dvh-96px))] md:w-[412px] md:max-w-[calc(100vw-32px)] md:rounded-[18px] md:border md:border-[#dfd9cf] md:shadow-[0_20px_54px_rgba(11,11,11,0.14)]"
+      style={transformOrigin ? { transformOrigin } : undefined}
+      className={`fixed inset-0 z-[55] flex h-[100dvh] w-full flex-col overflow-hidden bg-white text-[#0b0b0b] md:inset-auto md:right-6 md:bottom-6 lg:right-[32px] lg:bottom-[28px] xl:right-[36px] xl:bottom-[28px] md:z-[45] md:h-[min(680px,calc(100dvh-100px))] lg:h-[min(680px,calc(100dvh-96px))] md:w-[412px] md:max-w-[calc(100vw-32px)] md:rounded-[18px] md:border md:border-[#dfd9cf] md:shadow-[0_20px_54px_rgba(11,11,11,0.14)] ${motionClassName}`}
     >
       {/* Haute Atelier Header */}
       <div className="shrink-0 border-b border-[#ebe6de] bg-white px-4 pb-3 pt-[max(0.75rem,env(safe-area-inset-top,0px))]">
@@ -1924,7 +1935,7 @@ export function NoticeLiveChatDrawer({
             type="button"
             aria-label="Close live chat"
             data-testid="notice-chat-drawer-close"
-            onClick={onClose}
+            onClick={requestClose}
             className="inline-flex h-9 w-9 md:h-8 md:w-8 items-center justify-center rounded-full text-[#5c564e] transition-colors hover:bg-[#f4f2ee] hover:text-[#0b0b0b] cursor-pointer"
           >
             <CloseIcon className="h-[16px] w-[16px]" />
@@ -2042,7 +2053,7 @@ export function NoticeLiveChatDrawer({
               </button>
               <button
                 type="button"
-                onClick={onClose}
+                onClick={requestClose}
                 className="w-full rounded-full border border-[#dfd9cf] bg-white px-4 py-2.5 text-[12.5px] font-medium text-[#0b0b0b] transition-colors hover:border-[#0b0b0b] cursor-pointer"
               >
                 Keep current account
@@ -2104,7 +2115,7 @@ export function NoticeLiveChatDrawer({
               </button>
               <button
                 type="button"
-                onClick={onClose}
+                onClick={requestClose}
                 className="w-full rounded-full border border-[#dfd9cf] bg-white px-4 py-2.5 text-[12.5px] font-medium text-[#0b0b0b] transition-colors hover:border-[#0b0b0b] cursor-pointer"
               >
                 Close
@@ -2151,7 +2162,7 @@ export function NoticeLiveChatDrawer({
               </a>
               <button
                 type="button"
-                onClick={onClose}
+                onClick={requestClose}
                 className="w-full rounded-full border border-[#dfd9cf] bg-white px-4 py-2.5 text-[12.5px] font-medium text-[#0b0b0b] transition-colors hover:border-[#0b0b0b] cursor-pointer"
               >
                 Close
