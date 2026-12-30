@@ -417,67 +417,12 @@ export function ContactChannelMenuPanel({
         </div>
       ) : null}
 
-      {/* Scrollable Body (Live Chat Entry + Ordered Enabled Channels + More Contact Options + Guest Live Chat Sign-in + Minimal Opt-in Link) */}
+      {/* Scrollable Body (Ordered Enabled Channels + Live Chat Entry + More Contact Options + Guest Live Chat Sign-in + Minimal Opt-in Link) */}
       <div
         ref={bodyRef}
         data-testid={`${testIdPrefix}-body`}
         className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-white"
       >
-        {canStartLiveChat ? (
-          <div>
-            <div className="px-4 pt-1 pb-2.5">
-              <button
-                type="button"
-                tabIndex={tabIndex}
-                onPointerEnter={() => liveChat?.preloadLiveChat()}
-                onFocus={() => liveChat?.preloadLiveChat()}
-                onClick={() => {
-                  onNavigateLinkClick?.()
-                  liveChat?.openLiveChat(resolvedProductContext)
-                }}
-                data-contact-channel-action="true"
-                data-contact-channel-id="live_chat"
-                data-testid={`${testIdPrefix}-channel-live-chat`}
-                className="group flex w-full items-center gap-2.5 rounded-[14px] border border-[#242220] bg-[#0B0B0B] px-3 py-3 text-left text-white shadow-[0_8px_20px_rgba(11,11,11,0.16)] transition-colors hover:bg-[#1B1B1B] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B0B0B] focus-visible:ring-offset-2 cursor-pointer"
-              >
-                <span className="relative inline-flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-full border border-[#C5A059]/55 bg-[#1B1A18] text-white">
-                  <MessageBubbleIcon className="h-[21px] w-[21px]" strokeWidth={1.65} />
-                  <span
-                    aria-hidden="true"
-                    data-testid={`${testIdPrefix}-live-chat-online-dot`}
-                    className="pointer-events-none absolute -top-0.5 -right-0.5 inline-flex h-[10px] w-[10px] items-center justify-center rounded-full border-[2px] border-[#0B0B0B] bg-[#22c55e] shadow-[0_0_6px_rgba(34,197,94,0.85)]"
-                  />
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="block text-[15px] font-bold leading-[1.2] tracking-[-0.01em] text-white">
-                    Live Chat
-                  </span>
-                  <span className="mt-0.5 block text-[11.5px] font-normal leading-[1.35] text-[#D7D2C9]">
-                    24/7 Concierge · View History
-                  </span>
-                </span>
-                {liveChatUnreadCount > 0 ? (
-                  <span
-                    data-testid={`${testIdPrefix}-live-chat-unread`}
-                    aria-label={`${liveChatUnreadCount} unread message${liveChatUnreadCount === 1 ? '' : 's'}`}
-                    className="inline-flex h-[20px] min-w-[20px] shrink-0 items-center justify-center rounded-full bg-[#C81E1E] px-1.5 text-[10.5px] font-bold leading-none text-white tabular-nums"
-                  >
-                    {liveChatUnreadCount > 99 ? '99+' : liveChatUnreadCount}
-                  </span>
-                ) : null}
-                <ChevronRight
-                  aria-hidden="true"
-                  className="h-[17px] w-[17px] shrink-0 text-white/80 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-white"
-                  strokeWidth={2}
-                />
-              </button>
-            </div>
-            {quickEntries.length > 0 ? (
-              <div aria-hidden="true" className="mx-5 h-px bg-[#EFECE6]" />
-            ) : null}
-          </div>
-        ) : null}
-
         {quickEntries.length > 0 ? (
           <div className="flex flex-col">
             {quickEntries.map((entry, index) => {
@@ -524,14 +469,67 @@ export function ContactChannelMenuPanel({
               )
             })}
           </div>
-        ) : (
+        ) : !canStartLiveChat ? (
           <div
             data-testid={`${testIdPrefix}-empty-fallback`}
             className="px-5 py-3.5 text-[13px] leading-[1.5] text-[#555555]"
           >
             Direct quick options are currently unavailable. Visit our Contact page to reach our concierge.
           </div>
-        )}
+        ) : null}
+
+        {canStartLiveChat ? (
+          <div>
+            {quickEntries.length > 0 ? (
+              <div aria-hidden="true" className="mx-5 h-px bg-[#EFECE6]" />
+            ) : null}
+            <button
+              type="button"
+              tabIndex={tabIndex}
+              onPointerEnter={() => liveChat?.preloadLiveChat()}
+              onFocus={() => liveChat?.preloadLiveChat()}
+              onClick={() => {
+                onNavigateLinkClick?.()
+                liveChat?.openLiveChat(resolvedProductContext)
+              }}
+              data-contact-channel-action="true"
+              data-contact-channel-id="live_chat"
+              data-testid={`${testIdPrefix}-channel-live-chat`}
+              className="group flex w-full items-center gap-3.5 bg-white px-5 py-3.5 text-left transition-colors hover:bg-[#F7F6F3] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#111111] cursor-pointer"
+            >
+              <span className="relative inline-flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-full bg-[#111111] text-white">
+                <MessageBubbleIcon className="h-[22px] w-[22px]" strokeWidth={1.65} />
+                <span
+                  aria-hidden="true"
+                  data-testid={`${testIdPrefix}-live-chat-online-dot`}
+                  className="pointer-events-none absolute -top-0.5 -right-0.5 inline-flex h-[10px] w-[10px] items-center justify-center rounded-full border-[2px] border-white bg-[#22c55e] shadow-[0_0_6px_rgba(34,197,94,0.85)]"
+                />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-[15px] font-bold leading-[1.25] tracking-[-0.01em] text-[#111111]">
+                  Live Chat
+                </span>
+                <span className="mt-0.5 block text-[12.5px] font-normal leading-[1.35] text-[#555555]">
+                  24/7 Concierge · View History
+                </span>
+              </span>
+              {liveChatUnreadCount > 0 ? (
+                <span
+                  data-testid={`${testIdPrefix}-live-chat-unread`}
+                  aria-label={`${liveChatUnreadCount} unread message${liveChatUnreadCount === 1 ? '' : 's'}`}
+                  className="inline-flex h-[20px] min-w-[20px] shrink-0 items-center justify-center rounded-full bg-[#C81E1E] px-1.5 text-[10.5px] font-bold leading-none text-white tabular-nums"
+                >
+                  {liveChatUnreadCount > 99 ? '99+' : liveChatUnreadCount}
+                </span>
+              ) : null}
+              <ChevronRight
+                aria-hidden="true"
+                className="h-[17px] w-[17px] shrink-0 text-[#111111] transition-transform duration-150 group-hover:translate-x-0.5"
+                strokeWidth={2}
+              />
+            </button>
+          </div>
+        ) : null}
 
         {/* Secondary Navigation Row to /contact (serves as primary fallback CTA if quick list empties) */}
         <div aria-hidden="true" className="mx-5 border-t border-[#EFECE6]" />

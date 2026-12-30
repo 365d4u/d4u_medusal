@@ -165,8 +165,8 @@ function loadContactChannelMenuPanel() {
   }
 }
 
-describe('Item 1048: Logged-in Message Us opens multi-channel menu with obsidian Live Chat entry', () => {
-  it('renders obsidian Live Chat primary card above contact channels with green status dot and unread badge for logged-in users, while preserving guest bottom Sign-in', () => {
+describe('Item 1048: Logged-in Message Us opens multi-channel menu with unified bottom Live Chat row', () => {
+  it('renders Live Chat row matching SMS/WhatsApp/Call styling strictly below direct channels and above More contact options, while preserving guest bottom Sign-in', () => {
     const { ContactChannelMenuPanel, setState } = loadContactChannelMenuPanel()
 
     // 1. Logged-in with unreadCount = 3
@@ -186,21 +186,29 @@ describe('Item 1048: Logged-in Message Us opens multi-channel menu with obsidian
       })
     )
 
-    const liveChatIdx = authUnreadHtml.indexOf('data-testid="floating-contact-channel-live-chat"')
     const smsIdx = authUnreadHtml.indexOf('data-testid="floating-contact-channel-sms"')
     const waIdx = authUnreadHtml.indexOf('data-testid="floating-contact-channel-whatsapp"')
     const phoneIdx = authUnreadHtml.indexOf('data-testid="floating-contact-channel-phone"')
+    const emailIdx = authUnreadHtml.indexOf('data-testid="floating-contact-channel-email"')
+    const liveChatIdx = authUnreadHtml.indexOf('data-testid="floating-contact-channel-live-chat"')
     const moreIdx = authUnreadHtml.indexOf('data-testid="floating-contact-more-options"')
     const optInIdx = authUnreadHtml.indexOf('data-testid="floating-contact-sms-consent"')
 
-    assert.ok(liveChatIdx >= 0, 'Live Chat entry must render for logged-in customer')
-    assert.ok(smsIdx > liveChatIdx, 'iMessage / SMS must follow Live Chat')
+    assert.ok(smsIdx >= 0, 'iMessage / SMS must render')
     assert.ok(waIdx > smsIdx, 'WhatsApp must follow iMessage / SMS')
     assert.ok(phoneIdx > waIdx, 'Call us must follow WhatsApp')
-    assert.ok(moreIdx > phoneIdx, 'More contact options must follow direct channels')
+    assert.ok(emailIdx > phoneIdx, 'Email must follow Call us')
+    assert.ok(liveChatIdx > emailIdx, 'Live Chat must render at the bottom of direct channels')
+    assert.ok(moreIdx > liveChatIdx, 'More contact options must follow Live Chat')
     assert.ok(optInIdx > moreIdx, 'SMS Opt-in & Consent must follow More contact options')
 
-    assert.match(authUnreadHtml, /bg-\[#0B0B0B\]/)
+    // Matches SMS / WhatsApp / Call us white-row + 42px black circle + #111111/#555555 styling (no dark inverted card)
+    const liveChatBtnMatch = authUnreadHtml.match(
+      /<button[^>]*data-testid="floating-contact-channel-live-chat"[^>]*>/
+    )
+    assert.ok(liveChatBtnMatch, 'Live Chat button markup must exist')
+    assert.match(liveChatBtnMatch[0], /bg-white/)
+    assert.doesNotMatch(liveChatBtnMatch[0], /bg-\[#0B0B0B\]/)
     assert.match(authUnreadHtml, /data-testid="floating-contact-live-chat-online-dot"/)
     assert.match(authUnreadHtml, /bg-\[#22c55e\]/)
     assert.match(authUnreadHtml, /Live Chat/)
