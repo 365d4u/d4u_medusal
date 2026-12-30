@@ -263,7 +263,24 @@ async function main() {
     assert.equal(depRetry?.gatewayOrderNo, `${depNo}-02`)
     const afterRetryNew = await allocateGatewayOrderNo(pool, 'test', { type: 'cart', id: 'cart_after_retry', display: 'cart_after_retry', plan: {} })
     assert.equal(afterRetryNew?.gatewayOrderNo, '201768', 'Retries must not advance order_display_id_seq')
-    console.info('PASS PG17-1: Single continuous 6-digit pool, concurrency, retries, Woo -01, legacy offset')
+
+    // P0-1 regression on PG17: custom_order versioned allocation (same tranche retry reuses base + -02,
+    // next tranche after order.version++ gets fresh 6-digit base_order_no for PayPal invoice_id)
+    const coV1a = await allocateGatewayOrderNo(pool, 'test', {
+      type: 'custom_order', id: 'co_pg17_multi', display: 'CO_MULTI', plan: { versions: { co_pg17_multi: 1 } },
+    })
+    const coV1b = await allocateGatewayOrderNo(pool, 'test', {
+      type: 'custom_order', id: 'co_pg17_multi', display: 'CO_MULTI', plan: { versions: { co_pg17_multi: 1 } },
+    })
+    const coV2a = await allocateGatewayOrderNo(pool, 'test', {
+      type: 'custom_order', id: 'co_pg17_multi', display: 'CO_MULTI', plan: { versions: { co_pg17_multi: 2 } },
+    })
+    assert.equal(coV1a?.gatewayOrderNo, '201769')
+    assert.equal(coV1b?.gatewayOrderNo, '201769-02')
+    assert.equal(baseOrderNoFromGateway(coV1b?.gatewayOrderNo), '201769')
+    assert.equal(coV2a?.gatewayOrderNo, '201770')
+    assert.notEqual(baseOrderNoFromGateway(coV2a?.gatewayOrderNo), baseOrderNoFromGateway(coV1a?.gatewayOrderNo))
+    console.info('PASS PG17-1: Single continuous 6-digit pool, concurrency, retries, custom_order versioned tranches, Woo -01, legacy offset')
 
     // 3. Full UnifiedPaymentCore + Oceanpayment DB-first webhook + PayPal 6-digit invoice_id on PG17
     const paypalSeen: any[] = []
@@ -323,34 +340,36 @@ async function main() {
       adapter: () => ({ resolve: async () => activeQuote, validate: async () => {}, fulfill: async () => ({ orderId: 'ord_cart_live', display: '201900' }) } as any),
     })
 
-    // First attempt on Ocean Card -> 201769
+    // First attempt on Ocean Card -> 201771
     const firstCart = await core.create({
       version: 1, platform: 'web', channel: 'ocean_card', target: { kind: 'cart', cart_id: 'cart_pg17_live' },
       target_revision: 'rev1', currency_code: 'usd', amount_cents: 29900,
     }, 'pg17-k1')
     const { rows: [i1] } = await pool.query('SELECT intent_no, gateway_order_no FROM d4u_payment_intent WHERE id=$1', [firstCart.ref])
-    assert.equal(i1.gateway_order_no, '201769')
-    assert.equal(await oceanReference('201769', pool), i1.intent_no)
+    assert.equal(i1.gateway_order_no, '201771')
+    assert.equal(await oceanReference('201771', pool), i1.intent_no)
 
-    // Retry on PayPal -> 201769-02, PayPal invoice_id = 201769, custom_id = d4u_pi_...
+    // Retry on PayPal -> 201771-02, PayPal invoice_id = 201771, custom_id = d4u_pi_...
+    // P0-2: oceanReference MUST ignore PayPal intents (channel <> 'paypal')!
     const secondCart = await core.create({
       version: 1, platform: 'web', channel: 'paypal', target: { kind: 'cart', cart_id: 'cart_pg17_live' },
       target_revision: 'rev1', currency_code: 'usd', amount_cents: 29900,
     }, 'pg17-k2')
     const { rows: [i2] } = await pool.query('SELECT intent_no, gateway_order_no FROM d4u_payment_intent WHERE id=$1', [secondCart.ref])
-    assert.equal(i2.gateway_order_no, '201769-02')
-    assert.equal(paypalSeen[0].purchase_units[0].invoice_id, '201769')
+    assert.equal(i2.gateway_order_no, '201771-02')
+    assert.equal(await oceanReference('201771-02', pool), undefined, 'PayPal intent must not be matched by oceanReference')
+    assert.equal(paypalSeen[0].purchase_units[0].invoice_id, '201771')
     assert.equal(paypalSeen[0].purchase_units[0].custom_id, i2.intent_no)
-    assert.equal(baseOrderNoFromGateway(i2.gateway_order_no), '201769')
+    assert.equal(baseOrderNoFromGateway(i2.gateway_order_no), '201771')
 
-    // Retry on Ocean Card -> 201769-03 and settle via Oceanpayment webhook with 201769-03
+    // Retry on Ocean Card -> 201771-03 and settle via Oceanpayment webhook with 201771-03
     const thirdCart = await core.create({
       version: 1, platform: 'web', channel: 'ocean_card', target: { kind: 'cart', cart_id: 'cart_pg17_live' },
       target_revision: 'rev1', currency_code: 'usd', amount_cents: 29900,
     }, 'pg17-k3')
     const { rows: [i3] } = await pool.query('SELECT intent_no, gateway_order_no FROM d4u_payment_intent WHERE id=$1', [thirdCart.ref])
-    assert.equal(i3.gateway_order_no, '201769-03')
-    assert.equal(await oceanReference('201769-03', pool), i3.intent_no)
+    assert.equal(i3.gateway_order_no, '201771-03')
+    assert.equal(await oceanReference('201771-03', pool), i3.intent_no)
     assert.equal(await oceanReference('200031', pool), undefined) // legacy ocean-invoice-refs does NOT collide
 
     const signOcean = (orderNumber: string, paymentId: string) => {
@@ -364,16 +383,21 @@ async function main() {
       body.signValue = sha256(RESPONSE_FIELDS.map(k => body[k]).join('') + 'pg17-sec')
       return { body, headers: {} }
     }
-    const settled = await core.handleOceanWebhook(signOcean('201769-03', 'OC_PG17_TX_1'))
+    const settled = await core.handleOceanWebhook(signOcean('201771-03', 'OC_PG17_TX_1'))
     assert.equal(settled.status, 'settled')
-    console.info('PASS PG17-2: Oceanpayment DB-first webhook + PayPal 6-digit invoice_id + custom_id=d4u_pi_')
+    // P0-2: handleOceanWebhook targeting a PayPal intent's gateway_order_no rejects cleanly as 404 PAYMENT_NOT_FOUND
+    await assert.rejects(
+      core.handleOceanWebhook(signOcean('201771-02', 'OC_FORGED_PP')),
+      (err: any) => err?.code === 'PAYMENT_NOT_FOUND' && err?.status === 404
+    )
+    console.info('PASS PG17-2: Oceanpayment DB-first webhook (channel<>paypal) + PayPal 6-digit invoice_id + custom_id=d4u_pi_')
 
     // 4. Seed Admin payment-bills fixtures across all 3 unified sources (invoice, standard_checkout, self_serve_deposit)
     //    and verify listPaymentBills + paymentBillDetail + anomalies bi-directional search!
-    // 4a. Standard checkout order linked to settled cart intent (gateway_order_no = 201769-03, intent_no = i3.intent_no)
+    // 4a. Standard checkout order linked to settled cart intent (gateway_order_no = 201771-03, intent_no = i3.intent_no)
     await pool.query(`INSERT INTO "order"(id, display_id, status, email, currency_code, metadata)
       VALUES ('ord_cart_live', 201900, 'pending', 'ada@example.test', 'usd', $1)`,
-      [JSON.stringify({ gateway_order_no: '201769-03', gateway_base_order_no: '201769' })])
+      [JSON.stringify({ gateway_order_no: '201771-03', gateway_base_order_no: '201771' })])
     await pool.query(`INSERT INTO order_cart(order_id, cart_id) VALUES ('ord_cart_live', 'cart_pg17_live')`)
     await pool.query(`INSERT INTO payment_collection(id, amount, captured_amount, currency_code) VALUES ('pc_cart_1', 299, 299, 'usd')`)
     await pool.query(`INSERT INTO order_payment_collection(order_id, payment_collection_id) VALUES ('ord_cart_live', 'pc_cart_1')`)
@@ -443,18 +467,18 @@ async function main() {
       grant: { enabled: true, super_admin: true, pages: ['invoices', 'orders', 'custom-orders'], create_invoices: true, manage_payment_limit: true },
     }
 
-    // Search standard checkout by 6-digit gateway_order_no (201769), retry (201769-03), historical intent_no (i3.intent_no), and PSP tx
-    for (const q of ['201769', '201769-03', i3.intent_no, 'OC_PG17_TX_1']) {
+    // Search standard checkout by 6-digit gateway_order_no (201771), retry (201771-03), historical intent_no (i3.intent_no), and PSP tx
+    for (const q of ['201771', '201771-03', i3.intent_no, 'OC_PG17_TX_1']) {
       const res = await listPaymentBills(access, { q })
       assert.equal(res.items.length, 1, `Expected 1 hit for standard_checkout search "${q}", got ${res.items.length}`)
       assert.equal(res.items[0].source, 'standard_checkout')
-      assert.equal(res.items[0].gateway_order_no, '201769-03')
+      assert.equal(res.items[0].gateway_order_no, '201771-03')
       assert.equal(res.items[0].intent_no, i3.intent_no)
     }
     const cartDetail = await paymentBillDetail(access, { source: 'standard_checkout', ref: '201900' })
-    assert.equal(cartDetail.gateway_order_no, '201769-03')
+    assert.equal(cartDetail.gateway_order_no, '201771-03')
     assert.equal(cartDetail.intent_no, i3.intent_no)
-    assert.equal(cartDetail.payments[0]?.gateway_order_no, '201769-03')
+    assert.equal(cartDetail.payments[0]?.gateway_order_no, '201771-03')
 
     // Search manual invoice by retry gateway_order_no (201755-02), #201755-02, historical d4u_pi_..., CD number, and PSP capture ID
     for (const q of ['201755-02', '#201755-02', histIntentNo, 'CD26DEC1730', '#201755', 'PP_CAP_201755']) {

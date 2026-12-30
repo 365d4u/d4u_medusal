@@ -274,7 +274,7 @@ export class UnifiedPaymentCore {
   private async webhook(family:string,no:string,notice:GatewayNotification) {
     const {rows:[i]}=await this.ctx.pool.query<Intent>(
       family==='ocean'
-        ? 'SELECT * FROM d4u_payment_intent WHERE business_env=$1 AND (gateway_order_no=$2 OR intent_no=$2)'
+        ? "SELECT * FROM d4u_payment_intent WHERE business_env=$1 AND channel<>'paypal' AND (gateway_order_no=$2 OR intent_no=$2)"
         : 'SELECT * FROM d4u_payment_intent WHERE business_env=$1 AND intent_no=$2',
       [this.env,no])
     if (!i || (i.channel==='paypal')!==(family==='paypal')) absent()

@@ -112,6 +112,25 @@ test('Item 1032: allocateGatewayOrderNo handles invoice, Woo 6-digit, legacy oce
   const nativeCart = await allocateGatewayOrderNo(conn, 'test', { type: 'cart', id: 'cart_native', display: 'cart_native', plan: {} })
   assert.deepEqual(nativeCart, { baseOrderNo: '201757', gatewayOrderNo: '201757', seq: 1 })
 
+  // 5b. P0-1: custom_order binds target_ref to order.version so same-tranche retries reuse base_order_no
+  //     (-02) while a subsequent tranche after settlement (version incremented) gets a fresh 6-digit base_order_no!
+  const coV1Attempt1 = await allocateGatewayOrderNo(conn, 'test', {
+    type: 'custom_order', id: 'co_multi_1', display: 'CO_1', plan: { versions: { co_multi_1: 1 } },
+  })
+  assert.deepEqual(coV1Attempt1, { baseOrderNo: '201758', gatewayOrderNo: '201758', seq: 1 })
+  const coV1Retry = await allocateGatewayOrderNo(conn, 'test', {
+    type: 'custom_order', id: 'co_multi_1', display: 'CO_1', plan: { versions: { co_multi_1: 1 } },
+  })
+  assert.deepEqual(coV1Retry, { baseOrderNo: '201758', gatewayOrderNo: '201758-02', seq: 2 })
+  const coV2Attempt1 = await allocateGatewayOrderNo(conn, 'test', {
+    type: 'custom_order', id: 'co_multi_1', display: 'CO_1', plan: { versions: { co_multi_1: 2 } },
+  })
+  assert.deepEqual(coV2Attempt1, { baseOrderNo: '201759', gatewayOrderNo: '201759', seq: 1 })
+  const coV2Retry = await allocateGatewayOrderNo(conn, 'test', {
+    type: 'custom_order', id: 'co_multi_1', display: 'CO_1', plan: { versions: { co_multi_1: 2 } },
+  })
+  assert.deepEqual(coV2Retry, { baseOrderNo: '201759', gatewayOrderNo: '201759-02', seq: 2 })
+
   // 6. Toggle disabled returns null
   const disabled = await allocateGatewayOrderNo(conn, 'test', { type: 'cart', id: 'cart_off', display: 'cart_off', plan: {} }, {
     UNIFIED_PAYMENT_READABLE_ORDER_NO_ENABLED: 'false',
@@ -262,17 +281,35 @@ test('Item 1032: Oceanpayment & PayPal gateway payloads, DB-first oceanReference
   assert.equal(await oceanReference('d4u_ci_11111111-1111-1111-1111-111111111111', conn), undefined)
 
   // 2. Retry same cart on PayPal -> gateway_order_no = 201756-02, PayPal invoice_id = 201756 (pure 6 digits!), custom_id = d4u_pi_...
+  //    P0-2: oceanReference MUST filter channel <> 'paypal' so PayPal intents never hijack Oceanpayment webhook routing!
   const v2 = await core.create({
     version: 1, platform: 'web', channel: 'paypal', target: { kind: 'cart', cart_id: 'cart_1032_a' },
     target_revision: 'r1', currency_code: 'usd', amount_cents: 15000,
   }, 'idem-2')
   const row2 = (await db.query('SELECT intent_no, gateway_order_no FROM d4u_payment_intent WHERE id=$1', [v2.ref])).rows[0] as any
   assert.equal(row2.gateway_order_no, '201756-02')
-  assert.equal(await oceanReference('201756-02', conn), row2.intent_no)
+  assert.equal(await oceanReference('201756-02', conn), undefined, 'PayPal intent must not be routed by oceanReference')
   assert.equal(paypalCreateBodies.length, 1)
   assert.equal(paypalCreateBodies[0].purchase_units[0].invoice_id, '201756')
   assert.equal(paypalCreateBodies[0].purchase_units[0].custom_id, row2.intent_no)
   assert.equal(paypalRequestIds[0], sha256(row2.intent_no).slice(0, 32))
+
+  // Verify cancelled unified PayPal invoice intent does NOT intercept legacy native Oceanpayment webhook for invoice 201755
+  await db.query(`INSERT INTO d4u_payment_intent(
+    id, business_env, intent_no, gateway_order_no, target_type, target_id, target_display_ref, target_revision,
+    resource_keys, plan_json, payer_email, channel, provider_id, amount_cents, currency_code,
+    status, idempotency_key, request_fingerprint, payment_config_version, return_until, capability_hash,
+    platform, expires_at
+  ) VALUES (
+    'upi_pp_cancelled_inv', 'test', 'd4u_pi_0000111122223333444455556666', '201755', 'invoice', 'ord_201755', '201755', 'rev',
+    ARRAY['invoice:ord_201755'], '{}'::jsonb, 'buyer@example.test', 'paypal', 'pp_paypal_paypal', 15000, 'usd',
+    'cancelled', 'ik-pp-cancel', 'fp-pp-cancel', 0, now()+interval '1 hour', 'cap-pp', 'web', now()+interval '1 hour'
+  )`)
+  assert.equal(
+    await oceanReference('201755', conn),
+    undefined,
+    'Cancelled unified PayPal invoice 201755 must not hijack legacy native Oceanpayment webhook'
+  )
 
   // 3. PayPal DUPLICATE_INVOICE_ID on a Cart (non-invoice target carrying invoice_id) -> manual_review_required
   activeQuote = makeCartQuote('cart_1032_dup')
@@ -467,4 +504,125 @@ test('Item 1032: parseBillQuery and billItem preserve gateway_order_no / intent_
   }, { enabled: true, super_admin: true, pages: ['orders'], create_invoices: false, manage_payment_limit: false })
   assert.equal(item.gateway_order_no, '201756-02')
   assert.equal(item.intent_no, 'd4u_pi_8a988f916157ce22859566291537')
+})
+
+test('Item 1032 P0-1 & P0-2: custom_order multi-tranche PayPal allocates distinct invoice_id per order.version and Ocean route falls through past cancelled PayPal intent', async (t) => {
+  const db = new PGlite()
+  const oldEnv = process.env
+  t.after(async () => {
+    process.env = oldEnv
+    await db.close()
+  })
+  process.env = {
+    ...oldEnv,
+    BUSINESS_ENVIRONMENT: 'test',
+    COOKIE_SECRET: 'cookie-p0-fix',
+    UNIFIED_PAYMENT_CARD_ENABLED: 'true',
+    PAYPAL_ENABLED: 'true',
+    PAYPAL_ENVIRONMENT: 'sandbox',
+    PAYPAL_CLIENT_ID: 'pp-id',
+    PAYPAL_CLIENT_SECRET: 'pp-sec',
+    PAYPAL_WEBHOOK_ID: 'pp-wh',
+  }
+  await applyMigrations(db)
+  await db.exec(`CREATE SEQUENCE public.order_display_id_seq START WITH 201850 INCREMENT BY 1`)
+  await db.exec(`
+    CREATE TABLE d4u_custom_payment_intent (
+      id text PRIMARY KEY, intent_no text, payment_card_id text, custom_order_id text,
+      selected_order_ids_json jsonb DEFAULT '[]'::jsonb, order_versions_json jsonb DEFAULT '{}'::jsonb,
+      status text, failure_code text, provider_payment_id text, provider_session_id text,
+      capture_lease_until timestamptz, captured_at timestamptz, verified_capture_json jsonb,
+      settlement_receipt_json jsonb, gateway_session_json jsonb, updated_at timestamptz DEFAULT now(), deleted_at timestamptz
+    );
+    CREATE TABLE d4u_custom_payment_card (
+      id text PRIMARY KEY, status text, paid_at timestamptz, receipt_json jsonb, provider_payment_id text
+    );
+    CREATE TABLE d4u_custom_payment_tranche (payment_card_id text);
+    CREATE TABLE d4u_custom_refund (payment_intent_id text);
+    CREATE TABLE d4u_payment_gateway_evidence (
+      business_env text NOT NULL, gateway_family text NOT NULL, psp_transaction_id text NOT NULL,
+      target_type text NOT NULL, target_ref text NOT NULL, session_id text NOT NULL,
+      amount_minor bigint NOT NULL, currency_code text NOT NULL, allocation_status text NOT NULL,
+      note text, created_at timestamptz DEFAULT now(), updated_at timestamptz DEFAULT now(),
+      PRIMARY KEY (business_env, gateway_family, psp_transaction_id)
+    );
+  `)
+
+  const query = async (sql: string, args?: unknown[]) => {
+    if (sql.startsWith('INSERT INTO d4u_payment_contact')) return { rows: [{}] }
+    const res = await db.query(sql, args)
+    return { ...res, command: sql }
+  }
+  const pool = { query, connect: async () => ({ query, release() {} }) } as any
+
+  const paidInvoices = new Set<string>()
+  const createdInvoiceIds: string[] = []
+  let ppSeq = 0
+  const transport: typeof fetch = async (url, init) => {
+    const s = String(url)
+    if (s.includes('/v1/oauth2/token')) return Response.json({ access_token: 'tok', expires_in: 3600 })
+    if (s.endsWith('/v2/checkout/orders') && init?.method === 'POST') {
+      const body = JSON.parse(String(init.body))
+      const invId = body.purchase_units[0].invoice_id
+      createdInvoiceIds.push(invId)
+      if (paidInvoices.has(invId)) {
+        return Response.json(
+          { name: 'UNPROCESSABLE_ENTITY', details: [{ issue: 'DUPLICATE_INVOICE_ID' }] },
+          { status: 422 }
+        )
+      }
+      const id = `PPCO${++ppSeq}`
+      return Response.json({
+        id, status: 'PAYER_ACTION_REQUIRED',
+        purchase_units: [{ ...body.purchase_units[0], payee: { merchant_id: 'M1' } }],
+        links: [{ rel: 'payer-action', href: `https://www.sandbox.paypal.com/checkoutnow?token=${id}` }],
+      })
+    }
+    return Response.json({ id: 'PPCO1', status: 'COMPLETED' })
+  }
+  const gateway = new UnifiedPspGateway('8.8.8.8', createCustomPaymentGateway({
+    transport, assertEnabled: async () => {}, connections: async () => environmentConnections(),
+    storefront: 'https://shop.example.test', backend: 'https://api.example.test',
+  }))
+  gateway.channels = async () => ['paypal']
+
+  const addr = { first_name: 'A', last_name: 'B', address_1: '1 St', city: 'NY', province: 'NY', postal_code: '10001', country_code: 'us', phone: '+12125552345' }
+  let orderVersion = 1
+  const makeCoQuote = (): Quote => ({
+    type: 'custom_order', id: 'co_p0_1', display: 'CO_P0_1', revision: 'rev-v' + orderVersion,
+    cents: 50000, currency: 'usd', resources: ['custom:co_p0_1'],
+    plan: { selected: ['co_p0_1'], versions: { co_p0_1: orderVersion } },
+    contact: { email: 'buyer@example.test', billing_address: addr, shipping_address: addr, same_address: true },
+  })
+  const core = new UnifiedPaymentCore({
+    pool, secret: 'cookie-p0-fix', gateway, publish: async () => {},
+    adapter: () => ({ resolve: async () => makeCoQuote(), validate: async () => {}, fulfill: async () => ({ display: 'CO_P0_1' }) } as any),
+  })
+
+  // Tranche 1 (order.version = 1) -> PayPal invoice_id = '201850', settles -> mark '201850' paid in PayPal & bump order.version = 2
+  const t1 = await core.create({
+    version: 1, platform: 'web', channel: 'paypal',
+    target: { kind: 'custom_order', custom_order_id: 'co_p0_1', amount_cents: 50000 },
+    target_revision: 'rev-v1', currency_code: 'usd', amount_cents: 50000,
+  }, 'co-t1')
+  assert.equal(t1.status, 'awaiting_customer')
+  assert.equal(createdInvoiceIds[0], '201850')
+  paidInvoices.add('201850')
+  await db.query(
+    `UPDATE d4u_payment_intent SET status='settled', provider_payment_id='CAP1',
+       verified_capture_json='{"provider_payment_id":"CAP1","captured_amount_cents":50000,"currency_code":"usd","payment_method":"paypal_ppcp"}'::jsonb,
+       captured_at=now(), settled_at=now(), settlement_receipt_json='{"display_ref":"CO_P0_1","paid_at":"2026-12-30T00:00:00.000Z"}'::jsonb
+     WHERE id=$1`,
+    [t1.ref]
+  )
+
+  // Tranche 2 (order.version = 2) -> gets fresh base_order_no '201851', zero DUPLICATE_INVOICE_ID lock!
+  orderVersion = 2
+  const t2 = await core.create({
+    version: 1, platform: 'web', channel: 'paypal',
+    target: { kind: 'custom_order', custom_order_id: 'co_p0_1', amount_cents: 50000 },
+    target_revision: 'rev-v2', currency_code: 'usd', amount_cents: 50000,
+  }, 'co-t2')
+  assert.equal(t2.status, 'awaiting_customer')
+  assert.equal(createdInvoiceIds[1], '201851')
 })

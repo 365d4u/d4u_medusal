@@ -109,8 +109,12 @@ export async function allocateGatewayOrderNo(
   if (!(await hasTargetRefTable(db))) return null
 
   const forceFirstSuffix = q.type === 'invoice' && q.plan?.legacyWoo === true && /^1\d{5}$/.test(String(q.display).trim())
+  const customOrderVersion = q.type === 'custom_order' ? q.plan?.versions?.[q.id] : undefined
+  const refTargetId = q.type === 'custom_order' && customOrderVersion != null
+    ? `${q.id}:v${customOrderVersion}`
+    : q.id
 
-  const reused = await incrementExistingTarget(db, businessEnv, q.type, q.id)
+  const reused = await incrementExistingTarget(db, businessEnv, q.type, refTargetId)
   if (reused) {
     const gatewayOrderNo = formatGatewayOrderNo(reused.baseOrderNo, reused.seq, forceFirstSuffix)
     return { baseOrderNo: reused.baseOrderNo, gatewayOrderNo, seq: reused.seq }
@@ -145,7 +149,7 @@ export async function allocateGatewayOrderNo(
        VALUES ($1, $2, $3, $4, 2, now(), now())
        ON CONFLICT DO NOTHING
        RETURNING base_order_no, next_seq`,
-      [businessEnv, q.type, q.id, candidate]
+      [businessEnv, q.type, refTargetId, candidate]
     )
     if (saved) {
       const seq = Number(saved.next_seq) - 1
@@ -156,7 +160,7 @@ export async function allocateGatewayOrderNo(
         seq,
       }
     }
-    const raced = await incrementExistingTarget(db, businessEnv, q.type, q.id)
+    const raced = await incrementExistingTarget(db, businessEnv, q.type, refTargetId)
     if (raced) {
       return {
         baseOrderNo: raced.baseOrderNo,

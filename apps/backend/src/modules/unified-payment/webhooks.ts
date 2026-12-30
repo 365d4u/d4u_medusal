@@ -16,7 +16,7 @@ export async function oceanReference(no:unknown,db?:Connection) {
   try {
     const {rows}=await (db??database(process.env.DATABASE_URL!)).query(
       `SELECT intent_no FROM d4u_payment_intent
-       WHERE business_env=$1 AND (gateway_order_no=$2 OR intent_no=$2) LIMIT 2`,
+       WHERE business_env=$1 AND channel<>'paypal' AND (gateway_order_no=$2 OR intent_no=$2) LIMIT 2`,
       [businessEnvironment(),no])
     if (rows.length>1) throw new PaymentError('AMBIGUOUS_REFERENCE')
     return rows[0]?.intent_no as string|undefined
