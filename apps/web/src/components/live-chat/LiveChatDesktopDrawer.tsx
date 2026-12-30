@@ -63,6 +63,7 @@ export function LiveChatDesktopDrawer() {
     >
       <OmniLiveChat
         variant="drawer"
+        focusMessageId={liveChat.pendingFocusMessageId}
         tokenManager={liveChat.tokenManager}
         enabled={liveChat.enabled}
         initialProductContext={liveChat.pendingProductContext}

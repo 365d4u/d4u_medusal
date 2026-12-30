@@ -3,11 +3,14 @@
 import { useEffect, useState } from 'react'
 import type { ChatNoticeResponse } from '@d4u/contracts/live-chat-outbound'
 import { logoutAccount, requestChatNoticeCode, verifyChatNoticeCode } from '@/lib/account-api'
-import { readChatNotice, rememberChatFocus } from '@/lib/chat-notice'
+import { readChatNotice, rememberChatFocus, rememberNoticeHandoff } from '@/lib/chat-notice'
+import { isLiveChatFeatureEnabled } from '@/lib/live-chat'
 
 const action = 'inline-block rounded-full bg-[#0b0b0b] px-6 py-3 text-sm font-medium text-white disabled:opacity-50'
 
 export function ChatNoticeClient({ token }: { token: string }) {
+  const liveChatEnabled = isLiveChatFeatureEnabled()
+  const [handoffFallback, setHandoffFallback] = useState(!liveChatEnabled)
   const [notice, setNotice] = useState<ChatNoticeResponse | null>(null)
   const [sent, setSent] = useState(false)
   const [code, setCode] = useState('')
@@ -15,7 +18,23 @@ export function ChatNoticeClient({ token }: { token: string }) {
   const [error, setError] = useState('')
   const [revision, setRevision] = useState(0)
 
+  // Seamless homepage entry: write one-shot handoff strictly to sessionStorage
+  // (never localStorage, never URL query params, never SSR/GET exchange) and replace to clean `/`.
   useEffect(() => {
+    if (!liveChatEnabled) {
+      setHandoffFallback(true)
+      return
+    }
+    const stored = rememberNoticeHandoff(token)
+    if (stored) {
+      window.location.replace('/')
+    } else {
+      setHandoffFallback(true)
+    }
+  }, [liveChatEnabled, token])
+
+  useEffect(() => {
+    if (!handoffFallback) return
     const controller = new AbortController()
     setNotice(null)
     setError('')
@@ -31,7 +50,7 @@ export function ChatNoticeClient({ token }: { token: string }) {
       if (!controller.signal.aborted) setError('We couldn’t open your message. Please try again.')
     })
     return () => controller.abort()
-  }, [token, revision])
+  }, [handoffFallback, token, revision])
 
   async function submit(step: 'switch' | 'send' | 'verify') {
     if (busy) return
@@ -54,6 +73,17 @@ export function ChatNoticeClient({ token }: { token: string }) {
     } finally {
       setBusy(false)
     }
+  }
+
+  if (!handoffFallback) {
+    return (
+      <main className="grid min-h-[65dvh] place-items-center bg-[#ffffff] px-5 py-12 text-[#0b0b0b]">
+        <section className="w-full max-w-sm space-y-4 rounded-2xl border border-[#dfd9cf] bg-[#ffffff] p-8 text-center text-sm leading-relaxed">
+          <h1 className="font-serif-luxury text-3xl text-[#0b0b0b]">Your order update</h1>
+          <p role="status" className="text-[#5c564e]">Opening your conversation…</p>
+        </section>
+      </main>
+    )
   }
 
   return (

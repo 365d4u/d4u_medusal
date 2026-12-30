@@ -18,6 +18,10 @@ import {
   subscribeContactMenuOpened,
 } from '@/lib/floating-contact-bus'
 import {
+  consumeNoticeHandoff,
+  type NoticeHandoffPayload,
+} from '@/lib/chat-notice'
+import {
   LiveChatTokenManager,
   applyStreamEvent,
   buildMessagesUrlWithContext,
@@ -108,6 +112,14 @@ const LiveChatDesktopDrawer = dynamic(
   }
 )
 
+const NoticeLiveChatDrawer = dynamic(
+  () => import('./NoticeLiveChatDrawer').then((mod) => mod.NoticeLiveChatDrawer),
+  {
+    ssr: false,
+    loading: () => <LiveChatDrawerLoadingShell />,
+  }
+)
+
 export interface LiveChatContextValue {
   availability: LiveChatAvailability
   enabled: boolean
@@ -115,6 +127,7 @@ export interface LiveChatContextValue {
   unreadCount: number
   drawerOpen: boolean
   pendingProductContext: LiveChatProductContext | null
+  pendingFocusMessageId: string | null
   tokenManager: LiveChatTokenManager
   desktopNotificationsState: DesktopNotificationUiState
   messageSoundEnabled: boolean
@@ -169,6 +182,9 @@ function LiveChatProviderInner({ children }: { children: ReactNode }) {
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [pendingProductContext, setPendingProductContext] =
     useState<LiveChatProductContext | null>(null)
+  const [pendingFocusMessageId, setPendingFocusMessageId] = useState<string | null>(null)
+  const [activeNoticeHandoff, setActiveNoticeHandoff] =
+    useState<NoticeHandoffPayload | null>(null)
   const [browserPathname, setBrowserPathname] = useState<string | null>(null)
   const [isDocumentHidden, setIsDocumentHidden] = useState(false)
   const [activeToast, setActiveToast] = useState<OmniChatMessage | null>(null)
@@ -242,13 +258,30 @@ function LiveChatProviderInner({ children }: { children: ReactNode }) {
   const onFullScreenMessagesRouteRef = useRef(onFullScreenMessagesRoute)
   onFullScreenMessagesRouteRef.current = onFullScreenMessagesRoute
 
-  // Never keep desktop drawer or in-page toast open on payment routes or full-screen messages pages.
+  // Never keep desktop drawer, notice drawer, or in-page toast open on payment routes or full-screen messages pages.
   useEffect(() => {
     if (onPaymentRoute || onFullScreenMessagesRoute) {
       setDrawerOpen(false)
+      setActiveNoticeHandoff(null)
+      setPendingFocusMessageId(null)
       setActiveToast(null)
     }
   }, [onPaymentRoute, onFullScreenMessagesRoute])
+
+  // Pick up one-shot sessionStorage notice handoff on storefront entry (e.g. clean `/`)
+  // and auto-open the 5-state homepage Live Chat notice drawer.
+  useEffect(() => {
+    if (onPaymentRoute || onFullScreenMessagesRoute || onIsolatedNoProbeRoute) {
+      return
+    }
+    const handoff = consumeNoticeHandoff()
+    if (!handoff) return
+    setActiveToast(null)
+    setDrawerOpen(false)
+    setPendingFocusMessageId(null)
+    notifyContactMenuOpened('live_chat_drawer')
+    setActiveNoticeHandoff(handoff)
+  }, [onFullScreenMessagesRoute, onIsolatedNoProbeRoute, onPaymentRoute, pathname])
 
   useEffect(() => {
     if (drawerOpen) {
@@ -283,6 +316,7 @@ function LiveChatProviderInner({ children }: { children: ReactNode }) {
     setAvailabilitySync('guest')
     resetUnreadCount()
     setDrawerOpen(false)
+    setPendingFocusMessageId(null)
     setActiveToast(null)
   }, [resetUnreadCount, setAvailabilitySync, tokenManager])
 
@@ -407,6 +441,7 @@ function LiveChatProviderInner({ children }: { children: ReactNode }) {
   useEffect(() => {
     return subscribeContactMenuOpened('live_chat_drawer', () => {
       setDrawerOpen(false)
+      setActiveNoticeHandoff(null)
     })
   }, [])
 
@@ -524,6 +559,8 @@ function LiveChatProviderInner({ children }: { children: ReactNode }) {
       if (safeContext) {
         setPendingProductContext(safeContext)
       }
+      setActiveNoticeHandoff(null)
+      setPendingFocusMessageId(null)
       setActiveToast(null)
       notifyContactMenuOpened('live_chat_drawer')
       setDrawerOpen(true)
@@ -853,7 +890,26 @@ function LiveChatProviderInner({ children }: { children: ReactNode }) {
 
   const closeLiveChat = useCallback(() => {
     setDrawerOpen(false)
+    setPendingFocusMessageId(null)
   }, [])
+
+  const closeNoticeDrawer = useCallback(() => {
+    setActiveNoticeHandoff(null)
+  }, [])
+
+  const upgradeNoticeToAuthenticatedDrawer = useCallback(
+    (focusMessageId: string | null) => {
+      setActiveNoticeHandoff(null)
+      if (onPaymentRouteRef.current || onFullScreenMessagesRouteRef.current) {
+        return
+      }
+      setPendingFocusMessageId(focusMessageId)
+      setActiveToast(null)
+      notifyContactMenuOpened('live_chat_drawer')
+      setDrawerOpen(true)
+    },
+    []
+  )
 
   const toggleLiveChatDrawer = useCallback(() => {
     if (availabilityRef.current !== 'enabled') return
@@ -935,6 +991,7 @@ function LiveChatProviderInner({ children }: { children: ReactNode }) {
       unreadCount,
       drawerOpen,
       pendingProductContext,
+      pendingFocusMessageId,
       tokenManager,
       desktopNotificationsState,
       messageSoundEnabled,
@@ -956,6 +1013,7 @@ function LiveChatProviderInner({ children }: { children: ReactNode }) {
       unreadCount,
       drawerOpen,
       pendingProductContext,
+      pendingFocusMessageId,
       tokenManager,
       desktopNotificationsState,
       messageSoundEnabled,
@@ -981,6 +1039,7 @@ function LiveChatProviderInner({ children }: { children: ReactNode }) {
       availability === 'enabled' &&
       !onPaymentRoute &&
       !drawerOpen &&
+      !activeNoticeHandoff &&
       !onFullScreenMessagesRoute ? (
         <LiveChatToast
           message={activeToast}
@@ -996,6 +1055,13 @@ function LiveChatProviderInner({ children }: { children: ReactNode }) {
           const DrawerComponent = resolvedDrawerComponent ?? LiveChatDesktopDrawer
           return <DrawerComponent />
         })()
+      ) : null}
+      {activeNoticeHandoff && !drawerOpen && !onPaymentRoute && !onFullScreenMessagesRoute ? (
+        <NoticeLiveChatDrawer
+          handoff={activeNoticeHandoff}
+          onClose={closeNoticeDrawer}
+          onUpgradeToAuthenticated={upgradeNoticeToAuthenticatedDrawer}
+        />
       ) : null}
     </LiveChatContext.Provider>
   )
