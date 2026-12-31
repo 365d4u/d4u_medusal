@@ -13,7 +13,7 @@ const { values } = parseArgs({ options: {
   'base-url': { type: 'string', default: 'https://madmin.365d4u.com/cli' },
   'out-dir': { type: 'string', default: join(root, '../../artifacts/cli-dist') },
   'min-version': { type: 'string', default: defaultMinimum },
-  'upgrade-message': { type: 'string', default: 'v0.16.0 新增 d4u pay 手工收款账单全流程（create/list/get/link/resend/void）及 d4u-pay Skill。' },
+  'upgrade-message': { type: 'string', default: 'v0.17.0 支持 d4u banner 本地压缩图片和视频、直传 R2 并排期上架。' },
 } })
 const url = new URL(values['base-url'])
 const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
@@ -56,7 +56,7 @@ try {
   if (!existsSync(join(pkg, 'skills/d4u-pay/SKILL.md'))) throw new Error('Missing d4u-pay Skill')
   const readme = readFileSync(join(root, 'README.md'), 'utf8').replaceAll('\r\n', '\n').split(/^## /m)
   writeFileSync(join(pkg, 'README.md'), readme.filter((part, i) =>
-    !i || /^(收款账单|埋点规则|Pins|Stories|分类页|一分钟上手|升级与 Codex Skills)\n/.test(part)).join('## '))
+    !i || /^(首页 Banner|收款账单|埋点规则|Pins|Stories|分类页|一分钟上手|升级与 Codex Skills)\n/.test(part)).join('## '))
   npm('pack', pkg, '--ignore-scripts', '--pack-destination', stage)
   const packed = join(stage, '365d4u-cli-' + version + '.tgz')
   const sha256 = hash(packed)

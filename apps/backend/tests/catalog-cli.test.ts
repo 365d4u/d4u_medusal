@@ -189,6 +189,11 @@ test('catalog rejects old or missing versions before IAM and reports the configu
   process.env.D4U_CLI_MIN_VERSION = '0.14.0'
   assert.equal((await call('products/upsert')).code, 426)
   assert.equal((await call('whoami', {}, {}, one, '0.14.0')).code, 200)
+  process.env.D4U_CLI_MIN_VERSION = D4U_CLI_LATEST_VERSION
+  const previous = await call('whoami', {}, {}, one, '0.16.0')
+  assert.equal(previous.code, 426)
+  assert.equal(previous.data.min_version, D4U_CLI_LATEST_VERSION)
+  assert.equal((await call('whoami', {}, {}, one, D4U_CLI_LATEST_VERSION)).code, 200)
 })
 
 test('CLI PKCE login, single-use handoff, local inherited RBAC, session isolation and logout', async t => {
@@ -1136,7 +1141,7 @@ test('banner CLI restricts settings access, audits the IAM principal and conflic
     const req: any = {
       originalUrl:'/admin/catalog-cli/banners', method: body ? 'POST' : 'GET', body,
       get:(name:string) => name === 'Authorization' ? 'Bearer '+one :
-        name.toLowerCase() === 'x-d4u-cli-command' ? body ? 'banner add' : 'banner list' : '0.16.0',
+        name.toLowerCase() === 'x-d4u-cli-command' ? body ? 'banner add' : 'banner list' : D4U_CLI_LATEST_VERSION,
     }
     const res = Object.assign(new EventEmitter(), response(), {statusCode:200})
     let allowed = false
@@ -1171,7 +1176,7 @@ async function bannerMedia(action: 'prepare' | 'complete', body: object, token =
   const req: any = {
     method: 'POST', originalUrl: '/admin/catalog-cli/banners/media/' + action, body,
     get: (name: string) => name === 'Authorization' ? token && 'Bearer ' + token :
-      name.toLowerCase() === 'x-d4u-cli-command' ? 'banner upload' : '0.16.0',
+      name.toLowerCase() === 'x-d4u-cli-command' ? 'banner upload' : D4U_CLI_LATEST_VERSION,
   }
   const res = Object.assign(new EventEmitter(), response(), { statusCode: 200 })
   let allowed = false

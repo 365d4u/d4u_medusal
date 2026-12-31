@@ -69,7 +69,7 @@ function makeWorkspace(t, baseUrl, extraConfig) {
 
 test('pay create: single-item, items.json, dry-run, USD validation, pay.short config & --no-short, AI header, and SHORT_UNAVAILABLE exit 0', async t => {
   const { baseUrl, requests } = await startServer(t, (req, res) => {
-    assert.equal(req.headers['x-d4u-cli-version'], '0.16.0')
+    assert.equal(req.headers['x-d4u-cli-version'], '0.17.0')
     assert.equal(req.headers['x-d4u-cli-command'], 'pay create')
     assert.equal(req.headers.authorization, 'Bearer ' + SECRET_TOKEN)
     if (req.body.dry_run) {
@@ -443,7 +443,7 @@ test('network retry discipline: create retries with same Idempotency-Key & repor
       }
       if (mode === '426') {
         return Response.json({
-          code: 'CLI_UPGRADE_REQUIRED', min_version: '0.17.0', latest_version: '0.17.0',
+          code: 'CLI_UPGRADE_REQUIRED', min_version: '0.18.0', latest_version: '0.18.0',
           message: 'Please upgrade'
         }, { status: 426 })
       }
