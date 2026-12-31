@@ -48,14 +48,16 @@ async function scan(db:Pool) {
         scanned++
         const queued = await websiteTransaction(db,async tx=>{
           // Lock before looking for the first receipt, including when neither file exists yet.
-          await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[file.content_hash])
+          await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[JSON.stringify([order,stage,file.content_hash])])
           const {rows:[prev]} = await tx.query(`SELECT * FROM d4u_pds_media_file
             WHERE drive_id=$1 AND pds_file_id=$2 FOR UPDATE`,[drive,file.file_id])
           if (prev && prev.source_updated_at > new Date(file.updated_at)) return false
           const moved = prev && (prev.order_no!==order || prev.stage_bucket!==stage || prev.media_kind!==kind)
           if (!moved && prev?.last_error==='pds_recycle_bin' && prev.pds_sha1===file.content_hash &&
             prev.pds_revision_id===(file.revision_id ?? null) && +prev.source_updated_at===Date.parse(file.updated_at)) return false
-          if (!moved && prev?.pds_sha1===file.content_hash && !['skipped_ineligible','skipped_protected'].includes(prev.status)) return false
+          // Re-evaluate legacy cross-order blocks only when the source is seen again.
+          const retryShared = prev?.status==='needs_review' && prev.last_error==='shared_content'
+          if (!moved && !retryShared && prev?.pds_sha1===file.content_hash && !['skipped_ineligible','skipped_protected'].includes(prev.status)) return false
           // A converted duplicate remains terminal until the source changes.
           if (!moved && prev?.pds_sha1===file.content_hash && prev.r2_sha256 &&
             ['skipped_protected_admin_stage','same_order_duplicate'].includes(prev.last_error) &&
@@ -76,18 +78,13 @@ async function scan(db:Pool) {
             await queueCommit(tx,prev)
             return false
           }
-          if (status==='pending' && state) {
-            const {rows:matches} = await tx.query(`SELECT order_no,stage_bucket,status,stage_media_id,
+          if (status==='pending' && state && !published && !state.media.some(m=>m.source_system==='website_admin')) {
+            const {rows:matches} = await tx.query(`SELECT status,stage_media_id,
                 r2_sha256,media_kind,committed_url,committed_stamp FROM d4u_pds_media_file
               WHERE pds_sha1=$1 AND (drive_id,pds_file_id)<>($2,$3)
-                AND (order_no<>$4 OR status IN ('pending','processing','processed','committed'))`,
-              [file.content_hash,drive,file.file_id,order])
-            if (matches.some(r=>r.order_no!==order)) {
-              status='needs_review'
-              reason='shared_content'
-            } else if (!published && !state.media.some(m=>m.source_system==='website_admin') &&
-              matches.some(r=>r.stage_bucket===stage &&
-              (r.status!=='committed' || activeReceipt(state,r)))) {
+                AND order_no=$4 AND stage_bucket=$5 AND status IN ('pending','processing','processed','committed')`,
+              [file.content_hash,drive,file.file_id,order,stage])
+            if (matches.some(r=>r.status!=='committed' || activeReceipt(state,r))) {
               if (!moved && prev?.last_error==='same_order_duplicate' && prev.pds_sha1===file.content_hash) return false
               status='skipped_ineligible'
               reason='same_order_duplicate'

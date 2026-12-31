@@ -47,6 +47,8 @@ test('cloud backfill against isolated PG17 and JSON-only fake endpoints',async t
     tree[no(n)]=[]
     add(n,'id'+n)
   }
+  // Orders 4 and 5 share the same source and converted object.
+  tree[no(4)][0].content_hash=tree[no(5)][0].content_hash
   await old(1,'legacy_shipping_media')
   await old(2,'website_admin')
   await old(3,'croper',false)
@@ -134,6 +136,8 @@ test('cloud backfill against isolated PG17 and JSON-only fake endpoints',async t
     assert.deepEqual(downloads.sort(),['id4','second'])
     const rows=await media(4)
     assert.equal(rows.length,2)
+    const [other]=await media(5)
+    assert.ok(rows.some(r=>r.media_url===other.media_url && r.id!==other.id))
     assert.ok(rows.every(r=>r.source_system==='pds_order_media'))
     assert.ok((await receipts()).every(r=>r.status==='committed' && r.stage_media_id && r.r2_key && r.processor_slot===null))
     await run(true)

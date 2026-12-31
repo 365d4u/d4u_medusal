@@ -110,17 +110,6 @@ export async function commitVerified(tx:PoolClient, ref:z.infer<typeof stageRef>
     if (blocked) return stop(blocked.reason,blocked.status)
     if (!state) return
     const order = state.order.id
-    // Order locks cannot serialize two different orders publishing the same content.
-    // Acquire all content locks in one stable order before checking either fingerprint.
-    const urls = processed.map(f=>orderStageMediaOrigin+'/'+f.r2_key)
-    const hashes = processed.map(f=>f.pds_sha1)
-    await tx.query(`SELECT pg_advisory_xact_lock(k) FROM (
-      SELECT DISTINCT hashtextextended(value,1) k FROM unnest($1::text[]) AS t(value) ORDER BY k
-    ) locks`,[[...urls,...hashes]])
-    const {rows:conflicts} = await tx.query(`SELECT pds_sha1,committed_url AS url FROM d4u_pds_media_file
-        WHERE order_no<>$1 AND status='committed' AND (pds_sha1=ANY($2::text[]) OR committed_url=ANY($3::text[]))
-      UNION ALL SELECT NULL,media_url FROM d4u_order_stage_media
-        WHERE order_id IS DISTINCT FROM $4 AND media_url=ANY($3::text[])`,[order_no,hashes,urls,order])
     const digests = stageDigests(state)
     const admin = adminLatestAt(state)!==-Infinity
     const converted = new Set<string>()
@@ -128,22 +117,16 @@ export async function commitVerified(tx:PoolClient, ref:z.infer<typeof stageRef>
     const files:typeof processed = []
     // Linked overwrites take precedence over unlinked duplicates already in the queue.
     for (const f of [...processed].sort((a,b)=>Number(!!b.stage_media_id)-Number(!!a.stage_media_id))) {
-      const shared = conflicts.some(c=>c.pds_sha1===f.pds_sha1 || c.url===orderStageMediaOrigin+'/'+f.r2_key)
       const sameBatch = mode==='live' && converted.has(f.r2_sha256)
       const existing = digests.has(f.r2_sha256)
       const protectedFile = protectedByAdmin(state,f.source_updated_at) || (admin && (existing || sameBatch))
       // An unlinked source can still register a visible historical PDS import.
       const cannotBind = f.stage_media_id || state.media.some(m=>!m.is_visible)
-      if (protectedFile || sameBatch || (existing && cannotBind)) {
+      const sameSource = !f.stage_media_id && !f.committed_url && covered.has(f.pds_sha1)
+      if (protectedFile || sameBatch || sameSource || (existing && cannotBind)) {
         f.status = protectedFile ? 'skipped_protected' : 'skipped_ineligible'
         await tx.query('UPDATE d4u_pds_media_file SET status=$2,last_error=$3,updated_at=now() WHERE generation=$1',
           [f.generation,f.status,protectedFile?'skipped_protected_admin_stage':'same_order_duplicate'])
-        continue
-      }
-      if (shared || (!f.stage_media_id && !f.committed_url && covered.has(f.pds_sha1))) {
-        f.status = shared ? 'needs_review' : 'skipped_ineligible'
-        await tx.query('UPDATE d4u_pds_media_file SET status=$2,last_error=$3,updated_at=now() WHERE generation=$1',
-          [f.generation,f.status,shared?'shared_content':'same_order_duplicate'])
         continue
       }
       converted.add(f.r2_sha256)
@@ -221,8 +204,12 @@ export async function commitVerified(tx:PoolClient, ref:z.infer<typeof stageRef>
       const shared = receipts.length===1 && (await tx.query(
         'SELECT 1 FROM d4u_pds_media_file WHERE stage_media_id=$1 AND generation<>$2',
         [receipt.id,f.generation])).rowCount
-      if (receipts.length!==1 || (shared && (mode==='live' || f.stage_media_id))) {
-        await tx.query("UPDATE d4u_pds_media_file SET status='needs_review',last_error='shared_content',updated_at=now() WHERE generation=$1",[f.generation])
+      if (receipts.length!==1 || (shared && f.stage_media_id)) {
+        await tx.query("UPDATE d4u_pds_media_file SET status='needs_review',last_error='receipt_changed',updated_at=now() WHERE generation=$1",[f.generation])
+        continue
+      }
+      if (shared && mode==='live') {
+        await tx.query("UPDATE d4u_pds_media_file SET status='skipped_ineligible',last_error='same_order_duplicate',updated_at=now() WHERE generation=$1",[f.generation])
         continue
       }
       await tx.query(`UPDATE d4u_pds_media_file SET status='committed',stage_media_id=$2,committed_url=$3,

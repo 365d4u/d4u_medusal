@@ -114,3 +114,19 @@ test('factory estimates override stage and draft hints while CAD weights and pro
   assert.equal(classify('TE1', '实验室/TE1预估银重.jpg').stage, 'sketch')
   assert.equal(classify('TE1', '预估重量/排石确认.jpg').stage, 'cad')
 })
+
+test('identical sketch bytes share a storage key but have distinct order receipts',()=>{
+  const content_sha256='a'.repeat(64)
+  const plan=(order_no:string)=>{
+    const current={...state(),order:{...state().order,id:order_no,order_no}}
+    const item={order_no,stage:'sketch' as const,media_type:'image' as const,
+      content_sha256,byte_size:100,source_file_id:order_no,source_revision_id:'r1'}
+    const result=decide(current,[item,{...item,source_file_id:'copy'}],'pds_worker',new Map([[content_sha256,1]]))
+    assert.equal(result.duplicate_count,1)
+    assert.equal(result.plan?.items.length,1)
+    return result.plan!.items[0]
+  }
+  const a=plan(no), b=plan('CD25SEP0157')
+  assert.equal(a.r2_key,b.r2_key)
+  assert.notEqual(a.source_report_id,b.source_report_id)
+})

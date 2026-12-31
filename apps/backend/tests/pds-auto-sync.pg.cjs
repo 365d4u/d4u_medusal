@@ -29,10 +29,10 @@ test('isolated PG17 PDS Graphile pipeline',async t=>{
   assert.deepEqual(pipelineTasks(),[])
   assert.deepEqual(pdsCron(),[])
   process.env.TRACKING_DELIVERY_ENGINE='graphile_worker'
-  assert.deepEqual(pipelineTasks(),['tracking.deliver_outbox_event'])
+  assert.deepEqual(pipelineTasks(),['tracking.deliver_outbox_event','tracking.repair_outbox'])
   Object.assign(process.env,{PDS_AUTO_SYNC_ENABLED:'true',PDS_API_KEY:randomUUID(),
     MEDIA_PROCESSOR_HMAC_SECRET:randomUUID(),MEDIA_PROCESSOR_URL:'https://processor.test'})
-  assert.equal(pipelineTasks().length,5)
+  assert.equal(pipelineTasks().length,6)
   delete process.env.TRACKING_DELIVERY_ENGINE
   const tasks = websiteTasks(db)
   assert.equal(pipelineTasks().length,4)
@@ -646,7 +646,7 @@ test('isolated PG17 PDS Graphile pipeline',async t=>{
     assert.equal((await media('TE17')).length,2)
     assert.equal(downloads.filter(id=>id==='recycled').length,1)
   })
-  await t.test('concurrent scans admit one source per stage, cross-order SHA1 and output collisions stay blocked',async()=>{
+  await t.test('concurrent scans admit one source per stage, other orders can reuse the source and output',async()=>{
     await order('TE18')
     await order('TE19')
     add('TE18','original')
@@ -661,16 +661,20 @@ test('isolated PG17 PDS Graphile pipeline',async t=>{
     files.at(-1).content_hash=original.content_hash
     add('TE19','foreign')
     files.at(-1).content_hash=original.content_hash
+    await cycle()
+    const [other]=await media('TE19')
+    assert.equal(other.media_url,published.media_url)
+    assert.notEqual(other.id,published.id)
+    assert.equal((await receipt('foreign')).stage_media_id,other.id)
     add('TE19','foreign-output')
     files.at(-1).outputAlias=original.content_hash
     await cycle()
-    for (const id of ['duplicate','duplicate2','foreign','foreign-output']) {
+    for (const id of ['duplicate','duplicate2','foreign-output']) {
       const row=await receipt(id)
-      assert.deepEqual([row.status,row.last_error],id.startsWith('foreign')
-        ? ['needs_review','shared_content'] : ['skipped_ineligible','same_order_duplicate'])
+      assert.deepEqual([row.status,row.last_error],['skipped_ineligible','same_order_duplicate'])
       assert.equal(downloads.includes(id),id==='foreign-output')
     }
-    assert.deepEqual(await media('TE19'),[])
+    assert.deepEqual(await media('TE19'),[other])
     assert.deepEqual(await media('TE18'),[published])
     files.splice(files.indexOf(original)+1)
     original.content_hash=digest('overwrite','sha1')
@@ -678,6 +682,42 @@ test('isolated PG17 PDS Graphile pipeline',async t=>{
     const [updated]=await media('TE18')
     assert.equal(updated.id,published.id)
     assert.notEqual(updated.media_url,published.media_url)
+    assert.deepEqual(await media('TE19'),[other])
+  })
+  await t.test('CD25SEP0157 retains manual sketch V1 and imports three shared references into V2',async()=>{
+    const no='CD25SEP0157', at='2026-12-26T02:00:01Z'
+    await order(no,'website_admin')
+    await sql(`UPDATE d4u_order_stage_media SET created_at='2026-12-26 01:00Z',
+      updated_at='2026-12-26 01:00Z' WHERE order_id=$1`,[no])
+    const [manual]=await media(no)
+    await order('TE157')
+    for (let i=0;i<3;i++) add('TE157','ref'+i)
+    await cycle()
+    const refs=await media('TE157')
+    for (let i=0;i<3;i++) {
+      add(no,'reuse'+i,'初稿',at)
+      const hash=digest('ref'+i,'sha1')
+      if (i===0) files.at(-1).content_hash=hash.toUpperCase()
+      else files.at(-1).outputAlias=hash.toUpperCase()
+    }
+    await sql(`INSERT INTO d4u_pds_media_file(drive_id,pds_file_id,order_no,stage_bucket,pds_sha1,
+      original_name,media_kind,status,last_error) VALUES ('1070','reuse0',$1,'sketch',$2,
+      '初稿_01.jpg','image','needs_review','shared_content')`,[no,digest('ref0','sha1')])
+    await cycle()
+    const rows=await media(no)
+    assert.deepEqual(rows.filter(m=>m.version_no===1),[manual])
+    assert.equal(rows.length,4)
+    assert.deepEqual(rows.filter(m=>m.version_no===2 && m.source_system==='pds_order_media').map(m=>m.media_url).sort(),
+      refs.map(m=>m.media_url).sort())
+    for (let i=0;i<3;i++) assert.equal((await receipt('reuse'+i)).status,'committed')
+    await cycle()
+    assert.deepEqual(await media(no),rows)
+    const {deleteOrderStageMedia}=require('../.medusa/server/src/modules/customer-account/order-stage-media-actions')
+    const {websiteTransaction}=require('../.medusa/server/src/worker/enqueue')
+    await deleteOrderStageMedia({transaction:fn=>websiteTransaction(db,fn)},'TE157',refs[0].id,{actor_id:'staff'})
+    assert.equal((await media('TE157')).length,2)
+    assert.deepEqual(await media(no),rows)
+    files.splice(-6)
   })
   await t.test('orphaned linked and shared receipts do not inflate 4 + 4, real 8 + 4 still fails',async()=>{
     await order('TE20')

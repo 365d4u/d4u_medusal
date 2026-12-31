@@ -302,13 +302,11 @@ async function publish(db:Pool,group:Source[],stamp:string,outputs:Map<Source,Ou
       verified.add(row.generation)
     }
     await commitVerified(tx,{order_no:order,stage_bucket:stage},verified,'backfill')
-    const saved = await tx.query(`SELECT generation,status FROM d4u_pds_media_file
+    const saved = await tx.query(`SELECT generation FROM d4u_pds_media_file
       WHERE order_no=$1 AND stage_bucket=$2 AND generation=ANY($3::uuid[])
       AND ((status='committed' AND committed_url IS NOT NULL AND committed_stamp IS NOT NULL)
-        OR (status='needs_review' AND last_error='shared_content')
         OR (status='skipped_ineligible' AND last_error='same_order_duplicate'))`,[order,stage,[...verified]])
     if (saved.rowCount!==verified.size) throw Error('Incomplete stage')
-    if (saved.rows.some(r=>r.status==='needs_review')) return 'needs_review'
     return 'committed'
   })
 }
