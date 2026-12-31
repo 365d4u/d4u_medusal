@@ -153,8 +153,12 @@ test('template GET, preview, legacy fallback, optimistic edit and versioned rese
   const stage='order_progress_notice'
   const paramsStage={channel:'email',key:stage}
   const stagePreview=await http(admin.previewTemplate,'POST','templates/email/'+stage+'/preview',{},paramsStage)
-  assert.match(stagePreview.html,/Sketch · V2/)
-  assert.match(stagePreview.html,/Finished · V1/)
+  assert.match(stagePreview.html,/>Sketch<\/span>/)
+  assert.match(stagePreview.html,/>Finished Piece<\/span>/)
+  assert.match(stagePreview.text,/^#200001 · Sketch$/m)
+  assert.match(stagePreview.text,/^#200002 · Finished Piece$/m)
+  assert.doesNotMatch(stagePreview.html,/\bV\d+\b/)
+  assert.doesNotMatch(stagePreview.text,/\bV\d+\b/)
   assert.equal((await edit('email',stage,{enabled:false})).enabled,false)
   await http(admin.resetTemplate,'POST','templates/email/'+stage+'/reset',{version:1},paramsStage)
   assert.equal((await http(admin.template,'GET','templates/email/'+stage,{},paramsStage)).enabled,true)

@@ -15,15 +15,13 @@ function formatOrderRef(orderNo: string) {
   return orderNo.startsWith('#') ? orderNo : '#' + orderNo
 }
 
-function formatStageLabel(stageBucket: string, versionNo: number) {
-  const stage =
-    stageBucket === 'cad'
-      ? 'CAD'
-      : stageBucket
-        ? stageBucket[0].toUpperCase() + stageBucket.slice(1)
-        : 'Update'
-  return `${stage} · V${versionNo}`
-}
+const stageLabels = new Map([
+  ['sketch', 'Sketch'],
+  ['cad', '3D Design'],
+  ['wax', 'Wax Mold'],
+  ['casting', 'Silver Mold'],
+  ['finished', 'Finished Piece'],
+])
 
 function renderImages(images: { url: string; kind: string }[], safeUrl: string) {
   if (!images.length) return ''
@@ -67,7 +65,7 @@ export function stageEmail(items: StageSection[], url: string) {
   const cardsHtml = items
     .map((i) => {
       const orderRef = formatOrderRef(i.order_no)
-      const stageLabel = formatStageLabel(i.stage_bucket, i.version_no)
+      const stageLabel = stageLabels.get(i.stage_bucket) ?? 'Update'
       const images = i.media_snapshot_json
         .filter((m) => m.kind === 'image' && isChatOrderMedia(m.url, 'image'))
         .slice(0, 4)

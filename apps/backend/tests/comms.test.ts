@@ -112,6 +112,22 @@ test('Telnyx authenticates exact bytes, detects stop variants and terminal deliv
 })
 
 import {stageEmail} from '../src/lib/comms/stage-email'
+test('stage emails use storefront labels and hide versions in HTML and plain text',()=>{
+  const origin=process.env.STOREFRONT_PUBLIC_ORIGIN||'https://www.365d4u.com'
+  for(const [stage_bucket,label] of [
+    ['sketch','Sketch'],['cad','3D Design'],['wax','Wax Mold'],['casting','Silver Mold'],
+    ['finished','Finished Piece'],['production','Update'],['','Update'],
+  ]){
+    for(const version_no of [1,2,12]){
+      const mail=stageEmail([{order_no:'CD1',stage_bucket,version_no,message_text:'',media_snapshot_json:[]}],
+        origin+'/track/pt_'+'x'.repeat(43))
+      assert.ok(mail.html.includes(`>${label}</span>`),stage_bucket)
+      assert.ok(mail.text.split('\n').includes(`#CD1 · ${label}`),stage_bucket)
+      assert.doesNotMatch(mail.html,/\bV\d+\b/)
+      assert.doesNotMatch(mail.text,/\bV\d+\b/)
+    }
+  }
+})
 test('stage renderer restricts images, escapes copy and uses brand CTA and layout classes',()=>{
   const item={message_text:'<img onerror="bad">\nLine 2',order_no:'CD1',stage_bucket:'sketch',version_no:2,
     media_snapshot_json:[{kind:'image',url:'https://evil.example/test.jpg'},
@@ -127,8 +143,8 @@ test('stage renderer restricts images, escapes copy and uses brand CTA and layou
   assert.equal(mail.html.match(/class="mail-button"/g)?.length,1)
   assert.doesNotMatch(mail.html,/<hr\b/i)
   assert.match(mail.html,/&lt;img onerror=&quot;bad&quot;&gt;<br>Line 2/)
-  assert.match(mail.html,/Sketch · V2/)
-  assert.match(mail.html,/CAD · V1/)
+  assert.match(mail.html,/>Sketch<\/span>/)
+  assert.match(mail.html,/>3D Design<\/span>/)
   assert.match(mail.html,/View Order Progress/)
   assert.match(mail.html,/Video ready to watch on your order page/)
   assert.doesNotMatch(mail.html,/evil.example/)
