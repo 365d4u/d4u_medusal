@@ -13,13 +13,9 @@ import {
   type ContactChannelsPublicSettings,
 } from '../src/lib/contact-channels.ts'
 import {
-  CHRISTMAS_GIVEAWAY_HERO_ASSETS,
-  CHRISTMAS_GIVEAWAY_HERO_SLIDE,
-  CHRISTMAS_GIVEAWAY_HERO_SLIDE_ID,
   HERO_AUTOPLAY_INTERVAL_MS,
   HERO_SWIPE_THRESHOLD_PX,
   composeHomepageHeroSlides,
-  isChristmasGiveawayHeroSlide,
   resolveHeroSwipeDirection,
 } from '../src/lib/hero-slides.ts'
 import type { HeroSlide } from '../src/lib/storefront-api.ts'
@@ -28,6 +24,12 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const WEB_ROOT = path.resolve(__dirname, '..')
 const SRC_ROOT = path.join(WEB_ROOT, 'src')
 const PUBLIC_ROOT = path.join(WEB_ROOT, 'public')
+
+const CHRISTMAS_GIVEAWAY_HERO_SLIDE_ID = 'christmas-giveaway-party-2026'
+const CHRISTMAS_GIVEAWAY_HERO_ASSETS = {
+  desktop: '/images/hero-christmas-giveaway-desktop.webp',
+  mobile: '/images/hero-christmas-giveaway-mobile.webp',
+} as const
 
 const LIVE_RECONNECT_DESKTOP_URL =
   'https://img.3654u.top/c365/r2/3e19688d-635b-4dea-bb17-ae5487b4d808/2026/12/custom365d-reconnect-banner-desktop-20261221.webp'
@@ -116,13 +118,28 @@ describe('Item 447 Unit: Hero Christmas Giveaway WebP assets, slide composition,
     )
   })
 
-  it('prepends Christmas Giveaway Party as Slide 1 and preserves existing Custom365D Clients banner as Slide 2 without duplication', () => {
+  it('preserves ordered CMS hero slides without hardcoded injection and filters live-sale slides', () => {
+    const campaignSlide: HeroSlide = {
+      id: CHRISTMAS_GIVEAWAY_HERO_SLIDE_ID,
+      desktopImage: CHRISTMAS_GIVEAWAY_HERO_ASSETS.desktop,
+      mobileImage: CHRISTMAS_GIVEAWAY_HERO_ASSETS.mobile,
+      desktopVideo: null,
+      mobileVideo: null,
+      clickAction: 'link',
+      href: '/shop',
+      alt: 'Christmas Giveaway Party — 5 LIVE shows, 9 giveaways in EVERY LIVE, extra gifts and NEW ICE waiting on 365D4U',
+      eyebrow: '',
+      title: '',
+      subtitle: '',
+      ctaLabel: '',
+    }
     const liveSlide: HeroSlide = {
       id: 'slide-1',
       desktopImage: LIVE_RECONNECT_DESKTOP_URL,
       mobileImage: LIVE_RECONNECT_MOBILE_URL,
       desktopVideo: null,
       mobileVideo: null,
+      clickAction: 'contact_menu',
       href: '/contact#open-contact',
       alt: 'To Our Custom365D Clients — Reconnect via Chat at 365d4u.com',
       eyebrow: 'NOTICE',
@@ -131,7 +148,7 @@ describe('Item 447 Unit: Hero Christmas Giveaway WebP assets, slide composition,
       ctaLabel: 'Contact Us',
     }
 
-    const composed = composeHomepageHeroSlides([liveSlide])
+    const composed = composeHomepageHeroSlides([campaignSlide, liveSlide])
     assert.equal(composed.length, 2)
     assert.equal(composed[0]?.id, CHRISTMAS_GIVEAWAY_HERO_SLIDE_ID)
     assert.equal(composed[0]?.desktopImage, '/images/hero-christmas-giveaway-desktop.webp')
@@ -142,15 +159,8 @@ describe('Item 447 Unit: Hero Christmas Giveaway WebP assets, slide composition,
     assert.equal(composed[1]?.desktopImage, LIVE_RECONNECT_DESKTOP_URL)
     assert.equal(composed[1]?.mobileImage, LIVE_RECONNECT_MOBILE_URL)
 
-    // Deduplication if CMS already includes the Christmas campaign slide
-    assert.equal(isChristmasGiveawayHeroSlide(CHRISTMAS_GIVEAWAY_HERO_SLIDE), true)
-    assert.equal(isChristmasGiveawayHeroSlide(liveSlide), false)
-    assert.equal(composeHomepageHeroSlides(composed).length, 2)
-
-    // Empty CMS still renders Slide 1 Christmas campaign cleanly
-    const fallback = composeHomepageHeroSlides([])
-    assert.equal(fallback.length, 1)
-    assert.equal(fallback[0]?.id, CHRISTMAS_GIVEAWAY_HERO_SLIDE_ID)
+    // Empty CMS stays empty (no hardcoded slide injection)
+    assert.deepEqual(composeHomepageHeroSlides([]), [])
 
     // Live sale filter continues to select only showDuringLiveSale slides
     const liveSaleSlide: HeroSlide = {
@@ -250,6 +260,39 @@ describe('Item 447 E2E: Production Next.js & Playwright Homepage Hero Rolling Ca
           'cache-control': 'no-store',
         })
         res.end(JSON.stringify(makePublicSettings()))
+        return
+      }
+
+      if (url.pathname === '/store/homepage-banners') {
+        res.writeHead(200, {
+          'content-type': 'application/json',
+          'cache-control': 'no-store',
+        })
+        res.end(
+          JSON.stringify({
+            slides: [
+              {
+                id: CHRISTMAS_GIVEAWAY_HERO_SLIDE_ID,
+                pc_image_url: CHRISTMAS_GIVEAWAY_HERO_ASSETS.desktop,
+                mobile_image_url: CHRISTMAS_GIVEAWAY_HERO_ASSETS.mobile,
+                click_action: 'link',
+                link_url: '/shop',
+                alt: 'Christmas Giveaway Party — 5 LIVE shows, 9 giveaways in EVERY LIVE, extra gifts and NEW ICE waiting on 365D4U',
+              },
+              {
+                id: 'slide-reconnect',
+                pc_image_url: LIVE_RECONNECT_DESKTOP_URL,
+                mobile_image_url: LIVE_RECONNECT_MOBILE_URL,
+                click_action: 'contact_menu',
+                link_url: '/contact#open-contact',
+                alt: 'To Our Custom365D Clients — Reconnect via Chat at 365d4u.com',
+              },
+            ],
+            server_now: new Date().toISOString(),
+            next_change_at: null,
+            is_live_sale: false,
+          })
+        )
         return
       }
 

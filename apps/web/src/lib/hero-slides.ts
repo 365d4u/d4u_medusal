@@ -3,59 +3,114 @@ import type { HeroSlide } from './storefront-api.ts'
 export const HERO_AUTOPLAY_INTERVAL_MS = 6000
 export const HERO_SWIPE_THRESHOLD_PX = 40
 
-export const CHRISTMAS_GIVEAWAY_HERO_SLIDE_ID = 'christmas-giveaway-party-2026'
-
-export const CHRISTMAS_GIVEAWAY_HERO_ASSETS = {
-  desktop: '/images/hero-christmas-giveaway-desktop.webp',
-  mobile: '/images/hero-christmas-giveaway-mobile.webp',
-} as const
-
-export const CHRISTMAS_GIVEAWAY_HERO_SLIDE: HeroSlide = {
-  id: CHRISTMAS_GIVEAWAY_HERO_SLIDE_ID,
-  desktopImage: CHRISTMAS_GIVEAWAY_HERO_ASSETS.desktop,
-  mobileImage: CHRISTMAS_GIVEAWAY_HERO_ASSETS.mobile,
-  desktopVideo: null,
-  mobileVideo: null,
-  href: '/shop',
-  alt: 'Christmas Giveaway Party — 5 LIVE shows, 9 giveaways in EVERY LIVE, extra gifts and NEW ICE waiting on 365D4U',
-  eyebrow: 'CHRISTMAS GIVEAWAY PARTY',
-  title: 'Christmas Giveaway Party',
-  subtitle:
-    'We’re going BIG this week — 5 LIVE shows · 9 giveaways in EVERY LIVE. EXTRA gifts & NEW ICE waiting on our website.',
-  ctaLabel: 'Shop New Arrivals',
-}
-
-export function isChristmasGiveawayHeroSlide(slide: HeroSlide): boolean {
-  if (slide.id === CHRISTMAS_GIVEAWAY_HERO_SLIDE_ID) return true
-  const mediaPaths = [slide.desktopImage, slide.mobileImage].filter(
-    (val): val is string => typeof val === 'string' && val.length > 0
-  )
-  if (mediaPaths.some((p) => p.includes('hero-christmas-giveaway'))) {
-    return true
-  }
-  return Boolean(slide.alt && /christmas\s+giveaway\s+party/i.test(slide.alt))
-}
+/**
+ * Maximum single `setTimeout` chunk to prevent 32-bit signed integer timer overflow
+ * (~24.85 days) when scheduling far-future Banner transitions.
+ */
+export const MAX_HERO_TIMER_CHUNK_MS = 2_147_000_000
 
 /**
- * Composes the ordered homepage hero carousel slides:
- * - During active Live Sales, preserves the strict `showDuringLiveSale` CMS filter.
- * - Otherwise, prepends the approved Christmas Giveaway Party campaign slide as Slide 1
- *   and preserves all existing CMS hero slides (such as the Custom365D Clients reconnect
- *   banner and its contact-widget trigger) immediately after it without duplication.
+ * Minimum interval between non-boundary calibration refreshes triggered by
+ * `visibilitychange` or `online` events.
+ */
+export const HERO_REFRESH_THROTTLE_MS = 5_000
+
+/**
+ * Composes the ordered homepage hero carousel slides directly from CMS / Store API:
+ * - During active Live Sales, filters strictly to slides opted into `showDuringLiveSale`.
+ * - Otherwise returns the ordered active slides verbatim (zero hardcoded campaign injection,
+ *   preserving stable backend IDs and pure-image / non-clickable banner semantics).
  */
 export function composeHomepageHeroSlides(
   cmsSlides: readonly HeroSlide[],
   options: { hasLiveSaleProducts?: boolean } = {}
 ): HeroSlide[] {
   if (options.hasLiveSaleProducts) {
-    return cmsSlides.filter((slide) => slide.showDuringLiveSale)
+    return cmsSlides.filter((slide) => slide.showDuringLiveSale === true)
   }
 
-  if (cmsSlides.some(isChristmasGiveawayHeroSlide)) {
-    return [...cmsSlides]
-  }
+  return [...cmsSlides]
+}
 
-  return [CHRISTMAS_GIVEAWAY_HERO_SLIDE, ...cmsSlides]
+/**
+ * Computes the monotonic `performance.now()` target timestamp for the next scheduled
+ * homepage banner transition using `delay = Date.parse(next_change_at) - Date.parse(server_now)`.
+ * Using server-derived delta + monotonic clock eliminates client wall-clock skew issues.
+ */
+export function computeMonotonicTargetMs(
+  serverNowIso: string | null | undefined,
+  nextChangeAtIso: string | null | undefined,
+  anchorPerfMs: number
+): number | null {
+  if (!serverNowIso || !nextChangeAtIso) return null
+  const serverNowMs = Date.parse(serverNowIso)
+  const nextChangeMs = Date.parse(nextChangeAtIso)
+  if (!Number.isFinite(serverNowMs) || !Number.isFinite(nextChangeMs)) {
+    return null
+  }
+  const delayMs = Math.max(0, nextChangeMs - serverNowMs)
+  return anchorPerfMs + delayMs
+}
+
+/**
+ * Splits a long monotonic wait into safe `setTimeout` chunks strictly below the
+ * 32-bit signed integer limit (`2_147_483_647` ms).
+ */
+export function computeNextTimerChunkMs(
+  targetPerfMs: number,
+  currentPerfMs: number,
+  maxChunkMs: number = MAX_HERO_TIMER_CHUNK_MS
+): { delayMs: number; isFinal: boolean } {
+  const safeMax = Math.max(1, Math.min(MAX_HERO_TIMER_CHUNK_MS, Math.floor(maxChunkMs)))
+  const remaining = Math.max(0, Math.ceil(targetPerfMs - currentPerfMs))
+  if (remaining <= safeMax) {
+    return { delayMs: remaining, isFinal: true }
+  }
+  return { delayMs: safeMax, isFinal: false }
+}
+
+/**
+ * Estimates the current authoritative server UTC timestamp using the last received
+ * `server_now` plus monotonic elapsed time since that snapshot.
+ */
+export function estimateServerNowMs(
+  serverNowIso: string | null | undefined,
+  anchorPerfMs: number,
+  currentPerfMs: number,
+  fallbackWallMs: number = Date.now()
+): number {
+  if (serverNowIso) {
+    const parsed = Date.parse(serverNowIso)
+    if (Number.isFinite(parsed)) {
+      return parsed + Math.max(0, currentPerfMs - anchorPerfMs)
+    }
+  }
+  return fallbackWallMs
+}
+
+/**
+ * Immediately drops slides whose `endsAt` has been reached (`serverNowMs >= endsAt`)
+ * so expired banners vanish right on schedule even before the network refresh resolves.
+ */
+export function filterUnexpiredHeroSlides(
+  slides: readonly HeroSlide[],
+  serverNowMs: number
+): HeroSlide[] {
+  return slides.filter((slide) => {
+    if (!slide.endsAt) return true
+    const endsMs = Date.parse(slide.endsAt)
+    if (!Number.isFinite(endsMs)) return true
+    return serverNowMs < endsMs
+  })
+}
+
+export function shouldThrottleHeroCalibrationRefresh(
+  lastRefreshPerfMs: number | null,
+  currentPerfMs: number,
+  throttleMs: number = HERO_REFRESH_THROTTLE_MS
+): boolean {
+  if (lastRefreshPerfMs === null) return false
+  return currentPerfMs - lastRefreshPerfMs < throttleMs
 }
 
 /**

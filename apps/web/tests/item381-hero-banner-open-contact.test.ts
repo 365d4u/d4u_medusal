@@ -226,6 +226,53 @@ describe('Item 381 E2E: Production Next.js & Playwright Chromium Hero Banner -> 
         return
       }
 
+      if (url.pathname === '/store/homepage-banners') {
+        res.writeHead(200, {
+          'content-type': 'application/json',
+          'cache-control': 'no-store',
+        })
+        res.end(
+          JSON.stringify({
+            slides: [
+              {
+                id: 'ig-notice-slide',
+                pc_image_url:
+                  'https://img.365d4u.com/c365/2026/12/ig-notice-pc.webp',
+                mobile_image_url:
+                  'https://img.365d4u.com/c365/2026/12/ig-notice-mb.webp',
+                click_action: 'contact_menu',
+                link_url: '/contact#open-contact',
+                alt: 'TO OUR Custom365D Clients — Open Contact Us',
+              },
+              {
+                id: 'brand-story-slide',
+                pc_image_url:
+                  'https://img.365d4u.com/c365/2026/12/brand-story-pc.webp',
+                mobile_image_url:
+                  'https://img.365d4u.com/c365/2026/12/brand-story-mb.webp',
+                click_action: 'link',
+                link_url: '/custom365d',
+                alt: 'Custom365D Brand Story',
+              },
+              {
+                id: 'alias-contact-slide',
+                pc_image_url:
+                  'https://img.365d4u.com/c365/2026/12/alias-contact-pc.webp',
+                mobile_image_url:
+                  'https://img.365d4u.com/c365/2026/12/alias-contact-mb.webp',
+                click_action: 'contact_menu',
+                link_url: '#open-contact',
+                alt: 'Quick Contact Alias Slide',
+              },
+            ],
+            server_now: new Date().toISOString(),
+            next_change_at: null,
+            is_live_sale: false,
+          })
+        )
+        return
+      }
+
       if (url.pathname === '/store/legacy') {
         const action = url.searchParams.get('action')
         if (action === 'homepage_settings') {
@@ -409,6 +456,9 @@ describe('Item 381 E2E: Production Next.js & Playwright Chromium Hero Banner -> 
           }
           return route.fulfill({ status: 202, json: { ok: true } })
         }
+        if (u.pathname === '/api/tracking/behavior') {
+          return route.fulfill({ status: 202, json: { ok: true } })
+        }
         if (u.pathname.startsWith('/account/api/')) {
           return route.fulfill({
             json: { authenticated: false, cart: null, items: [] },
@@ -462,9 +512,7 @@ describe('Item 381 E2E: Production Next.js & Playwright Chromium Hero Banner -> 
     await page.goto('/', { waitUntil: 'networkidle' })
     await page.getByTestId('floating-contact-trigger').waitFor({ state: 'visible' })
 
-    // Item 447 places Christmas Giveaway Party at Slide 1; CMS /contact#open-contact is Slide 2
-    await activateHeroSlide(page, 2)
-
+    // Slide 1 is /contact#open-contact directly from /store/homepage-banners
     const heroLink = page.locator(
       'section[aria-label="Featured Banner"] a[href="/contact#open-contact"]'
     )
@@ -569,8 +617,8 @@ describe('Item 381 E2E: Production Next.js & Playwright Chromium Hero Banner -> 
       'Dragging across hero banner must not open floating contact widget'
     )
 
-    // Slide 4 (#open-contact alias) also opens the widget and exposes /contact fallback href
-    await activateHeroSlide(page, 4)
+    // Slide 3 (#open-contact alias) also opens the widget and exposes /contact fallback href
+    await activateHeroSlide(page, 3)
     const aliasLink = page.locator(
       'section[aria-label="Featured Banner"] a[href="/contact"]'
     )
@@ -595,15 +643,13 @@ describe('Item 381 E2E: Production Next.js & Playwright Chromium Hero Banner -> 
     // tapping Slide 2 (/contact#open-contact) still opens the floating contact panel cleanly.
     await page.getByTestId('mobile-tab-message').waitFor({ state: 'visible' })
 
-    // Roll to Slide 2 (/contact#open-contact)
-    await activateHeroSlide(page, 2)
-
+    // Slide 1 is /contact#open-contact directly from /store/homepage-banners
     const heroLink = page.locator(
       'section[aria-label="Featured Banner"] a[href="/contact#open-contact"]'
     )
     await heroLink.waitFor({ state: 'visible' })
 
-    // Horizontal swipe on mobile advances from Slide 2 to Slide 3 and does NOT open floating widget even if a trailing click fires
+    // Horizontal swipe on mobile advances from Slide 1 to Slide 2 and does NOT open floating widget even if a trailing click fires
     await page.evaluate(() => {
       const section = document.querySelector('section[aria-label="Featured Banner"]')
       const link = section?.querySelector('a[href="/contact#open-contact"]')
@@ -657,14 +703,14 @@ describe('Item 381 E2E: Production Next.js & Playwright Chromium Hero Banner -> 
     )
     assert.equal(
       await page
-        .locator('section[aria-label="Featured Banner"] button[aria-label="Slide 3"]')
+        .locator('section[aria-label="Featured Banner"] button[aria-label="Slide 2"]')
         .getAttribute('aria-selected'),
       'true',
-      'Swipe left from Slide 2 must advance carousel to Slide 3'
+      'Swipe left from Slide 1 must advance carousel to Slide 2'
     )
 
-    // Switch back to Slide 2 and perform a clean mobile tap -> opens widget cleanly
-    await activateHeroSlide(page, 2)
+    // Switch back to Slide 1 and perform a clean mobile tap -> opens widget cleanly
+    await activateHeroSlide(page, 1)
     await heroLink.tap()
     const panel = page.getByTestId('floating-contact-panel')
     await panel.waitFor({ state: 'visible' })
@@ -692,14 +738,13 @@ describe('Item 381 E2E: Production Next.js & Playwright Chromium Hero Banner -> 
     await page.goto('/', { waitUntil: 'networkidle' })
     await page.getByTestId('floating-contact-trigger').waitFor({ state: 'visible' })
 
-    // Advance from Slide 1 -> Slide 2 -> Slide 3 (/custom365d) using Next slide arrow
+    // Advance from Slide 1 -> Slide 2 (/custom365d) using Next slide arrow
     const nextBtn = page.locator(
       'section[aria-label="Featured Banner"] button[aria-label="Next slide"]'
     )
     await nextBtn.click()
-    await nextBtn.click()
     await page.waitForFunction(() => {
-      const slide = document.querySelector('[data-hero-slide-index="2"]')
+      const slide = document.querySelector('[data-hero-slide-index="1"]')
       if (!slide) return false
       const rect = slide.getBoundingClientRect()
       return Math.abs(rect.x) < 2 && rect.width > 0
@@ -735,7 +780,6 @@ describe('Item 381 E2E: Production Next.js & Playwright Chromium Hero Banner -> 
     // Floating widget is disabled and unmounted
     assert.equal(await page.getByTestId('floating-contact-widget').count(), 0)
 
-    await activateHeroSlide(page, 2)
     const heroLink = page.locator(
       'section[aria-label="Featured Banner"] a[href="/contact#open-contact"]'
     )
@@ -750,9 +794,9 @@ describe('Item 381 E2E: Production Next.js & Playwright Chromium Hero Banner -> 
       state: 'visible',
     })
 
-    // Also confirm #open-contact alias (Slide 4) navigates cleanly to /contact when floating_enabled === false
+    // Also confirm #open-contact alias (Slide 3) navigates cleanly to /contact when floating_enabled === false
     await page.goto('/', { waitUntil: 'networkidle' })
-    await activateHeroSlide(page, 4)
+    await activateHeroSlide(page, 3)
     const aliasLink = page.locator(
       'section[aria-label="Featured Banner"] a[href="/contact"]'
     )

@@ -27,6 +27,7 @@ import {
 import { useAdminI18n } from '@/lib/i18n'
 import { useStaffSession } from '@/lib/session-context'
 import { DailySyncPanel } from './daily-sync-panel'
+import { HomeBannersSection, type HomeBannersSavedPayload } from './HomeBannersSection'
 import {
   applyTopAdsToHomepage,
   extractTopAdsFromHomepage,
@@ -469,6 +470,54 @@ export function StoreSettingsPanel() {
       : curr)
   }
 
+  const handleHomeBannersSaved = React.useCallback((payload: HomeBannersSavedPayload) => {
+    setWebsiteEntries(prev => {
+      const curr = prev['homepage_settings']
+      if (!curr || !curr.valid || !curr.savedRecord) return prev
+      const nextSavedRecord: WebsiteContentRecord = {
+        ...curr.savedRecord,
+        value: structuredClone(payload.value),
+        version: payload.revision,
+        revision: payload.revision,
+        ...(payload.server_now ? { server_now: payload.server_now } : {}),
+      }
+      const nextSlides =
+        payload.value.data &&
+        typeof payload.value.data === 'object' &&
+        !Array.isArray(payload.value.data) &&
+        Array.isArray((payload.value.data as Record<string, unknown>).slides)
+          ? structuredClone((payload.value.data as Record<string, unknown>).slides)
+          : Array.isArray(payload.value.slides)
+            ? structuredClone(payload.value.slides)
+            : []
+      const nextWorkingValue =
+        curr.workingValue.data &&
+        typeof curr.workingValue.data === 'object' &&
+        !Array.isArray(curr.workingValue.data)
+          ? {
+              ...curr.workingValue,
+              data: {
+                ...(curr.workingValue.data as Record<string, unknown>),
+                slides: nextSlides,
+              },
+            }
+          : {
+              ...curr.workingValue,
+              slides: nextSlides,
+            }
+      return {
+        ...prev,
+        homepage_settings: {
+          ...curr,
+          savedRecord: nextSavedRecord,
+          remoteConflictRecord: undefined,
+          workingValue: nextWorkingValue,
+          rawJsonDraft: JSON.stringify(nextWorkingValue, null, 2),
+        },
+      }
+    })
+  }, [])
+
   const handleSaveWebsite = async () => {
     // P0-3, P1-4, P1-5: Hard guard in submit handler (also block when conflict unresolved)
     if (
@@ -524,7 +573,7 @@ export function StoreSettingsPanel() {
       await phase3Api.saveWebsiteContent({
         key: savedKey,
         value: nextValue,
-        revision: activeEntry.savedRecord.version,
+        revision: activeEntry.savedRecord.revision ?? activeEntry.savedRecord.version,
       })
       // P1-B: Only replace the saved section & clean sections; preserve unsaved dirty drafts in other sections!
       const syncResult = await loadWebsite({
@@ -1017,6 +1066,15 @@ export function StoreSettingsPanel() {
                       </Button>
                     </div>
                   </Alert>
+                )}
+
+                {activeEntry?.valid && activeEntry.key === 'homepage_settings' && activeEntry.savedRecord && (
+                  <HomeBannersSection
+                    record={activeEntry.savedRecord}
+                    canWrite={canWriteWebsite}
+                    onSaved={handleHomeBannersSaved}
+                    onReloadWebsite={() => loadWebsite()}
+                  />
                 )}
 
                 {activeEntry?.livestream && (

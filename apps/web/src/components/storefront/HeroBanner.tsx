@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import {
   FLOATING_CONTACT_EXTERNAL_TRIGGER_ATTR,
@@ -10,10 +10,20 @@ import {
 } from '@/lib/floating-contact-bus'
 import {
   HERO_AUTOPLAY_INTERVAL_MS,
+  HERO_REFRESH_THROTTLE_MS,
+  computeMonotonicTargetMs,
+  computeNextTimerChunkMs,
+  estimateServerNowMs,
+  filterUnexpiredHeroSlides,
   resolveHeroSwipeDirection,
+  shouldThrottleHeroCalibrationRefresh,
 } from '@/lib/hero-slides'
 import { PLACEHOLDER_JEWELRY_IMAGE } from '@/lib/media-url'
-import type { HeroSlide } from '@/lib/storefront-api'
+import {
+  projectHomepageBanners,
+  type HeroSlide,
+  type HeroSlideClickAction,
+} from '@/lib/storefront-api'
 import {
   LazyAmbientVideo,
   useViewportMediaPreferences,
@@ -24,6 +34,18 @@ const DRAG_SUPPRESS_DISTANCE_PX = 12
 
 export interface HeroBannerProps {
   slides: HeroSlide[]
+  initialServerNow?: string | null
+  initialNextChangeAt?: string | null
+}
+
+interface BannerScheduleMeta {
+  serverNow: string | null
+  nextChangeAt: string | null
+  anchorPerfMs: number
+}
+
+function nowMonotonicMs(): number {
+  return typeof performance !== 'undefined' ? performance.now() : Date.now()
 }
 
 function isEditableKeyboardTarget(target: EventTarget | null): boolean {
@@ -33,15 +55,40 @@ function isEditableKeyboardTarget(target: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
 }
 
+function resolveSlideClickAction(slide: HeroSlide): HeroSlideClickAction {
+  if (
+    slide.clickAction === 'link' ||
+    slide.clickAction === 'contact_menu' ||
+    slide.clickAction === 'none'
+  ) {
+    return slide.clickAction
+  }
+  if (isOpenFloatingContactHref(slide.href)) {
+    return 'contact_menu'
+  }
+  return slide.href ? 'link' : 'none'
+}
+
 /**
  * Full-width monochrome luxury hero rolling carousel.
  * Desktop aspect ratio: 2000:888; Mobile aspect ratio: 1200:1200 (1:1) for 0.00 CLS.
  * Renders full-bleed artwork directly with SSR `<picture>` + `fetchPriority="high"`
  * on slide 0, GPU-accelerated `translate3d` sliding track, 6000ms auto-advance with
- * hover/focus/touch/visibility pausing, and mounts at most ONE breakpoint-matched
- * `<video>` strictly for the active slide.
+ * hover/focus/touch/visibility pausing, mounts at most ONE breakpoint-matched `<video>`
+ * strictly for the active slide, and schedules exact monotonic refreshes on `next_change_at`
+ * (including `0 -> 1` empty-initial arrivals and immediate local expiry hiding).
  */
-export function HeroBanner({ slides }: HeroBannerProps) {
+export function HeroBanner({
+  slides: initialSlides,
+  initialServerNow = null,
+  initialNextChangeAt = null,
+}: HeroBannerProps) {
+  const [liveSlides, setLiveSlides] = useState<HeroSlide[]>(initialSlides)
+  const [scheduleMeta, setScheduleMeta] = useState<BannerScheduleMeta>(() => ({
+    serverNow: initialServerNow,
+    nextChangeAt: initialNextChangeAt,
+    anchorPerfMs: nowMonotonicMs(),
+  }))
   const [activeIndex, setActiveIndex] = useState(0)
   const [visited, setVisited] = useState<readonly number[]>([0])
   const [isHovered, setIsHovered] = useState(false)
@@ -52,31 +99,167 @@ export function HeroBanner({ slides }: HeroBannerProps) {
   const touchStartRef = useRef<{ x: number; y: number } | null>(null)
   const pointerStartRef = useRef<{ x: number; y: number } | null>(null)
   const suppressClickUntilRef = useRef(0)
+  const scheduleMetaRef = useRef(scheduleMeta)
+  scheduleMetaRef.current = scheduleMeta
+  const refreshInFlightRef = useRef(false)
+  const lastCalibrationRefreshRef = useRef<number | null>(null)
+  const wasHiddenRef = useRef(false)
+  const mountedRef = useRef(true)
   const mediaPrefs = useViewportMediaPreferences()
 
-  const slideCount = slides.length
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  // Sync props when Next server props update (e.g. router.refresh)
+  const initialSlidesSig = initialSlides.map((s) => s.id).join('|')
+  useEffect(() => {
+    setLiveSlides(initialSlides)
+    setScheduleMeta({
+      serverNow: initialServerNow,
+      nextChangeAt: initialNextChangeAt,
+      anchorPerfMs: nowMonotonicMs(),
+    })
+    setActiveIndex(0)
+    setVisited([0])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialSlidesSig, initialServerNow, initialNextChangeAt])
+
+  const refreshBanners = useCallback(
+    async (options: { force?: boolean; expireLocallyFirst?: boolean } = {}) => {
+      const perfNow = nowMonotonicMs()
+      if (options.expireLocallyFirst) {
+        const meta = scheduleMetaRef.current
+        const estimatedNow = estimateServerNowMs(
+          meta.serverNow,
+          meta.anchorPerfMs,
+          perfNow
+        )
+        setLiveSlides((prev) => {
+          const filtered = filterUnexpiredHeroSlides(prev, estimatedNow)
+          return filtered.length === prev.length ? prev : filtered
+        })
+      }
+
+      if (refreshInFlightRef.current) return
+      if (
+        !options.force &&
+        shouldThrottleHeroCalibrationRefresh(
+          lastCalibrationRefreshRef.current,
+          perfNow,
+          HERO_REFRESH_THROTTLE_MS
+        )
+      ) {
+        return
+      }
+
+      refreshInFlightRef.current = true
+      lastCalibrationRefreshRef.current = perfNow
+      try {
+        const res = await fetch('/api/homepage-banners', {
+          method: 'GET',
+          cache: 'no-store',
+          headers: { Accept: 'application/json' },
+        })
+        if (!res.ok || !mountedRef.current) return
+        const raw: unknown = await res.json()
+        if (!mountedRef.current) return
+        const projected = projectHomepageBanners(raw)
+        setLiveSlides(projected.slides)
+        setScheduleMeta({
+          serverNow: projected.serverNow,
+          nextChangeAt: projected.nextChangeAt,
+          anchorPerfMs: nowMonotonicMs(),
+        })
+        setActiveIndex((prev) =>
+          projected.slides.length > 0 && prev < projected.slides.length ? prev : 0
+        )
+        setVisited([0])
+      } catch {
+        // Keep current (expired-filtered) slides on transient network error
+      } finally {
+        refreshInFlightRef.current = false
+      }
+    },
+    []
+  )
+
+  // Exact monotonic segmented timer for `next_change_at` (stays mounted even when slides is empty!)
+  useEffect(() => {
+    const targetPerfMs = computeMonotonicTargetMs(
+      scheduleMeta.serverNow,
+      scheduleMeta.nextChangeAt,
+      scheduleMeta.anchorPerfMs
+    )
+    if (targetPerfMs === null) return
+
+    let timerId: number | null = null
+    let cancelled = false
+
+    const scheduleChunk = () => {
+      if (cancelled) return
+      const { delayMs, isFinal } = computeNextTimerChunkMs(
+        targetPerfMs,
+        nowMonotonicMs()
+      )
+      timerId = window.setTimeout(() => {
+        if (cancelled) return
+        if (isFinal) {
+          void refreshBanners({ force: true, expireLocallyFirst: true })
+        } else {
+          scheduleChunk()
+        }
+      }, delayMs)
+    }
+
+    scheduleChunk()
+    return () => {
+      cancelled = true
+      if (timerId !== null) {
+        window.clearTimeout(timerId)
+      }
+    }
+  }, [scheduleMeta, refreshBanners])
+
+  // Pause autoplay when hidden AND calibrate banners when returning visible or reconnecting
+  useEffect(() => {
+    if (typeof document === 'undefined') return
+    const syncVisibility = () => {
+      const hidden = document.hidden === true
+      setIsPageHidden(hidden)
+      if (hidden) {
+        wasHiddenRef.current = true
+      } else if (wasHiddenRef.current) {
+        wasHiddenRef.current = false
+        void refreshBanners({ force: false, expireLocallyFirst: true })
+      }
+    }
+    const onOnline = () => {
+      void refreshBanners({ force: false, expireLocallyFirst: true })
+    }
+    syncVisibility()
+    document.addEventListener('visibilitychange', syncVisibility)
+    window.addEventListener('online', onOnline)
+    return () => {
+      document.removeEventListener('visibilitychange', syncVisibility)
+      window.removeEventListener('online', onOnline)
+    }
+  }, [refreshBanners])
+
+  const slideCount = liveSlides.length
   const safeActiveIndex =
     slideCount > 0 && activeIndex < slideCount ? activeIndex : 0
 
   // Native lazy loading still fetches adjacent horizontal slides on first paint.
   // Keep visited artwork mounted so the outgoing slide remains visible in motion.
   useEffect(() => {
-    setVisited(previous =>
+    setVisited((previous) =>
       previous.includes(safeActiveIndex) ? previous : [...previous, safeActiveIndex]
     )
   }, [safeActiveIndex])
-
-  useEffect(() => {
-    if (typeof document === 'undefined') return
-    const syncVisibility = () => {
-      setIsPageHidden(document.hidden === true)
-    }
-    syncVisibility()
-    document.addEventListener('visibilitychange', syncVisibility)
-    return () => {
-      document.removeEventListener('visibilitychange', syncVisibility)
-    }
-  }, [])
 
   const isAutoplayPaused =
     isHovered ||
@@ -110,8 +293,8 @@ export function HeroBanner({ slides }: HeroBannerProps) {
 
   if (slideCount === 0) return null
 
-  const firstDesktop = slides[0].desktopImage || PLACEHOLDER_JEWELRY_IMAGE
-  const firstMobile = slides[0].mobileImage || firstDesktop
+  const firstDesktop = liveSlides[0].desktopImage || PLACEHOLDER_JEWELRY_IMAGE
+  const firstMobile = liveSlides[0].mobileImage || firstDesktop
 
   const goPrev = () =>
     setActiveIndex((prev) => (prev - 1 + slideCount) % slideCount)
@@ -205,7 +388,7 @@ export function HeroBanner({ slides }: HeroBannerProps) {
               : 'transition-transform duration-500 ease-out motion-reduce:transition-none'
           }`}
         >
-          {slides.map((slide, idx) => {
+          {liveSlides.map((slide, idx) => {
             const isActive = idx === safeActiveIndex
             const desktopPoster = slide.desktopImage || PLACEHOLDER_JEWELRY_IMAGE
             const mobilePoster = slide.mobileImage || desktopPoster
@@ -228,7 +411,7 @@ export function HeroBanner({ slides }: HeroBannerProps) {
                 !mediaPrefs.prefersReducedMotion
             )
 
-            const slideLabel = slide.alt ?? slide.title ?? `Slide ${idx + 1}`
+            const slideLabel = slide.alt || slide.title || `Slide ${idx + 1}`
 
             const mediaContent = (
               <div className="relative w-full h-full bg-white">
@@ -240,7 +423,7 @@ export function HeroBanner({ slides }: HeroBannerProps) {
                       src={desktopPoster}
                       width={2000}
                       height={888}
-                      alt={slide.alt ?? `Slide ${idx + 1}`}
+                      alt={slide.alt || slide.title || `Slide ${idx + 1}`}
                       fetchPriority={idx === 0 ? 'high' : 'auto'}
                       loading={idx === 0 ? 'eager' : 'lazy'}
                       decoding="async"
@@ -270,10 +453,14 @@ export function HeroBanner({ slides }: HeroBannerProps) {
               </div>
             )
 
-            const isContactTrigger = isOpenFloatingContactHref(slide.href)
-            const linkHref = slide.href
-              ? resolveFloatingContactTriggerFallbackHref(slide.href)
-              : ''
+            const clickAction = resolveSlideClickAction(slide)
+            const isContactTrigger = clickAction === 'contact_menu'
+            const isClickableLink = clickAction === 'link' && Boolean(slide.href)
+            const linkHref = isContactTrigger
+              ? resolveFloatingContactTriggerFallbackHref(
+                  slide.href || '/contact#open-contact'
+                )
+              : slide.href
 
             return (
               <div
@@ -286,12 +473,13 @@ export function HeroBanner({ slides }: HeroBannerProps) {
                 aria-hidden={!isActive}
                 data-hero-slide={slide.id}
                 data-hero-slide-index={idx}
+                data-hero-click-action={clickAction}
                 data-active={isActive ? 'true' : 'false'}
                 className={`relative w-full h-full shrink-0 basis-full bg-white ${
                   isActive ? '' : 'pointer-events-none'
                 }`}
               >
-                {slide.href ? (
+                {isContactTrigger || isClickableLink ? (
                   <Link
                     href={linkHref}
                     prefetch={false}
@@ -419,7 +607,7 @@ export function HeroBanner({ slides }: HeroBannerProps) {
           data-hero-dots="true"
           className="relative z-10 flex items-center justify-center gap-1 bg-white py-0.5 md:py-0 md:bg-transparent md:absolute md:bottom-3.5 md:left-1/2 md:-translate-x-1/2"
         >
-          {slides.map((slide, idx) => {
+          {liveSlides.map((slide, idx) => {
             const isSelected = idx === safeActiveIndex
             return (
               <button

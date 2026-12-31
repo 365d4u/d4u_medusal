@@ -82,7 +82,7 @@ export default async function StorefrontHomePage() {
   )
   const hasLiveSaleProducts = data.liveSaleProducts.length > 0
   const heroSlides = composeHomepageHeroSlides(data.slides, {
-    hasLiveSaleProducts,
+    hasLiveSaleProducts: data.bannerIsLiveSale ?? hasLiveSaleProducts,
   })
 
   const hotTagTabs: ShelfTabItem[] = data.hotTags.map((tag) => ({
@@ -101,7 +101,11 @@ export default async function StorefrontHomePage() {
 
   return (
     <main id="main-content" className="w-full bg-white text-[#111111]">
-      <HeroBanner slides={heroSlides} />
+      <HeroBanner
+        slides={heroSlides}
+        initialServerNow={data.bannerServerNow ?? null}
+        initialNextChangeAt={data.bannerNextChangeAt ?? null}
+      />
 
       {/* 2. Scrolling Craftsmanship / Setting Styles Marquee */}
       {!hasLiveSaleProducts ? <BrandScrollMarquee /> : null}

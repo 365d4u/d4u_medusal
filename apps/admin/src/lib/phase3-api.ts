@@ -500,6 +500,8 @@ export interface WebsiteContentRecord {
   key: string
   value: Record<string, unknown>
   version: string
+  revision?: string
+  server_now?: string
 }
 
 export interface TopAdItem {
@@ -1004,12 +1006,20 @@ export function validateWebsiteRecord(raw: unknown): {
       return { valid: false, reason: 'homepage_settings sms_rotation must be an object.' }
     }
   }
+  const revision =
+    typeof raw.revision === 'string' && raw.revision.trim() ? raw.revision.trim() : raw.version
+  const serverNow =
+    typeof raw.server_now === 'string' && Number.isFinite(Date.parse(raw.server_now))
+      ? raw.server_now
+      : undefined
   return {
     valid: true,
     record: {
       key: raw.key,
       value,
       version: raw.version,
+      revision,
+      ...(serverNow ? { server_now: serverNow } : {}),
     },
   }
 }
@@ -1053,6 +1063,10 @@ const PHASE3_ERROR_CODES: Record<string, { zh: string; en: string }> = {
     en: 'Staff identity is required. Please sign in again with your staff account.',
   },
   UPSTREAM_UNAVAILABLE: { zh: '后端服务暂不可达（503），请稍后重试', en: 'Backend service temporarily unavailable (503).' },
+  CONFIG_CHANGED: {
+    zh: '配置已被他人更新，请先刷新最新数据。',
+    en: 'Configuration has been updated by someone else. Please refresh to load the latest data.',
+  },
   CONTACT_CHANNELS_MOVED: {
     zh: '在线聊天与 SMS 号码配置已迁移至「联系渠道」，请刷新官网配置后再保存其他站点项。',
     en: 'Live chat and SMS settings moved to Contact Channels. Reload website settings before saving unrelated site fields.',
@@ -1468,7 +1482,7 @@ export const phase3Api = {
     key: string
     value: Record<string, unknown>
     revision: string
-  }): Promise<{ value: Record<string, unknown> }> {
+  }): Promise<{ value: Record<string, unknown>; revision?: string; server_now?: string }> {
     return phase3Request('/api/admin/store-management/website', {
       method: 'POST',
       body,
@@ -2355,7 +2369,13 @@ export function omitFrozenContactChannelsFromHomepage(
 }
 
 export function isWebsiteVersionConflictError(err: unknown): boolean {
-  if (!(err instanceof AdminApiError) || err.status !== 400) {
+  if (!(err instanceof AdminApiError)) {
+    return false
+  }
+  if (err.status === 409 && err.code === 'CONFIG_CHANGED') {
+    return true
+  }
+  if (err.status !== 400) {
     return false
   }
   return /section changed|reload it first|revision|version|冲突/i.test(err.message)

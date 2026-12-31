@@ -15,6 +15,7 @@ import {
   normalizeReviewSourcePlatform,
   type ReviewSourcePlatform,
 } from './customer-says.ts'
+import { isOpenFloatingContactHref } from './floating-contact-bus.ts'
 import { normalizeFavoritesCount, toSafeHttpUrl } from './format.ts'
 import {
   decodeHtmlEntities,
@@ -64,19 +65,38 @@ export interface NavMenuItem {
   children: NavSubItem[]
 }
 
+export type HeroSlideClickAction = 'link' | 'contact_menu' | 'none'
+
 export interface HeroSlide {
   id: string
   desktopImage: string | null
   mobileImage: string | null
   desktopVideo: string | null
   mobileVideo: string | null
+  clickAction?: HeroSlideClickAction
   href: string
   alt?: string
   showDuringLiveSale?: boolean
+  startsAt?: string | null
+  endsAt?: string | null
   eyebrow: string
   title: string
   subtitle: string
   ctaLabel: string
+}
+
+export interface HomepageBannersWireResponse {
+  slides: unknown[]
+  server_now: string
+  next_change_at: string | null
+  is_live_sale: boolean
+}
+
+export interface HomepageBannersPayload {
+  slides: HeroSlide[]
+  serverNow: string
+  nextChangeAt: string | null
+  isLiveSale: boolean
 }
 
 export interface HomepageCategoryBanner {
@@ -205,6 +225,9 @@ export interface HomepageData {
   announcement: TopAnnouncement
   announcements: TopAnnouncement[]
   slides: HeroSlide[]
+  bannerServerNow?: string | null
+  bannerNextChangeAt?: string | null
+  bannerIsLiveSale?: boolean
   categories: CategorySpotlight[]
   categoryBanners: HomepageCategoryBanner[]
   videos: HomepageVideoItem[]
@@ -1260,22 +1283,134 @@ export function projectNavCategoryTree(raw: unknown): NavMenuItem[] {
   ]
 }
 
-const DEFAULT_HERO_COPY = [
-  {
-    eyebrow: '365D4U · 2026 ATELIER COLLECTION',
-    title: 'Bespoke Fine Jewelry, Engineered to Ice Out Every Detail.',
-    subtitle:
-      'Hand-set VVS moissanite and solid 14K/18K gold pendants, Cuban chains, and custom commissions—crafted with transparent 4-stage milestone previews and insured worldwide delivery.',
-    ctaLabel: 'Shop New Arrivals',
-  },
-  {
-    eyebrow: 'LIMITED STUDIO DROPS',
-    title: 'Precision-Set Chains & Custom Silhouettes.',
-    subtitle:
-      'Direct from our master jewelers’ bench to your collection. Every diamond-tested piece ships insured worldwide.',
-    ctaLabel: 'Explore Catalog',
-  },
-] as const
+const HERO_LOCAL_IMAGE_PATH_RE = /^\/images\/[A-Za-z0-9._/-]+$/
+const HERO_VIDEO_EXT_RE = /\.(mp4|mov|webm|m4v)$/i
+
+/**
+ * Validates a hero banner image URL: allows trusted CDN HTTPS URLs (`toSafeImageUrl`)
+ * as well as strict bundled site-relative `/images/...` paths (no traversal, query, or video).
+ */
+export function toSafeHeroImageUrl(raw: unknown): string | null {
+  const cdnUrl = toSafeImageUrl(raw)
+  if (cdnUrl) return cdnUrl
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (
+    !trimmed ||
+    trimmed.includes('..') ||
+    trimmed.includes('//') ||
+    !HERO_LOCAL_IMAGE_PATH_RE.test(trimmed) ||
+    HERO_VIDEO_EXT_RE.test(trimmed)
+  ) {
+    return null
+  }
+  return trimmed
+}
+
+function resolveHeroSlideClickAction(
+  rawAction: unknown,
+  rawLinkUrl: unknown
+): HeroSlideClickAction {
+  if (rawAction === 'link' || rawAction === 'contact_menu' || rawAction === 'none') {
+    return rawAction
+  }
+  if (typeof rawLinkUrl === 'string' && rawLinkUrl.trim()) {
+    return isOpenFloatingContactHref(rawLinkUrl) ? 'contact_menu' : 'link'
+  }
+  return 'none'
+}
+
+/**
+ * Projects raw homepage hero banner slide rows into safe storefront `HeroSlide` DTOs:
+ * - Preserves backend-issued stable `id`.
+ * - Never injects default headline/subtitle/CTA text onto image-only slides.
+ * - Never forces `/shop` onto `click_action === "none"` or empty-link slides.
+ */
+export function projectHeroSlides(slidesRaw: unknown): HeroSlide[] {
+  const list = Array.isArray(slidesRaw) ? slidesRaw : []
+  const slides: HeroSlide[] = []
+  list.forEach((item, index) => {
+    const rec = asRecord(item)
+    if (!rec) return
+    const desktopImage =
+      toSafeHeroImageUrl(rec.pc_image_url) ?? toSafeHeroImageUrl(rec.image_url)
+    const mobileImage =
+      toSafeHeroImageUrl(rec.mobile_image_url) ?? desktopImage
+    const genericVideo = toSafeVideoUrl(rec.video_url)
+    const desktopVideo = toSafeVideoUrl(rec.pc_video_url) ?? genericVideo
+    const mobileVideo = toSafeVideoUrl(rec.mobile_video_url) ?? genericVideo
+
+    if (!desktopImage && !mobileImage && !desktopVideo) return
+
+    const id =
+      typeof rec.id === 'string' && rec.id.trim()
+        ? rec.id.trim()
+        : `slide-${index + 1}`
+
+    const rawLink = typeof rec.link_url === 'string' ? rec.link_url.trim() : ''
+    let clickAction = resolveHeroSlideClickAction(rec.click_action, rawLink)
+    let href = ''
+    if (clickAction === 'contact_menu') {
+      href = isOpenFloatingContactHref(rawLink)
+        ? toSafeInternalHref(rawLink, '/contact#open-contact')
+        : '/contact#open-contact'
+    } else if (clickAction === 'link') {
+      href = toSafeInternalHref(rawLink, '')
+      if (!href) {
+        clickAction = 'none'
+      }
+    }
+
+    const startsAt =
+      typeof rec.starts_at === 'string' && Number.isFinite(Date.parse(rec.starts_at))
+        ? rec.starts_at
+        : null
+    const endsAt =
+      typeof rec.ends_at === 'string' && Number.isFinite(Date.parse(rec.ends_at))
+        ? rec.ends_at
+        : null
+
+    const alt = asNonEmptyString(rec.alt, 180)
+    slides.push({
+      id,
+      desktopImage,
+      mobileImage,
+      desktopVideo,
+      mobileVideo,
+      clickAction,
+      href,
+      ...(alt ? { alt } : {}),
+      ...(rec.show_during_live_sale === true ? { showDuringLiveSale: true } : {}),
+      startsAt,
+      endsAt,
+      eyebrow: asNonEmptyString(rec.eyebrow, 80) ?? '',
+      title: asNonEmptyString(rec.title, 140) ?? '',
+      subtitle: asNonEmptyString(rec.subtitle, 260) ?? '',
+      ctaLabel: asNonEmptyString(rec.cta_label, 40) ?? '',
+    })
+  })
+  return slides
+}
+
+export function projectHomepageBanners(raw: unknown): HomepageBannersPayload {
+  const rec = asRecord(raw)
+  const serverNow =
+    typeof rec?.server_now === 'string' && Number.isFinite(Date.parse(rec.server_now))
+      ? rec.server_now
+      : new Date().toISOString()
+  const nextChangeAt =
+    typeof rec?.next_change_at === 'string' &&
+    Number.isFinite(Date.parse(rec.next_change_at))
+      ? rec.next_change_at
+      : null
+  const isLiveSale = rec?.is_live_sale === true
+  return {
+    slides: projectHeroSlides(rec?.slides),
+    serverNow,
+    nextChangeAt,
+    isLiveSale,
+  }
+}
 
 // The migrated homepage still references these three older clips. Match the asset
 // rather than its position so subsequent CMS edits and reordering remain effective.
@@ -1307,38 +1442,7 @@ export function projectHomepageSettings(raw: unknown): {
     href: DEFAULT_TOP_ANNOUNCEMENT_HREF,
   }
 
-  const slidesRaw = Array.isArray(payload.slides) ? payload.slides : []
-  const slides: HeroSlide[] = []
-  slidesRaw.forEach((item, index) => {
-    const rec = asRecord(item)
-    if (!rec) return
-    const desktopImage =
-      toSafeImageUrl(rec.pc_image_url) ?? toSafeImageUrl(rec.image_url)
-    const mobileImage =
-      toSafeImageUrl(rec.mobile_image_url) ?? desktopImage
-    const genericVideo = toSafeVideoUrl(rec.video_url)
-    const desktopVideo = toSafeVideoUrl(rec.pc_video_url) ?? genericVideo
-    const mobileVideo = toSafeVideoUrl(rec.mobile_video_url) ?? genericVideo
-
-    if (!desktopImage && !mobileImage && !desktopVideo) return
-
-    const copy = DEFAULT_HERO_COPY[index % DEFAULT_HERO_COPY.length]
-    const alt = asNonEmptyString(rec.alt, 180)
-    slides.push({
-      id: `slide-${index + 1}`,
-      desktopImage,
-      mobileImage,
-      desktopVideo,
-      mobileVideo,
-      href: toSafeInternalHref(rec.link_url, '/shop'),
-      ...(alt ? { alt } : {}),
-      ...(rec.show_during_live_sale === true ? { showDuringLiveSale: true } : {}),
-      eyebrow: asNonEmptyString(rec.eyebrow, 80) ?? copy.eyebrow,
-      title: asNonEmptyString(rec.title, 140) ?? copy.title,
-      subtitle: asNonEmptyString(rec.subtitle, 260) ?? copy.subtitle,
-      ctaLabel: asNonEmptyString(rec.cta_label, 40) ?? copy.ctaLabel,
-    })
-  })
+  const slides = projectHeroSlides(payload.slides)
 
   const cmsCategoriesRaw = Array.isArray(payload.categories) ? payload.categories : []
   const cmsCategories: Array<{
@@ -1952,8 +2056,51 @@ export async function fetchNavCategoryTree(
 }
 
 /**
+ * Fetches raw scheduled homepage hero banners from the dedicated `GET /store/homepage-banners`
+ * endpoint strictly with `noStore: true` (zero 120s cache staleness).
+ */
+export async function fetchHomepageBannersRaw(
+  options: StorefrontFetchOptions = {}
+): Promise<HomepageBannersWireResponse | null> {
+  const config = resolveStorefrontUpstreamConfig(options.env)
+  if (!config) return null
+  const raw = await fetchStoreJson(config, '/store/homepage-banners', {
+    fetchImpl: options.fetchImpl ?? fetch,
+    timeoutMs: options.timeoutMs ?? 8000,
+    noStore: true,
+  })
+  const rec = asRecord(raw)
+  if (!rec || !Array.isArray(rec.slides)) return null
+  const serverNow =
+    typeof rec.server_now === 'string' && Number.isFinite(Date.parse(rec.server_now))
+      ? rec.server_now
+      : new Date().toISOString()
+  const nextChangeAt =
+    typeof rec.next_change_at === 'string' &&
+    Number.isFinite(Date.parse(rec.next_change_at))
+      ? rec.next_change_at
+      : null
+  return {
+    slides: rec.slides,
+    server_now: serverNow,
+    next_change_at: nextChangeAt,
+    is_live_sale: rec.is_live_sale === true,
+  }
+}
+
+export async function fetchHomepageBanners(
+  options: StorefrontFetchOptions = {}
+): Promise<HomepageBannersPayload | null> {
+  const raw = await fetchHomepageBannersRaw(options)
+  if (!raw) return null
+  return projectHomepageBanners(raw)
+}
+
+/**
  * Loads all primary public homepage sections in parallel with full fault isolation:
  * any single failing endpoint degrades cleanly without breaking the page.
+ * Hero banners are fetched exclusively via `GET /store/homepage-banners` (`noStore: true`)
+ * so scheduled go-live/take-down transitions never stall behind 120s ISR caches.
  */
 export async function fetchHomepageData(
   options: StorefrontFetchOptions = {}
@@ -1967,6 +2114,9 @@ export async function fetchHomepageData(
       },
       announcements: [],
       slides: [],
+      bannerServerNow: null,
+      bannerNextChangeAt: null,
+      bannerIsLiveSale: false,
       statementVideo: null,
       categories: [],
       categoryBanners: [],
@@ -1989,7 +2139,12 @@ export async function fetchHomepageData(
   const fetchImpl = options.fetchImpl ?? fetch
   const timeoutMs = options.timeoutMs ?? 30000
 
-  const [settingsRaw, liveSaleRaw] = await Promise.all([
+  const [banners, settingsRaw, liveSaleRaw] = await Promise.all([
+    fetchHomepageBanners({
+      fetchImpl,
+      timeoutMs,
+      env: options.env,
+    }),
     fetchStoreJson(config, '/store/legacy?action=homepage_settings&is_mobile=0', {
       fetchImpl,
       timeoutMs,
@@ -2065,7 +2220,10 @@ export async function fetchHomepageData(
   return {
     announcement: settings.announcement,
     announcements: settings.announcements,
-    slides: settings.slides,
+    slides: banners ? banners.slides : [],
+    bannerServerNow: banners?.serverNow ?? null,
+    bannerNextChangeAt: banners?.nextChangeAt ?? null,
+    bannerIsLiveSale: banners?.isLiveSale ?? false,
     categories,
     categoryBanners: settings.categoryBanners,
     videos: settings.videos,
