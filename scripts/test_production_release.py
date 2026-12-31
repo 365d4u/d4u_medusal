@@ -60,7 +60,6 @@ class ProductionRelease(unittest.TestCase):
         self.assertNotIn('preflight-baseline', builds)
         self.assertEqual([line.strip() for line in workflow.splitlines() if 'GITHUB_OUTPUT' in line], [
             'echo "LOCK_SHA_$label=$remote_sha" >> "$GITHUB_OUTPUT"',
-            'echo "LOCK_SHA_BACKEND=$remote_sha" >> "$GITHUB_OUTPUT"',
             'echo "$key=${!key}" >> "$GITHUB_OUTPUT"',
         ])
         self.assertIn('[[ "${!key}" == true || "${!key}" == false ]]', preflight)

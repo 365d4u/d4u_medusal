@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       targets:
-        description: Services to deploy
+        description: Services to deploy (backend also deploys worker)
         type: choice
         required: true
         default: 'verify'
@@ -12,6 +12,7 @@ on:
           - 'verify'
           - 'web'
           - 'backend'
+          - 'worker'
           - 'admin'
           - 'backend,web'
           - 'backend,admin'
@@ -49,6 +50,7 @@ jobs:
       contents: read
     timeout-minutes: 25
     outputs:
+      worker: ${{ steps.plan.outputs.BUILD_WORKER }}
       backend: ${{ steps.plan.outputs.BUILD_BACKEND }}
       web: ${{ steps.plan.outputs.BUILD_WEB }}
       admin: ${{ steps.plan.outputs.BUILD_ADMIN }}
@@ -73,7 +75,7 @@ jobs:
           fail() { echo "::error::$1" >&2; exit 1; }
           [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]] || fail "Invalid expected_sha"
           case "$TARGETS" in
-            verify|web|backend|admin|backend,web|backend,admin|web,admin|backend,web,admin) ;;
+            verify|web|worker|backend|admin|backend,web|backend,admin|web,admin|backend,web,admin) ;;
             *) fail "Unsupported target combination" ;;
           esac
           [[ "$DRAIN_SECONDS" =~ ^[0-9]{1,3}$ ]] || fail "Invalid drain_seconds"
@@ -90,18 +92,21 @@ jobs:
 
           BUILD_WEB=false
           BUILD_BACKEND=false
+          BUILD_WORKER=false
           BUILD_ADMIN=false
           IFS=, read -ra selected <<< "$TARGETS"
           for target in "${selected[@]}"; do
             case "$target" in
               web) BUILD_WEB=true ;;
-              backend) BUILD_BACKEND=true ;;
+              backend) BUILD_BACKEND=true; BUILD_WORKER=true ;;
+              worker) BUILD_WORKER=true ;;
               admin) BUILD_ADMIN=true ;;
             esac
           done
           {
             echo "TARGETS=$TARGETS"
             echo "BUILD_WEB=$BUILD_WEB"
+            echo "BUILD_WORKER=$BUILD_WORKER"
             echo "BUILD_BACKEND=$BUILD_BACKEND"
             echo "BUILD_ADMIN=$BUILD_ADMIN"
             echo "DEPLOY_WEB=$BUILD_WEB"
@@ -119,6 +124,7 @@ jobs:
 
       - name: Preflight production and compare dependency locks
         id: preflight
+        if: inputs.targets != 'worker'
         env:
           PROD_SSH_HOST: ${{ secrets.PROD_SSH_HOST }}
           PROD_SSH_PORT: ${{ secrets.PROD_SSH_PORT }}
@@ -168,11 +174,10 @@ jobs:
             echo "- $target dependency lock changed: $include" >> "$GITHUB_STEP_SUMMARY"
           done
 
-      - name: Preflight worker 69 and compare backend dependency lock
+      - name: Preflight worker 69 and check bundle support
         id: preflight-worker69
-        if: env.DEPLOY_BACKEND == 'true' || inputs.targets == 'verify'
+        if: env.BUILD_WORKER == 'true' || inputs.targets == 'verify'
         env:
-          PROD_LOCK_SHA_BACKEND: ${{ steps.preflight.outputs.LOCK_SHA_BACKEND }}
           WORKER_69_SSH_HOST: ${{ secrets.WORKER_69_SSH_HOST }}
           WORKER_69_SSH_PORT: ${{ secrets.WORKER_69_SSH_PORT }}
           WORKER_69_SSH_USER: ${{ secrets.WORKER_69_SSH_USER }}
@@ -206,30 +211,16 @@ jobs:
           shared_env_ready=$(metric SHARED_ENV_READY)
           [[ "$shared_env_ready" == true ]] ||
             { echo "::error::Worker 69 shared env is not ready: ${shared_env_ready:-missing}"; exit 1; }
-          remote_sha=$(metric LOCK_SHA_BACKEND)
-          [[ "$remote_sha" =~ ^[0-9a-f]{64}$ ]] ||
-            { echo "::error::Invalid or missing worker 69 backend lock digest"; exit 1; }
-
-          local_sha=$(sha256sum "apps/backend/package-lock.json")
-          local_sha="${local_sha%% *}"
-          worker69_lock_changed=true
-          if [[ "$local_sha" == "$remote_sha" ]]; then
-            worker69_lock_changed=false
+          if [[ "$TARGETS" != verify && "$(metric WORKER_BUNDLE)" != v1 ]]; then
+            echo "::error::Upgrade d4u-worker-deploy on 69 before deploying worker.tar.gz"
+            exit 1
           fi
-          include_nm_backend=true
-          if [[ "${INCLUDE_NM_BACKEND:-true}" == false && "$local_sha" == "${PROD_LOCK_SHA_BACKEND:-}" && "$worker69_lock_changed" == false ]]; then
-            include_nm_backend=false
-          fi
-          echo "LOCK_SHA_BACKEND=$remote_sha" >> "$GITHUB_OUTPUT"
-          echo "INCLUDE_NM_BACKEND=$include_nm_backend" >> "$GITHUB_ENV"
-
+          echo "WORKER_BASE=$active" >> "$GITHUB_ENV"
           echo '#### Preflight (worker 69)' >> "$GITHUB_STEP_SUMMARY"
           echo "- Active release: $active" >> "$GITHUB_STEP_SUMMARY"
           echo "- Service state: $svc_worker" >> "$GITHUB_STEP_SUMMARY"
           awk -F= 'NF == 2 && $1 ~ /^(MEM_AVAILABLE_MIB|OPT_AVAIL_MB|OPT_AVAIL_KB|OPT_USE_PCT|WORKER_NRESTARTS)$/ &&
             $2 ~ /^[0-9]+%?$/ {print "- " $1 ": " $2}' <<< "$metrics" >> "$GITHUB_STEP_SUMMARY"
-          echo "- backend dependency lock changed (worker 69): $worker69_lock_changed" >> "$GITHUB_STEP_SUMMARY"
-          echo "- backend node_modules included (165 + worker 69): $include_nm_backend" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Verify per-service ancestry, production files, targets and remote HEAD
         env:
@@ -240,7 +231,8 @@ jobs:
         id: plan
         run: |
           set -euo pipefail
-          for key in BUILD_BACKEND BUILD_WEB BUILD_ADMIN INCLUDE_NM_BACKEND INCLUDE_NM_WEB INCLUDE_NM_ADMIN; do
+          for key in BUILD_WORKER BUILD_BACKEND BUILD_WEB BUILD_ADMIN INCLUDE_NM_BACKEND INCLUDE_NM_WEB INCLUDE_NM_ADMIN; do
+            if [[ "$TARGETS" == worker && "$key" == INCLUDE_NM_* ]]; then continue; fi
             [[ "${!key}" == true || "${!key}" == false ]]
             echo "$key=${!key}" >> "$GITHUB_OUTPUT"
           done
@@ -339,6 +331,68 @@ jobs:
         with:
           name: production-${{ github.run_attempt }}-backend
           path: ${{ runner.temp }}/bundles/backend.tar.gz
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
+  build-worker:
+    needs: preflight
+    if: needs.preflight.outputs.worker == 'true'
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+    timeout-minutes: 25
+    outputs:
+      sha256: ${{ steps.package.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.22.2'
+
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/npm-worker/_cacache
+          key: npm-worker-${{ runner.os }}-${{ hashFiles('apps/backend/worker-*/package-lock.json') }}
+          restore-keys: npm-worker-${{ runner.os }}-
+
+      - name: Build standalone worker and smoke test isolated runtime
+        working-directory: apps/backend
+        env:
+          NPM_CONFIG_CACHE: ${{ runner.temp }}/npm-worker
+        run: |
+          set -euo pipefail
+          npm ci --prefix worker-build --ignore-scripts
+          ln -s worker-build/node_modules node_modules
+          npm run check:shared
+          npm run worker:build
+          mkdir "$RUNNER_TEMP/smoke"
+          cp -R dist worker-runtime/package*.json tests/worker-bundle.cjs "$RUNNER_TEMP/smoke/"
+          cd "$RUNNER_TEMP/smoke"
+          npm ci --omit=dev --ignore-scripts
+          node worker-bundle.cjs
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: production-${{ github.run_attempt }}-release
+          path: ${{ runner.temp }}/release
+
+      - name: Package worker and check archive contents
+        id: package
+        env:
+          TARGETS: ${{ inputs.targets }}
+        run: bash scripts/production_package.sh worker
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: production-${{ github.run_attempt }}-worker
+          path: ${{ runner.temp }}/bundles/worker.tar.gz
           retention-days: 1
           compression-level: 0
           if-no-files-found: error
@@ -525,9 +579,10 @@ jobs:
           if-no-files-found: error
 
   activate:
-    needs: [preflight, build-backend, build-web, build-admin]
+    needs: [preflight, build-backend, build-worker, build-web, build-admin]
     if: >-
       !cancelled() && needs.preflight.result == 'success' &&
+      needs.build-worker.result == (needs.preflight.outputs.worker == 'true' && 'success' || 'skipped') &&
       needs.build-backend.result == (needs.preflight.outputs.backend == 'true' && 'success' || 'skipped') &&
       needs.build-web.result == (needs.preflight.outputs.web == 'true' && 'success' || 'skipped') &&
       needs.build-admin.result == (needs.preflight.outputs.admin == 'true' && 'success' || 'skipped')
@@ -541,6 +596,7 @@ jobs:
       STAGE_ID: run-${{ github.run_id }}-${{ github.run_attempt }}
       DRAIN_SECONDS: ${{ inputs.drain_seconds }}
       KEEP_RELEASES: ${{ inputs.keep_releases }}
+      DEPLOY_WORKER: ${{ needs.preflight.outputs.worker }}
       DEPLOY_BACKEND: ${{ needs.preflight.outputs.backend }}
       DEPLOY_WEB: ${{ needs.preflight.outputs.web }}
       DEPLOY_ADMIN: ${{ needs.preflight.outputs.admin }}
@@ -571,6 +627,7 @@ jobs:
       - name: Verify selected archives and restore guard inputs
         if: inputs.targets != 'verify'
         env:
+          SHA_WORKER: ${{ needs.build-worker.outputs.sha256 }}
           SHA_BACKEND: ${{ needs.build-backend.outputs.sha256 }}
           SHA_WEB: ${{ needs.build-web.outputs.sha256 }}
           SHA_ADMIN: ${{ needs.build-admin.outputs.sha256 }}
@@ -585,19 +642,21 @@ jobs:
           echo "RELEASE_NAME=$release" >> "$GITHUB_ENV"
           echo "DRAIN_SECONDS=$((10#$DRAIN_SECONDS))" >> "$GITHUB_ENV"
           IFS=, read -ra selected <<< "$TARGETS"
+          if [[ "${DEPLOY_BACKEND:-false}" == true ]]; then selected+=(worker); fi
           for target in "${selected[@]}"; do
             key="SHA_$(tr '[:lower:]' '[:upper:]' <<< "$target")"
             archive="$RUNNER_TEMP/bundles/$target.tar.gz"
             [[ "${!key}" =~ ^[0-9a-f]{64}$ ]]
             digest=$(sha256sum "$archive")
             [[ "${digest%% *}" == "${!key}" ]] || { echo "::error::Invalid $target archive digest"; exit 1; }
+            if [[ "$target" == worker ]]; then continue; fi
             mkdir -p "$RUNNER_TEMP/revisions/$target"
             tar -xOzf "$archive" .d4u-revision.json > "$RUNNER_TEMP/revisions/$target/.d4u-revision.json"
           done
           echo "[timing] Artifact verification: $((SECONDS - start))s"
 
       - name: Open prod165 SSH master
-        if: inputs.targets != 'verify'
+        if: inputs.targets != 'verify' && inputs.targets != 'worker'
         env:
           SSH_HOST: ${{ secrets.PROD_SSH_HOST }}
           SSH_PORT: ${{ secrets.PROD_SSH_PORT }}
@@ -607,7 +666,7 @@ jobs:
         run: bash scripts/production_ssh.sh prod165
 
       - name: Open worker69 SSH master
-        if: inputs.targets != 'verify' && env.DEPLOY_BACKEND == 'true'
+        if: inputs.targets != 'verify' && env.DEPLOY_WORKER == 'true'
         env:
           SSH_HOST: ${{ secrets.WORKER_69_SSH_HOST }}
           SSH_PORT: ${{ secrets.WORKER_69_SSH_PORT }}
@@ -634,6 +693,7 @@ jobs:
           done
 
       - name: Smoke test public endpoints
+        if: inputs.targets != 'worker'
         run: |
           set -euo pipefail
           trap 'echo "[timing] Public smoke test: ${SECONDS}s"' EXIT
@@ -660,7 +720,7 @@ jobs:
 
   # actions/cache saves misses during post-job hooks. Prune after those saves finish.
   prune-caches:
-    needs: [preflight, build-backend, build-web, build-admin, activate]
+    needs: [preflight, build-backend, build-worker, build-web, build-admin, activate]
     if: always() && github.ref == 'refs/heads/main' && inputs.targets != 'verify'
     runs-on: ubuntu-latest
     permissions:
@@ -675,7 +735,7 @@ jobs:
           set -euo pipefail
           api="/repos/$GITHUB_REPOSITORY/actions"
           ids=$(gh api --paginate "$api/runs/$GITHUB_RUN_ID/artifacts?per_page=100" |
-            jq -r '.artifacts[] | select(.name | test("^(preflight-baseline-[0-9]+|production-[0-9]+-(backend|web|admin|release))$")) | .id')
+            jq -r '.artifacts[] | select(.name | test("^(preflight-baseline-[0-9]+|production-[0-9]+-(backend|worker|web|admin|release))$")) | .id')
           failed=0
           while read -r id; do
             [[ "$id" =~ ^[0-9]+$ ]] || continue
@@ -695,7 +755,7 @@ jobs:
           }
           pruned=0
           if ids=$(list_caches | jq -rs '
-            ["npm-web-", "next-web-", "npm-backend-", "npm-admin-", "next-admin-"] as $prefixes
+            ["npm-worker-", "npm-web-", "next-web-", "npm-backend-", "npm-admin-", "next-admin-"] as $prefixes
             | [.[].actions_caches[] | $prefixes[] as $prefix
                | select(.key | startswith($prefix)) | {id, created_at, prefix: $prefix}]
             | group_by(.prefix)[] | sort_by(.created_at, .id) | reverse | .[1:][] | .id

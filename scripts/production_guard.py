@@ -80,7 +80,7 @@ def required_targets(commits, commit, verify_only=False):
         git("merge-base", "--is-ancestor", base, commit)
         paths = ["apps/" + app, "packages/contracts"]
         if app == "backend":
-            paths.append("packages/customization-core")
+            paths.extend(["packages/customization-core", "packages/db-migrate"])
         files = git("diff", "--no-renames", "--name-only", "-z", base, commit, "--", *paths)
         if not files:
             continue
@@ -128,6 +128,26 @@ def verify(phase):
         return
     check_main(commit)
     snapshot = Path(env["RUNNER_TEMP"]) / "production.json"
+    if targets == "worker":
+        if phase == "preflight":
+            active = env["WORKER_BASE"]
+            match = re.fullmatch(r"[0-9]{8}-([a-f0-9]{7,12})-r[0-9]+", active)
+            require(match, "Unknown worker release")
+            base = git("rev-parse", "--verify", match[1] + "^{commit}")
+            git("merge-base", "--is-ancestor", base, commit)
+            changes = git("diff", "--name-only", base, commit, "--", "apps/backend", "packages/db-migrate",
+                          "packages/customization-core", "packages/contracts")
+            require(changes, "No worker source changes")
+            for name in changes.splitlines():
+                if "/migrations/" in name or name.endswith(".sql"):
+                    print("::warning::Review migration separately", repr(name))
+            snapshot.write_text(json.dumps({"worker": active}))
+        else:
+            require(phase in ("upload", "activate"), "Unexpected worker release step")
+            active = json.loads(snapshot.read_bytes())["worker"]
+            require(sys.stdin.read().strip() == "/opt/d4u-medusa-worker/releases/" + active,
+                    "Active worker release changed")
+        return
     if phase == "preflight":
         data = json.loads(snapshot.read_bytes())
         require(data["active"] == env["BASE_RELEASE"], "Active release changed")

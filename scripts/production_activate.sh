@@ -22,9 +22,9 @@ check_baseline() {
 
 stage_worker() {
   local start=$SECONDS stage="/opt/d4u-medusa-worker/actions-stage/${STAGE_ID}"
-  test -f "$RUNNER_TEMP/bundles/backend.tar.gz"
+  test -f "$RUNNER_TEMP/bundles/worker.tar.gz"
   run_worker mkdir -m 700 "$stage"
-  scp "${worker[@]}" "$RUNNER_TEMP/bundles/backend.tar.gz" "worker69:$stage/"
+  scp "${worker[@]}" "$RUNNER_TEMP/bundles/worker.tar.gz" "worker69:$stage/"
   run_worker sudo /usr/local/sbin/d4u-worker-deploy stage --release "$RELEASE_NAME" --stage-id "$STAGE_ID"
   timing "69 upload and stage" "$start"
 }
@@ -48,6 +48,18 @@ activate_worker() {
   run_worker sudo /usr/local/sbin/d4u-worker-deploy gc --keep "$KEEP_RELEASES"
   run_worker sudo /usr/local/sbin/d4u-worker-deploy status
 }
+
+if [[ "$TARGETS" == worker ]]; then
+  check_worker_baseline() {
+    run_worker sudo /usr/local/sbin/d4u-worker-deploy status | sed -n 's/^ACTIVE=//p' |
+      python3 -B scripts/production_guard.py "$1"
+  }
+  check_worker_baseline upload
+  stage_worker
+  check_worker_baseline activate
+  activate_worker
+  exit 0
+fi
 
 start=$SECONDS
 check_baseline upload

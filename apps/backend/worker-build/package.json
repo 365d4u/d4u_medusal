@@ -1,0 +1,14 @@
+{
+  "name": "d4u-worker-build",
+  "private": true,
+  "dependencies": {
+    "@aws-sdk/client-s3": "3.1138.0",
+    "@aws-sdk/s3-request-presigner": "3.1138.0",
+    "amqplib": "2.4.3",
+    "esbuild": "0.28.2",
+    "fast-xml-parser": "5.3.6",
+    "libphonenumber-js": "1.13.19",
+    "nodemailer": "10.6.5",
+    "zod": "4.6.7"
+  }
+}

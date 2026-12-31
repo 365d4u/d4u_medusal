@@ -6,7 +6,7 @@ const packages = path.resolve(backend, '../../packages')
 const generated = path.join(backend, 'src/shared')
 const header = '// AUTO-GENERATED from packages/*/src — DO NOT EDIT DIRECTLY\n'
 const check = process.argv.includes('--check')
-const packageNames = ['contracts', 'customization-core']
+const packageNames = ['contracts', 'customization-core', 'db-migrate']
 
 function files(directory) {
   return fs.readdirSync(directory, { withFileTypes: true }).flatMap(entry => {
@@ -56,6 +56,7 @@ for (const name of packageNames) {
   const target = path.join(generated, name)
   const stale = new Set(fs.existsSync(target) ? files(target) : [])
   for (const sourceFile of files(source)) {
+    if (name === 'db-migrate' && sourceFile.endsWith('/cli.ts')) continue
     const targetFile = path.join(target, path.relative(source, sourceFile))
     const content = generatedContent(sourceFile, targetFile, name)
     stale.delete(targetFile)

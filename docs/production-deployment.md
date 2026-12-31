@@ -176,6 +176,30 @@ gh workflow run deploy-production.yml --ref main -f targets=verify -f expected_s
 - 也可使用 Biz。先 `biz start`、`biz context`，再执行 `biz project deploy d4u_medusa_prod --check`，审阅后执行 `biz project deploy d4u_medusa_prod --yes --plan <plan_sha256>`。计划摘要只在本机核对，不作为 Actions 入参。两次命令均可加 `--verify-only`。回执查询用 `--status --receipt <run_id>`。
 - 超时或烟测失败时先查看原运行和实际活动版本。回退时在 main 上提交并测试针对本次变动的回退，沿用同一 Actions 入口，保留新增业务数据。
 
+## Worker 69 独立制品与首次升级
+
+单选 `worker` 只读 69 的活动版本并向 69 发版，不连接 165。预检核对活动版本的 Git 祖先和后端、共享包差异，上传和切换前分别复核 main 与活动路径。包含 `backend` 的原有组合会并行构建两份制品，165 收 `backend.tar.gz`，69 收 `worker.tar.gz`。两台都准备好、165 切换验活后才推进 69。共享库或 SQL 变更需要兼顾两端兼容性，独立发 worker 不会更新 165 的版本记录。
+
+### 首次发布前由主机管理员升级
+
+仓库不管理线上受限助手的源码。先备份 69 的 `/usr/local/sbin/d4u-worker-deploy`、现役 unit、drop-in 和 current 指向。升级同一助手，保留原 sudo 白名单、参数校验、互斥、目录属主检查、旧版回滚分支和退出码。以下路径均相对于 `/opt/d4u-medusa-worker`。
+
+1. 在 `shared/` 预置现役 PDF 字体和许可证，核对与仓库 `apps/backend/assets/fonts/` 一致。通过 `shared/backend.env` 设置 `INVOICE_PDF_FONT=/opt/d4u-medusa-worker/shared/fonts/NotoSansCJKsc-Regular.otf`，确认 d4umedusa 可读。保留 `shared/order-paid-client.env` 和 `10-live-chat-outbound.conf` 加载的 `shared/live-chat-outbound.env`。不依赖本机 Redis，保持 `WEBSITE_WORKER_AUTO_MIGRATE` 关闭。
+2. `stage --release RELEASE --stage-id ID` 从 `actions-stage/ID/worker.tar.gz` 暂存到新建的 `releases/RELEASE/apps/backend`。同时出现新旧包时拒绝。先校验归档，仅允许常规文件和目录，拒绝绝对路径、路径穿越、重复项、符号链接和硬链接。文件清单与 `scripts/production_package.sh` 的 worker 分支一致，必须包含两份 JS、两份 map、基线 SQL、package.json 和 package-lock.json。新分支移除旧的 Medusa 入口、依赖及后端 revision 检查。只收到旧包时沿用原分支。
+3. 在新后端目录以非 root 账号、干净环境运行以下命令，不加载生产环境文件。可用预热的 npm 缓存，安装或加载失败必须中止 stage，不能复用旧后端依赖。此时 current 和运行进程不变。
+
+   ```bash
+   export PATH=/opt/d4u-medusa-worker/runtime/node-v22.22.2-linux-x64/bin:/usr/bin:/bin
+   npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+   test ! -e node_modules/@medusajs
+   node -e "require('./dist/worker/index.js'); require('./dist/worker/migrate.js')"
+   ```
+
+4. `activate --release RELEASE` 根据制品选择 unit。首次新格式切换时安装[仓库模板](../deploy/systemd/d4u-medusa-worker.service)，保留原 drop-in，执行 `systemctl daemon-reload`，原子更新 current 后重启 `d4u-medusa-worker`。核对新 PID 的实际目录、命令行、active、零重启、本次启动日志中出现 `"event":"started"`。失败时立即恢复原 current 和匹配它的 unit，重载、重启、复核，返回非零，禁止 GC。跨格式人工回退也必须同时恢复匹配的 unit。
+5. `status` 保留 `ACTIVE=/opt/d4u-medusa-worker/releases/RELEASE`、`SVC_WORKER`、`WORKER_NRESTARTS`，`gc --keep N` 保留活动版本和回退版本。先离线演练 stage、验活和回退，再让 `preflight` 在保留 `ACTIVE_BASENAME`、`SVC_WORKER`、`SHARED_ENV_READY` 和资源指标的同时输出独立一行 `WORKER_BUNDLE=v1`。没有该行时 Actions 只允许核验 69，阻止新制品发布。
+
+应用启动只读检查随包的 SQL。仅在版本表缺失且只有空基线标记时豁免。已有表的校验和不符、版本缺失或新增业务 SQL 未应用都会阻断启动。迁移必须另行授权和执行。
+
 ## 2026-12-20 正式域名切换
 
 顾客入口为 [www.365d4u.com](https://www.365d4u.com)。根域名跳转到 www。员工在 [madmin 登录](https://madmin.365d4u.com/app/login)，可进入[全部订单](https://madmin.365d4u.com/app/orders)或[历史 WooCommerce 账单](https://madmin.365d4u.com/app/orders/legacy?tab=wp)。旧 [WooCommerce 后台](https://woo.365d4u.com/wp-admin/) 仅供查阅。服务工作目录通过 `/var/www/d4u_medusa` 指向当前发布。

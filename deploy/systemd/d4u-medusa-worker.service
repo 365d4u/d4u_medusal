@@ -3,15 +3,18 @@
 Description=365D4U website Graphile Worker
 After=network-online.target
 Wants=network-online.target
-RequiresMountsFor=/data/d4u_medusal /var/www
+RequiresMountsFor=/opt/d4u-medusa-worker
 
 [Service]
 Type=simple
 User=d4umedusa
-WorkingDirectory=/var/www/d4u_medusa/apps/backend
+Group=d4umedusa
+WorkingDirectory=/opt/d4u-medusa-worker/current/apps/backend
 Environment=NODE_ENV=production
-EnvironmentFile=/var/www/d4u_medusa/apps/backend/.env
-ExecStart=/data/d4u_medusal/shared/runtime/node-v22.22.2-linux-x64/bin/node .medusa/server/src/worker/index.js
+EnvironmentFile=/opt/d4u-medusa-worker/shared/backend.env
+EnvironmentFile=/opt/d4u-medusa-worker/shared/order-paid-client.env
+# Keep the existing 10-live-chat-outbound.conf drop-in for shared/live-chat-outbound.env.
+ExecStart=/opt/d4u-medusa-worker/runtime/node-v22.22.2-linux-x64/bin/node dist/worker/index.js
 Restart=on-failure
 RestartSec=5
 KillSignal=SIGTERM

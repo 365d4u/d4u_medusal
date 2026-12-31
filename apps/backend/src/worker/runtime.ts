@@ -1,3 +1,5 @@
+import { migrationDirectory } from '../lib/migration-directory'
+import { assertMigrationsCurrent } from '../shared/db-migrate'
 import { Pool } from 'pg'
 
 export function log(event: string, level = 'info') {
@@ -20,6 +22,14 @@ export async function workerOptions() {
   const pgPool = new Pool({connectionString,max:concurrency+3})
   pgPool.on('error',()=>log('pool_error','error'))
   pgPool.on('connect',client=>client.on('error',()=>log('client_error','error')))
+  try {
+    await assertMigrationsCurrent(pgPool, { dir: migrationDirectory(), allowMissingBaseline: true })
+  } catch (error) {
+    await pgPool.end()
+    if (error instanceof Error && /^(Missing public|Schema outdated|Migration checksum|Invalid migration|Duplicate migration)/.test(error.message))
+      log(error.message, 'error')
+    throw error
+  }
   const logger = new Logger(()=>level=>{
     if (level==='error' || level==='warning') log('graphile_worker',level)
   })
@@ -32,7 +42,7 @@ export function runnerPreset(): GraphileConfig.Preset {
   // In Graphile 0.18 the unbatched completion path is fire-and-forget.
   // Zero-delay batches participate in runner.stop(), including job unlocks.
   const worker = {completeJobBatchDelay:0,failJobBatchDelay:0}
-  return process.env.WEBSITE_WORKER_AUTO_MIGRATE==='true' ? {worker} : {worker,...requireMigrated}
+  return {worker,...requireMigrated}
 }
 
 const requireMigrated: GraphileConfig.Preset = {

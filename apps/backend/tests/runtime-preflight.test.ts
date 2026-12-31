@@ -7,6 +7,13 @@ import { allowsStaffRequest, requireStaffAccess, staffAccessEnabled } from '../s
 import { POST } from '../src/api/admin/store-management/[section]/route'
 import { GET } from '../src/api/ready/route'
 
+function healthyWithoutMigrations(healthy: boolean) {
+  return async (sql: string) => {
+    if (sql.includes('d4u_schema_migrations')) throw Object.assign(Error('missing'), { code: '42P01' })
+    return { rows: [{ healthy }] }
+  }
+}
+
 const origin='https://www.365d4u.com'
 const env={NODE_ENV:'production',BUSINESS_ENVIRONMENT:'production',STAFF_ACCESS_ENABLED:'true',
   DATABASE_URL:'postgres://db.invalid',REDIS_URL:'redis://redis.invalid',JWT_SECRET:'j'.repeat(32),
@@ -28,7 +35,10 @@ test('production preflight validates the exact proxy list, origins and independe
   t.after(()=>pg.close())
   assert.equal(await invoiceAuditHealthy(pg),false)
   await assert.rejects(runtimePreflight(env,pg),{message:'invoice-audit'})
-  await runtimePreflight(env,{query:async()=>({rows:[{healthy:true}]})} as any)
+  await runtimePreflight(env, { query: healthyWithoutMigrations(true) } as any)
+  await assert.rejects(runtimePreflight(env, { query: async (sql: string) => ({
+    rows: sql.includes('d4u_schema_migrations') ? [] : [{ healthy: true }],
+  }) } as any), /pending: 00000000000000/)
 })
 
 test('production preflight supports passwordless TLS relay and validates PAID_SMTP/ACCOUNT_SMTP consistency', () => {
@@ -85,7 +95,7 @@ test('readiness returns only status on failed audit or missing config',async t=>
   assert.equal(res['Cache-Control'],'private, no-store')
   process.env.CUSTOMER_AUTH_OTP_SECRET=env.CUSTOMER_AUTH_OTP_SECRET
   let healthy=false
-  t.mock.method(Pool.prototype,'query',async()=>({rows:[{healthy}]}))
+  t.mock.method(Pool.prototype,'query',async (sql: string) => healthyWithoutMigrations(healthy)(sql))
   await GET({} as any,res)
   assert.equal(res.code,503)
   healthy=true

@@ -1,6 +1,7 @@
 """Offline tests for GitHub Actions. No credentials or production requests."""
 import hashlib
 import json
+import io
 import os
 from pathlib import Path
 import re
@@ -151,13 +152,33 @@ class Guard(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     check(HEAD)
 
+    def test_worker_only_checks_ancestry_and_rechecks_active_before_each_switch(self):
+        active = "20261231-bbbbbbb-r7"
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            os.environ, RUNNER_TEMP=tmp, GITHUB_SHA=HEAD, TARGETS="worker", WORKER_BASE=active,
+            GITHUB_REF="refs/heads/main", GITHUB_REPOSITORY="365d4u/d4u_medusal"
+        ), patch.object(production_guard, "check_main") as main:
+            self.git.side_effect = [BASE, "", "apps/backend/src/worker/index.ts"]
+            production_guard.verify("preflight")
+            self.git.assert_any_call("merge-base", "--is-ancestor", BASE, HEAD)
+            for phase in ("upload", "activate"):
+                with patch("sys.stdin", io.StringIO("/opt/d4u-medusa-worker/releases/" + active)):
+                    production_guard.verify(phase)
+                with patch("sys.stdin", io.StringIO("/opt/d4u-medusa-worker/releases/other")):
+                    with self.assertRaisesRegex(SystemExit, "Active worker release changed"):
+                        production_guard.verify(phase)
+            self.assertEqual(main.call_count, 5)
+            self.git.side_effect = [BASE, "", ""]
+            with self.assertRaisesRegex(SystemExit, "No worker source changes"):
+                production_guard.verify("preflight")
+
     def test_worker69_workflow_contract_and_isolation(self):
         body = WORKFLOW_PATH.read_text()
         on_section = body.split("\non:\n", 1)[1].split("\nconcurrency:\n", 1)[0]
         self.assertIn("  workflow_dispatch:\n", on_section)
         for forbidden_trigger in ("  push:", "  pull_request:", "  schedule:"):
             self.assertNotIn(forbidden_trigger, on_section)
-        for target in ("backend", "web", "admin"):
+        for target in ("backend", "worker", "web", "admin"):
             job = body.split(f"\n  build-{target}:\n")[1].split("\n  build-")[0].split("\n  activate:")[0]
             for value in ("needs: preflight", f"if: needs.preflight.outputs.{target} == 'true'",
                           "actions/cache@v4", f"bash scripts/production_package.sh {target}",
@@ -165,7 +186,7 @@ class Guard(unittest.TestCase):
                 self.assertIn(value, job)
             self.assertNotIn("_SSH_", job)
             self.assertIn(f"needs.build-{target}.result == (needs.preflight.outputs.{target} == 'true' && 'success' || 'skipped')", body)
-        self.assertIn("needs: [preflight, build-backend, build-web, build-admin]", body)
+        self.assertIn("needs: [preflight, build-backend, build-worker, build-web, build-admin]", body)
         self.assertIn("!cancelled() && needs.preflight.result == 'success'", body)
         self.assertIn("actions/download-artifact@v4", body)
         self.assertIn("Invalid $target archive digest", body)
@@ -178,7 +199,7 @@ class Guard(unittest.TestCase):
         names = [name for name, _ in steps]
         expected_order = [
             "Preflight production and compare dependency locks",
-            "Preflight worker 69 and compare backend dependency lock",
+            "Preflight worker 69 and check bundle support",
             "Verify per-service ancestry, production files, targets and remote HEAD",
             "Build backend without the Medusa admin",
             "Package backend and check archive contents",
@@ -189,8 +210,8 @@ class Guard(unittest.TestCase):
         ]
         self.assertEqual([names.index(n) for n in expected_order], sorted(names.index(n) for n in expected_order))
 
-        preflight69 = step_map["Preflight worker 69 and compare backend dependency lock"]
-        self.assertIn("if: env.DEPLOY_BACKEND == 'true' || inputs.targets == 'verify'", preflight69)
+        preflight69 = step_map["Preflight worker 69 and check bundle support"]
+        self.assertIn("if: env.BUILD_WORKER == 'true' || inputs.targets == 'verify'", preflight69)
         for secret in (
             "WORKER_69_SSH_HOST",
             "WORKER_69_SSH_PORT",
@@ -203,11 +224,15 @@ class Guard(unittest.TestCase):
         self.assertIn("trap 'rm -f \"$RUNNER_TEMP/worker69_key\"", preflight69)
 
         package_step = Path(__file__).with_name("production_package.sh").read_text()
-        self.assertIn(".medusa/server/src/worker/index.js", package_step)
+        self.assertNotIn(".medusa/server/src/worker/index.js", package_step)
+        self.assertIn("dist/worker", package_step)
+        worker_job = body.split("  build-worker:")[1].split("  build-web:")[0]
+        self.assertIn("npm run worker:build", worker_job)
+        self.assertNotIn("medusa build", worker_job)
         self.assertIn(".medusa/server/public/admin", package_step)
 
         sync69 = step_map["Open worker69 SSH master"]
-        self.assertIn("if: inputs.targets != 'verify' && env.DEPLOY_BACKEND == 'true'", sync69)
+        self.assertIn("if: inputs.targets != 'verify' && env.DEPLOY_WORKER == 'true'", sync69)
         for secret in (
             "WORKER_69_SSH_HOST",
             "WORKER_69_SSH_PORT",
@@ -219,7 +244,7 @@ class Guard(unittest.TestCase):
         self.assertNotIn("secrets.PROD_SSH_", sync69)
         self.assertIn("bash scripts/production_ssh.sh worker69", sync69)
         for name, block in steps:
-            if name not in ("Preflight worker 69 and compare backend dependency lock", "Open worker69 SSH master"):
+            if name not in ("Preflight worker 69 and check bundle support", "Open worker69 SSH master"):
                 self.assertNotIn("WORKER_69_SSH_", block, f"Unexpected WORKER_69_SSH_ in step {name}")
         cleanup = step_map["Remove production SSH credentials"]
         for value in ("if: always()", "prod165 worker69", "-O exit", '"$socket"', "$host.key", "$host.known_hosts"):
@@ -307,9 +332,9 @@ esac
                     self.assertIn(value, (root / "command").read_text())
                 self.assertEqual(set(root.iterdir()), {root / "ssh", root / "command"})
 
-    def test_worker69_preflight_merges_dual_host_backend_lock_and_cleans_key(self):
+    def test_worker69_preflight_requires_bundle_support_and_cleans_key(self):
         step_map = dict(_workflow_steps(WORKFLOW_PATH.read_text()))
-        script = _step_run_script(step_map["Preflight worker 69 and compare backend dependency lock"])
+        script = _step_run_script(step_map["Preflight worker 69 and check bundle support"])
 
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
@@ -317,12 +342,7 @@ esac
             bin_dir.mkdir()
             _ensure_sha256sum(bin_dir)
             work = root / "work"
-            (work / "apps/backend").mkdir(parents=True)
-            lock_bytes = b'{"lockfileVersion":3,"name":"backend"}\n'
-            (work / "apps/backend/package-lock.json").write_bytes(lock_bytes)
-            local_sha = hashlib.sha256(lock_bytes).hexdigest()
-            other_sha = "1" * 64
-
+            work.mkdir()
             _write_exe(
                 bin_dir / "ssh",
                 "#!/bin/sh\n"
@@ -333,7 +353,7 @@ esac
                 + "printf '%s\\n' \"$FAKE_PREFLIGHT_OUT\"\n",
             )
 
-            def run_preflight(prod_include_nm, prod_lock_sha, preflight_lines):
+            def run_preflight(preflight_lines, target="worker"):
                 runner_temp = root / "runner_temp"
                 if runner_temp.exists():
                     shutil.rmtree(runner_temp)
@@ -350,8 +370,7 @@ esac
                     "GITHUB_ENV": str(gh_env),
                     "GITHUB_OUTPUT": str(gh_out),
                     "GITHUB_STEP_SUMMARY": str(gh_sum),
-                    "INCLUDE_NM_BACKEND": prod_include_nm,
-                    "PROD_LOCK_SHA_BACKEND": prod_lock_sha,
+                    "TARGETS": target,
                     "WORKER_69_SSH_HOST": "150.107.38.69",
                     "WORKER_69_SSH_PORT": "2222",
                     "WORKER_69_SSH_USER": "d4udeploy",
@@ -372,7 +391,7 @@ esac
                 self.assertFalse((runner_temp / "worker69_known_hosts").exists())
                 return proc, gh_env.read_text(), gh_out.read_text(), gh_sum.read_text(), log.read_text()
 
-            def base_lines(lock_sha, **overrides):
+            def base_lines(**overrides):
                 fields = {
                     "ACTIVE_RELEASE": "/opt/d4u-medusa-worker/releases/20261226-1234567-r10",
                     "ACTIVE_BASENAME": "20261226-1234567-r10",
@@ -384,42 +403,31 @@ esac
                     "OPT_AVAIL_KB": "10485760",
                     "OPT_AVAIL_MB": "10240",
                     "OPT_USE_PCT": "35%",
-                    "LOCK_SHA_BACKEND": lock_sha,
+                    "WORKER_BUNDLE": "v1",
                 }
                 fields.update(overrides)
                 return [f"{k}={v}" for k, v in fields.items()]
 
-            cases = [
-                ("false", local_sha, local_sha, "false", "false"),
-                ("false", local_sha, other_sha, "true", "true"),
-                ("true", other_sha, local_sha, "false", "true"),
-                ("true", other_sha, other_sha, "true", "true"),
-            ]
-            for prod_nm, prod_sha, w69_sha, expected_w69_changed, expected_nm in cases:
-                with self.subTest(prod_nm=prod_nm, w69_match=w69_sha == local_sha):
-                    proc, gh_env, gh_out, gh_sum, log = run_preflight(prod_nm, prod_sha, base_lines(w69_sha))
-                    self.assertEqual(proc.returncode, 0, proc.stderr)
-                    self.assertIn(f"INCLUDE_NM_BACKEND={expected_nm}\n", gh_env)
-                    self.assertEqual(f"LOCK_SHA_BACKEND={w69_sha}\n", gh_out)
-                    self.assertIn("sudo /usr/local/sbin/d4u-worker-deploy preflight", log)
-                    self.assertIn("- Active release: 20261226-1234567-r10", gh_sum)
-                    self.assertIn("- Service state: active", gh_sum)
-                    self.assertIn("- MEM_AVAILABLE_MIB: 2048", gh_sum)
-                    self.assertIn("- OPT_AVAIL_MB: 10240", gh_sum)
-                    self.assertIn("- OPT_USE_PCT: 35%", gh_sum)
-                    self.assertIn(f"- backend dependency lock changed (worker 69): {expected_w69_changed}", gh_sum)
-                    self.assertIn(f"- backend node_modules included (165 + worker 69): {expected_nm}", gh_sum)
-                    for secret_leak in ("150.107.38.69", "d4udeploy", "FAKE-PRIVATE-KEY"):
-                        self.assertNotIn(secret_leak, gh_sum)
-
+            for target in ("worker", "backend", "verify"):
+                proc, gh_env, gh_out, gh_sum, log = run_preflight(base_lines(), target)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(gh_env, "WORKER_BASE=20261226-1234567-r10\n")
+                self.assertEqual(gh_out, "")
+                self.assertIn("sudo /usr/local/sbin/d4u-worker-deploy preflight", log)
+                for value in ("Active release: 20261226-1234567-r10", "Service state: active",
+                              "MEM_AVAILABLE_MIB: 2048", "OPT_AVAIL_MB: 10240", "OPT_USE_PCT: 35%"):
+                    self.assertIn(value, gh_sum)
+                for secret_leak in ("150.107.38.69", "d4udeploy", "FAKE-PRIVATE-KEY"):
+                    self.assertNotIn(secret_leak, gh_sum)
+            self.assertEqual(run_preflight(base_lines(WORKER_BUNDLE=""), "verify")[0].returncode, 0)
             for bad in (
                 {"ACTIVE_BASENAME": "invalid-release"},
                 {"SVC_WORKER": "inactive"},
                 {"SHARED_ENV_READY": "false"},
-                {"LOCK_SHA_BACKEND": "not-a-sha"},
+                {"WORKER_BUNDLE": ""},
             ):
                 with self.subTest(bad=bad):
-                    proc, _, _, _, _ = run_preflight("false", local_sha, base_lines(local_sha, **bad))
+                    proc, _, _, _, _ = run_preflight(base_lines(**bad))
                     self.assertNotEqual(proc.returncode, 0)
 
     def test_worker69_sync_step_order_verification_and_cleanup(self):
@@ -463,6 +471,8 @@ while ! test -f "$RUNNER_TEMP/$other"; do sleep 0.02; done
                     shutil.rmtree(runner_temp)
                 (runner_temp / "bundles").mkdir(parents=True)
                 (runner_temp / f"bundles/{target}.tar.gz").write_bytes(b"archive-bytes")
+                if target == "backend":
+                    (runner_temp / "bundles/worker.tar.gz").write_bytes(b"worker-only")
                 gh_sum = root / "gh_sum"
                 log = root / "sync.log"
                 gh_sum.write_text("")
@@ -514,7 +524,7 @@ while ! test -f "$RUNNER_TEMP/$other"; do sleep 0.02; done
             self.assertEqual(len(commands), 7, commands)
             self.assertIn(f"mkdir -m 700 /opt/d4u-medusa-worker/actions-stage/{stage_id}", commands[0])
             self.assertTrue(commands[1].startswith("scp "))
-            self.assertIn("/bundles/backend.tar.gz", commands[1])
+            self.assertIn("/bundles/worker.tar.gz", commands[1])
             self.assertIn(f"worker69:/opt/d4u-medusa-worker/actions-stage/{stage_id}/", commands[1])
             self.assertIn(
                 f"sudo /usr/local/sbin/d4u-worker-deploy stage --release {release_name} --stage-id {stage_id}",
@@ -525,6 +535,11 @@ while ! test -f "$RUNNER_TEMP/$other"; do sleep 0.02; done
             self.assertIn("sudo /usr/local/sbin/d4u-worker-deploy gc --keep 3", commands[5])
             self.assertIn("sudo /usr/local/sbin/d4u-worker-deploy status", commands[6])
             self.assertIn(f"Verified worker 69 active release: {release_name}", gh_sum)
+
+            proc, _, log = run_sync(good_status, target="worker")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertFalse(any("prod165" in cmd for cmd in log))
+            self.assertTrue(any("/bundles/worker.tar.gz" in cmd for cmd in log))
 
             proc, _, log = run_sync([], target="web")
             self.assertEqual(proc.returncode, 0, proc.stderr)

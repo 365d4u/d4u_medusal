@@ -1,5 +1,7 @@
 import { iamIssues } from '../modules/staff-iam/config'
 import { isIP } from 'node:net'
+import { migrationDirectory } from './migration-directory'
+import { assertMigrationsCurrent } from '../shared/db-migrate'
 import { Pool } from 'pg'
 import type { Connection } from '../modules/customization/store'
 import { accountSmtpKeys, accountSmtpSettings } from './paid-smtp'
@@ -110,11 +112,12 @@ export async function runtimePreflight(env: NodeJS.ProcessEnv=process.env, db?: 
   const issues = runtimeIssues(env)
   if (issues.length) throw new Error(issues.join(', '))
   let healthy = false
+  const connection = db ?? probeDatabase(env)
   try {
-    const connection = db ?? probeDatabase(env)
     healthy = productionRuntime(env) ? await invoiceAuditHealthy(connection) : !!(await connection.query('SELECT 1')).rows.length
   } catch { throw new Error('DATABASE_URL') }
   if (!healthy) throw new Error('invoice-audit')
+  await assertMigrationsCurrent(connection, { dir: migrationDirectory(), allowMissingBaseline: true })
 }
 
 // Production runtime safety gate, invoked from instrumentation.ts during

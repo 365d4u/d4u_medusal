@@ -64,3 +64,38 @@ test('late nontransactional SQL needs opt-in and only records success', async t 
   await runMigrations(pool, { dir, allowOutOfOrder: true })
   assert.deepEqual(calls.slice(-4), ['--', 'INSERT', 'SELECT', 'release'])
 })
+
+test('only the inert baseline may precede the migration table, and only by opt-in', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'd4u-baseline-'))
+  t.after(() => rmSync(dir, { recursive: true }))
+  const options = { dir, allowMissingBaseline: true }
+  const marker = join(dir, '00000000000000_baseline_marker.sql')
+  const sql = '-- marker\n'
+  const missing = { async query(query: string) {
+    assert.match(query, /^SELECT version, checksum_sha256 FROM public\.d4u_schema_migrations/)
+    throw Object.assign(new Error('missing table'), { code: '42P01' })
+  } }
+  await assert.rejects(assertMigrationsCurrent(missing, options), /Missing/)
+  writeFileSync(marker, sql)
+  await assert.rejects(assertMigrationsCurrent(missing, { dir }), /Missing/)
+  await assertMigrationsCurrent(missing, options)
+  await assert.rejects(assertMigrationsCurrent({ async query() { throw Error('denied') } }, options), /denied/)
+  writeFileSync(marker, 'SELECT 1')
+  await assert.rejects(assertMigrationsCurrent(missing, options), /00000000000000/)
+  writeFileSync(marker, sql)
+  const rows: {version: string, checksum_sha256: string}[] = []
+  const present = { async query() { return { rows } } }
+  await assert.rejects(assertMigrationsCurrent(present, options), /pending: 00000000000000/)
+  rows.push({version: '00000000000000', checksum_sha256: 'changed'})
+  await assert.rejects(assertMigrationsCurrent(present, options), /checksum mismatch: 00000000000000/)
+  rows[0].checksum_sha256 = createHash('sha256').update(sql).digest('hex')
+  await assertMigrationsCurrent(present, options)
+  writeFileSync(join(dir, version + '_business.sql'), 'SELECT 1\n')
+  for (const db of [missing, present]) {
+    await assert.rejects(assertMigrationsCurrent(db, options), new RegExp('pending: .*' + version))
+  }
+  rows.push({version, checksum_sha256: checksum})
+  await assertMigrationsCurrent(present, options)
+  writeFileSync(join(dir, 'invalid.sql'), 'SELECT 1')
+  await assert.rejects(assertMigrationsCurrent(missing, options), /Invalid migration filename: invalid.sql/)
+})

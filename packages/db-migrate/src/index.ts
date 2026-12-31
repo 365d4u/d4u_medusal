@@ -1,3 +1,4 @@
+/// <reference lib="es2022.error" />
 import { createHash } from 'node:crypto'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -17,30 +18,37 @@ const createTable = `CREATE TABLE IF NOT EXISTS public.d4u_schema_migrations (
   applied_at timestamptz NOT NULL DEFAULT clock_timestamp()
 )`
 
-function scan(dir: string) {
+function scan(dir: string, strict = false) {
   const files = readdirSync(dir, { withFileTypes: true })
     .filter(entry => entry.isFile()).map(entry => entry.name).sort()
   const seen = new Set<string>()
   return files.flatMap(name => {
     const version = /^(\d{14})_[a-z0-9_]+\.sql$/.exec(name)?.[1]
-    if (!version) return []
+    if (!version) {
+      if (strict && /\.sql$/i.test(name)) throw new Error(`Invalid migration filename: ${name}`)
+      return []
+    }
     if (seen.has(version)) throw new Error(`Duplicate migration version: ${version}`)
     seen.add(version)
     const sql = readFileSync(join(dir, name), 'utf8').replace(/\r\n/g, '\n')
     const checksum = createHash('sha256').update(sql).digest('hex')
     const transactional = !sql.split('\n', 1)[0].includes('-- d4u:transaction=false')
-    return [{ version, sql, checksum, transactional }]
+    return [{ name, version, sql, checksum, transactional }]
   })
 }
 
 type Migration = ReturnType<typeof scan>[number]
 type Row = { version: string, checksum_sha256: string }
 
-async function inspect(db: Pool | PoolClient, files: Migration[]) {
+interface Reader {
+  query(sql: string): Promise<{ rows: Row[] }>
+}
+
+async function inspect(db: Reader, files: Migration[]) {
   let rows: Row[] = []
   let tableExists = true
   try {
-    const result = await db.query<Row>(
+    const result = await db.query(
       'SELECT version, checksum_sha256 FROM public.d4u_schema_migrations ORDER BY version'
     )
     rows = result.rows
@@ -66,8 +74,12 @@ export async function getMigrationStatus(pool: Pool, options: MigrationOptions) 
   return inspect(pool, scan(options.dir))
 }
 
-export async function assertMigrationsCurrent(pool: Pool, options: MigrationOptions) {
-  const { tableExists, pending } = await getMigrationStatus(pool, options)
+export async function assertMigrationsCurrent(pool: Reader, options: MigrationOptions & { allowMissingBaseline?: boolean }) {
+  const files = scan(options.dir, true)
+  const { tableExists, pending } = await inspect(pool, files)
+  if (!tableExists && options.allowMissingBaseline && files.length === 1 &&
+      files[0].name === '00000000000000_baseline_marker.sql' &&
+      files[0].sql.split('\n').every(line => !line.trim() || line.trimStart().startsWith('--'))) return
   if (!tableExists || pending.length) {
     const reason = tableExists ? 'Schema outdated' : 'Missing public.d4u_schema_migrations'
     throw new Error(`${reason}; pending: ${pending.join(', ')}`)
