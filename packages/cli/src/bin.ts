@@ -3,6 +3,7 @@ import { feedsCommand, feedFlags } from './commands/feeds'
 import { trackingCommand, trackingFlags } from './commands/tracking'
 import { pinsCommand, pinsFlags } from './commands/pins'
 import { storiesCommand, storiesFlags } from './commands/stories'
+import { bannerCommand, bannerFlags } from './commands/banner'
 import { categoryCommand, categoryFlags } from './commands/category'
 import { parseArgs } from 'node:util'
 import { ApiError, setCommand, asJson, configure, logout, output, showConfig } from './runtime'
@@ -96,6 +97,10 @@ const usage = [
   'd4u product get <id-or-handle> (management aliases: d4u catalog get/list --management)',
   'd4u category list [--q <text>] [--parent <id-or-handle>] [--tree] [--limit <n>] [--offset <n>]',
   'd4u category get <id-or-handle>',
+  'd4u banner list [--json]',
+  'd4u banner add | update <id> [--pc-image <https-url>] [--mobile-image <https-url>] [--link <url>] [--click-action link|contact_menu|none] [--alt <text>] [--eyebrow <text>] [--title <text>] [--subtitle <text>] [--cta <text>] [--enabled true|false] [--live-sale true|false] [--position <n>] [--starts-at <time>] [--ends-at <time>] [--dry-run]',
+  'd4u banner schedule <id> [--starts-at <iso-or-beijing> | --clear-start] [--ends-at <iso-or-beijing> | --clear-end] [--dry-run]',
+  'd4u banner enable|disable|remove <id> | reorder <id1,id2,...> [--revision <hash>] [--dry-run]',
   'd4u category schema',
   'd4u category media upload <file> --category <handle> --slot banner-desktop|banner-mobile|banner-video-desktop|banner-video-mobile [--dry-run]',
   'd4u category update <handle> [--name <text>] [--seo-description <text>] [--active true|false] [--draft-id <id> --revision <n>] [--dry-run]',
@@ -153,6 +158,11 @@ async function main() {
     args: ['category page rollback','tracking rules rollback'].includes(raw.slice(0,3).join(' ')) || ['stories rollback','pins rollback'].includes(raw.slice(0,2).join(' '))
       ? process.argv.slice(2).map(arg => arg.replace(/^--version(?==|$)/,'--release-version')) : process.argv.slice(2),
     options: {
+      'pc-image':{type:'string'}, 'mobile-image':{type:'string'}, image:{type:'string'},
+      'pc-video':{type:'string'}, 'mobile-video':{type:'string'}, link:{type:'string'},
+      'click-action':{type:'string'}, alt:{type:'string'}, eyebrow:{type:'string'}, subtitle:{type:'string'},
+      cta:{type:'string'}, enabled:{type:'string'}, 'live-sale':{type:'string'}, position:{type:'string'},
+      'starts-at':{type:'string'}, 'ends-at':{type:'string'}, 'clear-start':{type:'boolean'}, 'clear-end':{type:'boolean'},
       'public-json':{type:'string'}, mode:{type:'string'}, engine:{type:'string'}, 'test-code':{type:'string'},
       platform:{type:'string'}, 'include-custom':{type:'boolean'},
       'expected-version':{type:'string'}, 'confirm-production':{type:'boolean'}, stdin:{type:'boolean'},
@@ -193,7 +203,7 @@ async function main() {
   if (!command || values.help) return output({ usage }, () => console.log(usage.join('\n')))
   const pushFlags = ['dry-run','concurrency','force-compress','require-prebuilt']
   const allowed: Record<string, string[]> = {
-    ...payFlags, ...feedFlags, ...trackingFlags, ...pinsFlags, ...storiesFlags, ...categoryFlags, ...landingFlags, ...lpFlags, version: [], upgrade: ['url', 'check', 'force'], 'skill list': [], 'skill sync': ['target'],
+    ...payFlags, ...feedFlags, ...trackingFlags, ...pinsFlags, ...storiesFlags, ...bannerFlags, ...categoryFlags, ...landingFlags, ...lpFlags, version: [], upgrade: ['url', 'check', 'force'], 'skill list': [], 'skill sync': ['target'],
     'config set': ['url'], 'config show': [], whoami: [], login: ['url','no-open'], logout: [],
     'media compress': ['profile','slot','out','recursive','manifest','force','dry-run'],
     'reviews policy': ['from', 'yes'],
@@ -208,7 +218,7 @@ async function main() {
     for (const action of domain === 'reviews' ? ['approve','hide','trash'] : ['publish','unpublish'])
       allowed[domain + ' ' + action] = ['from','yes']
   }
-  const domains = ['pay','feeds','tracking','pins','stories','storefront','landing','lp',...Object.keys(readFilters)]
+  const domains = ['banner','pay','feeds','tracking','pins','stories','storefront','landing','lp',...Object.keys(readFilters)]
   // Explicit management filters and native product IDs keep the 0.5.1 aliases.
   // Unqualified catalog reads use public projections and never retry with a broader scope.
   const management = command === 'catalog' && (values.management ||
@@ -248,6 +258,7 @@ async function main() {
   if (command === 'tracking') return trackingCommand(key,args.slice(key.split(' ').length-1),values)
   if (command === 'pins') return pinsCommand(args[0],args.slice(1),values)
   if (command === 'stories') return storiesCommand(key,args.slice(key.split(' ').length-1),values)
+  if (command === 'banner') return bannerCommand(args[0], args.slice(1), values)
   if (command === 'category') return categoryCommand(key,args.slice(key.split(' ').length-1),values)
   if (command === 'lp') return lpCommand(key.slice(3), args.slice(key.split(' ').length - 1), values)
   if (landingMode) return landingCommand(key, args.slice(1), values)
@@ -300,7 +311,7 @@ main().catch(error => {
     return
   }
   process.exitCode = 1
-  if (asJson && (['category','stories','pins'].includes(raw[0]) ||
+  if (asJson && (['banner','category','stories','pins'].includes(raw[0]) ||
     (raw[0]==='tracking' && ['rules','schema','audit'].includes(raw[1]))) && error instanceof ApiError)
     console.log(JSON.stringify({ ...error.details,status:error.status,error:error.message }))
   else if (asJson) console.log(JSON.stringify({ error: error.message }))

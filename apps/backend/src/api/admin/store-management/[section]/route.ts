@@ -5,6 +5,7 @@ import {MedusaError,Modules} from '@medusajs/framework/utils'
 import {randomUUID} from 'node:crypto'
 import {paymentConnections,redactConnections,savePaymentConnections} from '../../../../lib/payment-connections'
 import {isSemiFullPaymentOnly} from '../../../../lib/catalog-pricing'
+import {normalizeHomepage} from '../../../../lib/homepage-banners'
 import {readHomepageSettings} from '../../../../lib/homepage-settings'
 import {ContactChannelsError,readAdminContactChannels,saveContactChannels,saveHomepageSettings,websiteVersion} from '../../../../lib/contact-channels'
 import {bad,contentRecord,editContent,managementDb,paymentSettings,validatePaymentSettings,validateReview,validateCommentThreads,reviewImport,reviewOptions,validateReviewOptions,validateWebsiteContent,WEBSITE_CONTENT} from '../../../../lib/store-management'
@@ -40,8 +41,9 @@ export async function GET(req:MedusaRequest,res:MedusaResponse){
  if(section==='website'){
   const records=await Promise.all(WEBSITE_CONTENT.map(async key=>{
    const stored=await contentRecord(key)
-   const value=key==='homepage_settings'?readHomepageSettings(stored):stored||{}
-   return {key,value,version:websiteVersion(stored)}
+   const value=key==='homepage_settings'?normalizeHomepage(readHomepageSettings(stored)):stored||{}
+   const version=websiteVersion(stored)
+   return {key,value,version,...(key==='homepage_settings'?{revision:version,server_now:new Date().toISOString()}:{})}
   }))
   return res.json({records})
  }
@@ -89,9 +91,10 @@ export async function POST(req:MedusaRequest,res:MedusaResponse){
  }
  if(section==='website'){
   if(!WEBSITE_CONTENT.includes(body.key))throw bad('Unsupported website section.')
-  if(body.key==='homepage_settings')return settingsResponse(res,async()=>({
-   value:await saveHomepageSettings(body.value,body.revision,actor(req))
-  }))
+  if(body.key==='homepage_settings')return settingsResponse(res,async()=>{
+   const value=await saveHomepageSettings(body.value,body.revision,actor(req))
+   return {value,revision:websiteVersion(value),server_now:new Date().toISOString()}
+  })
   const value=validateWebsiteContent(body.value)
   const result=await editContent(body.key,actor(req),old=>{
    if(body.revision!==websiteVersion(old))throw bad('This section changed. Reload it first.')

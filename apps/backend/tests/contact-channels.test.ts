@@ -305,7 +305,9 @@ test('first save adopts without rewriting the homepage, returns JSONB revision, 
   assert.equal(current.channels.tiktok, undefined)
   assert.deepEqual(current.surfaces, { floating_enabled: true, quick: ['sms','whatsapp'], header: ['sms'],
     custom365d: ['sms','whatsapp'], contact: ['sms','whatsapp','instagram'], footer_social: ['instagram','facebook','youtube'] })
-  assert.deepEqual(old, { status: 200, msg: 'ok', data: { top_ads: page.data.top_ads, crisp_enabled: false,
+  assert.ok(Date.parse(old.server_now))
+  assert.deepEqual(old, { server_now: old.server_now, next_change_at: null,
+    status: 200, msg: 'ok', data: { slides: [], top_ads: page.data.top_ads, crisp_enabled: false,
     sms_rotation: { enabled: true, cookie_days: 71, numbers: active } } })
   await replace({ ...source, data: { ...source.data, top_ads: [] }, sms_rotation: { label: 'CANARY' } })
   assert.deepEqual(await read(), result.data)
@@ -429,7 +431,9 @@ test('old website clients can carry unchanged contacts and edit unrelated data b
   assert.equal(result.code, 200)
   assert.deepEqual(await stored(home), { ...before, data: { ...before.data, top_ads: page.data.top_ads, livestream } })
   assert.equal((await website({ slides: [{ title: 'New' }] }, websiteVersion(await stored(home)))).code, 200)
-  assert.deepEqual((await stored(home)).data.slides, [{ title: 'New' }])
+  const [slide] = (await stored(home)).data.slides
+  assert.match(slide.id, /^hero_/)
+  assert.deepEqual(slide, { id: slide.id, title: 'New', enabled: true, click_action: 'none' })
   assert.deepEqual(await read(), published)
   assert.doesNotMatch(JSON.stringify(await audits()), /PRIVATE/)
 })

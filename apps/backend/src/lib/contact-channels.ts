@@ -1,3 +1,4 @@
+import { isSlidesOnlyPatch, normalizeHomepage, publicBanners, setSlides } from './homepage-banners'
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { PoolClient } from 'pg'
@@ -106,7 +107,9 @@ export async function readPublicContactChannels() {
 
 export async function readLegacyHomepage() {
   const { home, hub } = await snapshot()
-  return readPublicHomepageSettings(home?.payload, hub?.payload)
+  const { slides, server_now, next_change_at } = publicBanners(home?.payload, Date.now())
+  const page = readPublicHomepageSettings(home?.payload, hub?.payload)
+  return { ...setSlides(page, slides), server_now, next_change_at }
 }
 
 // A cookie pins an ID to one destination. Changing a phone requires a fresh ID.
@@ -170,12 +173,15 @@ export async function saveHomepageSettings(raw: unknown, revision: string, actor
   return withContentLocks(locks, async client => {
     const { home, hub } = await snapshot(client)
     const before = home?.payload
-    if (revision !== websiteVersion(before)) throw bad('This section changed. Reload it first.')
-    const after = hub ? mergeAdoptedHomepage(before, raw)
+    if (revision !== websiteVersion(before))
+      throw new ContactChannelsError(409, 'CONFIG_CHANGED', 'This section changed. Reload it first.', websiteVersion(before))
+    // A slides-only patch must not normalize even a single unrelated legacy field.
+    const merged = isSlidesOnlyPatch(raw) ? before ?? { data: {} } : hub ? mergeAdoptedHomepage(before, raw)
       : mergeHomepageSettings(before, validateHomepageUpdate(validateWebsiteContent(raw)))
-    if (!after) throw new ContactChannelsError(409, 'CONTACT_CHANNELS_MOVED',
+    if (!merged) throw new ContactChannelsError(409, 'CONTACT_CHANNELS_MOVED',
       'Edit live chat and SMS in Contact Channels. Reload website settings before saving.')
-    await upsertContent(client, homepageKey, after)
+    const normalized = validateWebsiteContent(normalizeHomepage(merged, raw))
+    const { payload: after } = await upsertContent(client, homepageKey, normalized)
     // Website audits also used to include the complete private SMS pool.
     const redact = (value: unknown) => value && JSON.parse(JSON.stringify(value,
       (key, entry) => key === 'sms_rotation' ? '[redacted]' : entry))

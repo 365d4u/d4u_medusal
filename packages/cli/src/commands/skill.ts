@@ -15,6 +15,7 @@ function destinations(target?: string) {
 }
 
 export const BUILTIN_SKILL_NAMES = [
+  'd4u-banner',
   'd4u-catalog',
   'd4u-category',
   'd4u-daily',

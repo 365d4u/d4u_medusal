@@ -1,3 +1,6 @@
+import { publicBanners } from '../src/lib/homepage-banners'
+import { catalogFixture } from './storefront-catalog-fixture'
+import { GET } from '../src/api/store/homepage-banners/route'
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 import { PGlite } from '@electric-sql/pglite'
@@ -17,7 +20,7 @@ const admin = { params: { section: 'website' }, auth_context: { actor_id: 'staff
 const content = {
   top_ads: [{ text: 'Hello', color: 'red' }],
   statement_video: { preview_url: '/poster.jpg', video_url: '/intro.mp4' },
-  slides: [{ title: 'New' }],
+  slides: [{ id: 'new', title: 'New', enabled: true, click_action: 'none' }],
 }
 
 async function fixture(t: TestContext, initial?: object) {
@@ -47,24 +50,32 @@ async function fixture(t: TestContext, initial?: object) {
       assert.equal(res.headers['Cache-Control'], 'private, no-store')
       const record = res.body.records.find(r => r.key === key)
       assert.ok(record.version)
-      return record
+      assert.equal(record.revision, record.version)
+      assert.ok(Date.parse(record.server_now))
+      const { server_now, ...stable } = record
+      return stable
     },
     save: async (revision: string, value: unknown) => {
       const res = response()
       await adminSave({ ...admin, body: { key, revision, value } } as any, res as any)
+      if (res.code === 409) throw new Error(res.body.message)
       return res.body.value
     },
     store: async () => {
       const res = response()
       await storeGet({ query: { action: key }, scope } as any, res as any)
       assert.equal(res.headers['Cache-Control'], 'no-store')
-      return res.body
+      const { server_now, next_change_at, ...page } = res.body
+      assert.ok(Date.parse(server_now))
+      assert.equal(next_change_at, null)
+      return page
     },
   }
 }
 
 function response() {
   return {
+    code: 200, status(code: number) { this.code = code; return this },
     headers: {} as Record<string, string>, body: undefined as any,
     setHeader(name: string, value: string) { this.headers[name] = value },
     json(value: unknown) { this.body = value },
@@ -84,7 +95,7 @@ test('an absent homepage defaults off and can be saved with its original revisio
   const { read, save, store } = await fixture(t)
   const record = await read()
   assert.deepEqual(record.value, { data: { crisp_enabled: false } })
-  assert.deepEqual(await store(), record.value)
+  assert.deepEqual(await store(), {data:{crisp_enabled:false, slides:[]}})
   assert.deepEqual(await save(record.version, { data: content }), { data: { ...content, crisp_enabled: false } })
 })
 
@@ -509,4 +520,76 @@ test('sms_rotation handles flat legacy records and fails closed on corrupted sto
     cookie_days: 1,
     numbers: [],
   })
+})
+
+test('banner saves persist legacy IDs, preserve siblings, reject conflicting revisions and audit staff', async t => {
+  const legacy = { image_url: '/a.webp', link_url: '/contact#open-contact' }
+  const siblings = { livestream: { url: '/watch' }, scalar: 42, top_ads: ['keep'] }
+  const { read, save } = await fixture(t, { status: 200, opaque: 'keep', data: { ...siblings, slides: [legacy] } })
+  const record = await read()
+  const [first] = record.value.data.slides
+  assert.equal(first.id, (await read()).value.data.slides[0].id)
+  assert.equal(first.enabled, true)
+  assert.equal(first.click_action, 'contact_menu')
+  await assert.rejects(save(record.version, { slides: [{ ...first, starts_at:'bad' }] }), /Invalid slides/)
+  const slides = [{ ...first, enabled:false }, { id:'future', starts_at:'2099-01-01T00:00:00Z' }]
+  const saved = await save(record.version, { slides })
+  assert.deepEqual(saved, { status:200, opaque:'keep', data:{...siblings, slides:[
+    slides[0], { ...slides[1], enabled:true, click_action:'none' },
+  ]} })
+  await assert.rejects(save(record.version, { slides:[] }), /section changed/)
+  const audit = await managementDb().query("SELECT payload FROM d4u_content_record WHERE key LIKE 'admin-event:%'")
+  assert.equal(audit.rows.length, 1)
+  assert.equal(audit.rows[0].payload.actor, 'staff')
+  const res = response()
+  await storeGet({ query:{action:key} } as any, res as any)
+  assert.deepEqual(res.body.data.slides, [])
+  assert.deepEqual(res.body.data.livestream, siblings.livestream)
+  assert.equal(res.body.next_change_at, '2099-01-01T00:00:00.000Z')
+  assert.ok(Date.parse(res.body.server_now))
+  assert.equal(res.headers['Cache-Control'], 'no-store')
+})
+
+test('flat settings accept wrapped patches and never expose stale shadow slides', async t => {
+  const { read, save, store } = await fixture(t, { slides:[{image_url:'/a.webp'}], top_ads:[] })
+  const record = await read()
+  const saved = await save(record.version, { data:{slides:[{image_url:'/b.webp'}]} })
+  assert.equal(saved.slides[0].image_url, '/b.webp')
+  assert.equal(saved.slides[0].id, (await store()).slides[0].id)
+  assert.deepEqual(saved.top_ads, [])
+  assert.equal(saved.data, undefined)
+})
+
+test('store banner view uses nested slides first, filters live sales and rejects missing channels', async () => {
+  const page = { slides:[{id:'shadow'}], data:{slides:[
+    {id:'off',enabled:false}, {id:'normal'}, {id:'live',show_during_live_sale:true},
+    {id:'future',starts_at:'2099-01-01T00:00:00Z'}, {id:'broken',ends_at:'bad'},
+  ]} }
+  const view = publicBanners(page,0,true)
+  assert.deepEqual(view.slides.map(s=>s.id),['live'])
+  assert.equal(view.next_change_at,'2099-01-01T00:00:00.000Z')
+  assert.equal(view.is_live_sale,true)
+  const res = response()
+  await GET({} as any,res as any)
+  assert.equal(res.code,403)
+  assert.equal(res.headers['Cache-Control'],'no-store')
+})
+
+test('dedicated store endpoint follows channel-scoped live inventory without leaking settings', async t => {
+  const { pg, scope } = await catalogFixture(t, 2)
+  await pg.exec(`INSERT INTO d4u_content_record VALUES ('home','homepage_settings',
+    '{"data":{"sms_rotation":{"private":"hidden"},"slides":[{"id":"normal"},{"id":"sale","show_during_live_sale":true}]}}',null);
+    UPDATE product_variant SET manage_inventory=false,
+      metadata='{"sale":{"enabled":true,"price":25,"for_live":true,"total":3}}' WHERE product_id='p2'`)
+  const read = async (channel: string) => {
+    const res = response()
+    await GET({scope,publishable_key_context:{sales_channel_ids:[channel]}} as any,res as any)
+    assert.equal(res.headers['Cache-Control'],'no-store')
+    assert.deepEqual(Object.keys(res.body).sort(),['is_live_sale','next_change_at','server_now','slides'])
+    return [res.body.is_live_sale, ...res.body.slides.map(row=>row.id)]
+  }
+  assert.deepEqual(await read('A'),[true,'sale'])
+  assert.deepEqual(await read('B'),[false,'normal','sale'])
+  await pg.exec("UPDATE product SET status='draft' WHERE id='p2'")
+  assert.deepEqual(await read('A'),[false,'normal','sale'])
 })

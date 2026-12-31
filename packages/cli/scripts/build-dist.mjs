@@ -46,6 +46,7 @@ try {
   mkdirSync(pkg)
   for (const entry of ['dist', 'skills', 'examples', 'package.json'])
     cpSync(join(root, entry), join(pkg, entry), { recursive: true })
+  if (!existsSync(join(pkg, 'skills/d4u-banner/SKILL.md'))) throw new Error('Missing d4u-banner Skill')
   if (!existsSync(join(pkg, 'skills/d4u-stories/SKILL.md'))) throw new Error('Missing d4u-stories Skill')
   if (!existsSync(join(pkg, 'skills/d4u-pins/SKILL.md'))) throw new Error('Missing d4u-pins Skill')
   if (!existsSync(join(pkg, 'skills/d4u-tracking/SKILL.md'))) throw new Error('Missing d4u-tracking Skill')

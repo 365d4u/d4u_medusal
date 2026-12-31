@@ -1,3 +1,7 @@
+import { EventEmitter } from 'node:events'
+import { staffAudit } from '../src/lib/staff-audit'
+import { auditQueue } from '../src/modules/staff-iam/audit-queue'
+import { GET as getBanners, POST as saveBanners } from '../src/api/admin/catalog-cli/banners/route'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -1117,4 +1121,45 @@ test('pin API validates, returns current locks, audits and signs only committed 
   offline=false
   assert.equal((await send('reset')).data.revalidation,'succeeded')
   assert.equal(calls.length,refreshes+1)
+})
+
+test('banner CLI restricts settings access, audits the IAM principal and conflicts on stale revision', async t => {
+  setup(t)
+  t.after(() => grant(['products']))
+  await pg.exec("CREATE OR REPLACE FUNCTION d4u_invoice_actor_name(text) RETURNS text LANGUAGE sql AS 'SELECT $1'")
+  const rows: any[] = []
+  t.mock.method(auditQueue, 'add', row => rows.push(row))
+  async function send(body?: object) {
+    const req: any = {
+      originalUrl:'/admin/catalog-cli/banners', method: body ? 'POST' : 'GET', body,
+      get:(name:string) => name === 'Authorization' ? 'Bearer '+one :
+        name.toLowerCase() === 'x-d4u-cli-command' ? body ? 'banner add' : 'banner list' : '0.16.0',
+    }
+    const res = Object.assign(new EventEmitter(), response(), {statusCode:200})
+    let allowed = false
+    staffAudit(req,res as any,()=>{})
+    await requireCliStaffAuth(req,res as any,()=>catalogAccess(req,res as any,()=>{allowed=true}))
+    if (allowed) await (body ? saveBanners : getBanners)(req,res as any)
+    res.statusCode = res.code
+    res.emit('finish')
+    return res
+  }
+  await grant(['products'])
+  assert.equal((await send()).code,403)
+  await grant(['store-settings'])
+  const initial = await send()
+  assert.equal(initial.code,200)
+  const body = {revision:initial.data.revision, slides:[{image_url:'/a.webp',enabled:false}]}
+  assert.equal((await send(body)).code,403)
+  await grant(['store-settings-edit'])
+  const saved = await send(body)
+  assert.equal(saved.code,200)
+  assert.equal(saved.data.slides[0].enabled,false)
+  assert.equal(saved.data.revision,(await send()).data.revision)
+  assert.equal((await send(body)).code,409)
+  const event = rows.find(r=>r.cli_command==='banner add' && r.status_code===200)
+  assert.equal(event.actor_id,'alice')
+  assert.equal(event.source_channel,'cli')
+  assert.equal(event.resource_type,'banners')
+  assert.doesNotMatch(JSON.stringify(event),/a\.webp/)
 })

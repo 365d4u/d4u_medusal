@@ -154,6 +154,7 @@ async function request<T>(
       : domain === 'pay' ? payPermissionFallback(path, data)
       : domain === 'tracking' ? 'tracking / tracking-manage'
       : domain === 'high-custom-pins' ? 'content-read / category-edit / category-publish'
+      : domain === 'banners' ? 'store-settings / store-settings-edit'
       : domain === 'reviews' ? 'reviews'
       : path === '/admin/catalog-cli/products/publish' ? 'products and products-publish' : 'products'
     let message = readOnly ? '查询失败，请检查参数和服务端版本' : String(payload?.message || 'Invalid API response')
