@@ -36,6 +36,7 @@ function email(
       'account_auth_code',
       'customer_processing_order',
       'custom_order_milestone',
+      'order_progress_notice',
       'installment_payment_failed',
     ].includes(template_key),
     compliance_scope:
@@ -75,6 +76,7 @@ export const registry = [
   email('paid_notification', 'Payment received – internal', 'internal_alert', legacy),
   email('customer_processing_order', 'Order payment receipt', 'order_payment', legacy),
   email('account_auth_code', 'Account verification code', 'auth_security', ['CODE', 'PURPOSE']),
+  email('order_progress_notice','Order progress notice','custom_fulfillment',['ORDER_ID','SITE_URL']),
   email('custom_order_milestone', 'Custom order receipt', 'custom_fulfillment', ['ORDER_ID', 'EMAIL', 'AMOUNT']),
   email('installment_payment_failed', 'Installment payment retry', 'order_payment', ['ORDER_ID', 'EMAIL']),
   email('klarna_internal_alert', 'Klarna / Afterpay failure', 'internal_alert', ['ORDER_ID']),
@@ -138,6 +140,8 @@ export function validateTemplate(t: CommsTemplate) {
     })
     if (/\{\{|\}\}/.test(remainder)) throw new CommsError('invalid_variable')
   }
+  if (t.template_key==='order_progress_notice' && (t.body_html?.split('{{CONTENT}}').length!==2 ||
+    t.subject?.includes('{{TEXT}}') || t.body_html?.includes('{{TEXT}}') || t.body_text?.split('{{TEXT}}').length!==2)) throw new CommsError('notice_content_required')
   if (t.body_html) validateHtml(t.body_html)
   if (t.template_key === 'sms_order_shipped') {
     const text = t.body_text ?? ''

@@ -2,13 +2,19 @@ import type { NoticeGuestClaims } from '../contracts'
 import { ChatError } from '../config'
 import type { Database } from './messages'
 
-type Anchor = Pick<NoticeGuestClaims,'medusa_customer_id'|'anchor_message_id'|'external_message_id'>
+type Anchor = Pick<NoticeGuestClaims,'anchor_messages'|'medusa_customer_id'|'anchor_message_id'|'external_message_id'>
 export type GuestScope = Anchor & Pick<NoticeGuestClaims,'notice_link_id'|'exp'>
-const anchor = `a.medusa_customer_id=$1 AND a.id=$2 AND a.external_message_id=$3
+const anchor = `a.medusa_customer_id=$1 AND a.id=$2 AND a.external_message_id=($3::jsonb->0->>'external_message_id')
+  AND NOT EXISTS (SELECT FROM jsonb_to_recordset($3::jsonb) AS x(message_id text,external_message_id text)
+    WHERE NOT EXISTS (SELECT FROM chat_messages v WHERE v.id=x.message_id AND v.external_message_id=x.external_message_id
+      AND v.medusa_customer_id=$1 AND v.message_source='medusa_outbound' AND v.automation_origin='order_progress_notice'
+      AND v.channel='live_chat' AND v.direction='outbound' AND v.sender_role='support'
+      AND NOT v.is_history AND NOT v.is_deleted AND v.recalled_at IS NULL))
   AND a.message_source='medusa_outbound' AND a.automation_origin='order_progress_notice'
   AND a.channel='live_chat' AND a.direction='outbound' AND a.sender_role='support'
   AND NOT a.is_history AND NOT a.is_deleted AND a.recalled_at IS NULL`
-const anchorArgs = (a:Anchor)=>[a.medusa_customer_id,a.anchor_message_id,a.external_message_id]
+const anchorArgs = (a:Anchor)=>[a.medusa_customer_id,a.anchor_message_id,JSON.stringify(a.anchor_messages ??
+  [{message_id:a.anchor_message_id,external_message_id:a.external_message_id}])]
 
 export async function checkAnchor(db:Database,a:Anchor) {
   const {rowCount} = await db.query(`SELECT 1 FROM chat_messages a WHERE ${anchor}`,anchorArgs(a))
@@ -30,12 +36,13 @@ const guestScope = `FROM chat_messages m
     ORDER BY sequence_id LIMIT 1) first_send ON true
   WHERE ${anchor} AND clock_timestamp()<to_timestamp($5)
     AND m.medusa_customer_id=$1 AND m.channel='live_chat' AND NOT m.is_history
-    AND (m.id=a.id OR (
+    AND (EXISTS (SELECT FROM jsonb_to_recordset($3::jsonb) x(message_id text,external_message_id text)
+      WHERE x.message_id=m.id AND x.external_message_id=m.external_message_id) OR (
       m.direction='inbound' AND m.sender_role='customer' AND m.is_local
       AND EXISTS (SELECT 1 FROM chat_notice_guest_resources g
         WHERE g.kind='message' AND g.resource_id=m.id AND g.notice_link_id=$4 AND g.medusa_customer_id=$1)
     ) OR (
-      m.direction='outbound' AND m.sender_role='support' AND NOT m.is_local
+      m.direction='outbound' AND m.sender_role='support' AND NOT m.is_local AND (jsonb_array_length($3::jsonb)=1 OR m.message_source IS DISTINCT FROM 'medusa_outbound')
       AND m.occurred_at>first_send.sent_at AND m.sequence_id>first_send.sequence_id
       AND m.occurred_at>a.occurred_at
       AND (NOT b.allow_crm_history OR m.crm_id=coalesce(b.merged_flow_crm_id,b.flow_crm_id,b.live_chat_crm_id))
@@ -45,7 +52,7 @@ export const guestArgs = (a:GuestScope)=>[...anchorArgs(a),a.notice_link_id,a.ex
 
 // A scoped deletion triggers an anonymous resync, never a tombstone with a hidden ID.
 export async function needsGuestResync(db:Database,a:GuestScope,id:string) {
-  if (id===a.anchor_message_id) return true
+  if (id===a.anchor_message_id || a.anchor_messages?.some(m=>m.message_id===id)) return true
   const {rowCount} = await db.query(`SELECT 1 ${guestScope}
     AND m.id=$6 AND m.is_deleted AND m.recalled_at IS NOT NULL`,[...guestArgs(a),id])
   return !!rowCount

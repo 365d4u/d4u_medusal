@@ -1,3 +1,4 @@
+import {loadBatchAnchor} from './stage-links'
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { Pool } from 'pg'
 import { z } from 'zod'
@@ -75,7 +76,12 @@ async function lookup(db:Connection,token:unknown) {
     JOIN public.customer c ON c.id=l.medusa_customer_id AND c.deleted_at IS NULL AND c.has_account
     WHERE l.token_hash=$1 AND l.expires_at>clock_timestamp() AND l.revoked_at IS NULL
       AND d.status NOT IN ('cancelled','failed')`,[hash(String(token))])
-  return link
+  if(link) return link
+  const batch=await loadBatchAnchor(db,hash(String(token)))
+  if(!batch || batch.revoked_at || batch.expired) return
+  const {verifyRemoteAnchor}:typeof import('./notice-guest')=require('./notice-guest')
+  await verifyRemoteAnchor(JSON.stringify(batch.anchor))
+  return batch
 }
 
 export async function resolveChatNotice(db:Connection,token:unknown,actor?:string):Promise<ChatNoticeResponse> {
@@ -119,17 +125,20 @@ export function chatEndpoint(path:'outbound-messages'|'notice-anchor',base=proce
 
 export async function dispatchLiveChatOutbound(pool:Pool,payload:unknown,finalAttempt=false) {
   const {deliveryId:id} = z.strictObject({deliveryId:z.uuid()}).parse(payload)
+  const {completeStage}:typeof import('./stage-mail')=require('./stage-mail')
   const row = await websiteTransaction(pool,async tx=>{
     const {rows:[d]} = await tx.query(`SELECT * FROM ${delivery} WHERE id=$1 FOR UPDATE`,[id])
     if (!d || !['queued','sending'].includes(d.status)) return
     const {rowCount} = await tx.query('SELECT 1 FROM public.customer WHERE id=$1 AND deleted_at IS NULL AND has_account',[d.medusa_customer_id])
     if (!rowCount || (d.order_id && !await ownsOrder(tx,d.order_id,d.medusa_customer_id))) {
       await tx.query(`UPDATE ${delivery} SET status='cancelled',last_error='OWNER_UNAVAILABLE',updated_at=now() WHERE id=$1`,[id])
+      await completeStage(tx,id)
       return
     }
     if (d.automation_origin===progressNoticeOrigin && d.operator_user_id &&
         !await snapshotMediaVisible(tx,d.order_id,d.payload_snapshot_json)) {
       await tx.query(`UPDATE ${delivery} SET status='cancelled',last_error='MEDIA_UNAVAILABLE',updated_at=now() WHERE id=$1`,[id])
+      await completeStage(tx,id)
       return
     }
     await tx.query(`UPDATE ${delivery} SET status='sending',attempt_count=attempt_count+1,updated_at=now() WHERE id=$1`,[id])
@@ -168,6 +177,7 @@ export async function dispatchLiveChatOutbound(pool:Pool,payload:unknown,finalAt
         await tx.query(`UPDATE public.d4u_order_progress_queue
           SET status='notified',notified_at=now(),updated_at=now()
           WHERE order_id=$1 AND latest_chat_delivery_id=$2 AND status='pending'`,[row.order_id,id])
+        await completeStage(tx,id)
       }
     })
   } catch {

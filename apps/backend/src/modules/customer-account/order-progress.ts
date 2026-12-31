@@ -55,7 +55,7 @@ async function shorten(input: {ttl_days:number;created_by:string}, id: string, t
 
 export async function issueProgressLink(db:Connection,raw:unknown,
   ensure?:CustomizationRuntime['acl']['resolveOrEnsureCustomer'],
-  transaction?:CustomizationRuntime['transaction']):Promise<AdminOrderProgressCreateResponse> {
+  transaction?:CustomizationRuntime['transaction'],deferNotification=false):Promise<AdminOrderProgressCreateResponse> {
   const parsed = internalProgressInput.safeParse(raw)
   if (!parsed.success) fail(400,'INVALID_REQUEST','Select 1–20 orders with valid stages and amounts')
   const input = parsed.data
@@ -142,7 +142,7 @@ export async function issueProgressLink(db:Connection,raw:unknown,
         INSERT INTO public.d4u_order_progress_queue
           (order_id,customer_no,notify_bucket,version_no,stage_version_id,latest_media_at,status,trigger_source,latest_link_id,notified_at)
         SELECT x.order_id,$5,x.notify_bucket,x.version_no,x.stage_version_id,x.latest_media_at,'notified','manual',l.id,now()
-        FROM link l CROSS JOIN terms x ORDER BY x.order_id
+        FROM link l CROSS JOIN terms x WHERE ${deferNotification?'false':'true'} ORDER BY x.order_id
         ON CONFLICT(order_id) DO UPDATE SET customer_no=excluded.customer_no,notify_bucket=excluded.notify_bucket,
           version_no=excluded.version_no,stage_version_id=excluded.stage_version_id,latest_media_at=excluded.latest_media_at,
           status='notified',latest_link_id=excluded.latest_link_id,notified_at=now(),confirmed_at=NULL,

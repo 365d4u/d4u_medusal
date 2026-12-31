@@ -181,6 +181,25 @@ test('Medusa direct send, scoped playback, mirror job and target window',async t
   assert.equal((await get(around,'bob')).json().target_found,false)
   for (const [query,expected] of [['before_seq='+page.before_seq,ids.slice(0,3)],['newer_than_seq='+page.newer_than_seq,ids.slice(6)]])
     assert.deepEqual((await get('messages?limit=3&'+query)).json().messages.map(m=>m.id),expected)
+  await t.test('guest receives only five paired notices and can access their media',async()=>{
+    const rows=await sql('SELECT id,external_message_id,attachments_json FROM chat_messages WHERE id=ANY($1) ORDER BY sequence_id',[ids])
+    const chosen=rows.filter((_,i)=>i%2===0)
+    const anchors=chosen.map((r,i)=>({message_id:r.id,external_message_id:r.external_message_id,order_no:'CD'+i}))
+    const iat=Math.floor(Date.now()/1000)
+    const claims={aud:'d4u-live-chat-notice-guest',purpose:'notice_guest_chat',notice_link_id:require('node:crypto').randomUUID(),
+      anchor_scope:'batch',anchor_messages:anchors,anchor_message_id:id,external_message_id:info.external_message_id,
+      medusa_customer_id:'alice',iat,exp:iat+600,guest_expires_at:iat+3600}
+    const guest=(path,changes={})=>app.inject({url:'/v1/chat/guest-notice/'+path,
+      headers:{authorization:'Bearer '+jwt.sign({...claims,...changes},c.LIVE_CHAT_JWT_SECRET)}})
+    assert.deepEqual((await guest('messages')).json().messages.map(m=>m.id),chosen.map(r=>r.id))
+    const mediaPath=r=>'media/'+r.attachments_json[0].uploadId+'/url'
+    assert.equal((await guest(mediaPath(rows[8]))).statusCode,200)
+    assert.equal((await guest(mediaPath(rows[7]))).statusCode,404)
+    const wrong=structuredClone(anchors)
+    wrong[2].external_message_id=rows[1].external_message_id
+    assert.equal((await guest('messages',{anchor_messages:wrong})).statusCode,404)
+    assert.equal((await guest('messages',{medusa_customer_id:'bob'})).statusCode,404)
+  })
   // A stale row without sizeBytes must fail locally, before any CRM request.
   c.CRM_LIVE_CHAT_MIRROR_OUTBOUND_ENABLED = true
   await sql("UPDATE chat_messages SET crm_mirror_status='pending',attachments_json=attachments_json #- '{0,sizeBytes}' WHERE id=$1",[id])

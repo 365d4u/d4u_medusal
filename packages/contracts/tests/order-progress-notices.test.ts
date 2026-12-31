@@ -26,3 +26,19 @@ test('only canonical CDN order media with supported extensions can be selected',
     assert.equal(isChatOrderMedia(base+path,'image'),false)
   assert.equal(isChatOrderMedia(base.replace('.top','.top.evil.test')+'a.jpg','image'),false)
 })
+
+import {stageBatchRequest,stageBatchPreviewRequest} from '../src'
+test('batch notice requires 2–5 distinct orders, one channel and a valid override',()=>{
+  const item={stage_bucket:'sketch',version_no:2,media_ids:['image'],text:'Sketch'}
+  const items=Array.from({length:6},(_,n)=>({...item,order_id:'order'+n}))
+  for(let n=1;n<=6;n++) {
+    const batch={request_id:'req',send_live_chat:false,send_email:true,items:items.slice(0,n)}
+    assert.equal(stageBatchRequest.safeParse(batch).success,n>=2 && n<=5)
+    assert.equal(stageBatchPreviewRequest.safeParse({order_ids:batch.items.map(i=>i.order_id)}).success,n>=2 && n<=5)
+  }
+  const single={...item,send_live_chat:false,send_email:true}
+  assert.ok(adminOrderProgressNoticeRequest.safeParse(single).success)
+  for(const patch of [{send_live_chat:true},{send_email:false},{recipient_email:'foo@test.com\nBcc:test@test.com'}])
+    assert.equal(adminOrderProgressNoticeRequest.safeParse({...single,...patch}).success,false)
+  assert.throws(()=>stageBatchRequest.parse({request_id:'req',items:[items[0],items[0]],medusa_customer_id:'a'}))
+})

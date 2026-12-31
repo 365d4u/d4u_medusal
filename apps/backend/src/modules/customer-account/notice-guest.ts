@@ -1,3 +1,4 @@
+import {loadBatchAnchor} from './stage-links'
 import { createHash, createHmac } from 'node:crypto'
 import { generateJwtToken } from '@medusajs/framework/utils'
 import { z } from 'zod'
@@ -33,7 +34,8 @@ async function lookup(db:Connection,token:string,lock=false) {
       AND d.automation_origin=l.automation_origin AND d.status NOT IN ('cancelled','failed')
     JOIN public.customer c ON c.id=l.medusa_customer_id AND c.has_account AND c.deleted_at IS NULL
     WHERE l.token_hash=$1 ${lock?'FOR SHARE OF l,d,c':''}`,[hash(token),progressNoticeOrigin])
-  if (!r || !z.uuid().safeParse(r.id).success || !z.email().max(320).safeParse(r.email).success) return
+  if (!r) return loadBatchAnchor(db,hash(token),lock)
+  if (!z.uuid().safeParse(r.id).success || !z.email().max(320).safeParse(r.email).success) return
   const anchor = noticeGuestAnchor.safeParse({medusa_customer_id:r.medusa_customer_id,
     anchor_message_id:r.anchor_message_id,external_message_id:r.external_message_id})
   return {...r,anchor:r.consistent && anchor.success && r.external_message_id==='wlc_sys_'+hash(r.idempotency_key)
@@ -45,6 +47,7 @@ export async function guestInfo(db:Connection,token:string,actor?:string):Promis
   if (!r || r.revoked_at || r.expired) return {
     status:!r?'not_found':r.revoked_at?'revoked':'expired',guest_access_mode:'unavailable',
   }
+  if(r.anchor?.anchor_scope==='batch') await verifyRemoteAnchor(JSON.stringify(r.anchor))
   const [name,domain] = r.email.split('@')
   const account_match = actor ? actor===r.medusa_customer_id : null
   const valid = r.anchor && await ownsOrder(db,r.order_id,r.medusa_customer_id)
@@ -71,27 +74,10 @@ async function eligible(db:Connection,token:string,actor?:string,lock=false) {
 export async function guestSession(db:AccountDatabase,token:string,actor?:string):Promise<NoticeGuestSession> {
   const before = await db.run(work=>eligible(work,token,actor))
   const secret = process.env.LIVE_CHAT_JWT_SECRET
-  const internal = process.env.MEDUSA_INTERNAL_WEBHOOK_SECRET
-  const base = process.env.LIVE_CHAT_API_BASE_URL
-  const offline = ()=>new AccountError(503,'CHAT_UNAVAILABLE')
-  if (!secret || secret.length<32 || !internal || internal.trim().length<32 || !base) throw offline()
-  // Verify the actual chat row with the signed dispatch identity, without holding a DB connection.
-  const at = String(Math.floor(Date.now()/1000))
-  const body = JSON.stringify(before.anchor)
-  let response:Response
-  try {
-    // Store API serves the public base to clients, while internal routes are intentionally
-    // absent from the public reverse proxy. Only allow a shared loopback base for local use.
-    const publicURL = chatEndpoint('notice-anchor',base)
-    const internalBase = process.env.LIVE_CHAT_INTERNAL_API_BASE_URL
-    if (!internalBase && !['localhost','127.0.0.1','[::1]'].includes(publicURL.hostname)) throw offline()
-    response = await fetch(chatEndpoint('notice-anchor',internalBase || base),{method:'POST',redirect:'error',body,
-      signal:AbortSignal.timeout(5000),headers:{'Content-Type':'application/json','X-Chat-Timestamp':at,
-        'X-Chat-Signature':'sha256='+createHmac('sha256',internal).update(at+'.'+body).digest('hex')}})
-  } catch { throw offline() }
-  await response.body?.cancel()
-  if (response.status===404) throw unavailable()
-  if (response.status!==204) throw offline()
+  const base=process.env.LIVE_CHAT_API_BASE_URL
+  if(!secret || secret.length<32 || !base) throw new AccountError(503,'CHAT_UNAVAILABLE')
+  const body=JSON.stringify(before.anchor)
+  await verifyRemoteAnchor(body)
 
   // Serialize signing with revocation and revalidate after the network round trip.
   return db.run(work=>work.transaction(async tx=>{
@@ -106,4 +92,27 @@ export async function guestSession(db:AccountDatabase,token:string,actor?:string
       expires_at:new Date(exp*1000).toISOString(),guest_expires_at:r.guest_expires_at.toISOString(),
       chat_api_base_url:base.replace(/\/$/,''),anchor_message_id:r.anchor.anchor_message_id}
   }))
+}
+
+export async function verifyRemoteAnchor(body:string) {
+  const internal = process.env.MEDUSA_INTERNAL_WEBHOOK_SECRET
+  const base = process.env.LIVE_CHAT_API_BASE_URL
+  const offline = ()=>new AccountError(503,'CHAT_UNAVAILABLE')
+  if (!internal || internal.trim().length<32 || !base) throw offline()
+  // Verify the actual chat row with the signed dispatch identity, without holding a DB connection.
+  const at = String(Math.floor(Date.now()/1000))
+  let response:Response
+  try {
+    // Store API serves the public base to clients, while internal routes are intentionally
+    // absent from the public reverse proxy. Only allow a shared loopback base for local use.
+    const publicURL = chatEndpoint('notice-anchor',base)
+    const internalBase = process.env.LIVE_CHAT_INTERNAL_API_BASE_URL
+    if (!internalBase && !['localhost','127.0.0.1','[::1]'].includes(publicURL.hostname)) throw offline()
+    response = await fetch(chatEndpoint('notice-anchor',internalBase || base),{method:'POST',redirect:'error',body,
+      signal:AbortSignal.timeout(5000),headers:{'Content-Type':'application/json','X-Chat-Timestamp':at,
+        'X-Chat-Signature':'sha256='+createHmac('sha256',internal).update(at+'.'+body).digest('hex')}})
+  } catch { throw offline() }
+  await response.body?.cancel()
+  if (response.status===404) throw unavailable()
+  if (response.status!==204) throw offline()
 }

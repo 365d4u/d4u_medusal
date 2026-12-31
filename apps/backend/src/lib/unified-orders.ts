@@ -5,7 +5,9 @@ import { recordManualRefund } from '../modules/customer-account/manual-refunds'
 import { searchProducts } from '../modules/customer-account/order-products'
 import { accountDatabase } from '../modules/customer-account/database'
 import { AccountError } from '../modules/customer-account/errors'
-import { listProgressNotices } from '../modules/customer-account/progress-notice-read'
+import { singleDetails,submitStage,batchStatus,previewBatch } from '../modules/customer-account/stage-batch'
+import { stageLink } from '../modules/customer-account/stage-links'
+import { retryMail } from '../modules/customer-account/stage-mail'
 import { sendProgressNotice, retryProgressNotice, issueProgressNoticeLink } from '../modules/customer-account/progress-notices'
 import { createUnifiedOrder, getUnifiedOrderDetail, listUnifiedOrders,
   updateUnifiedOrderMilestones, updateUnifiedOrderPricing } from '../modules/customer-account/order-master'
@@ -52,7 +54,7 @@ const claimRequest = z.object({
 }).strict()
 
 type MediaAction = 'media-version'|'media-version-visibility'|'media-presign'|'media-commit'|'media-visibility'|'media-delete'
-type NoticeAction = 'notices'|'send-notice'|'retry-notice'|'notice-link'
+type NoticeAction = 'stage-preview'|'stage-submit'|'stage-status'|'stage-link'|'stage-retry'|'notices'|'send-notice'|'retry-notice'|'notice-link'
 export function unifiedOrders(action:MediaAction|NoticeAction|'manual-refunds'|'products'|'claim'|'list'|'detail'|'create'|'pricing'|'milestones') {
   return async (req:AuthenticatedMedusaRequest & {staff_grant?:StaffGrant},res:MedusaResponse)=>{
     res.setHeader('Cache-Control','private, no-store')
@@ -81,6 +83,17 @@ export function unifiedOrders(action:MediaAction|NoticeAction|'manual-refunds'|'
           return searchProducts(work,q??'',limit??20)
         }
         if (action!=='list') z.object({}).strict().parse(req.query)
+        if(action==='stage-preview') return previewBatch(work,req.body)
+        if(action==='stage-status') return batchStatus(work,z.uuid().parse(req.params.batchId))
+        if(action==='stage-link' || action==='stage-retry') {
+          z.strictObject({}).parse(req.body??{})
+          if(action==='stage-link') return work.transaction(tx=>stageLink(tx,z.uuid().parse(req.params.batchId),'issue'))
+          return work.transaction(tx=>retryMail(tx,z.uuid().parse(req.params.emailOutboxId)))
+        }
+        if(action==='stage-submit' || (action==='send-notice' && (Object.hasOwn(req.body??{},'send_email') ||
+            Object.hasOwn(req.body??{},'send_live_chat')))) return submitStage(work,req.body,{
+          operator_user_id:iam.context.actor_id,operator_name:staffAuditIdentity(req).actor_name,
+        },action==='send-notice'?field.parse(req.params.id):undefined)
         if (action==='send-notice') return sendProgressNotice(work,field.parse(req.params.id),req.body,{
           operator_user_id:iam.context.actor_id,operator_name:staffAuditIdentity(req).actor_name,
         })
@@ -109,7 +122,7 @@ export function unifiedOrders(action:MediaAction|NoticeAction|'manual-refunds'|'
         return work.transaction(async db=>{
           await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
           if (action==='list') return listUnifiedOrders(db,search.parse(req.query))
-          if (action==='notices') return listProgressNotices(db,field.parse(req.params.id))
+          if (action==='notices') return singleDetails(db,field.parse(req.params.id))
           const order=await getUnifiedOrderDetail(db,field.parse(req.params.id))
           return {order,latest_progress_status:order.latest_progress_status}
         })

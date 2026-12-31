@@ -32,7 +32,7 @@ async function setup(t) {
   Object.assign(process.env,{
     DATABASE_URL:'postgres://postgres@localhost:5432/postgres?host='+encodeURIComponent(dir),
     NODE_ENV:'test',BUSINESS_ENVIRONMENT:'test',STOREFRONT_PUBLIC_ORIGIN:'https://shop.example.test',
-    MEDUSA_INTERNAL_WEBHOOK_SECRET:'test-only-'.repeat(4),STAFF_IAM_ENABLED:'true',
+    MEDUSA_INTERNAL_WEBHOOK_SECRET:'test-only-'.repeat(4),STAFF_IAM_SESSION_SECRET:'test-only-'.repeat(5),STAFF_IAM_ENABLED:'true',
     IAM_ISSUER:'https://iam.test',IAM_CLIENT_ID:'local',IAM_CLIENT_SECRET:'fake',
     IAM_RESOURCE:'https://admin.test/resource',IAM_INTERNAL_RESOURCE:'https://iam.test/internal',
     IAM_REDIRECT_URI:'https://admin.test/auth/staff/iam/callback',IAM_SCOPES:'openid',
@@ -53,9 +53,9 @@ async function setup(t) {
   assert.equal((await sql('SHOW server_version_num'))[0].server_version_num.slice(0,2),'17')
   await runMigrations({pgPool:db})
   for (const suffix of ['23010000','23051700','23052300','23052301','24052305','24052400','24064800',
-    '26180900','29220000','30150000','30150000','23054600']) {
+    '26180900','29220000','30150000','30150000','31120000','31120000','28141500','23054600']) {
     const name='Migration202612'+suffix
-    const module=suffix==='23054600'?'staff-iam':'customer-account'
+    const module=suffix==='28141500'?'legacy-content':suffix==='23054600'?'staff-iam':'customer-account'
     const Migration=require('../src/modules/'+module+'/migrations/'+name)[name]
     const migration=new Migration(null,null)
     await migration.up()
@@ -122,7 +122,7 @@ test('PG17 IAM order notice API, Graphile delivery and progress queue',async t=>
   app.post('/internal/medusa/outbound-messages',async(req,res)=>{
     messages.push(req.body)
     if (onDispatch) await onDispatch()
-    res.status(chatStatus).json({message_id:'msg_'+messages.length,external_message_id:'system_1',
+    res.status(chatStatus).json({message_id:'msg_'+messages.length,external_message_id:'wlc_sys_'+createHash('sha256').update(req.body.idempotency_key).digest('hex'),
       conversation_id:'conversation',deduplicated:false,crm_mirror_queued:true})
   })
   app.use((req,res,next)=>{
@@ -131,6 +131,12 @@ test('PG17 IAM order notice API, Graphile delivery and progress queue',async t=>
     req.scope={resolve:()=>({reader:{snapshot:run=>run(db)}})}
     return authenticateStaffIam(req,res,next)
   })
+  const prefix='/admin/unified-orders/progress-notices'
+  const unified=require('../src/lib/unified-orders').unifiedOrders
+  app.post(prefix+'/batch/preview',unified('stage-preview'))
+  app.post(prefix+'/batch',unified('stage-submit'))
+  app.get(prefix+'/batches/:batchId',unified('stage-status'))
+  app.post(prefix+'/batches/:batchId/notice-link',unified('stage-link'))
   app.get(route,notices.GET)
   app.post(route,notices.POST)
   app.post(route+'/:deliveryId/retry',retry.POST)
@@ -344,5 +350,101 @@ test('PG17 IAM order notice API, Graphile delivery and progress queue',async t=>
     assert.equal((await resolveChatNotice(db,notice_url.split('/').pop(),'alice')).state,'invalid')
     await request(base+'/'+delivery_id+'/notice-link',{},409)
     await request(base+'/'+delivery_id+'/retry',{},409)
+  })
+  const {dispatchStageMail,retryMail}=require('../src/modules/customer-account/stage-mail')
+  const {dispatchLiveChatOutbound}=require('../src/modules/customer-account/live-chat-outbound')
+  const results=[]
+  const submit=async(mail,to)=>{results.push({mail,to});return {accepted:true,message_id:'local'}}
+  await t.test('summary mail waits for both dispatches, handles partial failure and independent retries',async()=>{
+    await sql("UPDATE d4u_order_stage_media SET is_visible=true WHERE id='cad'")
+    await request(prefix+'/batch/preview',{order_ids:['A','B']},409)
+    await sql("UPDATE d4u_order SET customer_no='CUS1' WHERE id='B'")
+    await sql("UPDATE d4u_order_stage_media SET order_no='CD101',gallery_kind='sketch' WHERE id='other'")
+    await enqueueProgressMedia(db,'A','cad',null,1)
+    await enqueueProgressMedia(db,'B','sketch',null,1)
+    mime='image/webp'
+    const preview=await request(prefix+'/batch/preview',{order_ids:['A','B']})
+    assert.equal(preview.items.length,2)
+    const body={request_id:'batch1',medusa_customer_id:'alice',send_email:true,recipient_email:'edited@example.test',
+      items:[{order_id:'A',stage_bucket:'cad',media_ids:['cad'],version_no:1,text:'A <test>'},
+        {order_id:'B',stage_bucket:'sketch',media_ids:['other'],version_no:1,text:'B'}]}
+    const first=await request(prefix+'/batch',body)
+    assert.equal((await request(prefix+'/batch',body)).deduplicated,true)
+    await request(prefix+'/batch',{...body,recipient_email:'mismatch@example.test'},409)
+    const path=prefix+'/batches/'+first.batch_id
+    const [a,b]=first.items.map(i=>i.delivery_id)
+    await dispatchLiveChatOutbound(db,{deliveryId:a})
+    chatStatus=400
+    await dispatchLiveChatOutbound(db,{deliveryId:b},true).catch(()=>{})
+    assert.equal((await request(path)).email_delivery.status,'waiting_live_chat')
+    await request(path+'/notice-link',{},409)
+    assert.equal((await pending()).status,'notified')
+    await request(route.replace(':id','B')+'/'+b+'/retry',{})
+    chatStatus=200
+    await dispatchLiveChatOutbound(db,{deliveryId:b})
+    const done=await request(path)
+    assert.equal(done.email_delivery.status,'queued')
+    assert.equal(done.email_delivery.email_edited,true)
+    assert.ok(done.notice_url && done.summary_sms_text.includes(done.notice_url))
+    const outboxId=done.email_delivery.id
+    await Promise.all([1,2].map(()=>dispatchStageMail(db,{outboxId},submit)))
+    assert.equal(results.length,1)
+    assert.equal(results[0].to,'edited@example.test')
+    assert.match(results[0].mail.html,/A &lt;test&gt;/)
+    assert.ok(results[0].mail.html.includes(done.notice_url))
+    assert.equal((await request(path)).status,'sent')
+    assert.equal((await get('B')).email_deliveries[0].id,outboxId)
+    assert.equal((await sql("SELECT email FROM customer WHERE id='alice'"))[0].email,'Alice@example.test')
+    assert.equal((await sql('SELECT sealed_link_url FROM d4u_stage_notice_email_outbox WHERE id=$1',[outboxId]))[0].sealed_link_url,null)
+    assert.equal((await sql('SELECT meta_json FROM d4u_comms_delivery_log'))[0].meta_json.email_edited,true)
+  })
+  await t.test('single dual-send and uncertain SMTP never resubmits',async()=>{
+    const sent=await request(base,{...input,request_id:'single-dual',send_email:true})
+    await dispatchLiveChatOutbound(db,{deliveryId:sent.items[0].delivery_id})
+    const outboxId=sent.email_delivery.id
+    await dispatchStageMail(db,{outboxId},async()=>{throw Error('unknown')})
+    await assert.rejects(retryMail(db,outboxId),/SMTP_UNCONFIRMED/)
+    await dispatchStageMail(db,{outboxId},submit)
+    assert.equal((await get()).email_deliveries[0].status,'uncertain')
+  })
+  await t.test('no account, track only, defer queue confirmation until accepted',async()=>{
+    await sql("UPDATE customer SET has_account=false WHERE id IN ('alice','bob')")
+    await enqueueProgressMedia(db,'A','cad',null,1)
+    const {medusa_customer_id,...item}=input
+    const sent=await request(base,{...item,request_id:'track',send_email:true,send_live_chat:false})
+    assert.equal((await pending()).status,'pending')
+    await dispatchStageMail(db,{outboxId:sent.email_delivery.id},submit)
+    assert.equal((await pending()).status,'notified')
+    assert.match(results.at(-1).mail.text,/\/track\/pt_/)
+  })
+  await t.test('five email-only orders share one token, retry a definite failure and preserve newer uploads',async()=>{
+    const ids=['A','B','D','E','F']
+    for(const [n,id] of ids.slice(2).entries()) {
+      const number='CD'+(103+n)
+      await sql(`INSERT INTO d4u_order(id,order_no,title,origin,customer_no,status,fulfillment_mode,current_stage)
+        VALUES ($1,$2,'Ring','website_admin','CUS1','active','bespoke','cad')`,[id,number])
+      await sql(`INSERT INTO d4u_order_stage_media(id,order_id,order_no,source_system,source_report_id,gallery_kind,
+        version_no,media_type,media_url,is_visible,snapshot_at)
+        VALUES ($1,$1,$2,'website_admin',$1,'cad',1,'image',$3,true,now())`,[id,number,'https://img.3654u.top/c365/order-media/cad/'+id+'.webp'])
+    }
+    const items=ids.map((order_id,n)=>({order_id,stage_bucket:n===1?'sketch':'cad',version_no:1,
+      media_ids:[['cad','other'][n]??order_id],text:'Please review '+order_id}))
+    for(const item of items) await enqueueProgressMedia(db,item.order_id,item.stage_bucket,null,1)
+    const sent=await request(prefix+'/batch',{items,request_id:'batch-five',send_live_chat:false,send_email:true})
+    assert.equal(sent.items.length,5)
+    const outboxId=sent.email_delivery.id
+    const {sendMail}=require('../src/lib/mail-outbox')
+    const reject=(mail,to)=>sendMail({sendMail:async()=>({accepted:[],rejected:[to],response:'550 rejected'})},mail,to)
+    await dispatchStageMail(db,{outboxId},reject)
+    assert.equal((await get()).email_deliveries[0].status,'queued')
+    await sql('UPDATE d4u_stage_notice_email_outbox SET next_retry_at=now() WHERE id=$1',[outboxId])
+    await dispatchStageMail(db,{outboxId},reject)
+    assert.equal((await get()).email_deliveries[0].status,'failed')
+    await accountDatabase(db).run(work=>work.transaction(tx=>retryMail(tx,outboxId)))
+    await enqueueProgressMedia(db,'A','cad',null,1)
+    await dispatchStageMail(db,{outboxId},submit)
+    assert.equal((await pending()).status,'pending')
+    assert.equal((await sql("SELECT count(*) n FROM d4u_order_progress_queue WHERE status='notified' AND order_id=ANY($1)",[ids]))[0].n,'4')
+    assert.equal(results.at(-1).mail.text.match(/\/track\//g).length,1)
   })
 })

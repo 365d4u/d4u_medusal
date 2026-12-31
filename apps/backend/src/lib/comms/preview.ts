@@ -1,3 +1,4 @@
+import { stageEmail } from './stage-email'
 import { analyzeSmsText, DEFAULT_SMS_HOSTS, type CommsTemplate } from '../../shared/contracts/comms'
 import { renderAccountEmail } from '../account-email-template'
 import { invoiceCopyEmail, invoiceEmailText, buildInvoiceEmailTemplate } from '../invoice-email-template'
@@ -74,6 +75,10 @@ function content(key: string): EmailContent {
       )
     case 'account_auth_code':
       return renderAccountEmail('login', example.CODE)
+    case 'order_progress_notice':
+      return stageEmail(['sketch','finished'].map((stage_bucket,i)=>({order_no:String(200001+i),stage_bucket,
+        version_no:2-i,message_text:'Your order is ready for review.',media_snapshot_json:[]})),
+        (process.env.STOREFRONT_PUBLIC_ORIGIN || site)+'/account/messages/notice/'+'x'.repeat(43))
     case 'custom_order_milestone':
       return receiptMail(
         {

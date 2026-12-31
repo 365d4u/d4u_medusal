@@ -326,6 +326,49 @@ test('PG17 notice guest across store, signed chat dispatch, Redis SSE, private m
   assert.equal((await exchange(409)).code,'NOTICE_UNAVAILABLE')
   assert.equal((await play()).statusCode,404)
   await chat.query('UPDATE chat_messages SET is_deleted=false WHERE id=$1',[anchor.id])
+  await t.test('batch scope verifies every order and attachment and rejects unrelated history',async()=>{
+    const {Migration20261231120000}=require('../src/modules/customer-account/migrations/Migration20261231120000')
+    const migration=new Migration20261231120000(null,null)
+    await migration.up()
+    for(const q of migration.getQueries()) await site.query(String(q))
+    await site.query("INSERT INTO d4u_order SELECT 'order2',null,null,false,'active',null,'website_checkout','native'")
+    process.env.STAFF_IAM_SESSION_SECRET='test-only-'.repeat(5)
+    process.env.LIVE_CHAT_API_BASE_URL=url
+    const second=await websiteTransaction(site,tx=>enqueueLiveChatOutboundNotice(tx,{
+      idempotency_key:'order:2',medusa_customer_id:owner,automation_origin:'order_progress_notice',
+      text:'second',order_id:'order2',attachments:[{kind:'video',file_name:'more.mp4',size_bytes:20,mime_type:'video/mp4',
+        url:'https://img.3654u.top/c365/order-media/videos/more.mp4'}],
+    }))
+    await dispatchLiveChatOutbound(site,{deliveryId:second.deliveryId})
+    const batch=require('node:crypto').randomUUID()
+    await site.query(`INSERT INTO d4u_stage_notice_batch
+      (id,request_id,request_digest,customer_no,medusa_customer_id,mode,send_live_chat,send_email,email_edited,operator_user_id)
+      VALUES ($1,'req','digest','native',$2,'batch',true,false,false,'op')`,[batch,owner])
+    for(const [n,id] of [deliveryId,second.deliveryId].entries()) await site.query(`INSERT INTO d4u_stage_notice_batch_item
+      (id,batch_id,sort_order,order_id,order_no,stage_bucket,version_no,message_text,media_snapshot_json,live_chat_delivery_id)
+      VALUES(gen_random_uuid(),$1,$2,$3,$4,'cad',1,'text','[]',$5)`,[batch,n,'order'+(n+1),'CD'+n,id])
+    const {stageLink}=require('../src/modules/customer-account/stage-links')
+    const link=await websiteTransaction(site,tx=>stageLink(tx,batch,'issue'))
+    const tok=link.notice_url.split('/').pop()
+    assert.equal((await storeCall(tok,200,undefined,owner)).message_id,anchor.id)
+    const {token:bearer}=await exchange(200,tok)
+    const scope=noticeGuestClaims.parse(jwt.verify(bearer,secret))
+    assert.equal(scope.anchor_scope,'batch')
+    const records=await list(bearer)
+    assert.deepEqual(records.map(m=>m.text),['anchor','second'])
+    assert.ok((await list()).every(m=>m.text!=='second'))
+    await call(mediaUrl(historyId),404,undefined,bearer)
+    const media=await call(mediaUrl(records[1].attachments[0].uploadId),200,undefined,bearer)
+    const seek=()=>app.inject({url:media.url.slice('/chat-api'.length),headers:{range:'bytes=invalid'}})
+    assert.equal((await seek()).statusCode,416)
+    await site.query("UPDATE d4u_order SET status='cancelled' WHERE id='order2'")
+    await exchange(404,tok)
+    await site.query("UPDATE d4u_order SET status='active' WHERE id='order2'")
+    await chat.query('UPDATE chat_messages SET is_deleted=true WHERE id=$1',[records[1].id])
+    await exchange(409,tok)
+    await call('messages',404,undefined,bearer)
+    assert.equal((await seek()).statusCode,404)
+  })
   // Exercise a live, very short remaining window. SSE must close without the next event.
   const boundary = await createChatNoticeLink(site,deliveryId,7*86400)
   await site.query("UPDATE d4u_chat_notice_link SET created_at=now()-interval '72 hours'+interval '3 seconds' WHERE id=$1",[boundary.id])

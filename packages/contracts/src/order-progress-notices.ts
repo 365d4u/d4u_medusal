@@ -36,22 +36,44 @@ const notice = latestChatDelivery.extend({
   can_retry:z.boolean(),can_issue_notice_link:z.boolean(),active_notice_link_expires_at:timestamp.nullable(),
   chat_message_id:liveChatKey.nullable(),
 })
+export const stageEmailInfo=z.strictObject({
+  default_email:z.email().nullable(),default_email_source:z.enum(['billing','account','none']),
+  template_enabled:z.boolean(),can_send_email_only:z.boolean(),
+})
+export const stageEmailDelivery=z.strictObject({
+  id:z.uuid(),batch_id:z.uuid(),status:z.enum(['waiting_live_chat','queued','sending','sent','failed','uncertain','cancelled']),
+  recipient_email:z.email(),email_edited:z.boolean(),attempt_count:z.int(),last_error:z.string().nullable(),
+  created_at:timestamp,sent_at:timestamp.nullable(),operator_name:z.string().nullable(),
+})
 export const adminOrderProgressNoticesResponse = z.strictObject({
   order:z.strictObject({
     id:liveChatKey,order_no:z.string(),title:z.string(),fulfillment_mode:z.enum(unifiedFulfillmentModes),
     current_stage:z.string().nullable(),customer_no:z.string().nullable(),
   }),
-  recipient_resolution:progressNoticeRecipientResolution,
+  recipient_resolution:progressNoticeRecipientResolution,email_notification:stageEmailInfo.optional(),email_deliveries:z.array(stageEmailDelivery).optional(),
   stage_versions:z.array(z.strictObject({stage_bucket:stage,version_no:version,media:z.array(media)})),
   default_templates:z.record(stage,z.string().min(1)),notices:z.array(notice),
 })
 
-export const adminOrderProgressNoticeRequest = z.strictObject({
+const channels={
+  send_live_chat:z.boolean().optional(),send_email:z.boolean().optional(),recipient_email:z.email().max(320).optional(),
+  medusa_customer_id:liveChatKey.optional(),
+}
+function validChannels(v:{send_live_chat?:boolean;send_email?:boolean;medusa_customer_id?:string}) {
+  return v.send_live_chat===false ? v.send_email===true : !!v.medusa_customer_id
+}
+export const stageNoticeItem = z.strictObject({
   stage_bucket:stage,version_no:version,
   media_ids:z.array(z.string().min(1).max(256).regex(/^[^\x00-\x1f\x7f]+$/)).min(1).max(20),
-  text:z.string().trim().min(1).max(16000).regex(/^[^\x00]+$/),medusa_customer_id:liveChatKey,
-  create_notice_link:z.boolean().optional(),request_id:crmReference.optional(),
+  text:z.string().trim().min(1).max(16000).regex(/^[^\x00]+$/),
 })
+export const stageBatchPreviewRequest=z.strictObject({order_ids:z.array(liveChatKey).min(2).max(5).refine(a=>new Set(a).size===a.length)})
+export const stageBatchRequest=z.strictObject({...channels,request_id:crmReference,
+  items:z.array(stageNoticeItem.extend({order_id:liveChatKey})).min(2).max(5).refine(a=>new Set(a.map(i=>i.order_id)).size===a.length),
+}).refine(validChannels)
+export const adminOrderProgressNoticeRequest = stageNoticeItem.extend({...channels,
+  create_notice_link:z.boolean().optional(),request_id:crmReference.optional(),
+}).refine(validChannels)
 export const adminOrderProgressNoticeResponse = z.strictObject({
   delivery_id:z.uuid(),status,deduplicated:z.boolean(),notice_url:link.nullable(),notice_expires_at:timestamp.nullable(),
   recipient_email:z.email(),stage_bucket:stage,version_no:version,attachment_count:z.int().min(1).max(20),
@@ -71,3 +93,26 @@ export type AdminOrderProgressNoticeRequest = z.infer<typeof adminOrderProgressN
 export type AdminOrderProgressNoticeResponse = z.infer<typeof adminOrderProgressNoticeResponse>
 export type AdminOrderProgressNoticeRetryResponse = z.infer<typeof adminOrderProgressNoticeRetryResponse>
 export type AdminOrderProgressNoticeLinkResponse = z.infer<typeof adminOrderProgressNoticeLinkResponse>
+
+export const stageBatchPreviewResponse=z.strictObject({
+  customer_no:z.string(),recipient_resolution:progressNoticeRecipientResolution,email_notification:stageEmailInfo,
+  items:z.array(adminOrderProgressNoticesResponse).min(2).max(5),
+})
+export const stageBatchLinkResponse=z.strictObject({notice_url:link,notice_expires_at:timestamp,summary_sms_text:z.string()})
+export const stageBatchResponse=z.strictObject({
+  batch_id:z.uuid(),status:z.enum(['pending','sent','failed','uncertain','cancelled']),
+  items:z.array(z.strictObject({order_id:liveChatKey,order_no:z.string(),stage_bucket:stage,version_no:version,
+    delivery_id:z.uuid().nullable(),status:status.nullable()})).min(1).max(5),
+  email_delivery:stageEmailDelivery.nullable(),notice_url:link.nullable(),notice_expires_at:timestamp.nullable(),
+  summary_sms_text:z.string().nullable(),deduplicated:z.boolean(),
+})
+export type StageBatchRequest=z.infer<typeof stageBatchRequest>
+export type StageBatchResponse=z.infer<typeof stageBatchResponse>
+
+// Requests without explicit channel flags retain the legacy single-delivery response.
+export const stageNoticeSubmitResponse=z.union([adminOrderProgressNoticeResponse,stageBatchResponse])
+export const stageEmailRetryResponse=z.strictObject({id:z.uuid(),status:z.literal('queued')})
+export type StageBatchPreviewResponse=z.infer<typeof stageBatchPreviewResponse>
+export type StageBatchLinkResponse=z.infer<typeof stageBatchLinkResponse>
+export type StageEmailDelivery=z.infer<typeof stageEmailDelivery>
+export type StageNoticeSubmitResponse=z.infer<typeof stageNoticeSubmitResponse>

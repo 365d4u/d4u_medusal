@@ -12,8 +12,8 @@ import {
 import { SmsChannelConfig } from '../src/shared/contracts/comms'
 import { allowsStaffRequest } from '../src/lib/staff-access'
 
-test('all nine business previews render, SMS templates are disabled and compliant', () => {
-  assert.equal(registry.length, 13)
+test('all ten business previews render, SMS templates are disabled and compliant', () => {
+  assert.equal(registry.length, 14)
   for (const t of registry) {
     const result = preview(validateTemplate(t), {})
     if ('analysis' in result) {
@@ -109,4 +109,22 @@ test('Telnyx authenticates exact bytes, detects stop variants and terminal deliv
     assert.deepEqual(await adapter.send(m), { error: 'provider_not_configured', retryable: false })
   const dry = new DryRunSmsAdapter()
   assert.deepEqual(await dry.send(m), await dry.send(m))
+})
+
+import {stageEmail} from '../src/lib/comms/stage-email'
+test('stage renderer restricts images, escapes copy and includes exactly one trusted CTA',()=>{
+  const item={message_text:'<img onerror="bad">',order_no:'CD1',stage_bucket:'sketch',version_no:2,
+    media_snapshot_json:[{kind:'image',url:'https://evil.example/test.jpg'},
+      ...Array(6).fill({kind:'image',url:'https://img.3654u.top/c365/order-media/cad/image.webp'}),
+      {kind:'video',url:'https://img.3654u.top/c365/order-media/cad/video.mp4'}]}
+  const url=(process.env.STOREFRONT_PUBLIC_ORIGIN||'https://www.365d4u.com')+'/track/pt_'+'x'.repeat(43)
+  const mail=stageEmail([item,{...item,order_no:'CD2'}],url)
+  assert.equal(mail.html.match(/<img /g)?.length,8)
+  assert.equal(mail.html.match(/<a /g)?.length,1)
+  assert.match(mail.html,/&lt;img/)
+  assert.doesNotMatch(mail.html,/evil.example/)
+  assert.match(mail.text,/Video available/)
+  assert.throws(()=>stageEmail([item],'https://evil.example/track/pt_'+'x'.repeat(43)))
+  const t=defaultTemplate('email','order_progress_notice')
+  assert.throws(()=>validateTemplate({...t,body_html:'<img src="https://evil.example">{{CONTENT}}'}))
 })

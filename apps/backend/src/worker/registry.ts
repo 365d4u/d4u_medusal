@@ -1,3 +1,4 @@
+import {stageTask,dispatchStageMail} from '../modules/customer-account/stage-mail'
 import { dispatchLiveChatOutbound, outboundTask } from '../modules/customer-account/live-chat-outbound'
 import { CUSTOM_TASK, ORDER_TASK, customId, deliveryId, deliveryRuntime, graphileCustom, graphileOrders } from '../modules/customization/outbox-queue'
 import { graphileInvoice, INVOICE_TASK } from '../lib/invoice-email-queue'
@@ -24,6 +25,9 @@ export function commsTasks(db:Pool):TaskList {
 
 export function websiteTasks(db: Pool, tracking?: ReturnType<typeof trackingDispatcher>): TaskList {
   const tasks: TaskList = pdsTasks(db)
+  tasks[stageTask]=async payload=>{
+    try { await dispatchStageMail(db,payload) } catch { throw Error('Stage mail dispatch failed') }
+  }
   // Leave jobs pending on instances which have not received the dedicated secret.
   if (process.env.MEDUSA_INTERNAL_WEBHOOK_SECRET && process.env.LIVE_CHAT_API_BASE_URL) {
     tasks[outboundTask] = async (payload,{job})=>{

@@ -110,11 +110,18 @@ export const chatNoticeGuestInfo = z.discriminatedUnion('status',[
     status:z.enum(['expired','revoked','not_found']),guest_access_mode:z.literal('unavailable'),
   }),
 ])
+export const batchAnchors = z.array(z.strictObject({
+  message_id:liveChatKey,external_message_id:z.string().regex(/^wlc_sys_[a-f0-9]{64}$/),order_no:z.string().min(1).max(128),
+})).min(2).max(5)
 export const noticeGuestAnchor = z.strictObject({
+  anchor_scope:z.literal('batch').optional(),anchor_messages:batchAnchors.optional(),
   medusa_customer_id:liveChatKey,anchor_message_id:liveChatKey,external_message_id:z.string().regex(/^wlc_sys_[a-f0-9]{64}$/),
-})
+ }).refine(a=>a.anchor_messages ? a.anchor_scope==='batch' &&
+  a.anchor_message_id===a.anchor_messages[0].message_id && a.external_message_id===a.anchor_messages[0].external_message_id &&
+  new Set(a.anchor_messages.map(m=>m.message_id)).size===a.anchor_messages.length &&
+  new Set(a.anchor_messages.map(m=>m.external_message_id)).size===a.anchor_messages.length : !a.anchor_scope)
 export const noticeGuestAudience = 'd4u-live-chat-notice-guest'
-export const noticeGuestClaims = noticeGuestAnchor.extend({
+export const noticeGuestClaims = noticeGuestAnchor.safeExtend({
   purpose:z.literal('notice_guest_chat'),aud:z.literal(noticeGuestAudience),
   notice_link_id:z.uuid(),guest_expires_at:z.int().positive(),iat:z.int().positive(),exp:z.int().positive(),
 }).refine(v=>v.exp>v.iat && v.exp-v.iat<=600 && v.exp<=v.guest_expires_at && v.guest_expires_at-v.iat<=72*3600)

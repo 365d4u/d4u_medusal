@@ -112,3 +112,9 @@ export async function listProgressNotices(db:Connection,id:string):Promise<Admin
       finished:`Your piece for order ${order_no} is finished! We’d love to hear what you think.`,
     }}
 }
+
+export function noticeCustomerNo(ctx:Awaited<ReturnType<typeof noticeContext>>) {
+  if(ctx.root) return ctx.root.root_customer_no
+  if(!ctx.order.customer_no && ctx.accounts.length===1)
+    return 'WEB_'+Buffer.from(ctx.accounts[0].medusa_customer_id).toString('hex').toUpperCase()
+}

@@ -29,6 +29,7 @@ export async function sendProgressNotice(work:AccountWork,id:string,body:unknown
   if (!parsed.success) throw new AccountError(400,'INVALID_PROGRESS_NOTICE')
   const input = parsed.data
   const {stage_bucket,version_no,medusa_customer_id,text,request_id} = input
+  if (!medusa_customer_id) throw new AccountError(400,'INVALID_PROGRESS_NOTICE')
   const before = await noticeContext(work,id)
   recipient(before,medusa_customer_id)
   const files = await selectedMedia(work,id,input)

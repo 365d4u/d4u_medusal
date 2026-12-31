@@ -382,3 +382,4 @@ export function analyzeSmsText(
     warnings,
   }
 }
+export const orderProgressNoticeTemplate = 'order_progress_notice' as const

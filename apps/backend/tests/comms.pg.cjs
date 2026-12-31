@@ -149,7 +149,15 @@ test('PG17 migration rerun, IAM, encrypted config, concurrent writers and secret
 test('template GET, preview, legacy fallback, optimistic edit and versioned reset', async () => {
   const path = 'templates/email/invoice',
     params = { channel: 'email', key: 'invoice' }
-  assert.equal((await http(admin.templates, 'GET', 'templates')).templates.length, 13)
+  assert.equal((await http(admin.templates, 'GET', 'templates')).templates.length, 14)
+  const stage='order_progress_notice'
+  const paramsStage={channel:'email',key:stage}
+  const stagePreview=await http(admin.previewTemplate,'POST','templates/email/'+stage+'/preview',{},paramsStage)
+  assert.match(stagePreview.html,/Sketch V2/)
+  assert.match(stagePreview.html,/Finished V1/)
+  assert.equal((await edit('email',stage,{enabled:false})).enabled,false)
+  await http(admin.resetTemplate,'POST','templates/email/'+stage+'/reset',{version:1},paramsStage)
+  assert.equal((await http(admin.template,'GET','templates/email/'+stage,{},paramsStage)).enabled,true)
   const value = { templates: [{ id: 'invoice', subject: 'Old #{{ORDER_ID}}', html: '<p>old</p>' }] }
   await db.query("INSERT INTO d4u_content_record(key,payload) VALUES('settings:email-templates',$1)", [value])
   const mail = () => customizedMail('invoice', { ORDER_ID: '42' }, { subject: 'base', html: 'base' })

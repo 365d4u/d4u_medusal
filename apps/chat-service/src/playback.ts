@@ -4,14 +4,14 @@ import type { FastifyReply } from 'fastify'
 import type { Pool } from 'pg'
 import { z } from 'zod'
 import { ChatError, type Config } from './config'
-import { chatOrderMediaUrl, liveChatKey, matchesChatMediaRange, parseChatMediaRange, type ChatMediaUrlResponse } from './contracts'
+import { batchAnchors, chatOrderMediaUrl, liveChatKey, matchesChatMediaRange, parseChatMediaRange, type ChatMediaUrlResponse } from './contracts'
 import { guestArgs, guestVisible, type GuestScope } from './db/notice'
 import { inScope } from './db/replies'
 
 const missing = ()=>new ChatError(404,'MEDIA_UNAVAILABLE')
 const invalid = ()=>new ChatError(403,'INVALID_MEDIA_TICKET')
 const claims = z.strictObject({cid:liveChatKey,mid:liveChatKey,idx:z.int().min(0).max(29),exp:z.int(),
-  guest:z.strictObject({notice_link_id:z.uuid(),anchor_message_id:liveChatKey,external_message_id:liveChatKey}).optional(),
+  guest:z.strictObject({anchor_messages:batchAnchors.optional(),notice_link_id:z.uuid(),anchor_message_id:liveChatKey,external_message_id:liveChatKey}).optional(),
 })
 type Ticket = z.infer<typeof claims>
 type File = {uploadId:string;originalUrl:string;mediaState:string;type:ChatMediaUrlResponse['type']}
@@ -39,7 +39,7 @@ function mac(config:Config,id:string,data:string) {
 }
 
 function verify(config:Config,id:string,ticket:unknown) {
-  if (typeof ticket!=='string' || ticket.length>1024 || !/^[\w-]+\.[\w-]{43}$/.test(ticket)) throw invalid()
+  if (typeof ticket!=='string' || ticket.length>8192 || !/^[\w-]+\.[\w-]{43}$/.test(ticket)) throw invalid()
   const [data,sig] = ticket.split('.')
   if (!timingSafeEqual(Buffer.from(sig),Buffer.from(mac(config,id,data)))) throw invalid()
   const value = claims.parse(JSON.parse(Buffer.from(data,'base64url').toString()))
@@ -65,7 +65,7 @@ export async function externalGrant(config:Config,file:File,input:Pick<Ticket,'c
   const exp = Math.min(now+300,guest?.exp ?? Infinity)
   if (exp<=now) throw invalid()
   const scope = guest && {notice_link_id:guest.notice_link_id,anchor_message_id:guest.anchor_message_id,
-    external_message_id:guest.external_message_id}
+    anchor_messages:guest.anchor_messages,external_message_id:guest.external_message_id}
   const data = Buffer.from(JSON.stringify({...input,exp,guest:scope})).toString('base64url')
   const url = '/chat-api/v1/chat/media/'+file.uploadId+'/play?ticket='+data+'.'+mac(config,file.uploadId,data)
   return {url,expires_at:new Date(exp*1000).toISOString(),mime_type:mime,type:file.type}

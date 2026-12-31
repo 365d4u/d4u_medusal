@@ -147,3 +147,15 @@ test('CRM account and workspace must match for both branded and legacy inboxes',
     assert.throws(()=>config({...env,CRM_WORKSPACE_ID:workspace==='1'?'2':'1'}),/Workspace\/account mismatch/)
   }
 })
+
+test('notice batches require paired distinct anchor identities and an unchanged primary',()=>{
+  const {noticeGuestAnchor}=require('../dist/apps/chat-service/src/contracts')
+  const anchors=Array.from({length:5},(_,i)=>({message_id:'m'+i,external_message_id:'wlc_sys_'+String(i).repeat(64),order_no:'CD'+i}))
+  const data={medusa_customer_id:'buyer',anchor_message_id:'m0',external_message_id:anchors[0].external_message_id}
+  assert.deepEqual(noticeGuestAnchor.parse(data),data)
+  const batch={...data,anchor_scope:'batch',anchor_messages:anchors}
+  assert.deepEqual(noticeGuestAnchor.parse(batch),batch)
+  for(const patch of [{anchor_scope:undefined},{anchor_messages:[anchors[0]]},{anchor_message_id:'m1'},
+    {anchor_messages:[...anchors,anchors[0]]},{anchor_messages:[anchors[0],anchors[0]]}])
+    assert.throws(()=>noticeGuestAnchor.parse({...batch,...patch}))
+})
