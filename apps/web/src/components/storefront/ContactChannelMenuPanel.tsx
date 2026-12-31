@@ -16,7 +16,7 @@ import { Check, ChevronRight, Copy, Mail } from 'lucide-react'
 import { MessageBubbleIcon } from '@/components/live-chat/ChatIcons'
 import { useContactChannels } from '@/components/contact/ContactChannelsProvider'
 import { useOptionalLiveChat } from '@/components/live-chat/LiveChatProvider'
-import { trackChatHistoryAuthClick, type OrderSupportPlacement } from '@/lib/tracking'
+import { recordContactLinkBehavior, trackContact, trackChatHistoryAuthClick, type OrderSupportPlacement } from '@/lib/tracking'
 import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
 import {
   PROTECTED_CONTACT_CONFIG,
@@ -29,6 +29,7 @@ import {
 import {
   buildLoginRedirectForLiveChat,
   isLiveChatFeatureEnabled,
+  isLiveChatPaymentRoute,
   sanitizeProductContext,
   type LiveChatProductContext,
 } from '@/lib/live-chat'
@@ -489,7 +490,17 @@ export function ContactChannelMenuPanel({
               tabIndex={tabIndex}
               onPointerEnter={() => liveChat?.preloadLiveChat()}
               onFocus={() => liveChat?.preloadLiveChat()}
-              onClick={() => {
+              data-track-id="live_chat_cta"
+              onClick={(event) => {
+                try {
+                  const path = window.location.pathname
+                  if (!isLiveChatPaymentRoute(path) && !/^\/sms-consent(?:\/|$)/i.test(path)) {
+                    trackContact({ channel: 'live_chat', placement: trackingPlacement, pageType, productId, productHandle })
+                    recordContactLinkBehavior({ opensLiveChatDrawer: true, placement: trackingPlacement, domEvent: event })
+                  }
+                } catch {
+                  // Keep the separate GA4 entry event and drawer available if tracking fails.
+                }
                 try {
                   trackChatHistoryAuthClick({
                     placement: trackingPlacement, action: 'open_order_support_chat', method: 'in_app_drawer',

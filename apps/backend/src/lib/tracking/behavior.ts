@@ -39,7 +39,7 @@ function source(e:SiteBehaviorEvent,bindings:InquirySettings['bindings']) {
 
 export function freezeEvent(e:SiteBehaviorEvent,bindings:InquirySettings['bindings']) {
   const valid = e.action==='click' && e.target_type==='direct_chat' &&
-    ['sms','whatsapp','instagram','messenger'].includes(e.channel ?? '')
+    ['sms','whatsapp','instagram','messenger','live_chat'].includes(e.channel ?? '')
   return {...e,...source(e,bindings),id:randomUUID(),rule_version:RULE,is_valid_inquiry_click:valid}
 }
 

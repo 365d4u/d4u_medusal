@@ -23,8 +23,7 @@ interface ResolvedChannelItem {
 }
 
 const CONTACT_CHANNELS_ENDPOINT = '/shop/api/contact-channels'
-const ACCOUNT_ME_ENDPOINT = '/api/account/me'
-const LIVE_CHAT_AUTH_HINT_KEY = 'd4u_live_chat_auth_hint_v1'
+const ACCOUNT_SESSION_ENDPOINT = '/account/api/auth/session'
 const SMS_PIN_COOKIE = '_d4u_sms_pin'
 const WA_PIN_COOKIE = '_d4u_wa_pin'
 
@@ -277,7 +276,7 @@ export default function LpMessageUsIsland({
   const [settings, setSettings] = useState<ContactChannelsPublicSettings>(() =>
     buildDefaultPublicSettings(),
   )
-  const [isAuthenticated, setIsAuthenticated] = useState(false)
+  const [chatAccess, setChatAccess] = useState<'guest' | 'eligible' | 'order_required'>('guest')
   const [open, setOpen] = useState(false)
   const rootRef = useRef<HTMLElement | null>(null)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
@@ -286,15 +285,6 @@ export default function LpMessageUsIsland({
 
   useEffect(() => {
     let cancelled = false
-
-    // Read local same-origin auth hint synchronously (never throws in restricted storage)
-    try {
-      if (window.localStorage.getItem(LIVE_CHAT_AUTH_HINT_KEY) === '1') {
-        setIsAuthenticated(true)
-      }
-    } catch {
-      // Ignore storage restrictions
-    }
 
     // Only issue same-origin BFF fetches on live storefront hosts so local static previews
     // and Cloudflare preview domains stay 100% clean with zero failed network noise.
@@ -338,7 +328,7 @@ export default function LpMessageUsIsland({
     // Lightweight same-domain session probe: silently degrades to guest state on any error
     const authController = typeof AbortController !== 'undefined' ? new AbortController() : null
     const authTimeout = window.setTimeout(() => authController?.abort(), 3000)
-    void fetch(ACCOUNT_ME_ENDPOINT, {
+    void fetch(ACCOUNT_SESSION_ENDPOINT, {
       method: 'GET',
       cache: 'no-store',
       credentials: 'same-origin',
@@ -346,14 +336,15 @@ export default function LpMessageUsIsland({
       signal: authController?.signal,
     })
       .then(async (res) => {
-        if (!res.ok) return false
+        if (!res.ok) return 'guest' as const
         const body = (await res.json().catch(() => null)) as
-          | { authenticated?: boolean; customer?: { id?: string } | null }
+          | { authenticated?: boolean; customer?: { id?: string; live_chat_eligible?: boolean } | null }
           | null
-        return Boolean(body && (body.authenticated === true || body.customer?.id))
+        if (!body?.authenticated || !body.customer?.id) return 'guest' as const
+        return body.customer.live_chat_eligible === false ? 'order_required' as const : 'eligible' as const
       })
-      .then((authed) => {
-        if (!cancelled) setIsAuthenticated(authed)
+      .then((access) => {
+        if (!cancelled) setChatAccess(access)
       })
       .catch(() => {
         // Silently degrade to guest mode
@@ -411,18 +402,16 @@ export default function LpMessageUsIsland({
   }
 
   const handleToggle = () => {
-    setOpen((prev) => {
-      const next = !prev
-      if (next && !disableTracking && typeof window !== 'undefined' && window.__d4uTrackLpEvent) {
-        window.__d4uTrackLpEvent({
-          event_name: 'open_contact_widget',
-          slug,
-          cta_id: 'message_us_open',
-          placement: 'floating_contact_widget',
-        })
-      }
-      return next
-    })
+    if (!open && !disableTracking) {
+      window.__d4uTrackLpEvent?.({
+        event_name: 'open_contact_widget',
+        action: 'widget_open',
+        slug,
+        cta_id: 'message_us_open',
+        placement: 'floating_contact_widget',
+      })
+    }
+    setOpen(!open)
   }
 
   return (
@@ -508,7 +497,7 @@ export default function LpMessageUsIsland({
             </div>
 
             {/* Authenticated Live Chat Row (1:1 storefront white-bg circular icon row) */}
-            {isAuthenticated ? (
+            {chatAccess === 'eligible' ? (
               <div>
                 <div aria-hidden="true" className="mx-5 h-px bg-[#EFECE6]" />
                 <a
@@ -552,7 +541,8 @@ export default function LpMessageUsIsland({
               href="/contact"
               onClick={() => setOpen(false)}
               data-d4u-cta="message_us_more_options"
-              data-d4u-event="contact"
+              data-d4u-event="open_contact_widget"
+              data-d4u-action="more_options"
               data-d4u-placement="floating_contact_widget"
               data-track-id="lp_more_contact_cta"
               data-testid="lp-message-us-more-options"
@@ -568,16 +558,11 @@ export default function LpMessageUsIsland({
             </a>
 
             {/* Guest Live Chat Sign-in CTA */}
-            {!isAuthenticated ? (
+            {chatAccess === 'guest' ? (
               <div className="mx-5 mt-1 border-t border-[#EFECE6] pt-3 pb-2">
                 <a
                   href="/account/login?next=%2Faccount%2Fmessages"
                   onClick={() => setOpen(false)}
-                  data-d4u-cta="message_us_signin_live_chat"
-                  data-d4u-event="contact"
-                  data-d4u-placement="floating_contact_widget"
-                  data-d4u-channel="live_chat"
-                  data-track-id="live_chat_cta"
                   data-testid="lp-message-us-signin-live-chat"
                   className="flex w-full items-center justify-between gap-2 rounded-xl border border-[#0B0B0B] bg-[#0B0B0B] px-3.5 py-2.5 text-left text-[12px] font-semibold text-white no-underline transition-colors hover:bg-[#222222] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-1"
                 >

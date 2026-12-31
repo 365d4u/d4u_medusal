@@ -100,6 +100,17 @@ beforeEach(() => {
   })
 })
 
+it('records the in-app order support drawer once per DOM click as a direct live chat inquiry', () => {
+  const input = { opensLiveChatDrawer: true, placement: 'pdp_custom_cta', pathname: '/product/ring',
+    domEvent: new Event('click'), storage: createMemoryStorage(), anonymousId: VALID_ANON_ID, onEvent() {} }
+  const click = recordContactLinkBehavior(input)
+  assert.equal(click?.event_name, 'inquiry_click')
+  assert.equal(click?.channel, 'live_chat')
+  assert.equal(click?.target_type, 'direct_chat')
+  assert.equal(click?.action, 'click')
+  assert.equal(recordContactLinkBehavior(input), null)
+})
+
 describe('Item 951 Stage 2: Contact target classification & StatementVideo / TrackedContactLink', () => {
   it('classifies StatementVideo livestream links strictly as live_stream (never social_profile or direct_chat)', () => {
     const urls = [

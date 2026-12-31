@@ -128,7 +128,8 @@ test('event mappings exclude private views and unverified card owners',async()=>
   for (const [event_name,facebook,pinterest] of [
     ['view_item','ViewContent','page_visit'],['search','Search','search'],['add_to_cart','AddToCart','add_to_cart'],
     ['begin_checkout','InitiateCheckout',undefined],['add_payment_info','AddPaymentInfo',undefined],
-    ['lead','Lead','lead'],['contact','Contact','lead'],['open_contact_widget','Contact','lead'],
+    ['lead','Lead','lead'],['contact','Contact','lead'],['open_contact_widget','OpenContactWidget',undefined],
+    ['crm_inquiry_contacted','Contact',undefined],['crm_inquiry_qualified','Lead','lead'],
     ['complete_registration','CompleteRegistration','signup'],['payment_card_viewed',undefined,undefined],
   ] as const) {
     const event = {...fixture,event_name}

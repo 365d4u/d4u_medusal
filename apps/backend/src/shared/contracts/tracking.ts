@@ -19,7 +19,7 @@ export function isContactWidgetMetadata(value?: Record<string,unknown>): value i
 } {
   return !!value && CONTACT_PLACEMENTS.some(p=>p===value.placement) &&
     Object.keys(value).every(key=>['placement','action','product_id','product_handle','page_type','pricing_mode'].includes(key)) &&
-    (value.page_type===undefined || value.page_type==='product') &&
+    (value.page_type===undefined || value.page_type==='product' || value.page_type==='landing_page') &&
     (value.action==='widget_open' || value.action==='more_options')
 }
 export const CONTACT_CHANNELS = [

@@ -11,6 +11,7 @@
  * - Standardized deterministic `trackLpEvent` API for `[data-d4u-cta]` and forms.
  */
 
+import type { ContactWidgetAction } from '../../../../packages/contracts/src/tracking'
 import type { PublishedTrackingRule, TrackingRuleQuery } from '../../../../packages/contracts/src/tracking-rules'
 import { mountLpTrackingRulesEngine, type LpRulesEngineHandle } from './rules-engine'
 
@@ -97,6 +98,7 @@ export interface TrackLpEventInput {
   slug?: string
   cta_id?: string
   placement?: string
+  action?: ContactWidgetAction
   channel?: string
   product_handle?: string
   lead_type?: string
@@ -754,6 +756,9 @@ export function trackLpEvent(input: TrackLpEventInput): string {
   if (input.lead_type && /^[a-z][a-z0-9_-]{0,63}$/.test(input.lead_type)) {
     metadata.lead_type = input.lead_type
   }
+  if (input.event_name === 'open_contact_widget') {
+    metadata.action = input.action ?? 'widget_open'
+  }
   metadata.page_type = 'landing_page'
 
   if (!status || status.previewBlocked) {
@@ -776,11 +781,13 @@ export function trackLpEvent(input: TrackLpEventInput): string {
         ...metadata,
       })
     }
-    if (window.fbq) {
+    if (window.fbq && input.event_name === 'open_contact_widget') {
+      window.fbq('trackCustom', 'OpenContactWidget', metadata, { eventID: eventId })
+    } else if (window.fbq) {
       const metaEvent =
         input.event_name === 'lead'
           ? 'Lead'
-          : input.event_name === 'contact' || input.event_name === 'open_contact_widget'
+          : input.event_name === 'contact'
             ? 'Contact'
             : input.event_name === 'view_item'
               ? 'ViewContent'
@@ -859,6 +866,7 @@ function bindDeclarativeLpEvents(slug: string): void {
       event_name: eventName,
       slug,
       cta_id: ctaId,
+      action: cta.getAttribute('data-d4u-action') === 'more_options' ? 'more_options' : undefined,
       placement: cta.getAttribute('data-d4u-placement') || 'custom_process',
       channel: cta.getAttribute('data-d4u-channel') || undefined,
       product_handle: cta.getAttribute('data-d4u-product-handle') || undefined,

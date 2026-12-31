@@ -36,7 +36,7 @@ function count(v:unknown) {
   return v
 }
 const environment = choice('production','test')
-const channel = choice('sms','whatsapp','instagram','messenger','phone','email','social','unknown')
+const channel = choice('sms','whatsapp','instagram','messenger','live_chat','phone','email','social','unknown')
 const behavior = choice('page_view','inquiry_click','module_view','next_page','contact_other')
 const target = choice('direct_chat','social_profile','live_stream','video','panel_open','copy','phone','email','unknown')
 const forbidden = /(?:^|[-_/])(?:cus|customer|secret|token|password|bearer|sk|pk|rk|ghp|github_pat|api[_-]?key|access[_-]?token)(?:[-_/]|$)|(?:\d[-_]?){9,}|(?:^|\/)[a-z0-9_-]{43}(?:\/|$)|AKIA[A-Z0-9]{16}/i
@@ -167,7 +167,7 @@ const plan = object({
 export type OfflinePreviewRequest = ReturnType<typeof plan>
 const review = {
   page_view:{status:'可复用', existing_event:'page_view', component:'page', rule:'首次到站冻结来源，跨页沿用同次访问'},
-  inquiry_click:{status:'可复用', existing_event:'contact', component:'TrackedContactLink / StatementVideo', rule:'仅 click + direct_chat + sms/whatsapp/instagram/messenger。主页、直播、视频及未知去向单列'},
+  inquiry_click:{status:'可复用', existing_event:'contact', component:'TrackedContactLink / ContactChannelMenuPanel / StatementVideo', rule:'仅 click + direct_chat + sms/whatsapp/instagram/messenger/live_chat。主页、直播、视频及未知去向单列'},
   module_view:{status:'需新增', existing_event:null, component:'first_screen / module', rule:'前台连续可见 1 秒且面积 ≥ 50%，后台中断'},
   next_page:{status:'需新增', existing_event:null, component:'page_view sequence', rule:'第二个不同有效页面，排除刷新、自动跳转和重定向'},
 } as const

@@ -17,6 +17,7 @@ import {
 import {
   buildLoginRedirectForLiveChat,
   evaluateLiveChatAutoProbe,
+  isLiveChatPaymentRoute,
   readLiveChatAuthHint,
   readLiveChatEligibilityHint,
   sanitizeProductContext,
@@ -95,9 +96,15 @@ function loadContactChannelMenuPanel(trackChatHistoryAuthClick = (_click: unknow
     },
   }
 
+  const contacts: unknown[] = []
+  const behaviors: unknown[] = []
   const mocks: Record<string, unknown> = {
     react: React,
-    '@/lib/tracking': { trackChatHistoryAuthClick },
+    '@/lib/tracking': {
+      trackChatHistoryAuthClick,
+      trackContact: (input: unknown) => contacts.push(input),
+      recordContactLinkBehavior: (input: unknown) => behaviors.push(input),
+    },
     'next/link': {
       default: ({
         href,
@@ -152,6 +159,7 @@ function loadContactChannelMenuPanel(trackChatHistoryAuthClick = (_click: unknow
     },
     '@/lib/live-chat': {
       buildLoginRedirectForLiveChat,
+      isLiveChatPaymentRoute,
       isLiveChatFeatureEnabled: () => mockFlag,
       sanitizeProductContext,
     },
@@ -186,7 +194,7 @@ function loadContactChannelMenuPanel(trackChatHistoryAuthClick = (_click: unknow
   )
 
   return {
-    entries,
+    contacts, behaviors, entries,
     ContactChannelMenuPanel: mod.ContactChannelMenuPanel,
     setState(flag: boolean, liveChatVal: typeof mockLiveChat) {
       mockFlag = flag
@@ -339,6 +347,41 @@ describe('Item 1091: Order-Gated Live Chat frontend contract & 3-state UI routin
       chat.onClick()
       assert.deepEqual(clicks.splice(0), [{ placement, action: 'open_order_support_chat', method: 'in_app_drawer' }])
       assert.deepEqual(effects, ['navigate', 'open'])
+    }
+  })
+
+  it('records one Contact and drawer behavior per eligible desktop, mobile and PDP click only', () => {
+    const { ContactChannelMenuPanel, entries, setState, contacts, behaviors } = loadContactChannelMenuPanel()
+    const previous = Object.getOwnPropertyDescriptor(globalThis, 'window')
+    const location = { pathname: '/shop' }
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: { location } })
+    try {
+      for (const placement of ['floating_contact_widget', 'mobile_chat_drawer', 'pdp_custom_cta']) {
+        location.pathname = placement === 'pdp_custom_cta' ? '/product/ring' : '/shop'
+        const render = () => renderToStaticMarkup(React.createElement(ContactChannelMenuPanel, {
+          id: 'panel', pageType: 'product', trackingPlacement: placement, testIdPrefix: 'test',
+        }))
+        setState(true, null)
+        assert.doesNotMatch(render(), /live_chat_cta/)
+        entries.get('test-signin-live-chat')!.onClick()
+        entries.get('test-sms-consent')!.onClick()
+        assert.deepEqual([contacts, behaviors], [[], []])
+        setState(true, { enabled: true, isAuthenticated: true, openLiveChat() {}, preloadLiveChat() {} })
+        assert.match(render(), /data-track-id="live_chat_cta"/)
+        const chat = entries.get('test-channel-live-chat')!
+        chat.onClick()
+        assert.deepEqual(contacts.splice(0), [{ channel: 'live_chat', placement, pageType: 'product',
+          productId: undefined, productHandle: undefined }])
+        assert.deepEqual(behaviors.splice(0), [{ opensLiveChatDrawer: true, placement, domEvent: undefined }])
+        for (const path of ['/sms-consent', '/checkout', '/pay/card', '/payit/card']) {
+          location.pathname = path
+          chat.onClick()
+          assert.deepEqual([contacts, behaviors], [[], []])
+        }
+      }
+    } finally {
+      if (previous) Object.defineProperty(globalThis, 'window', previous)
+      else Reflect.deleteProperty(globalThis, 'window')
     }
   })
 

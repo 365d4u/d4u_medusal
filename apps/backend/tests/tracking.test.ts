@@ -53,6 +53,19 @@ async function setup(t: TestContext, pg = new PGlite()) {
 }
 const rows = async (db: TrackingDatabase) => (await db.query('SELECT * FROM d4u_tracking_outbox_event ORDER BY created_at')).rows
 
+test('LP widget actions and live chat pass store HTTP validation and queue separately',async t=>{
+  const pg = await setup(t)
+  const call = http(pg)
+  for (const action of ['widget_open','more_options','live_chat']) {
+    const contact = action==='live_chat'
+    const body = {event_id:'lp_'+action,event_time:new Date().toISOString(),source:'web',
+      page_url:'https://www.365d4u.com/lp/rings/',event_name:contact ? 'contact' : 'open_contact_widget',
+      metadata:{placement:'floating_contact_widget',page_type:'landing_page',...(contact ? {channel:action} : {action})}}
+    assert.deepEqual(await call(storeEvent,{body}),{status:202,data:{event_id:body.event_id,queued:true}})
+  }
+  assert.equal((await rows(pg)).length,3)
+})
+
 async function trackedFixture(t: TestContext) {
   const context = await fixture()
   const {pg,rt} = context

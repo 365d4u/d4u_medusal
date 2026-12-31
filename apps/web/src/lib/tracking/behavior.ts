@@ -107,6 +107,8 @@ export interface BehaviorNavigationInput extends BehaviorTransportOptions {
 }
 
 export interface ContactLinkBehaviorInput extends BehaviorTransportOptions {
+  /** Only the authenticated Order Support Chat button opens this drawer. */
+  opensLiveChatDrawer?: boolean
   href?: string | null
   targetHint?: BehaviorContactHint | null
   placement?: string | null
@@ -1285,11 +1287,9 @@ export function recordContactLinkBehavior(
     const eventKey = resolveDomEventKey(input.domEvent, input.eventKey)
     if (isDuplicateRecentEventKey(eventKey)) return null
 
-    const classified = classifyContactLinkTarget({
-      href: input.href,
-      targetHint: input.targetHint,
-      placement: input.placement,
-    })
+    const classified: ContactTargetClassification = input.opensLiveChatDrawer
+      ? { event_name: 'inquiry_click', action: 'click', channel: 'live_chat', target_type: 'direct_chat' }
+      : classifyContactLinkTarget(input)
     const componentId = safeBehaviorComponentId(input.placement, 'contact_link')
     const nowMs = (input.nowMs ?? Date.now)()
     const storage = getStorage(input.storage)

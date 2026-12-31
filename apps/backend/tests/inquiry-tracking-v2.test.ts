@@ -10,12 +10,12 @@ import type { SiteBehaviorEvent } from '../src/shared/contracts/inquiry-tracking
 
 const e:SiteBehaviorEvent = {environment:'test',event_key:'test',event_name:'inquiry_click',page_path:'/custom365d',
   occurred_at:'2026-12-21T00:00:00Z',channel:'sms',target_type:'direct_chat',action:'click'}
-test('only explicit direct chat clicks across four channels count',()=>{
-  for (const channel of ['sms','whatsapp','instagram','messenger','phone','email','social','unknown',null] as const)
+test('only explicit direct chat clicks across five channels count',()=>{
+  for (const channel of ['sms','whatsapp','instagram','messenger','live_chat','phone','email','social','unknown',null] as const)
     for (const action of ['click','open_panel','copy','view','navigate',null] as const)
       for (const target_type of ['direct_chat','social_profile','video','live_stream','unknown',null] as const)
         assert.equal(freezeEvent({...e,channel,action,target_type},[]).is_valid_inquiry_click,
-          !!channel && ['sms','whatsapp','instagram','messenger'].includes(channel) && action==='click' && target_type==='direct_chat')
+          !!channel && ['sms','whatsapp','instagram','messenger','live_chat'].includes(channel) && action==='click' && target_type==='direct_chat')
 })
 test('unique UTM bindings are server-owned and ambiguous or inconsistent tags conflict',()=>{
   const tags = {utm_source:'ig',utm_medium:'paid',utm_campaign:'rings'}

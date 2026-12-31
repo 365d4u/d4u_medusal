@@ -11,10 +11,10 @@ type Names = Partial<Record<StandardTrackingEventName,string>>
 const meta:Names = {view_item:'ViewContent',search:'Search',add_to_cart:'AddToCart',
   crm_inquiry_contacted:'Contact',crm_inquiry_qualified:'Lead',
   begin_checkout:'InitiateCheckout',add_payment_info:'AddPaymentInfo',lead:'Lead',contact:'Contact',
-  open_contact_widget:'Contact',complete_registration:'CompleteRegistration',purchase:'Purchase',custom_payment_received:'Purchase'}
+  open_contact_widget:'OpenContactWidget',complete_registration:'CompleteRegistration',purchase:'Purchase',custom_payment_received:'Purchase'}
 const pinterest:Names = {view_item:'page_visit',search:'search',add_to_cart:'add_to_cart',
   crm_inquiry_qualified:'lead',
-  lead:'lead',contact:'lead',open_contact_widget:'lead',complete_registration:'signup',
+  lead:'lead',contact:'lead',complete_registration:'signup',
   purchase:'checkout',custom_payment_received:'checkout'}
 
 interface CapiConfig {
