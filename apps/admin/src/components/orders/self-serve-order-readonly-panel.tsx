@@ -279,7 +279,7 @@ export function SelfServeOrderReadOnlyPanel({
             </div>
           </>
         ) : (
-          <div className="text-xs text-amber-700 font-medium">
+          <div className="text-xs text-amber-700 dark:text-amber-400 font-medium">
             {t('该订单金额待核对', 'Order amounts pending review')}
           </div>
         )}

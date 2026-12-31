@@ -279,10 +279,10 @@ export default function ShortLinksPage() {
   if (!permissions.canAccessShortLinks) {
     return (
       <div className="mx-auto max-w-xl py-10" data-testid="short-links-forbidden">
-        <Card className="border-[#E5E2DC] bg-[#FFFFFF]">
+        <Card className="border-border bg-card">
           <CardContent className="p-6 space-y-2">
-            <div className="flex items-center gap-2 text-base font-semibold text-[#0B0B0B]">
-              <ShieldAlert className="h-5 w-5 text-amber-600" />
+            <div className="flex items-center gap-2 text-base font-semibold text-foreground">
+              <ShieldAlert className="h-5 w-5 text-amber-600 dark:text-amber-400" />
               {t('无权访问短链管理', 'Access Restricted')}
             </div>
             <p className="text-sm text-muted-foreground">
@@ -321,7 +321,7 @@ export default function ShortLinksPage() {
             type="button"
             variant="outline"
             size="sm"
-            className="h-9 border-[#E5E2DC] bg-[#FFFFFF]"
+            className="h-9 border-border bg-background"
             disabled={loading}
             onClick={() =>
               void loadLinks({
@@ -340,7 +340,7 @@ export default function ShortLinksPage() {
             <Button
               type="button"
               size="sm"
-              className="h-9 bg-[#0B0B0B] text-white hover:bg-[#0B0B0B]/90 px-4"
+              className="h-9 bg-primary text-primary-foreground hover:bg-primary/90 px-4"
               onClick={() => {
                 resetCreateForm()
                 setCreateOpen(true)
@@ -378,7 +378,7 @@ export default function ShortLinksPage() {
               <Button
                 type="submit"
                 size="sm"
-                className="h-9 bg-[#0B0B0B] text-white hover:bg-[#0B0B0B]/90"
+                className="h-9 bg-primary text-primary-foreground hover:bg-primary/90"
                 data-testid="short-links-search-btn"
               >
                 <Search className="h-3.5 w-3.5" />
@@ -418,8 +418,8 @@ export default function ShortLinksPage() {
                     data-testid={`short-links-category-${item.value}`}
                     className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors cursor-pointer ${
                       active
-                        ? 'border-[#0B0B0B] bg-[#0B0B0B] text-white'
-                        : 'border-[#E5E2DC] bg-[#FFFFFF] text-[#595959] hover:border-[#0B0B0B]/40 hover:text-[#0B0B0B] dark:border-border dark:bg-background dark:text-muted-foreground'
+                        ? 'border-primary bg-primary text-primary-foreground'
+                        : 'border-border bg-background text-muted-foreground hover:border-foreground/40 hover:text-foreground'
                     }`}
                   >
                     {t(item.labelZh, item.labelEn)}
@@ -443,8 +443,8 @@ export default function ShortLinksPage() {
                     data-testid={`short-links-status-${item.value}`}
                     className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors cursor-pointer ${
                       active
-                        ? 'border-[#0B0B0B] bg-[#F7F6F3] text-[#0B0B0B] font-semibold'
-                        : 'border-transparent bg-transparent text-[#595959] hover:bg-[#F7F6F3] hover:text-[#0B0B0B] dark:text-muted-foreground'
+                        ? 'border-primary bg-muted text-foreground font-semibold'
+                        : 'border-transparent bg-transparent text-muted-foreground hover:bg-muted hover:text-foreground'
                     }`}
                   >
                     {t(item.labelZh, item.labelEn)}
@@ -514,7 +514,7 @@ export default function ShortLinksPage() {
                 <div
                   key={link.id}
                   data-testid={`short-link-row-${link.code}`}
-                  className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between hover:bg-[#F7F6F3]/40 transition-colors"
+                  className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between hover:bg-muted/40 transition-colors"
                 >
                   <div className="min-w-0 flex-1 space-y-1.5">
                     {/* Line 1: Short URL + Copy + Category + Status */}
@@ -538,7 +538,7 @@ export default function ShortLinksPage() {
                         className="inline-flex items-center gap-1 rounded-md border border-[#E5E2DC] bg-[#FFFFFF] px-2 py-0.5 text-[11px] font-medium text-[#0B0B0B] hover:border-[#0B0B0B] transition-colors cursor-pointer dark:border-border dark:bg-background dark:text-foreground"
                       >
                         {copiedKey === `copy-${link.id}` ? (
-                          <Check className="h-3 w-3 text-emerald-600" />
+                          <Check className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
                         ) : (
                           <Copy className="h-3 w-3" />
                         )}
@@ -577,7 +577,7 @@ export default function ShortLinksPage() {
                           href={link.target_url}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="inline-flex items-center text-muted-foreground hover:text-[#0B0B0B]"
+                          className="inline-flex items-center text-muted-foreground hover:text-foreground"
                           aria-label={t('打开目标链接', 'Open target link')}
                         >
                           <ExternalLink className="h-3 w-3" />
@@ -609,7 +609,7 @@ export default function ShortLinksPage() {
                         {t('有效期至', 'Expires')}: {formatShanghaiDateTime(link.expires_at)}
                       </span>
                       {link.revoked_at ? (
-                        <span className="text-red-600">
+                        <span className="text-red-600 dark:text-red-400">
                           {t('停用时间', 'Revoked')}: {formatShanghaiDateTime(link.revoked_at)}
                         </span>
                       ) : null}
@@ -624,7 +624,7 @@ export default function ShortLinksPage() {
                         variant="outline"
                         size="sm"
                         disabled={revokingId !== null}
-                        className="h-8 border-red-200 text-red-700 hover:bg-red-50 hover:text-red-800"
+                        className="h-8 border-red-200 text-red-700 hover:bg-red-50 hover:text-red-800 dark:border-red-800/70 dark:text-red-300 dark:hover:bg-red-950/60 dark:hover:text-red-200"
                         onClick={() => void handleRevoke(link)}
                         data-testid={`short-link-revoke-${link.code}`}
                       >
@@ -654,7 +654,7 @@ export default function ShortLinksPage() {
                 type="button"
                 variant="outline"
                 size="sm"
-                className="h-8 border-[#E5E2DC]"
+                className="h-8 border-border"
                 disabled={offset === 0 || loading}
                 onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}
               >
@@ -664,7 +664,7 @@ export default function ShortLinksPage() {
                 type="button"
                 variant="outline"
                 size="sm"
-                className="h-8 border-[#E5E2DC]"
+                className="h-8 border-border"
                 disabled={offset + PAGE_SIZE >= totalCount || loading}
                 onClick={() => setOffset(offset + PAGE_SIZE)}
               >
@@ -704,21 +704,21 @@ export default function ShortLinksPage() {
             <div className="p-6">
               {createdResult ? (
                 <div
-                  className="space-y-4 rounded-xl border border-emerald-300 bg-emerald-50 p-4"
+                  className="space-y-4 rounded-xl border border-emerald-300 bg-emerald-50 p-4 dark:border-emerald-800/70 dark:bg-emerald-950/50"
                   data-testid="created-short-link-result"
                 >
-                  <div className="flex items-center gap-2 text-sm font-semibold text-emerald-900">
-                    <CheckCircle2 className="h-4 w-4 text-emerald-700" />
+                  <div className="flex items-center gap-2 text-sm font-semibold text-emerald-900 dark:text-emerald-200">
+                    <CheckCircle2 className="h-4 w-4 text-emerald-700 dark:text-emerald-400" />
                     {t('短链已创建成功', 'Short Link Ready')}
                   </div>
 
-                  <div className="rounded-lg border border-[#E5E2DC] bg-[#FFFFFF] p-3 space-y-1">
+                  <div className="rounded-lg border border-border bg-card p-3 space-y-1">
                     <div className="text-[11px] text-muted-foreground">
                       {t('短链地址', 'Short URL')}
                     </div>
                     <div
                       data-testid="created-short-link-url"
-                      className="font-mono text-sm font-semibold text-[#0B0B0B] break-all select-all"
+                      className="font-mono text-sm font-semibold text-foreground break-all select-all"
                     >
                       {createdResult.short_url}
                     </div>
@@ -731,7 +731,7 @@ export default function ShortLinksPage() {
                     <Button
                       type="button"
                       size="sm"
-                      className="bg-[#0B0B0B] text-white hover:bg-[#0B0B0B]/90"
+                      className="bg-primary text-primary-foreground hover:bg-primary/90"
                       onClick={() =>
                         void copyText(
                           createdResult.short_url,
@@ -752,7 +752,7 @@ export default function ShortLinksPage() {
                       type="button"
                       size="sm"
                       variant="outline"
-                      className="border-[#E5E2DC] bg-[#FFFFFF]"
+                      className="border-border bg-background"
                       onClick={resetCreateForm}
                       data-testid="created-short-link-another-btn"
                     >
@@ -765,7 +765,7 @@ export default function ShortLinksPage() {
                   {/* 1. Target URL */}
                   <div className="space-y-1.5">
                     <Label htmlFor="short-link-target-url" className="text-xs font-medium">
-                      {t('目标链接', 'Target URL')} <span className="text-red-600">*</span>
+                      {t('目标链接', 'Target URL')} <span className="text-red-600 dark:text-red-400">*</span>
                     </Label>
                     <Input
                       id="short-link-target-url"
@@ -842,8 +842,8 @@ export default function ShortLinksPage() {
                             data-testid={`short-link-ttl-${preset.key}`}
                             className={`rounded-lg border py-2 text-xs font-medium transition-colors cursor-pointer ${
                               active
-                                ? 'border-[#0B0B0B] bg-[#0B0B0B] text-white'
-                                : 'border-[#E5E2DC] bg-[#FFFFFF] text-[#0B0B0B] hover:bg-[#F7F6F3] dark:border-border dark:bg-background dark:text-foreground'
+                                ? 'border-primary bg-primary text-primary-foreground'
+                                : 'border-border bg-background text-foreground hover:bg-muted'
                             }`}
                           >
                             {t(preset.labelZh, preset.labelEn)}
@@ -895,7 +895,7 @@ export default function ShortLinksPage() {
               <Button
                 type="button"
                 variant="outline"
-                className="w-full border-[#E5E2DC]"
+                className="w-full border-border"
                 onClick={() => setCreateOpen(false)}
               >
                 {t('完成', 'Done')}
@@ -905,7 +905,7 @@ export default function ShortLinksPage() {
                 <Button
                   type="button"
                   variant="outline"
-                  className="border-[#E5E2DC]"
+                  className="border-border"
                   disabled={creating}
                   onClick={() => setCreateOpen(false)}
                 >
@@ -915,7 +915,7 @@ export default function ShortLinksPage() {
                   type="submit"
                   form="create-short-link-form"
                   disabled={creating}
-                  className="bg-[#0B0B0B] text-white hover:bg-[#0B0B0B]/90"
+                  className="bg-primary text-primary-foreground hover:bg-primary/90"
                   data-testid="short-link-submit-btn"
                 >
                   {creating ? (

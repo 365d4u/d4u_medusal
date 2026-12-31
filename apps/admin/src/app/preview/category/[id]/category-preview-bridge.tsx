@@ -113,7 +113,7 @@ export function CategoryPreviewBridge({
   }, [performHandoff])
 
   return (
-    <main className="min-h-screen bg-[#FFFFFF] text-[#111111] flex items-center justify-center px-4 py-12">
+    <main className="min-h-screen bg-background text-foreground flex items-center justify-center px-4 py-12">
       <form
         ref={formRef}
         method="POST"
@@ -124,12 +124,12 @@ export function CategoryPreviewBridge({
         <input ref={codeInputRef} type="hidden" name="code" value="" />
       </form>
 
-      <div className="w-full max-w-[440px] rounded-xl border border-[#E5E5E5] bg-[#FFFFFF] p-7 sm:p-8 space-y-5">
-        <div className="flex items-center justify-between border-b border-[#E5E5E5] pb-4">
-          <span className="text-[15px] font-semibold tracking-[0.08em] uppercase text-[#0B0B0B]">
+      <div className="w-full max-w-[440px] rounded-xl border border-border bg-card p-7 sm:p-8 space-y-5">
+        <div className="flex items-center justify-between border-b border-border pb-4">
+          <span className="text-[15px] font-semibold tracking-[0.08em] uppercase text-foreground">
             365D4U
           </span>
-          <span className="inline-flex items-center rounded-full bg-[#F6F6F6] border border-[#E5E5E5] px-3 py-1 text-[11px] font-medium text-[#111111]">
+          <span className="inline-flex items-center rounded-full bg-muted border border-border px-3 py-1 text-[11px] font-medium text-foreground">
             分类页受保护预览
           </span>
         </div>
@@ -139,15 +139,15 @@ export function CategoryPreviewBridge({
             <div className="flex items-center gap-3">
               <span
                 aria-hidden="true"
-                className="inline-block h-4 w-4 rounded-full border-2 border-[#0B0B0B] border-t-transparent animate-spin"
+                className="inline-block h-4 w-4 rounded-full border-2 border-foreground border-t-transparent animate-spin"
               />
-              <h1 className="text-[18px] font-semibold tracking-[-0.01em] text-[#0B0B0B]">
+              <h1 className="text-[18px] font-semibold tracking-[-0.01em] text-foreground">
                 {state.status === 'redirecting'
                   ? '验证通过，正在进入分类页预览…'
                   : '正在验证员工权限…'}
               </h1>
             </div>
-            <p className="text-[13.5px] leading-relaxed text-[#555555]">
+            <p className="text-[13.5px] leading-relaxed text-muted-foreground">
               正在为您安全签发一次性分类页预览凭证，页面即将自动跳转。
             </p>
           </div>
@@ -155,22 +155,22 @@ export function CategoryPreviewBridge({
 
         {state.status === 'forbidden' && (
           <div className="space-y-4" data-testid="category-preview-bridge-forbidden">
-            <h1 className="text-[18px] font-semibold tracking-[-0.01em] text-[#0B0B0B]">
+            <h1 className="text-[18px] font-semibold tracking-[-0.01em] text-foreground">
               暂无查看权限
             </h1>
-            <p className="text-[13.5px] leading-relaxed text-[#444444]">
+            <p className="text-[13.5px] leading-relaxed text-muted-foreground">
               {state.message}
             </p>
             <div className="flex flex-wrap items-center gap-2.5 pt-1">
               <a
                 href={withBasePath('/')}
-                className="inline-flex items-center justify-center rounded-full bg-[#111111] px-5 py-2 text-[13px] font-medium text-[#FFFFFF] no-underline hover:bg-[#2B2B2B] transition-colors"
+                className="inline-flex items-center justify-center rounded-full bg-primary px-5 py-2 text-[13px] font-medium text-primary-foreground no-underline hover:bg-primary/90 transition-colors"
               >
                 返回运营后台
               </a>
               <a
                 href={loginHref}
-                className="inline-flex items-center justify-center rounded-full border border-[#D4D4D4] bg-[#FFFFFF] px-4 py-2 text-[13px] font-medium text-[#111111] no-underline hover:border-[#111111] transition-colors"
+                className="inline-flex items-center justify-center rounded-full border border-border bg-background px-4 py-2 text-[13px] font-medium text-foreground no-underline hover:border-foreground transition-colors"
               >
                 切换账号
               </a>
@@ -180,16 +180,16 @@ export function CategoryPreviewBridge({
 
         {state.status === 'gone' && (
           <div className="space-y-4" data-testid="category-preview-bridge-gone">
-            <h1 className="text-[18px] font-semibold tracking-[-0.01em] text-[#0B0B0B]">
+            <h1 className="text-[18px] font-semibold tracking-[-0.01em] text-foreground">
               预览链接已失效
             </h1>
-            <p className="text-[13.5px] leading-relaxed text-[#444444]">
+            <p className="text-[13.5px] leading-relaxed text-muted-foreground">
               {state.message}
             </p>
             <div className="pt-1">
               <a
                 href={withBasePath('/')}
-                className="inline-flex items-center justify-center rounded-full bg-[#111111] px-5 py-2 text-[13px] font-medium text-[#FFFFFF] no-underline hover:bg-[#2B2B2B] transition-colors"
+                className="inline-flex items-center justify-center rounded-full bg-primary px-5 py-2 text-[13px] font-medium text-primary-foreground no-underline hover:bg-primary/90 transition-colors"
               >
                 返回运营后台
               </a>
@@ -199,23 +199,23 @@ export function CategoryPreviewBridge({
 
         {state.status === 'error' && (
           <div className="space-y-4" data-testid="category-preview-bridge-error">
-            <h1 className="text-[18px] font-semibold tracking-[-0.01em] text-[#0B0B0B]">
+            <h1 className="text-[18px] font-semibold tracking-[-0.01em] text-foreground">
               预览验证暂不可用
             </h1>
-            <p className="text-[13.5px] leading-relaxed text-[#444444]">
+            <p className="text-[13.5px] leading-relaxed text-muted-foreground">
               {state.message}
             </p>
             <div className="flex flex-wrap items-center gap-2.5 pt-1">
               <button
                 type="button"
                 onClick={() => void performHandoff()}
-                className="inline-flex items-center justify-center rounded-full bg-[#111111] px-5 py-2 text-[13px] font-medium text-[#FFFFFF] hover:bg-[#2B2B2B] transition-colors cursor-pointer"
+                className="inline-flex items-center justify-center rounded-full bg-primary px-5 py-2 text-[13px] font-medium text-primary-foreground hover:bg-primary/90 transition-colors cursor-pointer"
               >
                 重新验证
               </button>
               <a
                 href={withBasePath('/')}
-                className="inline-flex items-center justify-center rounded-full border border-[#D4D4D4] bg-[#FFFFFF] px-4 py-2 text-[13px] font-medium text-[#111111] no-underline hover:border-[#111111] transition-colors"
+                className="inline-flex items-center justify-center rounded-full border border-border bg-background px-4 py-2 text-[13px] font-medium text-foreground no-underline hover:border-foreground transition-colors"
               >
                 返回运营后台
               </a>

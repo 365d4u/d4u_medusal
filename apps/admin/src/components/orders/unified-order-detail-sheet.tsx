@@ -741,7 +741,7 @@ export function UnifiedOrderDetailSheet({
                       className="inline-flex h-6 w-6 items-center justify-center rounded border border-[#E5E2DC] bg-[#F7F6F3] text-foreground hover:bg-accent cursor-pointer dark:border-border dark:bg-muted"
                     >
                       {copiedKey === 'order_no' ? (
-                        <Check className="h-3.5 w-3.5 text-emerald-700" />
+                        <Check className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400" />
                       ) : (
                         <Copy className="h-3 w-3" />
                       )}
@@ -946,7 +946,7 @@ export function UnifiedOrderDetailSheet({
                             title={t('复制', 'Copy')}
                           >
                             {copiedKey === 'overview_order_no' ? (
-                              <Check className="h-3 w-3 text-emerald-700" />
+                              <Check className="h-3 w-3 text-emerald-700 dark:text-emerald-400" />
                             ) : (
                               <Copy className="h-3 w-3" />
                             )}
@@ -991,7 +991,7 @@ export function UnifiedOrderDetailSheet({
                                 title={t('复制客户号', 'Copy CUS')}
                               >
                                 {copiedKey === 'cus' ? (
-                                  <Check className="h-3 w-3 text-emerald-700" />
+                                  <Check className="h-3 w-3 text-emerald-700 dark:text-emerald-400" />
                                 ) : (
                                   <Copy className="h-3 w-3" />
                                 )}
@@ -1080,7 +1080,7 @@ export function UnifiedOrderDetailSheet({
                                     data-testid="detail-copy-progress-short-url"
                                   >
                                     {copiedKey === 'progress_short_url' ? (
-                                      <Check className="h-3 w-3 text-emerald-700" />
+                                      <Check className="h-3 w-3 text-emerald-700 dark:text-emerald-400" />
                                     ) : (
                                       <Copy className="h-3 w-3 text-muted-foreground" />
                                     )}
@@ -1107,8 +1107,8 @@ export function UnifiedOrderDetailSheet({
                                 onClick={handleToggleQuickProgress}
                                 className={
                                   quickProgressOpen
-                                    ? 'h-7 border-[#E5E2DC] bg-background px-2.5 text-xs'
-                                    : 'h-7 bg-[#0B0B0B] px-2.5 text-xs text-white hover:bg-[#0B0B0B]/90 dark:bg-primary dark:text-primary-foreground'
+                                    ? 'h-7 border-border bg-background px-2.5 text-xs'
+                                    : 'h-7 bg-primary px-2.5 text-xs text-primary-foreground hover:bg-primary/90'
                                 }
                                 data-testid="detail-toggle-quick-progress-btn"
                               >
@@ -1211,7 +1211,7 @@ export function UnifiedOrderDetailSheet({
                                         className={`h-8 bg-background pl-6 font-mono text-xs tabular-nums ${
                                           parsedCents === null || isOverRemaining
                                             ? 'border-red-500'
-                                            : 'border-[#E5E2DC]'
+                                            : 'border-border'
                                         }`}
                                       />
                                     </div>
@@ -1233,8 +1233,8 @@ export function UnifiedOrderDetailSheet({
                                         }}
                                         className={
                                           parsedCents === 0
-                                            ? 'h-8 bg-[#0B0B0B] px-2.5 text-xs text-white hover:bg-[#0B0B0B]/90'
-                                            : 'h-8 border-[#E5E2DC] bg-background px-2.5 text-xs'
+                                            ? 'h-8 bg-primary px-2.5 text-xs text-primary-foreground hover:bg-primary/90'
+                                            : 'h-8 border-border bg-background px-2.5 text-xs'
                                         }
                                         data-testid="detail-quick-progress-zero-toggle"
                                       >
@@ -1294,11 +1294,11 @@ export function UnifiedOrderDetailSheet({
                                     )}
                                   </p>
                                 ) : parsedCents === null ? (
-                                  <p className="text-[11px] text-red-600">
+                                  <p className="text-[11px] text-red-600 dark:text-red-400">
                                     {t('金额格式无效', 'Invalid amount format')}
                                   </p>
                                 ) : isOverRemaining ? (
-                                  <p className="text-[11px] text-red-600">
+                                  <p className="text-[11px] text-red-600 dark:text-red-400">
                                     {t('超出剩余待付金额', 'Exceeds remaining balance')}
                                   </p>
                                 ) : !quickProgressDirty &&
@@ -1317,7 +1317,7 @@ export function UnifiedOrderDetailSheet({
                               {quickProgressError ? (
                                 <p
                                   data-testid="detail-quick-progress-error"
-                                  className="text-[11px] font-medium text-red-600"
+                                  className="text-[11px] font-medium text-red-600 dark:text-red-400"
                                 >
                                   {quickProgressError}
                                 </p>
@@ -1336,7 +1336,7 @@ export function UnifiedOrderDetailSheet({
                                     >
                                       {shareUrl}
                                     </span>
-                                    <span className="text-[11px] text-emerald-700 font-medium tabular-nums">
+                                    <span className="text-[11px] text-emerald-700 dark:text-emerald-400 font-medium tabular-nums">
                                       {quickProgressResult.amountCents > 0
                                         ? formatMoney(quickProgressResult.amountCents, 'usd')
                                         : progressPaymentEnabled
@@ -1348,7 +1348,7 @@ export function UnifiedOrderDetailSheet({
                                     <Button
                                       type="button"
                                       size="sm"
-                                      className="h-7 bg-[#0B0B0B] px-2.5 text-[11px] text-white hover:bg-[#0B0B0B]/90"
+                                      className="h-7 bg-primary px-2.5 text-[11px] text-primary-foreground hover:bg-primary/90"
                                       onClick={() =>
                                         void copyText(
                                           'quick_progress_url',
@@ -1369,7 +1369,7 @@ export function UnifiedOrderDetailSheet({
                                       type="button"
                                       size="sm"
                                       variant="outline"
-                                      className="h-7 border-[#E5E2DC] bg-[#FFFFFF] px-2.5 text-[11px]"
+                                      className="h-7 border-border bg-background px-2.5 text-[11px]"
                                       onClick={() =>
                                         void copyText(
                                           'quick_progress_msg',
@@ -1391,7 +1391,7 @@ export function UnifiedOrderDetailSheet({
                                       type="button"
                                       size="sm"
                                       variant="outline"
-                                      className="h-7 border-[#E5E2DC] bg-[#FFFFFF] px-2.5 text-[11px]"
+                                      className="h-7 border-border bg-background px-2.5 text-[11px]"
                                       data-testid="detail-quick-progress-preview"
                                     >
                                       <a
@@ -1427,12 +1427,12 @@ export function UnifiedOrderDetailSheet({
                               const statusMeta = translateNoticeDeliveryStatus(latest.status)
                               const pillClass =
                                 statusMeta.tone === 'sent'
-                                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-800/70 dark:bg-emerald-950/60 dark:text-emerald-300'
                                   : statusMeta.tone === 'failed'
-                                    ? 'border-red-200 bg-red-50 text-red-800'
+                                    ? 'border-red-200 bg-red-50 text-red-800 dark:border-red-800/70 dark:bg-red-950/60 dark:text-red-300'
                                     : statusMeta.tone === 'sending'
-                                      ? 'border-amber-200 bg-amber-50 text-amber-900'
-                                      : 'border-[#E5E2DC] bg-[#F7F6F3] text-muted-foreground'
+                                      ? 'border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/60 dark:text-amber-300'
+                                      : 'border-border bg-muted text-muted-foreground'
                               return (
                                 <>
                                   <span className="font-medium text-[#0B0B0B] dark:text-foreground">

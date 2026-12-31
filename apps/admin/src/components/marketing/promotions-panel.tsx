@@ -868,7 +868,7 @@ export function PromotionsPanel() {
                           {formatPromotionDiscountSummary(loadedPromotion, locale)}
                         </span>
                       </div>
-                      <p className="text-[11px] text-amber-900">
+                      <p className="text-[11px] text-amber-900 dark:text-amber-300">
                         {readOnlyMethodMessage(methodEditability.reason, t)}
                       </p>
                     </div>

@@ -518,16 +518,16 @@ export function StorefrontOrdersDialog({
       <DialogContent
         hideClose
         data-testid="storefront-orders-preview-dialog"
-        className="w-[min(97vw,1360px)] max-w-[min(97vw,1360px)] h-[min(95vh,940px)] p-0 gap-0 flex flex-col overflow-hidden bg-[#FFFFFF] border border-[#E5E2DC] rounded-xl shadow-xl"
+        className="w-[min(97vw,1360px)] max-w-[min(97vw,1360px)] h-[min(95vh,940px)] p-0 gap-0 flex flex-col overflow-hidden bg-card border border-border rounded-xl shadow-xl"
       >
         {/* Row 1: Customer View Header + Viewport & Window Controls */}
-        <div className="shrink-0 flex flex-wrap items-center justify-between gap-2.5 border-b border-[#E5E2DC] bg-[#FFFFFF] px-4 py-2.5">
+        <div className="shrink-0 flex flex-wrap items-center justify-between gap-2.5 border-b border-border bg-card px-4 py-2.5">
           <div className="min-w-0 flex-1 flex flex-wrap items-center gap-x-2.5 gap-y-1">
-            <DialogTitle className="flex items-center gap-2 text-sm font-semibold text-[#0B0B0B] truncate">
+            <DialogTitle className="flex items-center gap-2 text-sm font-semibold text-foreground truncate">
               <span data-testid="preview-dialog-title" className="shrink-0">
                 {t('前台客户视角', 'Storefront Customer View')}
               </span>
-              <span className="text-[#C4BFB5]" aria-hidden="true">
+              <span className="text-muted-foreground/50" aria-hidden="true">
                 ·
               </span>
               <span data-testid="preview-dialog-customer-name" className="truncate">
@@ -536,14 +536,14 @@ export function StorefrontOrdersDialog({
             </DialogTitle>
             <DialogDescription
               data-testid="preview-dialog-customer-email"
-              className="font-mono text-xs text-[#595959] truncate"
+              className="font-mono text-xs text-muted-foreground truncate"
             >
               {displayEmail}
             </DialogDescription>
             <Badge
               variant="outline"
               data-testid="preview-readonly-badge"
-              className="border-[#0B0B0B] bg-[#F7F6F3] text-[#0B0B0B] text-[11px] font-medium"
+              className="border-primary bg-muted text-foreground text-[11px] font-medium"
             >
               <Eye className="mr-1 h-3 w-3" />
               {t('只读预览', 'Read-Only Preview')}
@@ -551,7 +551,7 @@ export function StorefrontOrdersDialog({
             {scopeText ? (
               <span
                 data-testid="preview-scope-hint"
-                className="text-xs text-[#595959] whitespace-nowrap"
+                className="text-xs text-muted-foreground whitespace-nowrap"
               >
                 {t(`可见范围：${scopeText}`, `Scope: ${scopeText}`)}
               </span>
@@ -563,7 +563,7 @@ export function StorefrontOrdersDialog({
             <div
               role="group"
               aria-label={t('预览屏幕宽度', 'Preview viewport width')}
-              className="inline-flex items-center rounded-lg border border-[#E5E2DC] bg-[#F7F6F3] p-0.5"
+              className="inline-flex items-center rounded-lg border border-border bg-muted p-0.5"
             >
               <button
                 type="button"
@@ -572,8 +572,8 @@ export function StorefrontOrdersDialog({
                 onClick={() => setViewport('mobile')}
                 className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
                   viewport === 'mobile'
-                    ? 'bg-[#0B0B0B] text-[#FFFFFF]'
-                    : 'text-[#595959] hover:text-[#0B0B0B]'
+                    ? 'bg-primary text-primary-foreground'
+                    : 'text-muted-foreground hover:text-foreground'
                 }`}
               >
                 <Smartphone className="h-3.5 w-3.5" />
@@ -586,8 +586,8 @@ export function StorefrontOrdersDialog({
                 onClick={() => setViewport('desktop')}
                 className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
                   viewport === 'desktop'
-                    ? 'bg-[#0B0B0B] text-[#FFFFFF]'
-                    : 'text-[#595959] hover:text-[#0B0B0B]'
+                    ? 'bg-primary text-primary-foreground'
+                    : 'text-muted-foreground hover:text-foreground'
                 }`}
               >
                 <Monitor className="h-3.5 w-3.5" />
@@ -603,7 +603,7 @@ export function StorefrontOrdersDialog({
               onClick={handleOpenInNewTab}
               title={t('在新标签页打开前台客户视角', 'Open Storefront Customer View in New Tab')}
               data-testid="preview-open-new-tab"
-              className="border-[#E5E2DC] bg-[#FFFFFF] text-[#0B0B0B] hover:bg-[#F7F6F3]"
+              className="border-border bg-background text-foreground hover:bg-muted"
             >
               <ExternalLink className="h-3.5 w-3.5" />
               {t('新窗口打开', 'Open in New Tab')}
@@ -616,7 +616,7 @@ export function StorefrontOrdersDialog({
               aria-label={t('关闭前台客户视角', 'Close Storefront Customer View')}
               onClick={() => onOpenChange(false)}
               data-testid="preview-close-btn"
-              className="h-8 w-8 p-0 text-[#595959] hover:bg-[#F7F6F3] hover:text-[#0B0B0B]"
+              className="h-8 w-8 p-0 text-muted-foreground hover:bg-muted hover:text-foreground"
             >
               <X className="h-4 w-4" />
             </Button>
@@ -626,27 +626,27 @@ export function StorefrontOrdersDialog({
         {/* Row 2: Browser-Style Storefront Page Locator + 3-Way Section Switcher */}
         <div
           data-testid="preview-locator-bar"
-          className="shrink-0 flex flex-wrap items-center justify-between gap-2.5 border-b border-[#E5E2DC] bg-[#F7F6F3] px-4 py-2"
+          className="shrink-0 flex flex-wrap items-center justify-between gap-2.5 border-b border-border bg-muted/60 px-4 py-2"
         >
           {/* Left: Read-Only Live Storefront Address & Page Label */}
           <div
             data-testid="preview-storefront-address"
-            className="min-w-0 flex-1 flex items-center gap-2 rounded-lg border border-[#E5E2DC] bg-[#FFFFFF] px-3 py-1.5"
+            className="min-w-0 flex-1 flex items-center gap-2 rounded-lg border border-border bg-background px-3 py-1.5"
           >
-            <Lock className="h-3.5 w-3.5 shrink-0 text-[#737373]" aria-hidden="true" />
+            <Lock className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
             <span
               data-testid="preview-storefront-url"
               title={fullStorefrontDisplayUrl}
-              className="font-mono text-xs font-medium text-[#0B0B0B] truncate"
+              className="font-mono text-xs font-medium text-foreground truncate"
             >
               {fullStorefrontDisplayUrl}
             </span>
-            <span className="shrink-0 text-[#C4BFB5]" aria-hidden="true">
+            <span className="shrink-0 text-muted-foreground/50" aria-hidden="true">
               ·
             </span>
             <span
               data-testid="preview-page-label"
-              className="shrink-0 text-xs font-medium text-[#595959] whitespace-nowrap"
+              className="shrink-0 text-xs font-medium text-muted-foreground whitespace-nowrap"
             >
               {activeRouteLabel}
             </span>
@@ -659,7 +659,7 @@ export function StorefrontOrdersDialog({
                 role="group"
                 aria-label={t('前台客户视角页面切换', 'Storefront Customer View switcher')}
                 data-testid="preview-section-switcher"
-                className="inline-flex items-center rounded-lg border border-[#E5E2DC] bg-[#FFFFFF] p-0.5"
+                className="inline-flex items-center rounded-lg border border-border bg-background p-0.5"
               >
                 {effectiveAllowedOrders ? (
                   <button
@@ -671,8 +671,8 @@ export function StorefrontOrdersDialog({
                     onClick={() => handleNavigateSection('orders')}
                     className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
                       isProductsSectionActive
-                        ? 'bg-[#0B0B0B] text-[#FFFFFF] cursor-pointer'
-                        : 'text-[#595959] hover:text-[#0B0B0B] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed'
+                        ? 'bg-primary text-primary-foreground cursor-pointer'
+                        : 'text-muted-foreground hover:text-foreground cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed'
                     }`}
                   >
                     <Package className="h-3.5 w-3.5" />
@@ -689,8 +689,8 @@ export function StorefrontOrdersDialog({
                     onClick={() => handleNavigateSection('messages')}
                     className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
                       isMessagesSectionActive
-                        ? 'bg-[#0B0B0B] text-[#FFFFFF] cursor-pointer'
-                        : 'text-[#595959] hover:text-[#0B0B0B] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed'
+                        ? 'bg-primary text-primary-foreground cursor-pointer'
+                        : 'text-muted-foreground hover:text-foreground cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed'
                     }`}
                   >
                     <MessagesSquare className="h-3.5 w-3.5" />
@@ -703,13 +703,13 @@ export function StorefrontOrdersDialog({
         </div>
 
         {/* Preview Stage Canvas */}
-        <div className="flex-1 min-h-0 overflow-auto bg-[#F7F6F3] p-2.5 sm:p-3">
+        <div className="flex-1 min-h-0 overflow-auto bg-muted/40 p-2.5 sm:p-3">
           {phase === 'issuing' ? (
             <div
               data-testid="preview-loading-state"
-              className="flex h-full flex-col items-center justify-center gap-3 text-sm text-[#595959]"
+              className="flex h-full flex-col items-center justify-center gap-3 text-sm text-muted-foreground"
             >
-              <div className="h-7 w-7 rounded-full border-2 border-[#E5E2DC] border-t-[#0B0B0B] animate-spin" />
+              <div className="h-7 w-7 rounded-full border-2 border-border border-t-foreground animate-spin" />
               <span>{t('正在准备前台客户视角…', 'Preparing Storefront Customer View…')}</span>
             </div>
           ) : phase === 'expired' ? (
@@ -717,11 +717,11 @@ export function StorefrontOrdersDialog({
               data-testid="preview-expired-state"
               className="mx-auto flex h-full max-w-md flex-col items-center justify-center gap-4 text-center"
             >
-              <div className="rounded-xl border border-[#E5E2DC] bg-[#FFFFFF] p-6 space-y-4 w-full">
-                <p className="text-sm font-semibold text-[#0B0B0B]">
+              <div className="rounded-xl border border-border bg-card p-6 space-y-4 w-full">
+                <p className="text-sm font-semibold text-foreground">
                   {t('前台客户视角预览已超时，请重新打开', 'Customer View session expired — please reopen')}
                 </p>
-                <p className="text-xs text-[#595959]">
+                <p className="text-xs text-muted-foreground">
                   {t(
                     '为保障客户信息安全，每次只读预览均有固定时效限制。',
                     'For customer data protection, each read-only preview session has a short time limit.'
@@ -733,7 +733,7 @@ export function StorefrontOrdersDialog({
                     size="sm"
                     onClick={() => void startFreshIframePreview(customer)}
                     data-testid="preview-reopen-btn"
-                    className="bg-[#0B0B0B] text-[#FFFFFF] hover:bg-[#262626]"
+                    className="bg-primary text-primary-foreground hover:bg-primary/90"
                   >
                     <RefreshCw className="h-3.5 w-3.5" />
                     {t('重新打开', 'Reopen Customer View')}
@@ -746,7 +746,7 @@ export function StorefrontOrdersDialog({
               data-testid="preview-error-state"
               className="mx-auto flex h-full max-w-lg items-center justify-center"
             >
-              <Alert variant="destructive" className="bg-[#FFFFFF]">
+              <Alert variant="destructive" className="bg-card">
                 <AlertTriangle className="h-4 w-4" />
                 <AlertTitle>{t('无法打开前台客户视角', 'Customer View Unavailable')}</AlertTitle>
                 <AlertDescription className="mt-2 flex flex-wrap items-center justify-between gap-3">
@@ -771,8 +771,8 @@ export function StorefrontOrdersDialog({
               data-testid="preview-viewport-frame"
               data-viewport-mode={viewport}
               style={{ width: `${frameWidthPx}px`, minWidth: `${frameWidthPx}px` }}
-              className={`mx-auto flex h-full flex-col overflow-hidden border border-[#E5E2DC] bg-[#FFFFFF] shadow-sm transition-[width] duration-200 ${
-                viewport === 'mobile' ? 'rounded-[24px] ring-1 ring-[#0B0B0B]/10' : 'rounded-lg'
+              className={`mx-auto flex h-full flex-col overflow-hidden border border-border bg-[#FFFFFF] shadow-sm transition-[width] duration-200 ${
+                viewport === 'mobile' ? 'rounded-[24px] ring-1 ring-border' : 'rounded-lg'
               }`}
             >
               <iframe

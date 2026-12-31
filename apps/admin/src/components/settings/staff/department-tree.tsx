@@ -122,7 +122,7 @@ export function DepartmentTree(props: DepartmentTreeProps) {
                   onClick={() => toggleExpand(node.id)}
                   aria-label={open ? t('折叠部门', 'Collapse') : t('展开部门', 'Expand')}
                   data-testid={`${testIdPrefix}-toggle-${node.id}`}
-                  className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-zinc-500 hover:bg-[#E5E2DC]/70 hover:text-[#0B0B0B] cursor-pointer"
+                  className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground cursor-pointer"
                 >
                   {open ? (
                     <ChevronDown className="h-3.5 w-3.5" />
@@ -201,7 +201,7 @@ export function DepartmentTree(props: DepartmentTreeProps) {
                   'flex h-5 w-5 shrink-0 items-center justify-center rounded cursor-pointer',
                   isSelected
                     ? 'text-zinc-300 hover:bg-zinc-800 hover:text-white dark:text-zinc-700'
-                    : 'text-zinc-500 hover:bg-[#E5E2DC]/70 hover:text-[#0B0B0B]'
+                    : 'text-muted-foreground hover:bg-muted hover:text-foreground'
                 )}
               >
                 {open ? (

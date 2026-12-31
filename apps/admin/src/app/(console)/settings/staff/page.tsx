@@ -36,11 +36,11 @@ export default function StaffSettingsPage() {
   if (!permissions.isSuperAdmin) {
     return (
       <Card
-        className="mx-auto max-w-xl border-[#E5E2DC] bg-[#FFFFFF]"
+        className="mx-auto max-w-xl border-border bg-card"
         data-testid="staff-forbidden-card"
       >
         <CardHeader>
-          <div className="flex items-center gap-2 text-red-600">
+          <div className="flex items-center gap-2 text-red-600 dark:text-red-400">
             <ShieldAlert className="h-5 w-5" />
             <CardTitle className="text-base">
               {t('仅超级管理员可访问员工与权限管理', 'Super Administrator Required')}

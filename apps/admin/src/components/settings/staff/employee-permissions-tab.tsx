@@ -812,7 +812,7 @@ export function EmployeePermissionsTab({
                     disabled={revoking || previewing}
                     onClick={() => setRevokeDialogOpen(true)}
                     data-testid="employee-revoke-sessions-btn"
-                    className="h-8 shrink-0 border-red-200 bg-[#FFFFFF] text-xs text-red-700 hover:bg-red-50 hover:text-red-800 dark:border-red-900/60 dark:bg-zinc-950 dark:text-red-400"
+                    className="h-8 shrink-0 border-red-200 bg-background text-xs text-red-700 hover:bg-red-50 hover:text-red-800 dark:border-red-800/70 dark:text-red-300 dark:hover:bg-red-950/60 dark:hover:text-red-200"
                   >
                     <LogOut className="h-3.5 w-3.5" />
                     {t('强制退出该员工会话', 'Force Sign Out')}
@@ -829,11 +829,11 @@ export function EmployeePermissionsTab({
 
                 {conflictBanner && (
                   <div
-                    className="flex flex-col gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950 sm:flex-row sm:items-center sm:justify-between"
+                    className="flex flex-col gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950 dark:border-amber-800/70 dark:bg-amber-950/60 dark:text-amber-200 sm:flex-row sm:items-center sm:justify-between"
                     data-testid="employee-conflict-banner"
                   >
                     <div className="flex items-start gap-2">
-                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700 dark:text-amber-400" />
                       <span>{conflictBanner}</span>
                     </div>
                     <Button
@@ -841,7 +841,7 @@ export function EmployeePermissionsTab({
                       size="sm"
                       variant="outline"
                       onClick={onReloadWorkspace}
-                      className="h-7 shrink-0 border-amber-400 bg-[#FFFFFF] text-xs text-amber-950"
+                      className="h-7 shrink-0 border-amber-400 bg-background text-xs text-amber-950 dark:border-amber-700 dark:text-amber-200"
                     >
                       <RefreshCw className="h-3.5 w-3.5" />
                       {t('刷新并合并最新数据', 'Refresh & Merge')}
@@ -851,11 +851,11 @@ export function EmployeePermissionsTab({
 
                 {fieldConflicts.length > 0 && (
                   <div
-                    className="space-y-2.5 rounded-xl border border-red-200 bg-red-50 p-3.5 text-xs text-red-950"
+                    className="space-y-2.5 rounded-xl border border-red-200 bg-red-50 p-3.5 text-xs text-red-950 dark:border-red-800/70 dark:bg-red-950/50 dark:text-red-200"
                     data-testid="employee-merge-conflicts"
                   >
                     <div className="flex items-center gap-2 font-semibold">
-                      <AlertTriangle className="h-4 w-4 shrink-0 text-red-700" />
+                      <AlertTriangle className="h-4 w-4 shrink-0 text-red-700 dark:text-red-400" />
                       {t(
                         '检测到同项重叠冲突，请确认后再预览保存：',
                         'Conflicting concurrent edits detected. Resolve before previewing:'
@@ -865,19 +865,19 @@ export function EmployeePermissionsTab({
                       <div
                         key={conflict.field}
                         data-testid={`employee-field-conflict-${conflict.field}`}
-                        className="rounded-lg border border-red-200 bg-[#FFFFFF] p-2.5 space-y-2"
+                        className="rounded-lg border border-red-200 bg-card p-2.5 space-y-2 dark:border-red-800/70"
                       >
-                        <div className="font-semibold text-[#0B0B0B]">{conflict.label}</div>
+                        <div className="font-semibold text-foreground">{conflict.label}</div>
                         <div className="grid grid-cols-2 gap-2 text-[11px]">
-                          <div className="rounded border border-[#E5E2DC] bg-[#F7F6F3] p-2">
-                            <div className="text-zinc-500">{t('您的修改：', 'Your edit:')}</div>
-                            <div className="mt-0.5 font-medium text-[#0B0B0B]">
+                          <div className="rounded border border-border bg-muted p-2">
+                            <div className="text-muted-foreground">{t('您的修改：', 'Your edit:')}</div>
+                            <div className="mt-0.5 font-medium text-foreground">
                               {conflict.localDisplay}
                             </div>
                           </div>
-                          <div className="rounded border border-[#E5E2DC] bg-[#F7F6F3] p-2">
-                            <div className="text-zinc-500">{t('远端最新：', 'Server latest:')}</div>
-                            <div className="mt-0.5 font-medium text-[#0B0B0B]">
+                          <div className="rounded border border-border bg-muted p-2">
+                            <div className="text-muted-foreground">{t('远端最新：', 'Server latest:')}</div>
+                            <div className="mt-0.5 font-medium text-foreground">
                               {conflict.remoteDisplay}
                             </div>
                           </div>
@@ -889,7 +889,7 @@ export function EmployeePermissionsTab({
                             variant="outline"
                             onClick={() => handleResolveConflict(conflict.field, 'remote')}
                             data-testid={`employee-conflict-use-remote-${conflict.field}`}
-                            className="h-7 border-[#E5E2DC] bg-[#FFFFFF] text-[11px]"
+                            className="h-7 border-border bg-background text-[11px]"
                           >
                             {t('采用远端最新', 'Use Server Value')}
                           </Button>
@@ -898,7 +898,7 @@ export function EmployeePermissionsTab({
                             size="sm"
                             onClick={() => handleResolveConflict(conflict.field, 'local')}
                             data-testid={`employee-conflict-keep-local-${conflict.field}`}
-                            className="h-7 bg-[#0B0B0B] text-[11px] text-[#FFFFFF] hover:bg-zinc-800"
+                            className="h-7 bg-primary text-[11px] text-primary-foreground hover:bg-primary/90"
                           >
                             {t('保留我的修改', 'Keep My Edit')}
                           </Button>
@@ -910,10 +910,10 @@ export function EmployeePermissionsTab({
 
                 {mergeNotice && fieldConflicts.length === 0 && (
                   <div
-                    className="flex items-start gap-2 rounded-lg border border-[#E5E2DC] bg-[#F7F6F3] px-3 py-2 text-xs text-[#0B0B0B]"
+                    className="flex items-start gap-2 rounded-lg border border-border bg-muted px-3 py-2 text-xs text-foreground"
                     data-testid="employee-merge-notice"
                   >
-                    <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-700" />
+                    <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-700 dark:text-emerald-400" />
                     <span>{mergeNotice}</span>
                   </div>
                 )}
@@ -942,7 +942,7 @@ export function EmployeePermissionsTab({
 
                 {validationError && (
                   <div
-                    className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700"
+                    className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-800/70 dark:bg-red-950/50 dark:text-red-300"
                     data-testid="employee-validation-error"
                   >
                     {validationError}
@@ -1009,7 +1009,7 @@ export function EmployeePermissionsTab({
                       </div>
 
                       {roles.length === 0 ? (
-                        <div className="rounded-xl border border-[#E5E2DC] bg-[#F7F6F3] py-6 text-center text-xs text-zinc-500">
+                        <div className="rounded-xl border border-border bg-muted/60 py-6 text-center text-xs text-muted-foreground">
                           {t('暂无可用角色，请先在「角色管理」中创建角色', 'No roles defined yet.')}
                         </div>
                       ) : (
@@ -1310,7 +1310,7 @@ export function EmployeePermissionsTab({
                         disabled={previewing}
                         onClick={handleClearAllAccess}
                         data-testid="employee-clear-all-btn"
-                        className="h-8 px-2.5 text-xs text-red-700 hover:bg-red-50 hover:text-red-800"
+                        className="h-8 px-2.5 text-xs text-red-700 hover:bg-red-50 hover:text-red-800 dark:text-red-400 dark:hover:bg-red-950/60 dark:hover:text-red-300"
                       >
                         {t('清空全部个人授权', 'Clear All Personal Access')}
                       </Button>
@@ -1326,7 +1326,7 @@ export function EmployeePermissionsTab({
                       disabled={previewing}
                       onClick={handleResetDraft}
                       data-testid="employee-reset-btn"
-                      className="h-8 border-[#E5E2DC] bg-[#FFFFFF] text-xs text-[#0B0B0B]"
+                      className="h-8 border-border bg-background text-xs text-foreground"
                     >
                       <RotateCcw className="h-3.5 w-3.5" />
                       {t('还原', 'Reset')}
@@ -1386,7 +1386,7 @@ export function EmployeePermissionsTab({
               variant="outline"
               disabled={revoking}
               onClick={() => setRevokeDialogOpen(false)}
-              className="border-[#E5E2DC] bg-[#FFFFFF]"
+              className="border-border bg-background"
             >
               {t('取消', 'Cancel')}
             </Button>

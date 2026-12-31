@@ -1304,7 +1304,7 @@ export function PriceListsPanel() {
                                 >
                                   <TableCell className="align-middle">
                                     <div
-                                      className={`text-xs font-medium ${row.marked_deleted ? 'line-through text-red-700' : 'text-foreground'}`}
+                                      className={`text-xs font-medium ${row.marked_deleted ? 'line-through text-red-700 dark:text-red-400' : 'text-foreground'}`}
                                     >
                                       {row.product_title
                                         ? `${row.product_title}${row.variant_title ? ` · ${formatVariantTitleDisplay(row.variant_title)}` : ''}`

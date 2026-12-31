@@ -651,7 +651,7 @@ export function StaffAccessPanel({ isSuperAdmin = false }: StaffAccessPanelProps
           size="sm"
           onClick={() => void loadWorkspace()}
           data-testid="staff-error-retry-btn"
-          className="bg-[#0B0B0B] text-[#FFFFFF] hover:bg-zinc-800"
+          className="bg-primary text-primary-foreground hover:bg-primary/90"
         >
           <RefreshCw className="h-3.5 w-3.5" />
           {t('重试加载', 'Retry')}
@@ -697,7 +697,7 @@ export function StaffAccessPanel({ isSuperAdmin = false }: StaffAccessPanelProps
           data-testid="staff-post-save-refresh-warning"
         >
           <div className="flex items-start gap-2">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700 dark:text-amber-400" />
             <span>{postSaveRefreshWarning}</span>
           </div>
           <Button
@@ -707,7 +707,7 @@ export function StaffAccessPanel({ isSuperAdmin = false }: StaffAccessPanelProps
             disabled={refreshing}
             onClick={() => void handleReloadAndMerge('toolbar')}
             data-testid="staff-post-save-retry-btn"
-            className="h-7 shrink-0 border-amber-400 bg-[#FFFFFF] text-xs text-amber-950 hover:bg-amber-100"
+            className="h-7 shrink-0 border-amber-400 bg-background text-xs text-amber-950 hover:bg-amber-100 dark:border-amber-700 dark:text-amber-200 dark:hover:bg-amber-950"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
             {t('立即刷新', 'Refresh Now')}

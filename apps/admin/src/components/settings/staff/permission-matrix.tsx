@@ -96,7 +96,7 @@ export function PermissionMatrix({
               type="button"
               variant="ghost"
               size="sm"
-              className="h-7 px-2 text-xs text-zinc-600"
+              className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
               onClick={() => onChange([])}
               data-testid={`${testIdPrefix}-clear-all`}
             >

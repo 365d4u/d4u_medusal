@@ -481,7 +481,7 @@ export function OptionGovernanceTab({
                     type="button"
                     size="sm"
                     variant="outline"
-                    className="h-7 border-stone-300 px-2 text-xs hover:bg-[#0b0b0b] hover:text-white dark:border-zinc-700"
+                    className="h-7 border-border px-2 text-xs hover:bg-primary hover:text-primary-foreground"
                     onClick={() => setAddGroupOpen(true)}
                     data-testid="option-add-group-btn"
                   >
@@ -682,14 +682,14 @@ export function OptionGovernanceTab({
                       className={
                         onlyDirty
                           ? 'h-8 bg-[#0b0b0b] text-xs text-white hover:bg-stone-800 dark:bg-zinc-100 dark:text-[#0b0b0b]'
-                          : 'h-8 border-stone-300 text-xs text-stone-700 hover:bg-stone-50 dark:border-zinc-700 dark:text-zinc-300'
+                          : 'h-8 border-border text-xs text-muted-foreground hover:bg-muted hover:text-foreground'
                       }
                       data-testid="option-filter-dirty-btn"
                     >
                       <Sparkles className="mr-1.5 h-3.5 w-3.5" />
                       {t('仅看疑似待合并脏词', 'Dirty / Duplicates Only')}
                       {activeGroup.dirty_value_count > 0 && (
-                        <span className="ml-1.5 rounded-full bg-white/20 px-1.5 py-0 text-[10px] tabular-nums">
+                        <span className="ml-1.5 rounded-full bg-current/15 px-1.5 py-0 text-[10px] tabular-nums">
                           {activeGroup.dirty_value_count}
                         </span>
                       )}
@@ -720,7 +720,7 @@ export function OptionGovernanceTab({
                         type="button"
                         size="sm"
                         variant="ghost"
-                        className="h-7 px-2 text-xs text-stone-600"
+                        className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
                         onClick={() => setSelectedValues([])}
                       >
                         {t('取消', 'Clear')}
@@ -733,7 +733,7 @@ export function OptionGovernanceTab({
                 <div className="rounded-lg border border-stone-200 dark:border-zinc-800">
                   <Table>
                     <TableHeader>
-                      <TableRow className="border-stone-200 bg-stone-50/70 hover:bg-stone-50/70 dark:border-zinc-800 dark:bg-zinc-900/60">
+                      <TableRow className="border-border bg-muted/60 hover:bg-muted/60">
                         {canWrite && (
                           <TableHead className="w-10">
                             <Checkbox
@@ -895,7 +895,7 @@ export function OptionGovernanceTab({
                                           type="button"
                                           size="sm"
                                           variant="ghost"
-                                          className="h-7 w-7 p-0 text-stone-500 hover:text-[#0b0b0b]"
+                                          className="h-7 w-7 p-0 text-muted-foreground hover:text-foreground"
                                           disabled={savingLibrary || stdPos <= 0}
                                           onClick={() => void handleMoveOrder(item, 'up')}
                                           title={t('上移排序', 'Move up')}
@@ -907,7 +907,7 @@ export function OptionGovernanceTab({
                                           type="button"
                                           size="sm"
                                           variant="ghost"
-                                          className="h-7 w-7 p-0 text-stone-500 hover:text-[#0b0b0b]"
+                                          className="h-7 w-7 p-0 text-muted-foreground hover:text-foreground"
                                           disabled={
                                             savingLibrary ||
                                             stdPos < 0 ||
@@ -927,7 +927,7 @@ export function OptionGovernanceTab({
                                         type="button"
                                         size="sm"
                                         variant="outline"
-                                        className="h-7 border-stone-300 px-2 text-xs hover:bg-[#0b0b0b] hover:text-white dark:border-zinc-700"
+                                        className="h-7 border-border px-2 text-xs hover:bg-primary hover:text-primary-foreground"
                                         onClick={() =>
                                           setMergeDialog({ open: true, fromValues: [item.value] })
                                         }
@@ -943,7 +943,7 @@ export function OptionGovernanceTab({
                                         type="button"
                                         size="sm"
                                         variant="ghost"
-                                        className="h-7 px-2 text-xs text-stone-700 hover:bg-stone-100 hover:text-[#0b0b0b] dark:text-zinc-300"
+                                        className="h-7 px-2 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
                                         disabled={savingLibrary}
                                         onClick={() => void handlePromoteToStandard(item)}
                                         data-testid={`option-promote-btn-${item.value}`}
@@ -958,7 +958,7 @@ export function OptionGovernanceTab({
                                         type="button"
                                         size="sm"
                                         variant="ghost"
-                                        className="h-7 px-2 text-xs text-stone-500 hover:bg-stone-100 hover:text-[#0b0b0b] dark:text-zinc-400"
+                                        className="h-7 px-2 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
                                         disabled={savingLibrary}
                                         onClick={() => void handleToggleArchive(item, 'archived')}
                                         data-testid={`option-archive-btn-${item.value}`}
@@ -973,7 +973,7 @@ export function OptionGovernanceTab({
                                         type="button"
                                         size="sm"
                                         variant="ghost"
-                                        className="h-7 px-2 text-xs text-stone-700 hover:bg-stone-100 hover:text-[#0b0b0b] dark:text-zinc-300"
+                                        className="h-7 px-2 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
                                         disabled={savingLibrary}
                                         onClick={() => void handleToggleArchive(item, 'active')}
                                         data-testid={`option-restore-btn-${item.value}`}

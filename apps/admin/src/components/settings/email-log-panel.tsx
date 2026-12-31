@@ -303,7 +303,7 @@ export function EmailLogPanel() {
                       <Link
                         href={`/orders?q=${encodeURIComponent(String(entry.order_number || entry.order_id))}`}
                         onClick={e => e.stopPropagation()}
-                        className="font-mono text-xs font-medium text-blue-700 underline underline-offset-2 hover:text-blue-900"
+                        className="font-mono text-xs font-medium text-blue-700 underline underline-offset-2 hover:text-blue-900 dark:text-blue-400 dark:hover:text-blue-300"
                       >
                         #{entry.order_number || entry.order_id}
                       </Link>

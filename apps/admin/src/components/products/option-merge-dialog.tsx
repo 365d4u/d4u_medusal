@@ -369,7 +369,7 @@ export function OptionMergeDialog({
                 {preview.to_value}
               </span>
               {preview.will_add_to_library && (
-                <Badge variant="outline" className="ml-auto border-stone-300 text-[10px]">
+                <Badge variant="outline" className="ml-auto border-border text-[10px]">
                   {t('将同步收录至标准库', 'Will add to standard library')}
                 </Badge>
               )}

@@ -2139,7 +2139,7 @@ export function ProductEditorSheet({
                             </Alert>
                             {productBoundDisabledSalesChannels.length > 0 && (
                               <div
-                                className="rounded-lg border border-[#E5E2DC] bg-[#FFFFFF] px-3.5 py-2.5 space-y-1.5"
+                                className="rounded-lg border border-border bg-card px-3.5 py-2.5 space-y-1.5"
                                 data-testid="sales-channel-disabled-bound-notice"
                               >
                                 <div className="flex flex-wrap items-center gap-1.5">
@@ -2147,7 +2147,7 @@ export function ProductEditorSheet({
                                     <span
                                       key={sc.id}
                                       data-testid={`sales-channel-disabled-item-${sc.id}`}
-                                      className="inline-flex items-center gap-1.5 rounded-md border border-[#E5E2DC] bg-[#F7F6F3] px-2 py-0.5 text-xs text-muted-foreground"
+                                      className="inline-flex items-center gap-1.5 rounded-md border border-border bg-muted px-2 py-0.5 text-xs text-muted-foreground"
                                     >
                                       <span>{sc.name}</span>
                                       <Badge variant="muted" className="text-[10px] px-1.5 py-0">
@@ -2168,7 +2168,7 @@ export function ProductEditorSheet({
                         ) : salesChannelMode.kind === 'single_locked' ? (
                           <div className="space-y-2">
                             <div
-                              className="rounded-lg border border-[#E5E2DC] bg-[#F7F6F3] px-3.5 py-3"
+                              className="rounded-lg border border-border bg-muted/60 px-3.5 py-3"
                               data-testid="sales-channel-single-locked"
                               data-channel-id={salesChannelMode.soleChannel.id}
                             >
@@ -2182,7 +2182,7 @@ export function ProductEditorSheet({
                                 </span>
                                 <Badge
                                   variant="secondary"
-                                  className="border border-[#E5E2DC] bg-[#FFFFFF] text-[10px] font-medium text-foreground px-1.5 py-0"
+                                  className="border border-border bg-background text-[10px] font-medium text-foreground px-1.5 py-0"
                                   data-testid={`sales-channel-default-badge-${salesChannelMode.soleChannel.id}`}
                                 >
                                   {t('默认渠道', 'Default Channel')}
@@ -2201,7 +2201,7 @@ export function ProductEditorSheet({
 
                             {productWasUnassignedInSingleMode && (
                               <p
-                                className="rounded-lg border border-[#E5E2DC] bg-[#FFFFFF] px-3 py-2 text-xs text-muted-foreground"
+                                className="rounded-lg border border-border bg-card px-3 py-2 text-xs text-muted-foreground"
                                 data-testid="sales-channel-auto-assign-notice"
                               >
                                 {t(
@@ -2213,7 +2213,7 @@ export function ProductEditorSheet({
 
                             {productBoundDisabledSalesChannels.length > 0 && (
                               <div
-                                className="rounded-lg border border-[#E5E2DC] bg-[#FFFFFF] px-3.5 py-2.5 space-y-1.5"
+                                className="rounded-lg border border-border bg-card px-3.5 py-2.5 space-y-1.5"
                                 data-testid="sales-channel-disabled-bound-notice"
                               >
                                 <div className="flex flex-wrap items-center gap-1.5">
@@ -2221,7 +2221,7 @@ export function ProductEditorSheet({
                                     <span
                                       key={sc.id}
                                       data-testid={`sales-channel-disabled-item-${sc.id}`}
-                                      className="inline-flex items-center gap-1.5 rounded-md border border-[#E5E2DC] bg-[#F7F6F3] px-2 py-0.5 text-xs text-muted-foreground"
+                                      className="inline-flex items-center gap-1.5 rounded-md border border-border bg-muted px-2 py-0.5 text-xs text-muted-foreground"
                                     >
                                       <span>{sc.name}</span>
                                       <Badge variant="muted" className="text-[10px] px-1.5 py-0">
@@ -2241,7 +2241,7 @@ export function ProductEditorSheet({
                           </div>
                         ) : (
                           <div className="space-y-2" data-testid="sales-channel-multi-list">
-                            <div className="rounded-lg border border-[#E5E2DC] bg-[#F7F6F3] p-2 space-y-1">
+                            <div className="rounded-lg border border-border bg-muted/60 p-2 space-y-1">
                               {selectableSalesChannels.map(sc => {
                                 const checked = selectedSalesChannelIds.includes(sc.id)
                                 const isStoreDefault = Boolean(
@@ -2250,7 +2250,7 @@ export function ProductEditorSheet({
                                 return (
                                   <label
                                     key={sc.id}
-                                    className="flex items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-[#FFFFFF] cursor-pointer"
+                                    className="flex items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-background cursor-pointer"
                                   >
                                     <Checkbox
                                       checked={checked}
@@ -2279,7 +2279,7 @@ export function ProductEditorSheet({
 
                             {activeBoundDisabledSalesChannels.length > 0 && (
                               <div
-                                className="rounded-lg border border-[#E5E2DC] bg-[#FFFFFF] px-3 py-2.5 space-y-2"
+                                className="rounded-lg border border-border bg-card px-3 py-2.5 space-y-2"
                                 data-testid="sales-channel-disabled-bound-notice"
                               >
                                 <p className="text-xs text-muted-foreground">
@@ -2293,7 +2293,7 @@ export function ProductEditorSheet({
                                     <div
                                       key={sc.id}
                                       data-testid={`sales-channel-disabled-item-${sc.id}`}
-                                      className="flex items-center justify-between gap-2 rounded-md border border-[#E5E2DC] bg-[#F7F6F3] px-2.5 py-1.5 text-xs"
+                                      className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted px-2.5 py-1.5 text-xs"
                                     >
                                       <div className="flex items-center gap-2 min-w-0">
                                         <span className="truncate text-muted-foreground">
@@ -2308,7 +2308,7 @@ export function ProductEditorSheet({
                                           type="button"
                                           size="sm"
                                           variant="outline"
-                                          className="h-6 px-2 text-[11px] bg-[#FFFFFF]"
+                                          className="h-6 px-2 text-[11px] bg-background"
                                           data-testid={`remove-disabled-sales-channel-${sc.id}`}
                                           onClick={() => handleRemoveDisabledSalesChannel(sc.id)}
                                         >
@@ -2323,7 +2323,7 @@ export function ProductEditorSheet({
 
                             {selectedEnabledSalesChannelIds.length === 0 && (
                               <p
-                                className="text-xs text-amber-700"
+                                className="text-xs text-amber-700 dark:text-amber-400"
                                 data-testid="sales-channel-empty-warning"
                               >
                                 {blockedByEmptyMultiChannelSelection
@@ -3227,7 +3227,7 @@ export function ProductEditorSheet({
                                   }}
                                   className={
                                     isThumb
-                                      ? 'inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 cursor-pointer disabled:cursor-default'
+                                      ? 'inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-400 cursor-pointer disabled:cursor-default'
                                       : 'inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground cursor-pointer disabled:opacity-50'
                                   }
                                 >

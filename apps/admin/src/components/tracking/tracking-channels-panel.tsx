@@ -284,7 +284,7 @@ export function TrackingChannelsPanel({
             variant="outline"
             size="sm"
             onClick={() => void loadChannels()}
-            className="shrink-0 bg-white"
+            className="shrink-0 bg-background"
           >
             <RefreshCw className="h-3.5 w-3.5" />
             {t('重试', 'Retry')}
@@ -298,21 +298,21 @@ export function TrackingChannelsPanel({
     <div className="space-y-6" data-testid="tracking-channels-panel">
       {/* Environment Safety Lock Banner */}
       {sampleGates && (
-        <Card className="border-[#E5E5E5] bg-[#F6F6F6] shadow-none" data-testid="tracking-production-gates-banner">
+        <Card className="border-border bg-muted/60 shadow-none" data-testid="tracking-production-gates-banner">
           <CardContent className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex items-start gap-2.5">
               {gateSummary.allPassed ? (
-                <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
+                <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700 dark:text-emerald-400" />
               ) : (
-                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-700 dark:text-amber-400" />
               )}
               <div className="space-y-0.5">
-                <p className="text-sm font-medium text-[#0B0B0B]">
+                <p className="text-sm font-medium text-foreground">
                   {gateSummary.allPassed
                     ? t('正式环境安全校验已通过', 'Production safety checks passed')
                     : t('环境安全锁已启用（保护非正式环境）', 'Environment safety lock active')}
                 </p>
-                <p className="text-xs text-zinc-600">
+                <p className="text-xs text-muted-foreground">
                   {gateSummary.allPassed
                     ? t(
                         '所有正式回传保护条件均已满足，已设为「正式」模式的渠道将发送真实转化。',
@@ -351,14 +351,14 @@ export function TrackingChannelsPanel({
       )}
 
       {/* 7 Channels Overview Table */}
-      <Card className="border-[#E5E5E5] bg-white shadow-none">
-        <CardHeader className="border-b border-[#E5E5E5] pb-4">
+      <Card className="border-border bg-card shadow-none">
+        <CardHeader className="border-b border-border pb-4">
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <CardTitle className="text-base font-semibold text-[#0B0B0B]">
+              <CardTitle className="text-base font-semibold text-foreground">
                 {t('广告与分析渠道配置', 'Ad & Analytics Channels')}
               </CardTitle>
-              <CardDescription className="text-xs text-zinc-600">
+              <CardDescription className="text-xs text-muted-foreground">
                 {t(
                   '集中管理 7 大渠道的前端像素、服务端回传模式、密钥状态与近 24 小时送达健康度。保存后全站自动热刷新。',
                   'Manage storefront pixels, server delivery modes, credentials, and 24h health across all 7 channels. Changes hot-reload automatically.'
@@ -370,7 +370,7 @@ export function TrackingChannelsPanel({
               variant="outline"
               size="sm"
               onClick={() => void loadChannels()}
-              className="w-fit border-[#E5E5E5] bg-white"
+              className="w-fit border-border bg-background"
               data-testid="tracking-channels-refresh-btn"
             >
               <RefreshCw className={status === 'loading' ? 'h-3.5 w-3.5 animate-spin' : 'h-3.5 w-3.5'} />
@@ -382,23 +382,23 @@ export function TrackingChannelsPanel({
           <div className="overflow-x-auto">
             <Table data-testid="tracking-channels-table">
               <TableHeader>
-                <TableRow className="border-[#E5E5E5] bg-[#F6F6F6] hover:bg-[#F6F6F6]">
-                  <TableHead className="text-xs font-semibold text-[#0B0B0B]">
+                <TableRow className="border-border bg-muted hover:bg-muted">
+                  <TableHead className="text-xs font-semibold text-foreground">
                     {t('渠道', 'Channel')}
                   </TableHead>
-                  <TableHead className="text-xs font-semibold text-[#0B0B0B]">
+                  <TableHead className="text-xs font-semibold text-foreground">
                     {t('前端像素 / ID', 'Browser Tag / ID')}
                   </TableHead>
-                  <TableHead className="text-xs font-semibold text-[#0B0B0B]">
+                  <TableHead className="text-xs font-semibold text-foreground">
                     {t('回传模式 & 方式', 'Delivery Mode')}
                   </TableHead>
-                  <TableHead className="text-xs font-semibold text-[#0B0B0B]">
+                  <TableHead className="text-xs font-semibold text-foreground">
                     {t('密钥状态', 'Credentials')}
                   </TableHead>
-                  <TableHead className="text-xs font-semibold text-[#0B0B0B]">
+                  <TableHead className="text-xs font-semibold text-foreground">
                     {t('近 24h 健康度', '24h Health')}
                   </TableHead>
-                  <TableHead className="text-right text-xs font-semibold text-[#0B0B0B]">
+                  <TableHead className="text-right text-xs font-semibold text-foreground">
                     {t('操作', 'Actions')}
                   </TableHead>
                 </TableRow>
@@ -420,14 +420,14 @@ export function TrackingChannelsPanel({
                   return (
                     <TableRow
                       key={key}
-                      className="border-[#E5E5E5] hover:bg-[#F6F6F6]/70"
+                      className="border-border hover:bg-muted/50"
                       data-testid={`tracking-channel-row-${key}`}
                     >
                       <TableCell className="align-top py-3.5">
-                        <div className="font-medium text-sm text-[#0B0B0B]">
+                        <div className="font-medium text-sm text-foreground">
                           {isEn ? meta.nameEn : meta.nameZh}
                         </div>
-                        <div className="mt-0.5 text-[11px] text-zinc-500 max-w-xs">
+                        <div className="mt-0.5 text-[11px] text-muted-foreground max-w-xs">
                           {isEn ? meta.subtitleEn : meta.subtitleZh}
                         </div>
                       </TableCell>
@@ -439,7 +439,7 @@ export function TrackingChannelsPanel({
                               {browserEnabled ? t('已开启', 'Enabled') : t('未开启', 'Off')}
                             </Badge>
                           </div>
-                          <span className="font-mono text-xs text-zinc-700">
+                          <span className="font-mono text-xs text-muted-foreground">
                             {publicId ?? '—'}
                           </span>
                         </div>
@@ -451,12 +451,12 @@ export function TrackingChannelsPanel({
                             <Badge variant={deliveryModeBadgeVariant(row.mode)} className="text-[11px]">
                               {translateChannelDeliveryMode(row.mode, locale)}
                             </Badge>
-                            <Badge variant="outline" className="text-[11px] border-[#E5E5E5]">
+                            <Badge variant="outline" className="text-[11px] border-border">
                               {translateChannelDeliveryEngine(row.delivery_engine, locale)}
                             </Badge>
                           </div>
                         ) : (
-                          <span className="text-xs text-zinc-500">
+                          <span className="text-xs text-muted-foreground">
                             {t('仅前端标签', 'Browser only')}
                           </span>
                         )}
@@ -465,17 +465,17 @@ export function TrackingChannelsPanel({
                       <TableCell className="align-top py-3.5">
                         {meta.supportsServerDelivery && row ? (
                           row.has_secret ? (
-                            <div className="flex items-center gap-1.5 text-xs text-emerald-700 font-mono">
+                            <div className="flex items-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-400 font-mono">
                               <KeyRound className="h-3.5 w-3.5 shrink-0" />
                               <span>{row.secret_hint ?? '••••'}</span>
                             </div>
                           ) : (
-                            <span className="text-xs text-zinc-500">
+                            <span className="text-xs text-muted-foreground">
                               {t('未配置', 'Not set')}
                             </span>
                           )
                         ) : (
-                          <span className="text-xs text-zinc-400">—</span>
+                          <span className="text-xs text-muted-foreground/60">—</span>
                         )}
                       </TableCell>
 
@@ -483,25 +483,25 @@ export function TrackingChannelsPanel({
                         {meta.supportsServerDelivery ? (
                           <div className="space-y-0.5 text-xs tabular-nums">
                             <div className="flex items-center gap-2">
-                              <span className="text-emerald-700">
+                              <span className="text-emerald-700 dark:text-emerald-400">
                                 {t('成功', 'OK')} {formatLocaleNumber(stats.sent, locale)}
                               </span>
-                              <span className={stats.failed > 0 ? 'text-red-600 font-medium' : 'text-zinc-500'}>
+                              <span className={stats.failed > 0 ? 'text-red-600 dark:text-red-400 font-medium' : 'text-muted-foreground'}>
                                 {t('失败', 'Fail')} {formatLocaleNumber(stats.failed, locale)}
                               </span>
                             </div>
-                            <div className="text-[11px] text-zinc-500">
+                            <div className="text-[11px] text-muted-foreground">
                               {t('成功率', 'Rate')}: {formatSuccessRatePercent(stats.rate)} · P95:{' '}
                               {formatP95(stats.p95_ms)}
                             </div>
                             {stats.last_error && (
-                              <div className="text-[11px] text-red-600 truncate max-w-[200px]" title={stats.last_error}>
+                              <div className="text-[11px] text-red-600 dark:text-red-400 truncate max-w-[200px]" title={stats.last_error}>
                                 {stats.last_error}
                               </div>
                             )}
                           </div>
                         ) : (
-                          <span className="text-xs text-zinc-400">—</span>
+                          <span className="text-xs text-muted-foreground/60">—</span>
                         )}
                       </TableCell>
 
@@ -514,7 +514,7 @@ export function TrackingChannelsPanel({
                               size="sm"
                               disabled={quickTestingKey === key}
                               onClick={() => void handleQuickTest(key as TestEventChannelKey)}
-                              className="h-8 border-[#E5E5E5] bg-white text-xs"
+                              className="h-8 border-border bg-background text-xs"
                               data-testid={`tracking-channel-quick-test-${key}`}
                             >
                               <FlaskConical className="h-3.5 w-3.5" />
@@ -530,8 +530,8 @@ export function TrackingChannelsPanel({
                             onClick={() => setActiveChannelKey(key)}
                             className={
                               caps.isReadOnly
-                                ? 'h-8 border-[#E5E5E5] bg-white text-xs text-[#0B0B0B]'
-                                : 'h-8 bg-[#0B0B0B] text-white hover:bg-zinc-800 text-xs'
+                                ? 'h-8 border-border bg-background text-xs text-foreground'
+                                : 'h-8 bg-primary text-primary-foreground hover:bg-primary/90 text-xs'
                             }
                             data-testid={`tracking-channel-configure-${key}`}
                           >
@@ -550,22 +550,22 @@ export function TrackingChannelsPanel({
       </Card>
 
       {/* Site Verifications Section */}
-      <Card className="border-[#E5E5E5] bg-white shadow-none" data-testid="tracking-site-verifications-card">
-        <CardHeader className="border-b border-[#E5E5E5] pb-4">
+      <Card className="border-border bg-card shadow-none" data-testid="tracking-site-verifications-card">
+        <CardHeader className="border-b border-border pb-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <Globe className="h-4 w-4 text-[#0B0B0B]" />
-              <CardTitle className="text-base font-semibold text-[#0B0B0B]">
+              <Globe className="h-4 w-4 text-foreground" />
+              <CardTitle className="text-base font-semibold text-foreground">
                 {t('域名验证标签（Site Verifications）', 'Domain Verification Tags')}
               </CardTitle>
             </div>
             {siteVerificationChannel && (
-              <Badge variant="outline" className="font-mono text-[11px] border-[#E5E5E5]">
+              <Badge variant="outline" className="font-mono text-[11px] border-border">
                 v{siteVerificationChannel.version}
               </Badge>
             )}
           </div>
-          <CardDescription className="text-xs text-zinc-600">
+          <CardDescription className="text-xs text-muted-foreground">
             {t(
               '仅支持白名单广告与搜索平台的域名所有权验证标签（自动输出至官网页面头部，保存即热生效）。',
               'Manage allowlisted domain ownership verification tags for Pinterest, Meta, Google, Bing, and TikTok. Changes take effect immediately.'
@@ -574,7 +574,7 @@ export function TrackingChannelsPanel({
         </CardHeader>
         <CardContent className="space-y-4 pt-5">
           {verificationsDraft.length === 0 ? (
-            <div className="rounded-lg border border-dashed border-[#E5E5E5] bg-[#F6F6F6] px-4 py-6 text-center text-xs text-zinc-500">
+            <div className="rounded-lg border border-dashed border-border bg-muted/60 px-4 py-6 text-center text-xs text-muted-foreground">
               {t('尚未配置任何域名验证标签', 'No domain verification tags configured yet.')}
             </div>
           ) : (
@@ -584,19 +584,19 @@ export function TrackingChannelsPanel({
                 return (
                   <div
                     key={entry.name}
-                    className="flex flex-col gap-2 rounded-lg border border-[#E5E5E5] bg-[#F6F6F6] px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between"
+                    className="flex flex-col gap-2 rounded-lg border border-border bg-muted/60 px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between"
                     data-testid={`site-verification-item-${entry.name}`}
                   >
                     <div className="min-w-0 space-y-0.5">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-xs font-semibold text-[#0B0B0B]">
+                        <span className="text-xs font-semibold text-foreground">
                           {meta ? (isEn ? meta.platformEn : meta.platformZh) : entry.name}
                         </span>
-                        <code className="rounded bg-white px-1.5 py-0.5 font-mono text-[11px] text-zinc-600 border border-[#E5E5E5]">
+                        <code className="rounded bg-background px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground border border-border">
                           {entry.name}
                         </code>
                       </div>
-                      <p className="font-mono text-xs text-zinc-700 break-all">{entry.content}</p>
+                      <p className="font-mono text-xs text-muted-foreground break-all">{entry.content}</p>
                     </div>
                     {!caps.isReadOnly && (
                       <Button
@@ -604,7 +604,7 @@ export function TrackingChannelsPanel({
                         variant="ghost"
                         size="sm"
                         onClick={() => handleRemoveVerification(entry.name)}
-                        className="h-7 shrink-0 text-red-600 hover:bg-red-50 hover:text-red-700"
+                        className="h-7 shrink-0 text-red-600 hover:bg-red-50 hover:text-red-700 dark:text-red-400 dark:hover:bg-red-950/60 dark:hover:text-red-300"
                         data-testid={`site-verification-remove-${entry.name}`}
                       >
                         <Trash2 className="h-3.5 w-3.5" />
@@ -618,17 +618,17 @@ export function TrackingChannelsPanel({
           )}
 
           {!caps.isReadOnly && availableVerifyPlatforms.length > 0 && (
-            <div className="grid grid-cols-1 gap-2.5 rounded-lg border border-[#E5E5E5] bg-white p-3.5 sm:grid-cols-[220px_1fr_auto] sm:items-end">
+            <div className="grid grid-cols-1 gap-2.5 rounded-lg border border-border bg-card p-3.5 sm:grid-cols-[220px_1fr_auto] sm:items-end">
               <div className="space-y-1">
-                <Label className="text-xs text-zinc-700">{t('验证平台', 'Platform')}</Label>
+                <Label className="text-xs text-muted-foreground">{t('验证平台', 'Platform')}</Label>
                 <Select value={newVerifyName} onValueChange={setNewVerifyName}>
                   <SelectTrigger
-                    className="bg-white border-[#E5E5E5]"
+                    className="bg-background border-border"
                     data-testid="site-verification-platform-select"
                   >
                     <SelectValue />
                   </SelectTrigger>
-                  <SelectContent className="bg-white border-[#E5E5E5]">
+                  <SelectContent>
                     {availableVerifyPlatforms.map(p => (
                       <SelectItem key={p.name} value={p.name}>
                         {isEn ? p.platformEn : p.platformZh}
@@ -638,7 +638,7 @@ export function TrackingChannelsPanel({
                 </Select>
               </div>
               <div className="space-y-1">
-                <Label htmlFor="site-verification-code-input" className="text-xs text-zinc-700">
+                <Label htmlFor="site-verification-code-input" className="text-xs text-muted-foreground">
                   {t('验证码（content 值）', 'Verification Code (content)')}
                 </Label>
                 <Input
@@ -648,7 +648,7 @@ export function TrackingChannelsPanel({
                   placeholder={
                     SITE_VERIFICATION_META.find(m => m.name === newVerifyName)?.placeholder ?? ''
                   }
-                  className="bg-white border-[#E5E5E5] font-mono text-xs"
+                  className="bg-background border-border font-mono text-xs"
                   data-testid="site-verification-code-input"
                 />
               </div>
@@ -656,7 +656,7 @@ export function TrackingChannelsPanel({
                 type="button"
                 variant="outline"
                 onClick={handleAddVerification}
-                className="border-[#E5E5E5] bg-white"
+                className="border-border bg-background"
                 data-testid="site-verification-add-btn"
               >
                 <Plus className="h-3.5 w-3.5" />
@@ -676,7 +676,7 @@ export function TrackingChannelsPanel({
                     size="sm"
                     variant="outline"
                     onClick={() => void loadChannels()}
-                    className="shrink-0 bg-white"
+                    className="shrink-0 bg-background"
                   >
                     <RefreshCw className="h-3.5 w-3.5" />
                     {t('重新加载', 'Reload')}
@@ -692,7 +692,7 @@ export function TrackingChannelsPanel({
                 type="button"
                 disabled={savingVerifications}
                 onClick={() => void handleSaveVerifications()}
-                className="bg-[#0B0B0B] text-white hover:bg-zinc-800"
+                className="bg-primary text-primary-foreground hover:bg-primary/90"
                 data-testid="site-verification-save-btn"
               >
                 {savingVerifications

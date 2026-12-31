@@ -233,14 +233,14 @@ export function TrackingChannelConfigSheet({
     <Sheet open={Boolean(channel && meta && draft)} onOpenChange={open => !open && onClose()}>
       <SheetContent
         side="right"
-        className="w-full sm:max-w-xl bg-white text-[#0B0B0B] border-l border-[#E5E5E5] p-0 flex flex-col"
+        className="w-full sm:max-w-xl bg-card text-card-foreground border-l border-border p-0 flex flex-col"
         data-testid="tracking-channel-sheet"
       >
         {channel && meta && draft && channelKey && (
           <>
-            <SheetHeader className="border-b border-[#E5E5E5] bg-[#F6F6F6] px-6 py-4">
+            <SheetHeader className="border-b border-border bg-muted/60 px-6 py-4">
               <div className="flex flex-wrap items-center gap-2 pr-6">
-                <SheetTitle className="text-base font-semibold text-[#0B0B0B]">
+                <SheetTitle className="text-base font-semibold text-foreground">
                   {isEn ? meta.nameEn : meta.nameZh}
                 </SheetTitle>
                 <Badge variant="outline" className="font-mono text-[11px]">
@@ -253,7 +253,7 @@ export function TrackingChannelConfigSheet({
                   </Badge>
                 )}
               </div>
-              <SheetDescription className="text-xs text-zinc-600">
+              <SheetDescription className="text-xs text-muted-foreground">
                 {isEn ? meta.subtitleEn : meta.subtitleZh}
               </SheetDescription>
             </SheetHeader>
@@ -261,12 +261,12 @@ export function TrackingChannelConfigSheet({
             <ScrollArea className="flex-1 px-6 py-5">
               <div className="space-y-6 pb-6">
                 {caps.isReadOnly && (
-                  <Alert className="border-[#E5E5E5] bg-[#F6F6F6]" data-testid="channel-sheet-readonly-notice">
-                    <Lock className="h-4 w-4 text-[#0B0B0B]" />
-                    <AlertTitle className="text-xs font-semibold text-[#0B0B0B]">
+                  <Alert className="border-border bg-muted/60" data-testid="channel-sheet-readonly-notice">
+                    <Lock className="h-4 w-4 text-foreground" />
+                    <AlertTitle className="text-xs font-semibold text-foreground">
                       {t('当前账号为只读权限', 'Read-only access')}
                     </AlertTitle>
-                    <AlertDescription className="text-xs text-zinc-600">
+                    <AlertDescription className="text-xs text-muted-foreground">
                       {t(
                         '您可以查看渠道运行状态与公开编号，修改配置、写入密钥或发送测试事件需要「追踪管理」权限。',
                         'You can view channel posture and public IDs. Managing channel settings, credentials, or test events requires Tracking Management permission.'
@@ -276,12 +276,12 @@ export function TrackingChannelConfigSheet({
                 )}
 
                 {channelKey === 'gtm_restricted' && (
-                  <Alert className="border-amber-300 bg-amber-50 text-amber-950" data-testid="gtm-safety-redline-alert">
-                    <ShieldAlert className="h-4 w-4 text-amber-700" />
+                  <Alert variant="warning" data-testid="gtm-safety-redline-alert">
+                    <ShieldAlert className="h-4 w-4" />
                     <AlertTitle className="text-xs font-semibold">
                       {t('支付与账号页面永久屏蔽', 'Permanently blocked on sensitive routes')}
                     </AlertTitle>
-                    <AlertDescription className="text-xs text-amber-900">
+                    <AlertDescription className="text-xs">
                       {t(
                         '为保障支付与账户安全，受控 GTM 仅在公开商品与营销页面加载，结账页、收款页、账号页、登录页与预览页在代码层永久禁止注入。',
                         'For payment and account safety, Restricted GTM only loads on public marketing pages. Checkout, payment, account, login, invoice, and preview pages are permanently excluded in code.'
@@ -292,12 +292,12 @@ export function TrackingChannelConfigSheet({
 
                 {/* Section 1: Public Config & Delivery Settings */}
                 <form onSubmit={handleSaveConfig} className="space-y-4" data-testid="channel-config-form">
-                  <div className="flex items-center justify-between rounded-lg border border-[#E5E5E5] bg-[#F6F6F6] px-4 py-3">
+                  <div className="flex items-center justify-between rounded-lg border border-border bg-muted/60 px-4 py-3">
                     <div>
-                      <p className="text-sm font-medium text-[#0B0B0B]">
+                      <p className="text-sm font-medium text-foreground">
                         {t('启用前端追踪标签', 'Enable storefront browser tag')}
                       </p>
-                      <p className="text-xs text-zinc-600">
+                      <p className="text-xs text-muted-foreground">
                         {t(
                           '控制官网浏览器端是否加载此渠道标签（独立于服务端回传模式）',
                           'Controls whether this channel tag loads on the storefront independently of server delivery.'
@@ -316,7 +316,7 @@ export function TrackingChannelConfigSheet({
                   </div>
 
                   <div className="space-y-1.5">
-                    <Label htmlFor="channel-public-id" className="text-xs font-medium text-[#0B0B0B]">
+                    <Label htmlFor="channel-public-id" className="text-xs font-medium text-foreground">
                       {isEn ? meta.idLabelEn : meta.idLabelZh}
                     </Label>
                     <Input
@@ -327,19 +327,19 @@ export function TrackingChannelConfigSheet({
                       onChange={e =>
                         setDraft(prev => (prev ? { ...prev, publicId: e.target.value } : prev))
                       }
-                      className="font-mono text-sm bg-white border-[#E5E5E5]"
+                      className="font-mono text-sm bg-background border-border"
                       data-testid="channel-public-id-input"
                     />
-                    <p className="text-[11px] text-zinc-500">
+                    <p className="text-[11px] text-muted-foreground">
                       {isEn ? meta.idHintEn : meta.idHintZh}
                     </p>
                   </div>
 
                   {meta.flagField && (
-                    <div className="flex items-center justify-between rounded-lg border border-[#E5E5E5] bg-white px-4 py-3">
+                    <div className="flex items-center justify-between rounded-lg border border-border bg-card px-4 py-3">
                       <Label
                         htmlFor="channel-extra-flag"
-                        className="text-xs font-medium text-[#0B0B0B] cursor-pointer"
+                        className="text-xs font-medium text-foreground cursor-pointer"
                       >
                         {isEn ? meta.flagLabelEn : meta.flagLabelZh}
                       </Label>
@@ -356,12 +356,12 @@ export function TrackingChannelConfigSheet({
                   )}
 
                   {channelKey === 'google_ads' && (
-                    <div className="space-y-3 rounded-lg border border-[#E5E5E5] bg-[#F6F6F6] p-4">
+                    <div className="space-y-3 rounded-lg border border-border bg-muted/60 p-4">
                       <div>
-                        <p className="text-xs font-semibold text-[#0B0B0B]">
+                        <p className="text-xs font-semibold text-foreground">
                           {t('Google Ads 转化标签（可选）', 'Google Ads Conversion Labels (Optional)')}
                         </p>
-                        <p className="text-[11px] text-zinc-600">
+                        <p className="text-[11px] text-muted-foreground">
                           {t(
                             '填写各转化动作对应的 Label，留空则该动作不上报 Google Ads。',
                             'Provide the conversion label for each action; leave blank to skip.'
@@ -373,7 +373,7 @@ export function TrackingChannelConfigSheet({
                           <div key={labelKey} className="space-y-1">
                             <Label
                               htmlFor={`gads-label-${labelKey}`}
-                              className="text-[11px] text-zinc-700"
+                              className="text-[11px] text-muted-foreground"
                             >
                               {isEn
                                 ? GOOGLE_ADS_LABEL_META[labelKey].en
@@ -397,7 +397,7 @@ export function TrackingChannelConfigSheet({
                                     : prev
                                 )
                               }
-                              className="h-8 font-mono text-xs bg-white border-[#E5E5E5]"
+                              className="h-8 font-mono text-xs bg-background border-border"
                             />
                           </div>
                         ))}
@@ -406,14 +406,14 @@ export function TrackingChannelConfigSheet({
                   )}
 
                   {meta.supportsServerDelivery && (
-                    <div className="space-y-4 rounded-lg border border-[#E5E5E5] bg-white p-4">
-                      <p className="text-xs font-semibold text-[#0B0B0B]">
+                    <div className="space-y-4 rounded-lg border border-border bg-card p-4">
+                      <p className="text-xs font-semibold text-foreground">
                         {t('服务端转化回传设置', 'Server-Side Conversion Delivery')}
                       </p>
 
                       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                         <div className="space-y-1.5">
-                          <Label className="text-xs text-zinc-700">
+                          <Label className="text-xs text-muted-foreground">
                             {t('运行模式', 'Delivery Mode')}
                           </Label>
                           <Select
@@ -426,12 +426,12 @@ export function TrackingChannelConfigSheet({
                             }
                           >
                             <SelectTrigger
-                              className="bg-white border-[#E5E5E5]"
+                              className="bg-background border-border"
                               data-testid="channel-mode-select"
                             >
                               <SelectValue />
                             </SelectTrigger>
-                            <SelectContent className="bg-white border-[#E5E5E5]">
+                            <SelectContent>
                               {TRACKING_DELIVERY_MODES.map(mode => (
                                 <SelectItem key={mode} value={mode}>
                                   {translateChannelDeliveryMode(mode, locale)}
@@ -442,7 +442,7 @@ export function TrackingChannelConfigSheet({
                         </div>
 
                         <div className="space-y-1.5">
-                          <Label className="text-xs text-zinc-700">
+                          <Label className="text-xs text-muted-foreground">
                             {t('发送方式', 'Delivery Method')}
                           </Label>
                           <Select
@@ -457,12 +457,12 @@ export function TrackingChannelConfigSheet({
                             }
                           >
                             <SelectTrigger
-                              className="bg-white border-[#E5E5E5]"
+                              className="bg-background border-border"
                               data-testid="channel-engine-select"
                             >
                               <SelectValue />
                             </SelectTrigger>
-                            <SelectContent className="bg-white border-[#E5E5E5]">
+                            <SelectContent>
                               <SelectItem value="direct">
                                 {translateChannelDeliveryEngine('direct', locale)}
                               </SelectItem>
@@ -477,7 +477,7 @@ export function TrackingChannelConfigSheet({
                       </div>
 
                       {!meta.supportsDirectServer && draft.deliveryEngine === 'direct' && (
-                        <p className="text-[11px] text-zinc-500">
+                        <p className="text-[11px] text-muted-foreground">
                           {t(
                             '提示：当前渠道服务端回传推荐使用 Zernio 转发方式；直连模式下仅运行官网前端标签。',
                             'Note: Zernio Relay is recommended for server-side delivery on this channel; direct mode runs browser tags only.'
@@ -488,7 +488,7 @@ export function TrackingChannelConfigSheet({
                       {meta.supportsTestCode && (
                         <div className="space-y-1.5">
                           <div className="flex items-center justify-between">
-                            <Label htmlFor="channel-test-code" className="text-xs text-zinc-700">
+                            <Label htmlFor="channel-test-code" className="text-xs text-muted-foreground">
                               {t('测试事件码 (Test Event Code)', 'Test Event Code')}
                             </Label>
                             {!caps.isReadOnly && draft.testEventCode && (
@@ -497,7 +497,7 @@ export function TrackingChannelConfigSheet({
                                 onClick={() =>
                                   setDraft(prev => (prev ? { ...prev, testEventCode: '' } : prev))
                                 }
-                                className="text-[11px] text-zinc-500 underline hover:text-[#0B0B0B] cursor-pointer"
+                                className="text-[11px] text-muted-foreground underline hover:text-foreground cursor-pointer"
                               >
                                 {t('清空', 'Clear')}
                               </button>
@@ -513,10 +513,10 @@ export function TrackingChannelConfigSheet({
                                 prev ? { ...prev, testEventCode: e.target.value } : prev
                               )
                             }
-                            className="font-mono text-xs bg-white border-[#E5E5E5]"
+                            className="font-mono text-xs bg-background border-border"
                             data-testid="channel-test-code-input"
                           />
-                          <p className="text-[11px] text-zinc-500">
+                          <p className="text-[11px] text-muted-foreground">
                             {t(
                               '仅用于测试模式和一键自测，留空保存将清除测试码。',
                               'Used for test mode and one-click self-tests. Save empty to clear.'
@@ -526,12 +526,12 @@ export function TrackingChannelConfigSheet({
                       )}
 
                       {draft.mode === 'production' && !gateSummary.allPassed && (
-                        <Alert className="border-amber-300 bg-amber-50 text-amber-950">
-                          <AlertTriangle className="h-4 w-4 text-amber-700" />
+                        <Alert variant="warning">
+                          <AlertTriangle className="h-4 w-4" />
                           <AlertTitle className="text-xs font-semibold">
                             {t('当前环境安全锁未全部通过', 'Environment safety lock active')}
                           </AlertTitle>
-                          <AlertDescription className="text-xs text-amber-900">
+                          <AlertDescription className="text-xs">
                             {t(
                               '您可以在此预先保存正式模式配置，但在满足全部正式环境校验前，系统不会对外发送真实正式转化。',
                               'You can save production settings here, but real production delivery remains locked until all environment safety checks pass.'
@@ -560,7 +560,7 @@ export function TrackingChannelConfigSheet({
                             size="sm"
                             variant="outline"
                             onClick={() => void onReloadChannels()}
-                            className="shrink-0 bg-white"
+                            className="shrink-0 bg-background"
                             data-testid="channel-conflict-reload-btn"
                           >
                             <RefreshCw className="h-3.5 w-3.5" />
@@ -576,7 +576,7 @@ export function TrackingChannelConfigSheet({
                       <Button
                         type="submit"
                         disabled={savingConfig}
-                        className="bg-[#0B0B0B] text-white hover:bg-zinc-800"
+                        className="bg-primary text-primary-foreground hover:bg-primary/90"
                         data-testid="channel-save-btn"
                       >
                         {savingConfig
@@ -590,15 +590,15 @@ export function TrackingChannelConfigSheet({
                 {/* Section 2: Server Secret Zone (Write-Only) */}
                 {meta.supportsServerDelivery && secretFields.length > 0 && (
                   <>
-                    <Separator className="bg-[#E5E5E5]" />
+                    <Separator />
                     <div
-                      className="space-y-4 rounded-lg border border-[#E5E5E5] bg-[#F6F6F6] p-4"
+                      className="space-y-4 rounded-lg border border-border bg-muted/60 p-4"
                       data-testid="channel-secret-section"
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center gap-2">
-                          <KeyRound className="h-4 w-4 text-[#0B0B0B]" />
-                          <h3 className="text-sm font-semibold text-[#0B0B0B]">
+                          <KeyRound className="h-4 w-4 text-foreground" />
+                          <h3 className="text-sm font-semibold text-foreground">
                             {t('服务端密钥管理', 'Server Credentials')}
                           </h3>
                         </div>
@@ -614,7 +614,7 @@ export function TrackingChannelConfigSheet({
                         )}
                       </div>
 
-                      <p className="text-xs text-zinc-600">
+                      <p className="text-xs text-muted-foreground">
                         {t(
                           '密钥采用只写保护，保存后仅显示脱敏尾号，不会回显明文。',
                           'Credentials are write-only. After saving, only the masked tail is shown and plaintext is never echoed.'
@@ -628,7 +628,7 @@ export function TrackingChannelConfigSheet({
                               <div key={field.key} className="space-y-1">
                                 <Label
                                   htmlFor={`secret-${field.key}`}
-                                  className="text-xs font-medium text-[#0B0B0B]"
+                                  className="text-xs font-medium text-foreground"
                                 >
                                   {isEn ? field.labelEn : field.labelZh}
                                 </Label>
@@ -645,7 +645,7 @@ export function TrackingChannelConfigSheet({
                                       [field.key]: e.target.value,
                                     }))
                                   }
-                                  className="bg-white border-[#E5E5E5] font-mono text-xs"
+                                  className="bg-background border-border font-mono text-xs"
                                   data-testid={`channel-secret-input-${field.key}`}
                                 />
                               </div>
@@ -666,7 +666,7 @@ export function TrackingChannelConfigSheet({
                               size="sm"
                               disabled={clearingSecret || savingSecret || !channel.has_secret}
                               onClick={() => void handleClearSecret()}
-                              className="bg-white border-[#E5E5E5] text-red-700 hover:bg-red-50 hover:text-red-800"
+                              className="bg-background border-border text-red-700 hover:bg-red-50 hover:text-red-800 dark:text-red-400 dark:hover:bg-red-950/60 dark:hover:text-red-300"
                               data-testid="channel-secret-clear-btn"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
@@ -679,7 +679,7 @@ export function TrackingChannelConfigSheet({
                               size="sm"
                               disabled={savingSecret || clearingSecret}
                               onClick={() => void handleSaveSecret()}
-                              className="bg-[#0B0B0B] text-white hover:bg-zinc-800"
+                              className="bg-primary text-primary-foreground hover:bg-primary/90"
                               data-testid="channel-secret-save-btn"
                             >
                               <ShieldCheck className="h-3.5 w-3.5" />
@@ -690,7 +690,7 @@ export function TrackingChannelConfigSheet({
                           </div>
                         </>
                       ) : (
-                        <p className="text-xs text-zinc-500">
+                        <p className="text-xs text-muted-foreground">
                           {t(
                             '只读账号无法写入或清空服务端密钥。',
                             'Read-only accounts cannot write or clear server credentials.'
@@ -704,18 +704,18 @@ export function TrackingChannelConfigSheet({
                 {/* Section 3: One-Click Self-Test */}
                 {meta.supportsTestEvent && (
                   <>
-                    <Separator className="bg-[#E5E5E5]" />
+                    <Separator />
                     <div
-                      className="space-y-3 rounded-lg border border-[#E5E5E5] bg-white p-4"
+                      className="space-y-3 rounded-lg border border-border bg-card p-4"
                       data-testid="channel-test-event-section"
                     >
                       <div className="flex items-center gap-2">
-                        <FlaskConical className="h-4 w-4 text-[#0B0B0B]" />
-                        <h3 className="text-sm font-semibold text-[#0B0B0B]">
+                        <FlaskConical className="h-4 w-4 text-foreground" />
+                        <h3 className="text-sm font-semibold text-foreground">
                           {t('一键发送测试事件', 'One-Click Test Event')}
                         </h3>
                       </div>
-                      <p className="text-xs text-zinc-600">
+                      <p className="text-xs text-muted-foreground">
                         {channelKey === 'meta'
                           ? t(
                               '向 Meta 发送一条模拟测试转化（需先填写并保存上方测试事件码及访问令牌）。',
@@ -739,12 +739,12 @@ export function TrackingChannelConfigSheet({
                           onValueChange={v => setTestEventType(v as 'purchase' | 'lead')}
                         >
                           <SelectTrigger
-                            className="w-40 bg-white border-[#E5E5E5]"
+                            className="w-40 bg-background border-border"
                             data-testid="channel-test-event-type"
                           >
                             <SelectValue />
                           </SelectTrigger>
-                          <SelectContent className="bg-white border-[#E5E5E5]">
+                          <SelectContent>
                             <SelectItem value="purchase">
                               {t('模拟支付 (Purchase)', 'Purchase')}
                             </SelectItem>
@@ -759,7 +759,7 @@ export function TrackingChannelConfigSheet({
                           size="sm"
                           disabled={caps.isReadOnly || testingEvent}
                           onClick={() => void handleSendTestEvent()}
-                          className="bg-[#0B0B0B] text-white hover:bg-zinc-800"
+                          className="bg-primary text-primary-foreground hover:bg-primary/90"
                           data-testid="channel-send-test-event-btn"
                         >
                           <FlaskConical className="h-3.5 w-3.5" />
@@ -778,7 +778,7 @@ export function TrackingChannelConfigSheet({
 
                       {testResult && (
                         <div
-                          className="space-y-2 rounded-md border border-[#E5E5E5] bg-[#F6F6F6] p-3 text-xs"
+                          className="space-y-2 rounded-md border border-border bg-muted/60 p-3 text-xs"
                           data-testid="channel-test-event-result"
                         >
                           <div className="flex flex-wrap items-center gap-2">
@@ -798,9 +798,9 @@ export function TrackingChannelConfigSheet({
                             </Badge>
                           </div>
                           {testResult.error && (
-                            <p className="text-red-700 font-medium">{testResult.error}</p>
+                            <p className="text-red-700 dark:text-red-400 font-medium">{testResult.error}</p>
                           )}
-                          <pre className="max-h-40 overflow-auto rounded border border-[#E5E5E5] bg-white p-2 font-mono text-[11px] text-[#0B0B0B]">
+                          <pre className="max-h-40 overflow-auto rounded border border-border bg-background p-2 font-mono text-[11px] text-foreground">
                             {JSON.stringify(testResult.summary ?? {}, null, 2)}
                           </pre>
                         </div>

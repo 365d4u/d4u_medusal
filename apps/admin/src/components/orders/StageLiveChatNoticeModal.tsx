@@ -854,7 +854,7 @@ export function StageLiveChatNoticeModal({
                         htmlFor="notice-send-live-chat-checkbox"
                         className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-[#0B0B0B] cursor-pointer dark:text-foreground"
                       >
-                        <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-600" />
+                        <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-600 dark:bg-emerald-400" />
                         <span>{t('发送至 Live Chat', 'Send to Live Chat')}</span>
                         <span
                           className="font-mono font-medium text-muted-foreground"
@@ -891,7 +891,7 @@ export function StageLiveChatNoticeModal({
                           htmlFor="notice-send-live-chat-checkbox"
                           className="flex items-center gap-1.5 text-xs font-semibold text-[#0B0B0B] cursor-pointer dark:text-foreground"
                         >
-                          <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-600" />
+                          <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-600 dark:bg-emerald-400" />
                           <span>
                             {t(
                               '发送至 Live Chat（该客户关联多个官网账号，请选择本次接收邮箱）',
@@ -910,7 +910,7 @@ export function StageLiveChatNoticeModal({
                         >
                           <SelectTrigger
                             id="notice-recipient-select"
-                            className="h-9 bg-[#FFFFFF] border-[#E5E2DC] text-xs font-mono"
+                            className="h-9 bg-background border-border text-xs font-mono"
                             data-testid="notice-recipient-select"
                           >
                             <SelectValue
@@ -947,7 +947,7 @@ export function StageLiveChatNoticeModal({
                   </div>
                 ) : (
                   <div className="flex items-start gap-2.5">
-                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
                     <div className="space-y-1 text-xs">
                       <p
                         className="font-semibold text-[#0B0B0B] dark:text-foreground"
@@ -1020,7 +1020,7 @@ export function StageLiveChatNoticeModal({
                           {isNoAccount && canSendEmailOnly ? (
                             <span
                               data-testid="notice-email-only-badge"
-                              className="rounded-full border border-[#0B0B0B] bg-[#0B0B0B] px-2 py-0.5 text-[10px] font-medium text-white"
+                              className="rounded-full border border-primary bg-primary px-2 py-0.5 text-[10px] font-medium text-primary-foreground"
                             >
                               {t('自动附免登录进度页链接', 'Includes login-free progress link')}
                             </span>
@@ -1068,7 +1068,7 @@ export function StageLiveChatNoticeModal({
                           placeholder={t('输入收件邮箱地址', 'Recipient email address')}
                           aria-label={t('邮件通知收件邮箱', 'Notification recipient email')}
                           data-testid="notice-recipient-email-input"
-                          className="h-8 border-[#E5E2DC] bg-[#FFFFFF] font-mono text-xs text-[#0B0B0B] disabled:bg-[#F1EFEA] disabled:text-muted-foreground"
+                          className="h-8 border-border bg-background font-mono text-xs text-foreground disabled:bg-muted disabled:text-muted-foreground"
                         />
                       </div>
                     ) : null}
@@ -1096,7 +1096,7 @@ export function StageLiveChatNoticeModal({
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
-                      <CheckCircle2 className="h-4 w-4 text-emerald-700 shrink-0" />
+                      <CheckCircle2 className="h-4 w-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
                       <span className="text-sm font-semibold text-[#0B0B0B] dark:text-foreground">
                         {t('阶段通知已提交', 'Stage Notice Submitted')}
                       </span>
@@ -1131,7 +1131,7 @@ export function StageLiveChatNoticeModal({
                     <button
                       type="button"
                       onClick={() => setSentReceipt(null)}
-                      className="text-xs font-medium text-muted-foreground underline-offset-4 hover:text-[#0B0B0B] hover:underline cursor-pointer"
+                      className="text-xs font-medium text-muted-foreground underline-offset-4 hover:text-foreground hover:underline cursor-pointer"
                       data-testid="notice-receipt-compose-again"
                     >
                       {t('继续发送其他阶段', 'Send Another Stage')}
@@ -1161,11 +1161,11 @@ export function StageLiveChatNoticeModal({
                   {sentReceipt.emailDelivery ? (
                     <div
                       data-testid="notice-receipt-email-row"
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E5E2DC] bg-[#F7F6F3] px-3 py-2 text-xs"
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/60 px-3 py-2 text-xs"
                     >
                       <div className="flex flex-wrap items-center gap-2 min-w-0">
-                        <Mail className="h-3.5 w-3.5 shrink-0 text-[#0B0B0B]" />
-                        <span className="font-mono text-[#0B0B0B]">
+                        <Mail className="h-3.5 w-3.5 shrink-0 text-foreground" />
+                        <span className="font-mono text-foreground">
                           {sentReceipt.emailDelivery.recipient_email}
                         </span>
                         {sentReceipt.emailDelivery.email_edited ? (
@@ -1190,7 +1190,7 @@ export function StageLiveChatNoticeModal({
                           onClick={() =>
                             void handleRetryEmailDelivery(sentReceipt.emailDelivery!.id)
                           }
-                          className="h-7 border-red-200 bg-[#FFFFFF] px-2.5 text-[11px] text-red-700 hover:bg-red-50"
+                          className="h-7 border-red-200 bg-background px-2.5 text-[11px] text-red-700 hover:bg-red-50 dark:border-red-800/70 dark:text-red-300 dark:hover:bg-red-950/60"
                           data-testid="notice-receipt-email-retry-btn"
                         >
                           {retryingEmailId === sentReceipt.emailDelivery.id ? (
@@ -1208,7 +1208,7 @@ export function StageLiveChatNoticeModal({
                   {sentReceipt.sendLiveChat &&
                   sentReceipt.chatStatus === 'failed' &&
                   sentReceipt.deliveryId ? (
-                    <div className="flex items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
+                    <div className="flex items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800 dark:border-red-800/70 dark:bg-red-950/50 dark:text-red-200">
                       <span>
                         {t(
                           'Live Chat 发送未完成，可点击右侧按钮重试发送。',
@@ -1221,7 +1221,7 @@ export function StageLiveChatNoticeModal({
                         variant="outline"
                         disabled={Boolean(retryingDeliveryId)}
                         onClick={() => void handleRetryNotice(sentReceipt.deliveryId!)}
-                        className="h-7 border-red-300 bg-[#FFFFFF] text-red-700 hover:bg-red-50 text-xs"
+                        className="h-7 border-red-300 bg-background text-red-700 hover:bg-red-50 dark:border-red-800/70 dark:text-red-300 dark:hover:bg-red-950/60 text-xs"
                       >
                         <RotateCcw className="h-3 w-3" />
                         {t('一键重试', 'Retry')}
@@ -1256,7 +1256,7 @@ export function StageLiveChatNoticeModal({
                           <Button
                             type="button"
                             size="sm"
-                            className="h-8 bg-[#0B0B0B] text-white hover:bg-[#0B0B0B]/90 text-xs"
+                            className="h-8 bg-primary text-primary-foreground hover:bg-primary/90 text-xs"
                             onClick={() =>
                               void copyToClipboard(
                                 sentReceipt.noticeUrl!,
@@ -1278,7 +1278,7 @@ export function StageLiveChatNoticeModal({
                             type="button"
                             size="sm"
                             variant="outline"
-                            className="h-8 border-[#0B0B0B] bg-[#FFFFFF] text-[#0B0B0B] hover:bg-[#F7F6F3] text-xs"
+                            className="h-8 border-primary bg-background text-foreground hover:bg-muted text-xs"
                             onClick={() =>
                               void copyToClipboard(
                                 buildNoticeMessageWithLink(
@@ -1311,7 +1311,7 @@ export function StageLiveChatNoticeModal({
                   ) : sentReceipt.sendLiveChat &&
                     sentReceipt.chatStatus === 'sent' &&
                     sentReceipt.deliveryId ? (
-                    <div className="flex items-center justify-between gap-2 rounded-lg border border-[#E5E2DC] bg-[#F7F6F3] px-3 py-2 text-xs">
+                    <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/60 px-3 py-2 text-xs">
                       <span className="text-muted-foreground">
                         {t(
                           'Live Chat 已送达，可立即生成 7 天聊天直达短链。',
@@ -1321,7 +1321,7 @@ export function StageLiveChatNoticeModal({
                       <Button
                         type="button"
                         size="sm"
-                        className="h-7 bg-[#0B0B0B] text-white hover:bg-[#0B0B0B]/90 text-xs"
+                        className="h-7 bg-primary text-primary-foreground hover:bg-primary/90 text-xs"
                         disabled={Boolean(issuingLinkDeliveryId)}
                         onClick={() => void handleIssueReceiptLink()}
                       >
@@ -1344,12 +1344,12 @@ export function StageLiveChatNoticeModal({
                   className="rounded-xl border-2 border-[#0B0B0B] bg-[#FFFFFF] p-4 space-y-2.5 dark:border-primary dark:bg-background"
                 >
                   <div className="flex items-center gap-2 text-sm font-semibold text-[#0B0B0B] dark:text-foreground">
-                    <CheckCircle2 className="h-4 w-4 text-emerald-700" />
+                    <CheckCircle2 className="h-4 w-4 text-emerald-700 dark:text-emerald-400" />
                     <span>{t('免登录进度链接已生成', 'Login-Free Progress Link Ready')}</span>
                   </div>
-                  <div className="flex flex-col gap-2 rounded-lg border border-[#E5E2DC] bg-[#F7F6F3] px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="flex flex-col gap-2 rounded-lg border border-border bg-muted/60 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between">
                     <span
-                      className="break-all font-mono text-xs font-semibold text-[#0B0B0B]"
+                      className="break-all font-mono text-xs font-semibold text-foreground"
                       data-testid="notice-fallback-url"
                     >
                       {fallbackReceipt.shareUrl}
@@ -1358,7 +1358,7 @@ export function StageLiveChatNoticeModal({
                       <Button
                         type="button"
                         size="sm"
-                        className="h-7 bg-[#0B0B0B] text-white hover:bg-[#0B0B0B]/90 text-xs"
+                        className="h-7 bg-primary text-primary-foreground hover:bg-primary/90 text-xs"
                         onClick={() =>
                           void copyToClipboard(
                             fallbackReceipt.shareUrl,
@@ -1379,7 +1379,7 @@ export function StageLiveChatNoticeModal({
                         type="button"
                         size="sm"
                         variant="outline"
-                        className="h-7 border-[#E5E2DC] bg-[#FFFFFF] text-xs"
+                        className="h-7 border-border bg-background text-xs"
                         onClick={() =>
                           void copyToClipboard(
                             fallbackReceipt.message,
@@ -1434,7 +1434,7 @@ export function StageLiveChatNoticeModal({
                               <button
                                 type="button"
                                 onClick={handleClearMedia}
-                                className="text-muted-foreground hover:text-[#0B0B0B] hover:underline underline-offset-2 cursor-pointer"
+                                className="text-muted-foreground hover:text-foreground hover:underline underline-offset-2 cursor-pointer"
                                 data-testid="notice-clear-media-btn"
                               >
                                 {t('清空', 'Clear')}
@@ -1447,7 +1447,7 @@ export function StageLiveChatNoticeModal({
 
                     {availableStages.length === 0 ? (
                       <div
-                        className="rounded-lg border border-dashed border-[#E5E2DC] bg-[#F7F6F3] px-4 py-6 text-center text-xs text-muted-foreground"
+                        className="rounded-lg border border-dashed border-border bg-muted/60 px-4 py-6 text-center text-xs text-muted-foreground"
                         data-testid="notice-no-media-empty"
                       >
                         <ImageIcon className="mx-auto mb-1.5 h-5 w-5 text-muted-foreground/60" />
@@ -1494,8 +1494,8 @@ export function StageLiveChatNoticeModal({
                                     aria-pressed={active}
                                     className={
                                       active
-                                        ? 'rounded-md border border-[#0B0B0B] bg-[#0B0B0B] px-2 py-0.5 font-mono text-[11px] font-semibold text-white cursor-pointer'
-                                        : 'rounded-md border border-[#E5E2DC] bg-[#FFFFFF] px-2 py-0.5 font-mono text-[11px] font-medium text-[#0B0B0B] hover:border-[#0B0B0B] cursor-pointer'
+                                        ? 'rounded-md border border-primary bg-primary px-2 py-0.5 font-mono text-[11px] font-semibold text-primary-foreground cursor-pointer'
+                                        : 'rounded-md border border-border bg-background px-2 py-0.5 font-mono text-[11px] font-medium text-foreground hover:border-foreground cursor-pointer'
                                     }
                                   >
                                     V{ver.version_no}
@@ -1511,7 +1511,7 @@ export function StageLiveChatNoticeModal({
                             data-testid="notice-duplicate-reminder"
                             className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-950 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-200"
                           >
-                            <Clock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700" />
+                            <Clock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700 dark:text-amber-400" />
                             <span>
                               {t(
                                 `该阶段 V${priorNotice.version_no} 已于 ${formatDateTime(priorNotice.created_at, locale)} 由 ${priorNotice.operator_name || '运营人员'} 发送过，确认无误后仍可再次发送。`,
@@ -1545,13 +1545,13 @@ export function StageLiveChatNoticeModal({
                                   data-sendable={media.sendable_to_live_chat ? 'true' : 'false'}
                                   className={`group relative overflow-hidden rounded-lg border text-left transition-colors ${
                                     disabled
-                                      ? 'cursor-not-allowed border-[#E5E2DC] bg-[#F7F6F3] opacity-55'
+                                      ? 'cursor-not-allowed border-border bg-muted opacity-55'
                                       : checked
-                                        ? 'cursor-pointer border-2 border-[#0B0B0B] bg-[#FFFFFF] dark:border-primary'
-                                        : 'cursor-pointer border-[#E5E2DC] bg-[#FFFFFF] hover:border-[#0B0B0B]/60'
+                                        ? 'cursor-pointer border-2 border-primary bg-card'
+                                        : 'cursor-pointer border-border bg-card hover:border-foreground/60'
                                   }`}
                                 >
-                                  <div className="relative aspect-[4/3] w-full overflow-hidden bg-[#F5F4F1]">
+                                  <div className="relative aspect-[4/3] w-full overflow-hidden bg-muted">
                                     {media.media_type === 'video' ? (
                                       <div className="flex h-full w-full flex-col items-center justify-center gap-1 bg-[#141414] text-white">
                                         <span className="flex h-8 w-8 items-center justify-center rounded-full bg-white/15">
@@ -1580,10 +1580,10 @@ export function StageLiveChatNoticeModal({
                                       aria-hidden="true"
                                       className={`absolute right-1.5 top-1.5 flex h-5 w-5 items-center justify-center rounded border transition-colors ${
                                         disabled
-                                          ? 'border-[#D4D0C8] bg-[#EAE7E0] text-muted-foreground'
+                                          ? 'border-border bg-muted text-muted-foreground'
                                           : checked
-                                            ? 'border-[#0B0B0B] bg-[#0B0B0B] text-white'
-                                            : 'border-[#0B0B0B]/40 bg-[#FFFFFF] text-transparent'
+                                            ? 'border-primary bg-primary text-primary-foreground'
+                                            : 'border-foreground/40 bg-background text-transparent'
                                       }`}
                                     >
                                       <Check className="h-3 w-3" />
@@ -1627,7 +1627,7 @@ export function StageLiveChatNoticeModal({
                               setMessageDirty(false)
                               resetRequestId()
                             }}
-                            className="text-[11px] font-medium text-muted-foreground hover:text-[#0B0B0B] hover:underline underline-offset-2 cursor-pointer"
+                            className="text-[11px] font-medium text-muted-foreground hover:text-foreground hover:underline underline-offset-2 cursor-pointer"
                             data-testid="notice-reset-template-btn"
                           >
                             {t('恢复该阶段默认话术', 'Reset to Stage Default')}
@@ -1652,7 +1652,7 @@ export function StageLiveChatNoticeModal({
                           '输入发给客户的英文通知文案...',
                           'Write the English progress update for the customer...'
                         )}
-                        className="border-[#E5E2DC] bg-[#FFFFFF] text-xs leading-relaxed focus-visible:ring-[#0B0B0B]/20"
+                        className="border-border bg-background text-xs leading-relaxed focus-visible:ring-ring/20"
                         data-testid="notice-message-textarea"
                       />
                     </section>
@@ -1685,7 +1685,7 @@ export function StageLiveChatNoticeModal({
                     type="button"
                     disabled={loading}
                     onClick={() => void loadNotices({ initializeSelection: false })}
-                    className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-[#0B0B0B] cursor-pointer"
+                    className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground cursor-pointer"
                     data-testid="notice-history-refresh-btn"
                   >
                     <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} />
@@ -1696,7 +1696,7 @@ export function StageLiveChatNoticeModal({
                 {/* Live Chat 记录 */}
                 {data.notices.length === 0 && emailDeliveries.length === 0 ? (
                   <div
-                    className="rounded-lg border border-dashed border-[#E5E2DC] bg-[#F7F6F3] px-4 py-4 text-center text-xs text-muted-foreground"
+                    className="rounded-lg border border-dashed border-border bg-muted/60 px-4 py-4 text-center text-xs text-muted-foreground"
                     data-testid="notice-history-empty"
                   >
                     {t('暂无阶段通知发送记录', 'No stage notices sent yet.')}
@@ -1774,7 +1774,7 @@ export function StageLiveChatNoticeModal({
                                     variant="outline"
                                     disabled={Boolean(retryingDeliveryId)}
                                     onClick={() => void handleRetryNotice(notice.delivery_id)}
-                                    className="h-7 border-red-200 bg-[#FFFFFF] px-2.5 text-[11px] text-red-700 hover:bg-red-50"
+                                    className="h-7 border-red-200 bg-background px-2.5 text-[11px] text-red-700 hover:bg-red-50 dark:border-red-800/70 dark:text-red-300 dark:hover:bg-red-950/60"
                                     data-testid={`notice-retry-btn-${notice.delivery_id}`}
                                   >
                                     {isRetrying ? (
@@ -1795,13 +1795,13 @@ export function StageLiveChatNoticeModal({
                                     variant="outline"
                                     disabled={Boolean(issuingLinkDeliveryId)}
                                     onClick={() => void handleCopyHistoryNoticeLink(notice)}
-                                    className="h-7 border-[#E5E2DC] bg-[#FFFFFF] px-2.5 text-[11px] text-[#0B0B0B] hover:border-[#0B0B0B]"
+                                    className="h-7 border-border bg-background px-2.5 text-[11px] text-foreground hover:border-foreground"
                                     data-testid={`notice-history-link-btn-${notice.delivery_id}`}
                                   >
                                     {isIssuingLink ? (
                                       <Loader2 className="h-3 w-3 animate-spin" />
                                     ) : linkCopied ? (
-                                      <Check className="h-3 w-3 text-emerald-700" />
+                                      <Check className="h-3 w-3 text-emerald-700 dark:text-emerald-400" />
                                     ) : (
                                       <Link2 className="h-3 w-3" />
                                     )}
@@ -1883,7 +1883,7 @@ export function StageLiveChatNoticeModal({
                                     variant="outline"
                                     disabled={Boolean(retryingEmailId)}
                                     onClick={() => void handleRetryEmailDelivery(mail.id)}
-                                    className="h-7 border-red-200 bg-[#FFFFFF] px-2.5 text-[11px] text-red-700 hover:bg-red-50"
+                                    className="h-7 border-red-200 bg-background px-2.5 text-[11px] text-red-700 hover:bg-red-50 dark:border-red-800/70 dark:text-red-300 dark:hover:bg-red-950/60"
                                     data-testid={`notice-email-retry-btn-${mail.id}`}
                                   >
                                     {isRetrying ? (
@@ -1928,7 +1928,7 @@ export function StageLiveChatNoticeModal({
               variant="outline"
               disabled={submitting}
               onClick={() => onOpenChange(false)}
-              className="border-[#E5E2DC]"
+              className="border-border"
               data-testid="notice-modal-close-btn"
             >
               {sentReceipt || fallbackReceipt ? t('完成', 'Done') : t('取消', 'Cancel')}
@@ -1943,8 +1943,8 @@ export function StageLiveChatNoticeModal({
                 onClick={() => void handleFallbackProgressLink()}
                 className={
                   canSendEmailOnly
-                    ? 'border-[#E5E2DC] bg-[#FFFFFF] text-[#0B0B0B] hover:border-[#0B0B0B]'
-                    : 'bg-[#0B0B0B] text-white hover:bg-[#0B0B0B]/90 dark:bg-primary dark:text-primary-foreground'
+                    ? 'border-border bg-background text-foreground hover:border-foreground'
+                    : 'bg-primary text-primary-foreground hover:bg-primary/90'
                 }
                 data-testid="notice-fallback-link-btn"
               >

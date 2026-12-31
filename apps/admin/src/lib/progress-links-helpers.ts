@@ -788,25 +788,25 @@ export function translateProgressItemStatus(
       return {
         zh: '待确认',
         en: 'Pending',
-        className: 'border-zinc-300 bg-zinc-50 text-zinc-700',
+        className: 'border-zinc-300 bg-zinc-50 text-zinc-700 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-300',
       }
     case 'confirmed_unpaid':
       return {
         zh: '已确认待付',
         en: 'Confirmed · Unpaid',
-        className: 'border-amber-300 bg-amber-50 text-amber-800',
+        className: 'border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/60 dark:text-amber-300',
       }
     case 'confirmed_no_payment':
       return {
         zh: '已确认 ($0)',
         en: 'Approved ($0)',
-        className: 'border-emerald-300 bg-emerald-50 text-emerald-800',
+        className: 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800/70 dark:bg-emerald-950/60 dark:text-emerald-300',
       }
     case 'paid':
       return {
         zh: '已付款',
         en: 'Paid',
-        className: 'border-emerald-400 bg-emerald-100 text-emerald-900',
+        className: 'border-emerald-400 bg-emerald-100 text-emerald-900 dark:border-emerald-700/80 dark:bg-emerald-950/80 dark:text-emerald-200',
       }
   }
 }

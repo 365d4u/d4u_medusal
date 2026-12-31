@@ -597,7 +597,7 @@ function AllOrdersContent() {
                   kpiCounts.openCardsBuckets.length > 0 ? (
                     <>
                       {t('分币种待收', 'Pending')}{' '}
-                      <span className="text-emerald-700 font-medium">
+                      <span className="text-emerald-700 dark:text-emerald-400 font-medium">
                         {formatCurrencyBucketsSummary(kpiCounts.openCardsBuckets)}
                       </span>
                     </>
@@ -803,7 +803,7 @@ function AllOrdersContent() {
             <Skeleton className="h-12 w-full" />
           </div>
         ) : loadError ? (
-          <div className="p-10 text-center text-xs text-red-700">{loadError}</div>
+          <div className="p-10 text-center text-xs text-red-700 dark:text-red-400">{loadError}</div>
         ) : rows.length === 0 ? (
           <div className="p-12 text-center text-sm text-muted-foreground">
             {t('当前筛选条件下暂无匹配订单。', 'No orders match the current filters.')}

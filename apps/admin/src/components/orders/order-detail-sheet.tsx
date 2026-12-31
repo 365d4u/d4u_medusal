@@ -723,13 +723,13 @@ export function OrderDetailSheet({
                             {t('解锁所需金额', 'Unlock Amount')}:{' '}
                             {formatMoney(st.unlock_threshold_cents, customDetail.order.currency_code)}
                             {st.is_underfunded_after_repricing && (
-                              <span className="text-amber-700 ml-1.5">
+                              <span className="text-amber-700 dark:text-amber-400 ml-1.5">
                                 ({t('改价后不足', 'Underfunded after repricing')})
                               </span>
                             )}
                           </div>
                           {!st.is_already_unlocked && st.blocking_reasons.length > 0 && (
-                            <div className="text-[11px] text-amber-700">
+                            <div className="text-[11px] text-amber-700 dark:text-amber-400">
                               {st.blocking_reasons
                                 .map(r => translateBlockingReason(r, locale))
                                 .join(' · ')}
@@ -919,7 +919,7 @@ export function OrderDetailSheet({
                     </div>
                   </>
                 ) : (
-                  <div className="text-xs text-amber-700 font-medium">
+                  <div className="text-xs text-amber-700 dark:text-amber-400 font-medium">
                     {t('该订单金额未定价或缺失精度（待核对）', 'Order amounts unpriced / pending audit')}
                   </div>
                 )}
@@ -1107,7 +1107,7 @@ export function OrderDetailSheet({
                 </div>
               ) : nativeStatus === 'error' ? (
                 <div
-                  className="rounded-lg border border-red-200 bg-red-50 p-3.5 text-xs text-red-700 flex items-center justify-between gap-2"
+                  className="rounded-lg border border-red-200 bg-red-50 p-3.5 text-xs text-red-700 dark:border-red-800/70 dark:bg-red-950/60 dark:text-red-300 flex items-center justify-between gap-2"
                   data-testid="native-order-error"
                 >
                   <div className="flex items-start gap-2">

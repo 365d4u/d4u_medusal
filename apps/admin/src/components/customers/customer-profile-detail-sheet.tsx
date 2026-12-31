@@ -757,7 +757,7 @@ export function CustomerProfileDetailSheet({
                           <Link
                             key={mode}
                             href={buildCustomerOrdersHref(profile.customer_no, mode)}
-                            className={style + ' transition-colors hover:border-[#0b0b0b]'}
+                            className={style + ' transition-colors hover:border-foreground'}
                             data-testid={testId}
                           >
                             {card}

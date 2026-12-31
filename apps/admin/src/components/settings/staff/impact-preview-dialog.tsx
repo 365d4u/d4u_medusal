@@ -290,7 +290,7 @@ export function ImpactPreviewDialog({
             onClick={onClose}
             disabled={submitting}
             data-testid="preview-cancel-btn"
-            className="border-[#E5E2DC] bg-[#FFFFFF] text-[#0B0B0B] hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+            className="border-border bg-background text-foreground hover:bg-muted"
           >
             {t('返回修改', 'Back to Edit')}
           </Button>

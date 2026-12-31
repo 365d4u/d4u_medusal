@@ -802,7 +802,7 @@ export function StageMediaManager({
                                 disabled={isAnyVisibilityBusy || isUploading}
                                 onClick={() => void handleDelete(media)}
                                 data-testid={`stage-media-delete-btn-${media.id}`}
-                                className="rounded border border-[#E5E2DC] bg-white p-1.5 text-[#0B0B0B] disabled:opacity-50"
+                                className="rounded border border-border bg-background p-1.5 text-foreground hover:bg-muted disabled:opacity-50"
                               >
                                 <Trash2 className="h-3 w-3" />
                               </button>

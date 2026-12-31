@@ -1328,7 +1328,7 @@ export function VariantInventoryPanel({
                                     </div>
                                   ) : (
                                     <div
-                                      className="text-[11px] text-amber-700"
+                                      className="text-[11px] text-amber-700 dark:text-amber-400"
                                       data-testid={`stock-level-uninitialized-${v.id}-${loc.id}`}
                                     >
                                       {t('未建库位', 'Not initialized at this location')}
@@ -1419,7 +1419,7 @@ export function VariantInventoryPanel({
               />
               {isEditingSharedOption && (
                 <p
-                  className="text-xs text-amber-700"
+                  className="text-xs text-amber-700 dark:text-amber-400"
                   data-testid="option-shared-rename-locked"
                 >
                   {t(

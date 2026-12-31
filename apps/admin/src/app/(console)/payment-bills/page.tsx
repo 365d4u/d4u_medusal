@@ -1761,7 +1761,7 @@ function PaymentBillsContent() {
                                 <Link
                                   key={ord.order_id}
                                   href={`/unified-orders?openId=${encodeURIComponent(ord.order_id)}`}
-                                  className="inline-flex items-center rounded border border-[#E5E2DC] bg-[#F7F6F3] px-1.5 py-0 font-mono text-[10px] font-medium text-foreground"
+                                  className="inline-flex items-center rounded border border-border bg-muted px-1.5 py-0 font-mono text-[10px] font-medium text-foreground"
                                 >
                                   {ord.order_no}
                                 </Link>

@@ -272,7 +272,7 @@ export function PaymentPoolBar({
   const pct = computePaymentProgressPercent(netMinor, totalMinor)
   if (pct === null || minorDigits === null || minorDigits === undefined) {
     return (
-      <div className="min-w-[140px] max-w-[190px] text-xs text-amber-700 font-medium">
+      <div className="min-w-[140px] max-w-[190px] text-xs text-amber-700 dark:text-amber-400 font-medium">
         {unpricedLabel}
       </div>
     )
@@ -307,7 +307,7 @@ export function PaymentPoolBar({
         />
       </div>
       {typeof refundedMinor === 'number' && refundedMinor > 0 && (
-        <div className="text-[10px] text-amber-700 tabular-nums">
+        <div className="text-[10px] text-amber-700 dark:text-amber-400 tabular-nums">
           {refundedLabelPrefix}{' '}
           {formatMinorAmount(refundedMinor, currencyCode, minorDigits, { compactWhole: true })}
         </div>

@@ -275,11 +275,11 @@ export function TrackingCatalogFeedsPanel({
   return (
     <div className="space-y-6" data-testid="catalog-feeds-panel">
       {/* Header Bar */}
-      <Card className="border-[#E5E5E5] bg-white shadow-none">
+      <Card className="border-border bg-card shadow-none">
         <CardContent className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
           <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-base font-semibold text-[#0B0B0B]">
+              <h2 className="text-base font-semibold text-foreground">
                 {t('三平台商品目录订阅', 'Catalog Feed Subscriptions')}
               </h2>
               {!caps.canRefresh && (
@@ -289,7 +289,7 @@ export function TrackingCatalogFeedsPanel({
                 </Badge>
               )}
             </div>
-            <p className="text-xs leading-relaxed text-zinc-600">
+            <p className="text-xs leading-relaxed text-muted-foreground">
               {t(
                 '复制各平台公开商品目录链接填入广告后台，并通过下方体检清单及时补齐缺失主图或价格的商品。',
                 'Copy each platform feed URL into your ad catalog manager and use the audit checklist below to fix missing images or prices.'
@@ -303,7 +303,7 @@ export function TrackingCatalogFeedsPanel({
               size="sm"
               disabled={!caps.canRefresh || refreshingFeeds}
               onClick={() => void handleRefreshFeeds()}
-              className="bg-[#0B0B0B] text-white hover:bg-[#0B0B0B]/90 disabled:bg-zinc-200 disabled:text-zinc-500"
+              className="bg-primary text-primary-foreground hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground"
               title={
                 caps.canRefresh
                   ? t('重新生成全部平台商品目录并同步官网订阅链接', 'Regenerate all platform feeds and sync storefront URLs')
@@ -340,7 +340,7 @@ export function TrackingCatalogFeedsPanel({
               variant="outline"
               size="sm"
               onClick={() => void loadStatus()}
-              className="shrink-0 bg-white"
+              className="shrink-0 bg-background"
               data-testid="catalog-feeds-status-retry-btn"
             >
               <RefreshCw className="h-3.5 w-3.5" />
@@ -354,7 +354,7 @@ export function TrackingCatalogFeedsPanel({
       {statusLoad === 'loading' && platforms.length === 0 ? (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-3" data-testid="catalog-feeds-loading">
           {CATALOG_FEED_PLATFORMS.map(platform => (
-            <Card key={platform} className="border-[#E5E5E5] bg-white shadow-none">
+            <Card key={platform} className="border-border bg-card shadow-none">
               <CardContent className="space-y-3 p-4">
                 <Skeleton className="h-5 w-36" />
                 <Skeleton className="h-16 w-full" />
@@ -384,18 +384,18 @@ export function TrackingCatalogFeedsPanel({
                 key={platform}
                 className={
                   isSelected
-                    ? 'flex flex-col justify-between border-[#0B0B0B] bg-white shadow-none'
-                    : 'flex flex-col justify-between border-[#E5E5E5] bg-white shadow-none'
+                    ? 'flex flex-col justify-between border-primary bg-card shadow-none'
+                    : 'flex flex-col justify-between border-border bg-card shadow-none'
                 }
                 data-testid={`catalog-feed-card-${platform}`}
               >
                 <CardHeader className="space-y-2 pb-3">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <CardTitle className="text-sm font-semibold text-[#0B0B0B]">
+                      <CardTitle className="text-sm font-semibold text-foreground">
                         {isEn ? meta.nameEn : meta.nameZh}
                       </CardTitle>
-                      <CardDescription className="mt-0.5 text-xs text-zinc-600">
+                      <CardDescription className="mt-0.5 text-xs text-muted-foreground">
                         {isEn ? meta.subtitleEn : meta.subtitleZh}
                       </CardDescription>
                     </div>
@@ -415,28 +415,28 @@ export function TrackingCatalogFeedsPanel({
                   <div className="space-y-3.5">
                     {/* Metrics */}
                     <div className="grid grid-cols-3 gap-2">
-                      <div className="rounded-lg border border-[#E5E5E5] bg-[#F6F6F6] px-2.5 py-2">
-                        <div className="text-[11px] text-zinc-600">{t('收录条目', 'Items')}</div>
+                      <div className="rounded-lg border border-border bg-muted px-2.5 py-2">
+                        <div className="text-[11px] text-muted-foreground">{t('收录条目', 'Items')}</div>
                         <div
-                          className="mt-0.5 text-lg font-semibold text-[#0B0B0B] tabular-nums"
+                          className="mt-0.5 text-lg font-semibold text-foreground tabular-nums"
                           data-testid={`catalog-feed-items-${platform}`}
                         >
                           {info ? formatLocaleNumber(info.item_count, locale) : '—'}
                         </div>
                       </div>
-                      <div className="rounded-lg border border-[#E5E5E5] bg-[#F6F6F6] px-2.5 py-2">
-                        <div className="text-[11px] text-zinc-600">{t('收录商品', 'Products')}</div>
+                      <div className="rounded-lg border border-border bg-muted px-2.5 py-2">
+                        <div className="text-[11px] text-muted-foreground">{t('收录商品', 'Products')}</div>
                         <div
-                          className="mt-0.5 text-lg font-semibold text-[#0B0B0B] tabular-nums"
+                          className="mt-0.5 text-lg font-semibold text-foreground tabular-nums"
                           data-testid={`catalog-feed-products-${platform}`}
                         >
                           {info ? formatLocaleNumber(info.product_count, locale) : '—'}
                         </div>
                       </div>
-                      <div className="rounded-lg border border-[#E5E5E5] bg-[#F6F6F6] px-2.5 py-2">
-                        <div className="text-[11px] text-zinc-600">{t('已排除', 'Excluded')}</div>
+                      <div className="rounded-lg border border-border bg-muted px-2.5 py-2">
+                        <div className="text-[11px] text-muted-foreground">{t('已排除', 'Excluded')}</div>
                         <div
-                          className="mt-0.5 text-lg font-semibold text-[#0B0B0B] tabular-nums"
+                          className="mt-0.5 text-lg font-semibold text-foreground tabular-nums"
                           data-testid={`catalog-feed-excluded-${platform}`}
                         >
                           {info ? formatLocaleNumber(info.excluded_count, locale) : '—'}
@@ -447,12 +447,12 @@ export function TrackingCatalogFeedsPanel({
                     {/* Canonical Feed URL + One-Click Copy */}
                     <div className="space-y-2">
                       <div className="space-y-1">
-                        <div className="text-[11px] font-medium text-zinc-600">
+                        <div className="text-[11px] font-medium text-muted-foreground">
                           {t('标准现货目录链接', 'Standard Feed URL')}
                         </div>
-                        <div className="flex items-center gap-1.5 rounded-lg border border-[#E5E5E5] bg-[#F6F6F6] px-2.5 py-1.5">
+                        <div className="flex items-center gap-1.5 rounded-lg border border-border bg-muted px-2.5 py-1.5">
                           <code
-                            className="min-w-0 flex-1 truncate font-mono text-[11px] text-[#0B0B0B]"
+                            className="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground"
                             title={defaultUrl}
                             data-testid={`catalog-feed-url-${platform}`}
                           >
@@ -464,12 +464,12 @@ export function TrackingCatalogFeedsPanel({
                             size="sm"
                             disabled={!defaultUrl}
                             onClick={() => void handleCopyUrl(defaultCopyKey, defaultUrl)}
-                            className="h-7 shrink-0 border-[#E5E5E5] bg-white px-2 text-xs text-[#0B0B0B]"
+                            className="h-7 shrink-0 border-border bg-background px-2 text-xs text-foreground"
                             data-testid={`catalog-feed-copy-${platform}`}
                           >
                             {copiedKey === defaultCopyKey ? (
                               <>
-                                <Check className="h-3 w-3 text-emerald-700" />
+                                <Check className="h-3 w-3 text-emerald-700 dark:text-emerald-400" />
                                 {t('已复制', 'Copied')}
                               </>
                             ) : (
@@ -485,12 +485,12 @@ export function TrackingCatalogFeedsPanel({
                       {/* Optional Custom-Included URL for Meta & Pinterest */}
                       {customUrl && (
                         <div className="space-y-1">
-                          <div className="text-[11px] font-medium text-zinc-600">
+                          <div className="text-[11px] font-medium text-muted-foreground">
                             {t('含预估价定制款链接', 'With Estimated Custom URL')}
                           </div>
-                          <div className="flex items-center gap-1.5 rounded-lg border border-[#E5E5E5] bg-[#F6F6F6] px-2.5 py-1.5">
+                          <div className="flex items-center gap-1.5 rounded-lg border border-border bg-muted px-2.5 py-1.5">
                             <code
-                              className="min-w-0 flex-1 truncate font-mono text-[11px] text-[#0B0B0B]"
+                              className="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground"
                               title={customUrl}
                               data-testid={`catalog-feed-custom-url-${platform}`}
                             >
@@ -501,12 +501,12 @@ export function TrackingCatalogFeedsPanel({
                               variant="outline"
                               size="sm"
                               onClick={() => void handleCopyUrl(customCopyKey, customUrl)}
-                              className="h-7 shrink-0 border-[#E5E5E5] bg-white px-2 text-xs text-[#0B0B0B]"
+                              className="h-7 shrink-0 border-border bg-background px-2 text-xs text-foreground"
                               data-testid={`catalog-feed-copy-custom-${platform}`}
                             >
                               {copiedKey === customCopyKey ? (
                                 <>
-                                  <Check className="h-3 w-3 text-emerald-700" />
+                                  <Check className="h-3 w-3 text-emerald-700 dark:text-emerald-400" />
                                   {t('已复制', 'Copied')}
                                 </>
                               ) : (
@@ -524,7 +524,7 @@ export function TrackingCatalogFeedsPanel({
                     {/* Top Exclusion Breakdown Badges */}
                     {topReasons.length > 0 && (
                       <div className="space-y-1.5">
-                        <div className="text-[11px] font-medium text-zinc-600">
+                        <div className="text-[11px] font-medium text-muted-foreground">
                           {t('主要排除原因', 'Top Exclusion Reasons')}
                         </div>
                         <div className="flex flex-wrap gap-1.5">
@@ -544,11 +544,11 @@ export function TrackingCatalogFeedsPanel({
                   </div>
 
                   {/* Card Footer: Last Generated + Inspect Button */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E5E5E5] pt-3 text-[11px] text-zinc-600">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3 text-[11px] text-muted-foreground">
                     <div className="space-y-0.5">
                       <div>
                         {t('更新于：', 'Generated: ')}
-                        <span className="font-medium text-[#0B0B0B]">
+                        <span className="font-medium text-foreground">
                           {info?.generated_at ? formatDateTime(info.generated_at, locale) : '—'}
                         </span>
                       </div>
@@ -563,8 +563,8 @@ export function TrackingCatalogFeedsPanel({
                       onClick={() => handleSelectPlatform(platform)}
                       className={
                         isSelected
-                          ? 'h-7 bg-[#0B0B0B] px-2.5 text-xs text-white hover:bg-[#0B0B0B]/90'
-                          : 'h-7 border-[#E5E5E5] bg-white px-2.5 text-xs text-[#0B0B0B]'
+                          ? 'h-7 bg-primary px-2.5 text-xs text-primary-foreground hover:bg-primary/90'
+                          : 'h-7 border-border bg-background px-2.5 text-xs text-foreground'
                       }
                       data-testid={`catalog-feed-inspect-${platform}`}
                     >
@@ -579,17 +579,17 @@ export function TrackingCatalogFeedsPanel({
       )}
 
       {/* Audit & Sample Preview Controls */}
-      <Card className="border-[#E5E5E5] bg-white shadow-none" data-testid="catalog-audit-controls">
+      <Card className="border-border bg-card shadow-none" data-testid="catalog-audit-controls">
         <CardContent className="space-y-4 p-4">
           <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs font-medium text-zinc-600">
+              <span className="text-xs font-medium text-muted-foreground">
                 {t('体检平台：', 'Platform:')}
               </span>
               <div
                 role="group"
                 aria-label={t('选择商品目录平台', 'Select catalog feed platform')}
-                className="inline-flex flex-wrap items-center rounded-lg border border-[#E5E5E5] bg-[#F6F6F6] p-0.5"
+                className="inline-flex flex-wrap items-center rounded-lg border border-border bg-muted p-0.5"
               >
                 {CATALOG_FEED_PLATFORMS.map(platform => {
                   const meta = CATALOG_FEED_PLATFORM_META[platform]
@@ -603,8 +603,8 @@ export function TrackingCatalogFeedsPanel({
                       data-testid={`catalog-audit-platform-${platform}`}
                       className={
                         active
-                          ? 'rounded-md bg-[#0B0B0B] px-3 py-1 text-xs font-medium text-white cursor-pointer'
-                          : 'rounded-md px-3 py-1 text-xs font-medium text-zinc-600 hover:text-[#0B0B0B] cursor-pointer'
+                          ? 'rounded-md bg-primary px-3 py-1 text-xs font-medium text-primary-foreground cursor-pointer'
+                          : 'rounded-md px-3 py-1 text-xs font-medium text-muted-foreground hover:text-foreground cursor-pointer'
                       }
                     >
                       {isEn ? meta.nameEn : meta.nameZh}
@@ -627,8 +627,8 @@ export function TrackingCatalogFeedsPanel({
                   htmlFor="catalog-include-custom-switch"
                   className={
                     supportsCustom
-                      ? 'text-xs font-medium text-[#0B0B0B] cursor-pointer'
-                      : 'text-xs font-medium text-zinc-400'
+                      ? 'text-xs font-medium text-foreground cursor-pointer'
+                      : 'text-xs font-medium text-muted-foreground/60'
                   }
                 >
                   {t('包含预估价定制商品', 'Include Estimated Custom Products')}
@@ -636,7 +636,7 @@ export function TrackingCatalogFeedsPanel({
               </div>
               {!supportsCustom && (
                 <span
-                  className="text-[11px] text-zinc-500"
+                  className="text-[11px] text-muted-foreground"
                   data-testid="catalog-google-custom-hint"
                 >
                   {t('Google 仅收录现货标品', 'Google supports ready-to-ship only')}
@@ -651,29 +651,29 @@ export function TrackingCatalogFeedsPanel({
               className="grid grid-cols-2 gap-2.5 sm:grid-cols-4"
               data-testid="catalog-audit-health-strip"
             >
-              <div className="rounded-lg border border-[#E5E5E5] bg-[#F6F6F6] px-3 py-2">
-                <div className="text-[11px] text-zinc-600">{t('主图完整率', 'Image Coverage')}</div>
-                <div className="mt-0.5 text-base font-semibold text-[#0B0B0B] tabular-nums">
+              <div className="rounded-lg border border-border bg-muted px-3 py-2">
+                <div className="text-[11px] text-muted-foreground">{t('主图完整率', 'Image Coverage')}</div>
+                <div className="mt-0.5 text-base font-semibold text-foreground tabular-nums">
                   {formatCatalogFeedHealthPercent(auditReport.health.image_rate)}
                 </div>
               </div>
-              <div className="rounded-lg border border-[#E5E5E5] bg-[#F6F6F6] px-3 py-2">
-                <div className="text-[11px] text-zinc-600">{t('多图商品占比', 'Multi-Image Rate')}</div>
-                <div className="mt-0.5 text-base font-semibold text-[#0B0B0B] tabular-nums">
+              <div className="rounded-lg border border-border bg-muted px-3 py-2">
+                <div className="text-[11px] text-muted-foreground">{t('多图商品占比', 'Multi-Image Rate')}</div>
+                <div className="mt-0.5 text-base font-semibold text-foreground tabular-nums">
                   {formatCatalogFeedHealthPercent(auditReport.health.multi_image_rate)}
                 </div>
               </div>
-              <div className="rounded-lg border border-[#E5E5E5] bg-[#F6F6F6] px-3 py-2">
-                <div className="text-[11px] text-zinc-600">
+              <div className="rounded-lg border border-border bg-muted px-3 py-2">
+                <div className="text-[11px] text-muted-foreground">
                   {t('类目归类完整率', 'Category Coverage')}
                 </div>
-                <div className="mt-0.5 text-base font-semibold text-[#0B0B0B] tabular-nums">
+                <div className="mt-0.5 text-base font-semibold text-foreground tabular-nums">
                   {formatCatalogFeedHealthPercent(auditReport.health.category_coverage)}
                 </div>
               </div>
-              <div className="rounded-lg border border-[#E5E5E5] bg-[#F6F6F6] px-3 py-2">
-                <div className="text-[11px] text-zinc-600">{t('特价促销条目', 'On-Sale Offers')}</div>
-                <div className="mt-0.5 text-base font-semibold text-[#0B0B0B] tabular-nums">
+              <div className="rounded-lg border border-border bg-muted px-3 py-2">
+                <div className="text-[11px] text-muted-foreground">{t('特价促销条目', 'On-Sale Offers')}</div>
+                <div className="mt-0.5 text-base font-semibold text-foreground tabular-nums">
                   {formatLocaleNumber(auditReport.health.sale_count, locale)}
                 </div>
               </div>
@@ -698,7 +698,7 @@ export function TrackingCatalogFeedsPanel({
               variant="outline"
               size="sm"
               onClick={() => void loadDetails()}
-              className="shrink-0 bg-white"
+              className="shrink-0 bg-background"
             >
               <RefreshCw className="h-3.5 w-3.5" />
               {t('重试', 'Retry')}
@@ -708,12 +708,12 @@ export function TrackingCatalogFeedsPanel({
       )}
 
       {/* Excluded Products Audit Table */}
-      <Card className="border-[#E5E5E5] bg-white shadow-none" data-testid="catalog-excluded-card">
-        <CardHeader className="border-b border-[#E5E5E5] pb-3">
+      <Card className="border-border bg-card shadow-none" data-testid="catalog-excluded-card">
+        <CardHeader className="border-b border-border pb-3">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="space-y-0.5">
               <div className="flex flex-wrap items-center gap-2">
-                <CardTitle className="text-base font-semibold text-[#0B0B0B]">
+                <CardTitle className="text-base font-semibold text-foreground">
                   {t('已排除商品清单', 'Excluded Products Audit')}
                 </CardTitle>
                 {auditReport && (
@@ -722,7 +722,7 @@ export function TrackingCatalogFeedsPanel({
                   </Badge>
                 )}
               </div>
-              <CardDescription className="text-xs text-zinc-600">
+              <CardDescription className="text-xs text-muted-foreground">
                 {t(
                   '以下商品暂未收录进当前目录，运营可按原因补齐主图、美元售价或上架状态。',
                   'These products are excluded from the selected feed. Fix missing images, USD prices, or publish status to include them.'
@@ -734,7 +734,7 @@ export function TrackingCatalogFeedsPanel({
               <div className="w-full sm:w-56">
                 <Select value={reasonFilter} onValueChange={setReasonFilter}>
                   <SelectTrigger
-                    className="h-8 border-[#E5E5E5] bg-white text-xs"
+                    className="h-8 border-border bg-background text-xs"
                     data-testid="catalog-excluded-reason-filter"
                   >
                     <SelectValue />
@@ -767,11 +767,11 @@ export function TrackingCatalogFeedsPanel({
               className="flex flex-col items-center justify-center gap-2 py-10 text-center"
               data-testid="catalog-excluded-empty"
             >
-              <CheckCircle2 className="h-6 w-6 text-emerald-700" />
-              <p className="text-sm font-medium text-[#0B0B0B]">
+              <CheckCircle2 className="h-6 w-6 text-emerald-700 dark:text-emerald-400" />
+              <p className="text-sm font-medium text-foreground">
                 {t('当前筛选条件下暂无已排除商品', 'No excluded products for this view')}
               </p>
-              <p className="text-xs text-zinc-600">
+              <p className="text-xs text-muted-foreground">
                 {t(
                   '符合条件的商品均已顺利收录进当前平台商品目录。',
                   'Eligible products are cleanly included in this platform catalog.'
@@ -782,17 +782,17 @@ export function TrackingCatalogFeedsPanel({
             <div className="w-full overflow-x-auto">
               <Table data-testid="catalog-excluded-table">
                 <TableHeader>
-                  <TableRow className="border-[#E5E5E5] bg-[#F6F6F6] hover:bg-[#F6F6F6]">
-                    <TableHead className="min-w-[180px] text-xs font-semibold text-[#0B0B0B]">
+                  <TableRow className="border-border bg-muted hover:bg-muted">
+                    <TableHead className="min-w-[180px] text-xs font-semibold text-foreground">
                       {t('商品标题', 'Product Title')}
                     </TableHead>
-                    <TableHead className="min-w-[150px] text-xs font-semibold text-[#0B0B0B]">
+                    <TableHead className="min-w-[150px] text-xs font-semibold text-foreground">
                       {t('商品标识 (Handle)', 'Handle')}
                     </TableHead>
-                    <TableHead className="min-w-[150px] text-xs font-semibold text-[#0B0B0B]">
+                    <TableHead className="min-w-[150px] text-xs font-semibold text-foreground">
                       {t('排除原因', 'Reason')}
                     </TableHead>
-                    <TableHead className="min-w-[220px] text-xs font-semibold text-[#0B0B0B]">
+                    <TableHead className="min-w-[220px] text-xs font-semibold text-foreground">
                       {t('原因说明', 'Detail')}
                     </TableHead>
                   </TableRow>
@@ -801,13 +801,13 @@ export function TrackingCatalogFeedsPanel({
                   {filteredExcluded.map(item => (
                     <TableRow
                       key={`${item.product_id}-${item.reason}`}
-                      className="border-[#E5E5E5]"
+                      className="border-border"
                       data-testid={`catalog-excluded-row-${item.product_id}`}
                     >
-                      <TableCell className="text-xs font-medium text-[#0B0B0B]">
+                      <TableCell className="text-xs font-medium text-foreground">
                         {item.title || '—'}
                       </TableCell>
-                      <TableCell className="font-mono text-xs text-zinc-600">
+                      <TableCell className="font-mono text-xs text-muted-foreground">
                         {item.handle || '—'}
                       </TableCell>
                       <TableCell>
@@ -815,7 +815,7 @@ export function TrackingCatalogFeedsPanel({
                           {translateCatalogFeedExclusionReason(item.reason, locale)}
                         </Badge>
                       </TableCell>
-                      <TableCell className="text-xs text-zinc-600">{item.detail || '—'}</TableCell>
+                      <TableCell className="text-xs text-muted-foreground">{item.detail || '—'}</TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
@@ -826,16 +826,16 @@ export function TrackingCatalogFeedsPanel({
       </Card>
 
       {/* Sample Output Items Preview Table */}
-      <Card className="border-[#E5E5E5] bg-white shadow-none" data-testid="catalog-sample-card">
-        <CardHeader className="border-b border-[#E5E5E5] pb-3">
+      <Card className="border-border bg-card shadow-none" data-testid="catalog-sample-card">
+        <CardHeader className="border-b border-border pb-3">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="space-y-0.5">
               <div className="flex flex-wrap items-center gap-2">
-                <CardTitle className="text-base font-semibold text-[#0B0B0B]">
+                <CardTitle className="text-base font-semibold text-foreground">
                   {t('抽样条目预览', 'Sample Feed Items')}
                 </CardTitle>
                 {sampleData && (
-                  <Badge variant="outline" className="border-[#E5E5E5] text-[#0B0B0B] tabular-nums">
+                  <Badge variant="outline" className="border-border text-foreground tabular-nums">
                     {t(
                       `展示 ${formatLocaleNumber(sampleData.items.length, locale)} / 共 ${formatLocaleNumber(sampleData.item_count, locale)} 条`,
                       `Showing ${formatLocaleNumber(sampleData.items.length, locale)} of ${formatLocaleNumber(sampleData.item_count, locale)}`
@@ -843,7 +843,7 @@ export function TrackingCatalogFeedsPanel({
                   </Badge>
                 )}
               </div>
-              <CardDescription className="text-xs text-zinc-600">
+              <CardDescription className="text-xs text-muted-foreground">
                 {t(
                   '预览最终推送给广告平台的商品条目，核对主图、商品与规格编号、售价特价、库存与投放分组标签。',
                   'Preview final catalog entries sent to ad platforms, including thumbnails, IDs, pricing, stock status, and campaign labels.'
@@ -852,7 +852,7 @@ export function TrackingCatalogFeedsPanel({
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
-              <Label htmlFor="catalog-sample-limit" className="text-xs text-zinc-600">
+              <Label htmlFor="catalog-sample-limit" className="text-xs text-muted-foreground">
                 {t('抽样数量', 'Rows')}
               </Label>
               <Select
@@ -861,7 +861,7 @@ export function TrackingCatalogFeedsPanel({
               >
                 <SelectTrigger
                   id="catalog-sample-limit"
-                  className="h-8 w-24 border-[#E5E5E5] bg-white text-xs"
+                  className="h-8 w-24 border-border bg-background text-xs"
                   data-testid="catalog-sample-limit-select"
                 >
                   <SelectValue />
@@ -890,11 +890,11 @@ export function TrackingCatalogFeedsPanel({
               className="flex flex-col items-center justify-center gap-2 py-10 text-center"
               data-testid="catalog-sample-empty"
             >
-              <PackageCheck className="h-6 w-6 text-zinc-400" />
-              <p className="text-sm font-medium text-[#0B0B0B]">
+              <PackageCheck className="h-6 w-6 text-muted-foreground" />
+              <p className="text-sm font-medium text-foreground">
                 {t('当前目录暂无可预览条目', 'No sample items available')}
               </p>
-              <p className="text-xs text-zinc-600">
+              <p className="text-xs text-muted-foreground">
                 {t(
                   '请先检查上方已排除商品清单，确认已上架商品具备有效主图与美元售价。',
                   'Check the excluded products audit above to verify published products have valid images and USD pricing.'
@@ -905,23 +905,23 @@ export function TrackingCatalogFeedsPanel({
             <div className="w-full overflow-x-auto">
               <Table data-testid="catalog-sample-table">
                 <TableHeader>
-                  <TableRow className="border-[#E5E5E5] bg-[#F6F6F6] hover:bg-[#F6F6F6]">
-                    <TableHead className="w-[64px] text-xs font-semibold text-[#0B0B0B]">
+                  <TableRow className="border-border bg-muted hover:bg-muted">
+                    <TableHead className="w-[64px] text-xs font-semibold text-foreground">
                       {t('主图', 'Image')}
                     </TableHead>
-                    <TableHead className="min-w-[180px] text-xs font-semibold text-[#0B0B0B]">
+                    <TableHead className="min-w-[180px] text-xs font-semibold text-foreground">
                       {t('id / item_group_id', 'id / item_group_id')}
                     </TableHead>
-                    <TableHead className="min-w-[200px] text-xs font-semibold text-[#0B0B0B]">
+                    <TableHead className="min-w-[200px] text-xs font-semibold text-foreground">
                       {t('商品标题', 'Title')}
                     </TableHead>
-                    <TableHead className="min-w-[120px] text-xs font-semibold text-[#0B0B0B]">
+                    <TableHead className="min-w-[120px] text-xs font-semibold text-foreground">
                       {t('价格 / 特价', 'Price / Sale')}
                     </TableHead>
-                    <TableHead className="min-w-[100px] text-xs font-semibold text-[#0B0B0B]">
+                    <TableHead className="min-w-[100px] text-xs font-semibold text-foreground">
                       {t('库存状态', 'Availability')}
                     </TableHead>
-                    <TableHead className="min-w-[240px] text-xs font-semibold text-[#0B0B0B]">
+                    <TableHead className="min-w-[240px] text-xs font-semibold text-foreground">
                       {t('投放分组标签 (custom_label_0..4)', 'Campaign Labels (custom_label_0..4)')}
                     </TableHead>
                   </TableRow>
@@ -933,7 +933,7 @@ export function TrackingCatalogFeedsPanel({
                     return (
                       <TableRow
                         key={item.id}
-                        className="border-[#E5E5E5]"
+                        className="border-border"
                         data-testid={`catalog-sample-row-${item.id}`}
                       >
                         <TableCell>
@@ -944,10 +944,10 @@ export function TrackingCatalogFeedsPanel({
                               width={44}
                               height={44}
                               loading="lazy"
-                              className="h-11 w-11 rounded-md border border-[#E5E5E5] bg-[#F6F6F6] object-cover"
+                              className="h-11 w-11 rounded-md border border-border bg-muted object-cover"
                             />
                           ) : (
-                            <div className="flex h-11 w-11 items-center justify-center rounded-md border border-[#E5E5E5] bg-[#F6F6F6] text-zinc-400">
+                            <div className="flex h-11 w-11 items-center justify-center rounded-md border border-border bg-muted text-muted-foreground">
                               <ImageOff className="h-4 w-4" />
                             </div>
                           )}
@@ -955,8 +955,8 @@ export function TrackingCatalogFeedsPanel({
 
                         <TableCell className="align-top">
                           <div className="space-y-1 font-mono text-[11px]">
-                            <div className="font-medium text-[#0B0B0B] break-all">{item.id}</div>
-                            <div className="text-zinc-500 break-all">{item.item_group_id}</div>
+                            <div className="font-medium text-foreground break-all">{item.id}</div>
+                            <div className="text-muted-foreground break-all">{item.item_group_id}</div>
                           </div>
                         </TableCell>
 
@@ -967,16 +967,16 @@ export function TrackingCatalogFeedsPanel({
                                 href={safeHref}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1 text-xs font-medium text-[#0B0B0B] hover:underline"
+                                className="inline-flex items-center gap-1 text-xs font-medium text-foreground hover:underline"
                               >
                                 <span>{item.title}</span>
-                                <ExternalLink className="h-3 w-3 shrink-0 text-zinc-400" />
+                                <ExternalLink className="h-3 w-3 shrink-0 text-muted-foreground" />
                               </a>
                             ) : (
-                              <div className="text-xs font-medium text-[#0B0B0B]">{item.title}</div>
+                              <div className="text-xs font-medium text-foreground">{item.title}</div>
                             )}
                             {(item.color || item.size || item.material) && (
-                              <div className="text-[11px] text-zinc-500">
+                              <div className="text-[11px] text-muted-foreground">
                                 {[item.color, item.size, item.material].filter(Boolean).join(' · ')}
                               </div>
                             )}
@@ -986,15 +986,15 @@ export function TrackingCatalogFeedsPanel({
                         <TableCell className="align-top tabular-nums">
                           {item.sale_price ? (
                             <div className="space-y-0.5">
-                              <div className="text-xs font-semibold text-[#0B0B0B]">
+                              <div className="text-xs font-semibold text-foreground">
                                 {item.sale_price}
                               </div>
-                              <div className="text-[11px] text-zinc-400 line-through">
+                              <div className="text-[11px] text-muted-foreground line-through">
                                 {item.price}
                               </div>
                             </div>
                           ) : (
-                            <div className="text-xs font-medium text-[#0B0B0B]">{item.price}</div>
+                            <div className="text-xs font-medium text-foreground">{item.price}</div>
                           )}
                         </TableCell>
 

@@ -143,7 +143,7 @@ export function OptionProductsDialog({
                     type="button"
                     size="sm"
                     variant="outline"
-                    className="shrink-0 border-stone-300 text-xs hover:bg-[#0b0b0b] hover:text-white dark:border-zinc-700"
+                    className="shrink-0 border-border text-xs hover:bg-primary hover:text-primary-foreground"
                     onClick={() => {
                       onOpenChange(false)
                       onOpenProduct(prod.id)

@@ -161,7 +161,7 @@ function LegacyArchiveContent() {
     return (
       <Card className="max-w-xl">
         <CardHeader>
-          <div className="flex items-center gap-2 text-amber-700">
+          <div className="flex items-center gap-2 text-amber-700 dark:text-amber-400">
             <ShieldAlert className="h-5 w-5" />
             <CardTitle className="text-base">
               {t('无历史归档访问权限', 'Legacy Archive Access Denied')}
@@ -238,7 +238,7 @@ function LegacyArchiveContent() {
                   <Skeleton className="h-10 w-full" />
                 </div>
               ) : wpError ? (
-                <div className="p-6 text-center text-xs text-red-700 space-y-2">
+                <div className="p-6 text-center text-xs text-red-700 dark:text-red-400 space-y-2">
                   <div className="flex items-center justify-center gap-1.5">
                     <AlertTriangle className="h-4 w-4" />
                     <span>{wpError}</span>
@@ -363,7 +363,7 @@ function LegacyArchiveContent() {
                   <Skeleton className="h-10 w-full" />
                 </div>
               ) : invError ? (
-                <div className="p-6 text-center text-xs text-red-700 space-y-2">
+                <div className="p-6 text-center text-xs text-red-700 dark:text-red-400 space-y-2">
                   <div className="flex items-center justify-center gap-1.5">
                     <AlertTriangle className="h-4 w-4" />
                     <span>{invError}</span>

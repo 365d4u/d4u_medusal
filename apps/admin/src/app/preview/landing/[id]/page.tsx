@@ -18,26 +18,26 @@ export default async function LandingPreviewHandoffPage(props: {
 
   if (!isValidLandingDraftId(draftId)) {
     return (
-      <main className="min-h-screen bg-[#FFFFFF] text-[#111111] flex items-center justify-center px-4 py-12">
-        <div className="w-full max-w-[440px] rounded-xl border border-[#E5E5E5] bg-[#FFFFFF] p-7 sm:p-8 space-y-4">
-          <div className="flex items-center justify-between border-b border-[#E5E5E5] pb-4">
-            <span className="text-[15px] font-semibold tracking-[0.08em] uppercase text-[#0B0B0B]">
+      <main className="min-h-screen bg-background text-foreground flex items-center justify-center px-4 py-12">
+        <div className="w-full max-w-[440px] rounded-xl border border-border bg-card p-7 sm:p-8 space-y-4">
+          <div className="flex items-center justify-between border-b border-border pb-4">
+            <span className="text-[15px] font-semibold tracking-[0.08em] uppercase text-foreground">
               365D4U
             </span>
-            <span className="inline-flex items-center rounded-full bg-[#F6F6F6] border border-[#E5E5E5] px-3 py-1 text-[11px] font-medium text-[#111111]">
+            <span className="inline-flex items-center rounded-full bg-muted border border-border px-3 py-1 text-[11px] font-medium text-foreground">
               受保护预览
             </span>
           </div>
-          <h1 className="text-[20px] font-semibold tracking-[-0.01em] text-[#0B0B0B]">
+          <h1 className="text-[20px] font-semibold tracking-[-0.01em] text-foreground">
             预览链接无效
           </h1>
-          <p className="text-[14px] leading-relaxed text-[#444444]">
+          <p className="text-[14px] leading-relaxed text-muted-foreground">
             未识别到有效的落地页预览标识，请检查链接是否完整。
           </p>
           <div className="pt-2">
             <a
               href={withBasePath('/')}
-              className="inline-flex items-center justify-center rounded-full bg-[#111111] px-5 py-2.5 text-[13px] font-medium text-[#FFFFFF] no-underline hover:bg-[#2B2B2B] transition-colors"
+              className="inline-flex items-center justify-center rounded-full bg-primary px-5 py-2.5 text-[13px] font-medium text-primary-foreground no-underline hover:bg-primary/90 transition-colors"
             >
               返回运营后台
             </a>

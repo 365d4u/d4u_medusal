@@ -643,7 +643,7 @@ export function CommsChannelsTab({
           {/* Mode: Dry Run */}
           {smsDraft.provider_mode === 'dry_run' && (
             <div className="flex items-start gap-2.5 rounded-lg border border-[#E5E2DC] bg-[#FAF9F6] px-4 py-3 text-xs text-foreground dark:border-zinc-800 dark:bg-zinc-900">
-              <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
+              <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700 dark:text-emerald-400" />
               <div>
                 <div className="font-medium">
                   {t('模拟测试模式已选中', 'Simulation Mode Active')}

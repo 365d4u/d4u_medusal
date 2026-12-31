@@ -486,9 +486,9 @@ export function CommsTestSendDialog({
                   {result.status === 'failed' || result.status === 'suppressed' ? (
                     <AlertTriangle className="h-4 w-4 text-red-600" />
                   ) : result.status === 'dry_run' ? (
-                    <ShieldCheck className="h-4 w-4 text-emerald-700" />
+                    <ShieldCheck className="h-4 w-4 text-emerald-700 dark:text-emerald-400" />
                   ) : (
-                    <CheckCircle2 className="h-4 w-4 text-emerald-700" />
+                    <CheckCircle2 className="h-4 w-4 text-emerald-700 dark:text-emerald-400" />
                   )}
                   <span>{t('测试结果', 'Test Result')}</span>
                 </div>

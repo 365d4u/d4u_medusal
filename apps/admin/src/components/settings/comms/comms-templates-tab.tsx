@@ -827,7 +827,7 @@ export function CommsTemplatesTab({
                             data-testid={`comms-var-chip-${varName}`}
                             className={`rounded-md border border-[#E5E2DC] bg-[#FAF9F6] px-2 py-1 font-mono text-[11px] text-foreground transition-colors dark:border-zinc-800 dark:bg-zinc-900 ${
                               canManage
-                                ? 'cursor-pointer hover:border-[#0B0B0B] hover:bg-white dark:hover:border-zinc-500'
+                                ? 'cursor-pointer hover:border-foreground hover:bg-background dark:hover:bg-muted'
                                 : 'cursor-default opacity-80'
                             }`}
                           >

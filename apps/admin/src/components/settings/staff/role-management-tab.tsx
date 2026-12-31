@@ -525,7 +525,7 @@ export function RoleManagementTab({
                   variant="outline"
                   size="sm"
                   onClick={() => handleSelectRole(roles[0])}
-                  className="border-[#E5E2DC] bg-[#FFFFFF] text-xs"
+                  className="border-border bg-background text-xs"
                 >
                   {t(`查看「${roles[0].name}」`, `Open "${roles[0].name}"`)}
                 </Button>
@@ -534,7 +534,7 @@ export function RoleManagementTab({
                 type="button"
                 size="sm"
                 onClick={handleStartCreate}
-                className="bg-[#0B0B0B] text-xs text-[#FFFFFF] hover:bg-zinc-800"
+                className="bg-primary text-xs text-primary-foreground hover:bg-primary/90"
               >
                 <Plus className="h-3.5 w-3.5" />
                 {t('新建自定义角色', 'Create Custom Role')}
@@ -568,7 +568,7 @@ export function RoleManagementTab({
                       disabled={previewing || mutationsPaused}
                       onClick={() => onRequestDeleteRole(selectedRole)}
                       data-testid="role-delete-btn"
-                      className="h-8 border-red-200 bg-[#FFFFFF] text-xs text-red-700 hover:bg-red-50 hover:text-red-800 dark:border-red-900/60 dark:bg-zinc-950 dark:text-red-400"
+                      className="h-8 border-red-200 bg-background text-xs text-red-700 hover:bg-red-50 hover:text-red-800 dark:border-red-800/70 dark:text-red-300 dark:hover:bg-red-950/60 dark:hover:text-red-200"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                       {t('删除角色', 'Delete')}
@@ -582,7 +582,7 @@ export function RoleManagementTab({
                       disabled={previewing}
                       onClick={handleResetDraft}
                       data-testid="role-reset-btn"
-                      className="h-8 border-[#E5E2DC] bg-[#FFFFFF] text-xs text-[#0B0B0B] hover:bg-[#F7F6F3]"
+                      className="h-8 border-border bg-background text-xs text-foreground hover:bg-muted"
                     >
                       <RotateCcw className="h-3.5 w-3.5" />
                       {t('还原', 'Reset')}
@@ -614,7 +614,7 @@ export function RoleManagementTab({
                   data-testid="role-conflict-banner"
                 >
                   <div className="flex items-start gap-2">
-                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700 dark:text-amber-400" />
                     <span>{conflictBanner}</span>
                   </div>
                   <Button
@@ -623,7 +623,7 @@ export function RoleManagementTab({
                     variant="outline"
                     onClick={onReloadWorkspace}
                     data-testid="role-conflict-refresh-btn"
-                    className="h-7 shrink-0 border-amber-400 bg-[#FFFFFF] text-xs text-amber-950 hover:bg-amber-100"
+                    className="h-7 shrink-0 border-amber-400 bg-background text-xs text-amber-950 hover:bg-amber-100 dark:border-amber-700 dark:text-amber-200 dark:hover:bg-amber-950"
                   >
                     <RefreshCw className="h-3.5 w-3.5" />
                     {t('刷新并合并最新数据', 'Refresh & Merge')}
@@ -654,15 +654,15 @@ export function RoleManagementTab({
                           {conflict.label}
                         </div>
                         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 text-[11px]">
-                          <div className="rounded border border-[#E5E2DC] bg-[#F7F6F3] p-2">
-                            <div className="text-zinc-500">{t('您的修改：', 'Your edit:')}</div>
-                            <div className="mt-0.5 font-medium text-[#0B0B0B]">
+                          <div className="rounded border border-border bg-muted p-2">
+                            <div className="text-muted-foreground">{t('您的修改：', 'Your edit:')}</div>
+                            <div className="mt-0.5 font-medium text-foreground">
                               {conflict.localDisplay}
                             </div>
                           </div>
-                          <div className="rounded border border-[#E5E2DC] bg-[#F7F6F3] p-2">
-                            <div className="text-zinc-500">{t('远端最新：', 'Server latest:')}</div>
-                            <div className="mt-0.5 font-medium text-[#0B0B0B]">
+                          <div className="rounded border border-border bg-muted p-2">
+                            <div className="text-muted-foreground">{t('远端最新：', 'Server latest:')}</div>
+                            <div className="mt-0.5 font-medium text-foreground">
                               {conflict.remoteDisplay}
                             </div>
                           </div>
@@ -674,7 +674,7 @@ export function RoleManagementTab({
                             variant="outline"
                             onClick={() => handleResolveConflict(conflict.field, 'remote')}
                             data-testid={`role-conflict-use-remote-${conflict.field}`}
-                            className="h-7 border-[#E5E2DC] bg-[#FFFFFF] text-[11px]"
+                            className="h-7 border-border bg-background text-[11px]"
                           >
                             {t('采用远端最新', 'Use Server Value')}
                           </Button>
@@ -683,7 +683,7 @@ export function RoleManagementTab({
                             size="sm"
                             onClick={() => handleResolveConflict(conflict.field, 'local')}
                             data-testid={`role-conflict-keep-local-${conflict.field}`}
-                            className="h-7 bg-[#0B0B0B] text-[11px] text-[#FFFFFF] hover:bg-zinc-800"
+                            className="h-7 bg-primary text-[11px] text-primary-foreground hover:bg-primary/90"
                           >
                             {t('保留我的修改', 'Keep My Edit')}
                           </Button>

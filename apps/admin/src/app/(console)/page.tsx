@@ -328,7 +328,7 @@ function PaymentBillsFocusedDashboard() {
             {billsSlice.loading ? (
               <Skeleton className="h-9 w-28" />
             ) : billsSlice.error ? (
-              <div className="text-xs text-red-700 py-1">{billsSlice.error}</div>
+              <div className="text-xs text-red-700 dark:text-red-400 py-1">{billsSlice.error}</div>
             ) : summary ? (
               <>
                 <div className="flex items-baseline gap-2.5 tabular-nums">
@@ -362,7 +362,7 @@ function PaymentBillsFocusedDashboard() {
             {billsSlice.loading ? (
               <Skeleton className="h-9 w-16" />
             ) : billsSlice.error ? (
-              <div className="text-xs text-red-700 py-1">{billsSlice.error}</div>
+              <div className="text-xs text-red-700 dark:text-red-400 py-1">{billsSlice.error}</div>
             ) : summary ? (
               <div
                 className={
@@ -387,7 +387,7 @@ function PaymentBillsFocusedDashboard() {
             {billsSlice.loading ? (
               <Skeleton className="h-9 w-24" />
             ) : billsSlice.error ? (
-              <div className="text-xs text-red-700 py-1">{billsSlice.error}</div>
+              <div className="text-xs text-red-700 dark:text-red-400 py-1">{billsSlice.error}</div>
             ) : summary ? (
               <div
                 className={
@@ -413,7 +413,7 @@ function PaymentBillsFocusedDashboard() {
               {standardKpi.loading ? (
                 <Skeleton className="h-9 w-16" />
               ) : standardKpi.error ? (
-                <div className="text-xs text-red-700 py-1">{standardKpi.error}</div>
+                <div className="text-xs text-red-700 dark:text-red-400 py-1">{standardKpi.error}</div>
               ) : (
                 <div className="text-3xl font-bold tracking-tight tabular-nums text-foreground">
                   {standardKpi.data?.pendingCount ?? '—'}
@@ -442,7 +442,7 @@ function PaymentBillsFocusedDashboard() {
               <Skeleton className="h-10 w-full" />
             </div>
           ) : billsSlice.error ? (
-            <div className="p-6 text-center text-xs text-red-700 space-y-2">
+            <div className="p-6 text-center text-xs text-red-700 dark:text-red-400 space-y-2">
               <div>{billsSlice.error}</div>
               <Button variant="outline" size="sm" onClick={() => void loadAll()}>
                 {t('重试', 'Retry')}
@@ -860,13 +860,13 @@ function LegacyWorkbenchDashboard() {
             {customKpi.loading ? (
               <Skeleton className="h-9 w-20" />
             ) : customKpi.error ? (
-              <div className="text-xs text-red-700 py-1">{customKpi.error}</div>
+              <div className="text-xs text-red-700 dark:text-red-400 py-1">{customKpi.error}</div>
             ) : customKpi.data ? (
               <>
                 <div className="text-3xl font-bold tracking-tight tabular-nums text-foreground">
                   {customKpi.data.activeCount}
                 </div>
-                <div className="text-xs text-emerald-700 tabular-nums">
+                <div className="text-xs text-emerald-700 dark:text-emerald-400 tabular-nums">
                   {t(
                     `最近 20 单中 ${customKpi.data.sampledStage2} 单处于 3D 阶段`,
                     `${customKpi.data.sampledStage2} of latest 20 in 3D stage`
@@ -887,7 +887,7 @@ function LegacyWorkbenchDashboard() {
             {standardKpi.loading ? (
               <Skeleton className="h-9 w-20" />
             ) : standardKpi.error ? (
-              <div className="text-xs text-red-700 py-1">{standardKpi.error}</div>
+              <div className="text-xs text-red-700 dark:text-red-400 py-1">{standardKpi.error}</div>
             ) : (
               <div className="text-3xl font-bold tracking-tight tabular-nums text-foreground">
                 {standardKpi.data?.pendingCount ?? '—'}
@@ -904,7 +904,7 @@ function LegacyWorkbenchDashboard() {
             {cardsKpi.loading ? (
               <Skeleton className="h-9 w-20" />
             ) : cardsKpi.error ? (
-              <div className="text-xs text-red-700 py-1">{cardsKpi.error}</div>
+              <div className="text-xs text-red-700 dark:text-red-400 py-1">{cardsKpi.error}</div>
             ) : cardsKpi.data ? (
               <>
                 <div className="text-3xl font-bold tracking-tight tabular-nums text-foreground">
@@ -918,7 +918,7 @@ function LegacyWorkbenchDashboard() {
                     cardsKpi.data.pendingBuckets.length > 0 ? (
                       <>
                         {t('分币种待收', 'Pending')}{' '}
-                        <span className="font-medium text-emerald-700">
+                        <span className="font-medium text-emerald-700 dark:text-emerald-400">
                           {formatCurrencyBucketsSummary(cardsKpi.data.pendingBuckets)}
                         </span>
                       </>
@@ -944,7 +944,7 @@ function LegacyWorkbenchDashboard() {
             {alertsKpi.loading ? (
               <Skeleton className="h-9 w-20" />
             ) : alertsKpi.error ? (
-              <div className="text-xs text-red-700 py-1">{alertsKpi.error}</div>
+              <div className="text-xs text-red-700 dark:text-red-400 py-1">{alertsKpi.error}</div>
             ) : alertsKpi.data ? (
               <>
                 <div className="text-3xl font-bold tracking-tight tabular-nums text-foreground">
@@ -1048,7 +1048,7 @@ function LegacyWorkbenchDashboard() {
               <Skeleton className="h-10 w-full" />
             </div>
           ) : recentSlice.error ? (
-            <div className="p-6 text-center text-xs text-red-700 space-y-2">
+            <div className="p-6 text-center text-xs text-red-700 dark:text-red-400 space-y-2">
               <div>{recentSlice.error}</div>
               <Button variant="outline" size="sm" onClick={() => void loadAll()}>
                 {t('重试', 'Retry')}

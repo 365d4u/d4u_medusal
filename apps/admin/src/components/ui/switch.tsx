@@ -35,7 +35,7 @@ const Switch = React.forwardRef<HTMLButtonElement, SwitchProps>(
         <span
           data-state={checked ? 'checked' : 'unchecked'}
           className={cn(
-            'pointer-events-none block h-4 w-4 rounded-full bg-background shadow-sm ring-0 transition-transform',
+            'pointer-events-none block h-4 w-4 rounded-full bg-white shadow-sm ring-0 transition-transform dark:bg-zinc-200 dark:data-[state=checked]:bg-[#0b0b0d]',
             checked ? 'translate-x-4' : 'translate-x-0'
           )}
         />

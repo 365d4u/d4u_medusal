@@ -961,7 +961,7 @@ function OrderProgressWorkbenchInner() {
       <div className="mx-auto max-w-xl py-10" data-testid="order-progress-forbidden">
         <div className="rounded-xl border border-[#E5E2DC] bg-[#FFFFFF] p-6 space-y-2 dark:border-border dark:bg-card">
           <div className="flex items-center gap-2 text-base font-semibold text-[#0B0B0B] dark:text-foreground">
-            <ShieldAlert className="h-5 w-5 text-amber-600" />
+            <ShieldAlert className="h-5 w-5 text-amber-600 dark:text-amber-400" />
             {t('无权访问订单推进', 'Access Restricted')}
           </div>
           <p className="text-sm text-muted-foreground">
@@ -1033,7 +1033,7 @@ function OrderProgressWorkbenchInner() {
             type="button"
             size="sm"
             variant="outline"
-            className="border-[#0B0B0B] bg-[#FFFFFF] text-[#0B0B0B] hover:bg-[#F7F6F3] dark:border-foreground dark:bg-background dark:text-foreground"
+            className="border-primary bg-background text-foreground hover:bg-muted"
             onClick={() => {
               setManualOpen(true)
               setManualCreateError(null)
@@ -1054,7 +1054,7 @@ function OrderProgressWorkbenchInner() {
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-sm font-semibold text-[#0B0B0B] dark:text-foreground">
-              <CheckCircle2 className="h-4 w-4 text-emerald-700" />
+              <CheckCircle2 className="h-4 w-4 text-emerald-700 dark:text-emerald-400" />
               <span>{t('推进短链已生成', 'Progress Short Link Ready')}</span>
               <span className="font-mono text-xs font-normal text-muted-foreground">
                 {generated.customerNo} · {generated.itemCount} {t('单', 'orders')}
@@ -1069,7 +1069,7 @@ function OrderProgressWorkbenchInner() {
               type="button"
               onClick={() => setGenerated(null)}
               aria-label={t('关闭结果栏', 'Dismiss result')}
-              className="rounded p-1 text-muted-foreground hover:bg-[#F7F6F3] hover:text-foreground cursor-pointer"
+              className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground cursor-pointer"
             >
               <X className="h-4 w-4" />
             </button>
@@ -1086,7 +1086,7 @@ function OrderProgressWorkbenchInner() {
               <Button
                 type="button"
                 size="sm"
-                className="bg-[#0B0B0B] text-white hover:bg-[#0B0B0B]/90"
+                className="bg-primary text-primary-foreground hover:bg-primary/90"
                 onClick={() =>
                   void copyText(
                     generatedShareUrl,
@@ -1107,7 +1107,7 @@ function OrderProgressWorkbenchInner() {
                 type="button"
                 size="sm"
                 variant="outline"
-                className="border-[#E5E2DC] bg-[#FFFFFF]"
+                className="border-border bg-background"
                 onClick={() =>
                   void copyText(
                     generatedMessage,
@@ -1129,7 +1129,7 @@ function OrderProgressWorkbenchInner() {
                 type="button"
                 size="sm"
                 variant="outline"
-                className="border-[#E5E2DC] bg-[#FFFFFF]"
+                className="border-border bg-background"
                 data-testid="generated-preview-link"
               >
                 <a href={generatedShareUrl} target="_blank" rel="noopener noreferrer">
@@ -1185,8 +1185,8 @@ function OrderProgressWorkbenchInner() {
               }}
               className={`inline-flex items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-medium transition-colors cursor-pointer ${
                 active
-                  ? 'border-[#0B0B0B] bg-[#0B0B0B] text-white dark:border-primary dark:bg-primary dark:text-primary-foreground'
-                  : 'border-[#E5E2DC] bg-[#FFFFFF] text-[#0B0B0B] hover:bg-[#F7F6F3] dark:border-border dark:bg-card dark:text-foreground'
+                  ? 'border-primary bg-primary text-primary-foreground'
+                  : 'border-border bg-card text-foreground hover:bg-muted'
               }`}
             >
               <span>{t(tab.labelZh, tab.labelEn)}</span>
@@ -1195,8 +1195,8 @@ function OrderProgressWorkbenchInner() {
                   data-testid={`progress-tab-count-${tab.key}`}
                   className={`rounded-full px-1.5 py-0.5 text-[11px] font-semibold tabular-nums leading-none ${
                     active
-                      ? 'bg-white/20 text-white'
-                      : 'bg-[#F7F6F3] text-[#0B0B0B] dark:bg-muted dark:text-foreground'
+                      ? 'bg-primary-foreground/20 text-primary-foreground'
+                      : 'bg-muted text-foreground'
                   }`}
                 >
                   {tab.count}
@@ -1231,14 +1231,14 @@ function OrderProgressWorkbenchInner() {
                     }}
                     className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors cursor-pointer ${
                       active
-                        ? 'border-[#0B0B0B] bg-[#0B0B0B] text-white dark:border-primary dark:bg-primary dark:text-primary-foreground'
-                        : 'border-[#E5E2DC] bg-[#FFFFFF] text-[#0B0B0B] hover:border-[#0B0B0B]/50 hover:bg-[#F7F6F3] dark:border-border dark:bg-card dark:text-foreground'
+                        ? 'border-primary bg-primary text-primary-foreground'
+                        : 'border-border bg-card text-foreground hover:border-foreground/50 hover:bg-muted'
                     }`}
                   >
                     <span>{t(opt.labelZh, opt.labelEn)}</span>
                     <span
                       className={`tabular-nums text-[11px] ${
-                        active ? 'text-white/80' : 'text-muted-foreground'
+                        active ? 'text-primary-foreground/75' : 'text-muted-foreground'
                       }`}
                     >
                       {bucketCount}
@@ -1378,7 +1378,7 @@ function OrderProgressWorkbenchInner() {
                           type="button"
                           size="sm"
                           variant="outline"
-                          className="h-7 border-[#E5E2DC] bg-[#FFFFFF] px-2.5 text-xs hover:border-[#0B0B0B]"
+                          className="h-7 border-border bg-background px-2.5 text-xs hover:border-foreground"
                           onClick={() => toggleSelectAllForCustomer(group)}
                           data-testid={`group-select-all-${group.customer_no}`}
                         >
@@ -1448,10 +1448,10 @@ function OrderProgressWorkbenchInner() {
                                 <img
                                   src={thumbUrl}
                                   alt={order.title}
-                                  className="h-12 w-12 shrink-0 rounded-lg border border-[#E5E2DC] bg-[#F5F4F1] p-0.5 object-contain"
+                                  className="h-12 w-12 shrink-0 rounded-lg border border-border bg-muted p-0.5 object-contain"
                                 />
                               ) : (
-                                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg border border-[#E5E2DC] bg-[#F7F6F3] text-muted-foreground">
+                                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg border border-border bg-muted text-muted-foreground">
                                   <Gem className="h-4 w-4" />
                                 </div>
                               )}
@@ -1469,7 +1469,7 @@ function OrderProgressWorkbenchInner() {
                                   </span>
                                   <span
                                     data-testid={`queue-order-bucket-${order.order_id}`}
-                                    className="inline-flex items-center rounded-full bg-[#0B0B0B] px-2 py-0.5 text-[11px] font-medium text-white tabular-nums"
+                                    className="inline-flex items-center rounded-full bg-primary px-2 py-0.5 text-[11px] font-medium text-primary-foreground tabular-nums"
                                   >
                                     {order.fulfillment_mode === 'standard' ? t('标品 · ', 'Standard · ') : null}
                                     {bucketLabel}
@@ -1572,10 +1572,10 @@ function OrderProgressWorkbenchInner() {
                                             t('短链已复制', 'Short link copied')
                                           )
                                         }
-                                        className="inline-flex items-center gap-1 rounded border border-[#E5E2DC] bg-[#FFFFFF] px-1.5 py-0.5 font-mono text-[11px] text-[#0B0B0B] hover:border-[#0B0B0B] cursor-pointer"
+                                        className="inline-flex items-center gap-1 rounded border border-border bg-background px-1.5 py-0.5 font-mono text-[11px] text-foreground hover:border-foreground cursor-pointer"
                                       >
                                         {copiedKey === `row-url-${order.order_id}` ? (
-                                          <Check className="h-3 w-3 text-emerald-700" />
+                                          <Check className="h-3 w-3 text-emerald-700 dark:text-emerald-400" />
                                         ) : (
                                           <Copy className="h-3 w-3 text-muted-foreground" />
                                         )}
@@ -1614,10 +1614,10 @@ function OrderProgressWorkbenchInner() {
                                             `Amount for ${order.order_no}`
                                           )}
                                           data-testid={`queue-amount-input-${order.order_id}`}
-                                          className={`h-8 bg-[#FFFFFF] pl-6 text-xs font-mono tabular-nums ${
+                                          className={`h-8 bg-background pl-6 text-xs font-mono tabular-nums ${
                                             parsedCents === null || isOverRemaining
                                               ? 'border-red-500 focus-visible:ring-red-500'
-                                              : 'border-[#E5E2DC]'
+                                              : 'border-border'
                                           }`}
                                         />
                                       </div>
@@ -1637,8 +1637,8 @@ function OrderProgressWorkbenchInner() {
                                           data-testid={`queue-zero-toggle-${order.order_id}`}
                                           className={
                                             parsedCents === 0
-                                              ? 'h-8 bg-[#0B0B0B] px-2.5 text-xs text-white hover:bg-[#0B0B0B]/90'
-                                              : 'h-8 border-[#E5E2DC] bg-[#FFFFFF] px-2.5 text-xs'
+                                              ? 'h-8 bg-primary px-2.5 text-xs text-primary-foreground hover:bg-primary/90'
+                                              : 'h-8 border-border bg-background px-2.5 text-xs'
                                           }
                                         >
                                           $0
@@ -1661,7 +1661,7 @@ function OrderProgressWorkbenchInner() {
                                         })
                                       }
                                       data-testid={`queue-send-live-chat-btn-${order.order_id}`}
-                                      className="h-8 border-[#0B0B0B] bg-[#FFFFFF] px-2.5 text-xs font-medium text-[#0B0B0B] hover:bg-[#0B0B0B] hover:text-white dark:border-foreground dark:bg-background dark:text-foreground"
+                                      className="h-8 border-primary bg-background px-2.5 text-xs font-medium text-foreground hover:bg-primary hover:text-primary-foreground"
                                     >
                                       <Send className="h-3 w-3" />
                                       {order.live_chat_recipient_mode === 'no_account'
@@ -1701,11 +1701,11 @@ function OrderProgressWorkbenchInner() {
                                       {t('缺收款邮箱，仅支持 $0 确认', 'No billing email · $0 only')}
                                     </span>
                                   ) : parsedCents === null ? (
-                                    <span className="text-[11px] text-red-600">
+                                    <span className="text-[11px] text-red-600 dark:text-red-400">
                                       {t('金额格式无效', 'Invalid amount')}
                                     </span>
                                   ) : isOverRemaining ? (
-                                    <span className="text-[11px] text-red-600">
+                                    <span className="text-[11px] text-red-600 dark:text-red-400">
                                       {t('超出剩余待付金额', 'Exceeds remaining balance')}
                                     </span>
                                   ) : null
@@ -1762,10 +1762,10 @@ function OrderProgressWorkbenchInner() {
             >
               <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-                  <span className="rounded bg-[#0B0B0B] px-2 py-0.5 font-mono text-xs font-semibold text-white">
+                  <span className="rounded bg-primary px-2 py-0.5 font-mono text-xs font-semibold text-primary-foreground">
                     {selectedCustomerNo}
                   </span>
-                  <span className="font-medium text-[#0B0B0B] dark:text-foreground tabular-nums">
+                  <span className="font-medium text-foreground tabular-nums">
                     {t(
                       `已选 ${selectionSummary.selectedCount} 单`,
                       `${selectionSummary.selectedCount} selected`
@@ -1775,18 +1775,18 @@ function OrderProgressWorkbenchInner() {
                     <>
                       <span className="text-muted-foreground tabular-nums">
                         {t('本次合计', 'Total')}{' '}
-                        <strong className="text-base font-semibold text-[#0B0B0B] dark:text-foreground">
+                        <strong className="text-base font-semibold text-foreground">
                           {selectionSummary.totalAmountCents > 0
                             ? formatMoney(selectionSummary.totalAmountCents, 'usd')
                             : '$0'}
                         </strong>
                       </span>
                       {selectionSummary.hasInvalidAmount ? (
-                        <span className="text-xs font-medium text-red-600">
+                        <span className="text-xs font-medium text-red-600 dark:text-red-400">
                           {t('请修正无效金额', 'Fix invalid amount')}
                         </span>
                       ) : selectionSummary.overRemainingCount > 0 ? (
-                        <span className="text-xs font-medium text-red-600">
+                        <span className="text-xs font-medium text-red-600 dark:text-red-400">
                           {t('有订单超出剩余待付金额', 'Amount exceeds remaining balance')}
                         </span>
                       ) : null}
@@ -1799,7 +1799,7 @@ function OrderProgressWorkbenchInner() {
                     type="button"
                     size="sm"
                     variant="outline"
-                    className="border-[#E5E2DC]"
+                    className="border-border"
                     disabled={creating}
                     onClick={clearSelection}
                     data-testid="action-bar-clear-btn"
@@ -1817,7 +1817,7 @@ function OrderProgressWorkbenchInner() {
                           orderIds: orderedSelectedDrafts.map((d) => d.order_id),
                         })
                       }
-                      className="bg-[#0B0B0B] text-white hover:bg-[#0B0B0B]/90"
+                      className="bg-primary text-primary-foreground hover:bg-primary/90"
                       data-testid="batch-stage-notice-btn"
                     >
                       <Layers className="h-3.5 w-3.5" />
@@ -1830,7 +1830,7 @@ function OrderProgressWorkbenchInner() {
                     resolveBatchSelectionState(orderedSelectedDrafts.length) === 'too_many' ? (
                     <span
                       data-testid="batch-stage-notice-limit-hint"
-                      className="rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-900"
+                      className="rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/60 dark:text-amber-200"
                     >
                       {t(
                         `批量阶段通知单次最多 ${MAX_BATCH_STAGE_NOTICES} 单`,
@@ -1847,7 +1847,7 @@ function OrderProgressWorkbenchInner() {
                       selectionSummary.overRemainingCount > 0
                     }
                     onClick={() => void handleGenerateFromQueue()}
-                    className="bg-[#0B0B0B] text-white hover:bg-[#0B0B0B]/90"
+                    className="bg-primary text-primary-foreground hover:bg-primary/90"
                     data-testid="generate-progress-link-btn"
                   >
                     {creating ? (
@@ -1889,8 +1889,8 @@ function OrderProgressWorkbenchInner() {
                     }}
                     className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors cursor-pointer ${
                       active
-                        ? 'border-[#0B0B0B] bg-[#0B0B0B] text-white'
-                        : 'border-[#E5E2DC] bg-[#FFFFFF] text-[#0B0B0B] hover:bg-[#F7F6F3] dark:border-border dark:bg-card dark:text-foreground'
+                        ? 'border-primary bg-primary text-primary-foreground'
+                        : 'border-border bg-card text-foreground hover:bg-muted'
                     }`}
                   >
                     {t(opt.zh, opt.en)}
@@ -1901,7 +1901,7 @@ function OrderProgressWorkbenchInner() {
               {historyCustomerFilter ? (
                 <span
                   data-testid="history-customer-chip"
-                  className="inline-flex items-center gap-1 rounded-full border border-[#0B0B0B] bg-[#F7F6F3] px-2.5 py-1 font-mono text-xs text-[#0B0B0B]"
+                  className="inline-flex items-center gap-1 rounded-full border border-primary bg-muted px-2.5 py-1 font-mono text-xs text-foreground"
                 >
                   {t('客户:', 'CUS:')} {historyCustomerFilter}
                   <button
@@ -1911,7 +1911,7 @@ function OrderProgressWorkbenchInner() {
                       setHistoryOffset(0)
                     }}
                     aria-label={t('移除客户筛选', 'Clear customer filter')}
-                    className="ml-0.5 hover:text-red-600 cursor-pointer"
+                    className="ml-0.5 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
                   >
                     <X className="h-3 w-3" />
                   </button>
@@ -2041,7 +2041,7 @@ function OrderProgressWorkbenchInner() {
                             {t('操作人', 'By')}: {link.created_by}
                           </span>
                           {link.revoked_at ? (
-                            <span className="text-red-600">
+                            <span className="text-red-600 dark:text-red-400">
                               {t('停用于', 'Revoked')}: {formatDateTimeDisplay(link.revoked_at)}
                             </span>
                           ) : null}
@@ -2054,7 +2054,7 @@ function OrderProgressWorkbenchInner() {
                             type="button"
                             variant="outline"
                             size="sm"
-                            className="border-[#E5E2DC]"
+                            className="border-border"
                             onClick={() =>
                               void copyText(
                                 shareUrl,
@@ -2077,7 +2077,7 @@ function OrderProgressWorkbenchInner() {
                             type="button"
                             variant="outline"
                             size="sm"
-                            className="border-[#E5E2DC]"
+                            className="border-border"
                             onClick={() =>
                               void copyText(
                                 followUpMessage,
@@ -2101,7 +2101,7 @@ function OrderProgressWorkbenchInner() {
                             type="button"
                             variant="outline"
                             size="sm"
-                            className="border-[#E5E2DC]"
+                            className="border-border"
                           >
                             <a href={shareUrl} target="_blank" rel="noopener noreferrer">
                               <ExternalLink className="h-3.5 w-3.5" />
@@ -2115,7 +2115,7 @@ function OrderProgressWorkbenchInner() {
                             variant="outline"
                             size="sm"
                             disabled={revokingId !== null}
-                            className="border-red-200 text-red-700 hover:bg-red-50 hover:text-red-800"
+                            className="border-red-200 text-red-700 hover:bg-red-50 hover:text-red-800 dark:border-red-800/70 dark:text-red-300 dark:hover:bg-red-950/60 dark:hover:text-red-200"
                             onClick={() => setRevokeConfirmTarget(link)}
                             data-testid={`progress-history-revoke-${link.link_id}`}
                           >
@@ -2204,7 +2204,7 @@ function OrderProgressWorkbenchInner() {
           if (!open && !revokingId) setRevokeConfirmTarget(null)
         }}
       >
-        <DialogContent className="sm:max-w-md bg-[#FFFFFF] border-[#E5E2DC]" data-testid="revoke-confirm-dialog">
+        <DialogContent className="sm:max-w-md bg-card border-border" data-testid="revoke-confirm-dialog">
           <DialogHeader>
             <DialogTitle>{t('确认停用推进短链？', 'Revoke Progress Short Link?')}</DialogTitle>
             <DialogDescription>
@@ -2215,7 +2215,7 @@ function OrderProgressWorkbenchInner() {
             </DialogDescription>
           </DialogHeader>
           {revokeConfirmTarget?.short_url ? (
-            <div className="rounded-lg border border-[#E5E2DC] bg-[#F7F6F3] px-3 py-2 font-mono text-xs text-[#0B0B0B] break-all">
+            <div className="rounded-lg border border-border bg-muted px-3 py-2 font-mono text-xs text-foreground break-all">
               {revokeConfirmTarget.short_url}
             </div>
           ) : null}
@@ -2244,7 +2244,7 @@ function OrderProgressWorkbenchInner() {
       {/* Lightweight Manual Launch Dialog */}
       <Dialog open={manualOpen} onOpenChange={setManualOpen}>
         <DialogContent
-          className="sm:max-w-3xl max-h-[85vh] overflow-y-auto bg-[#FFFFFF] border-[#E5E2DC]"
+          className="sm:max-w-3xl max-h-[85vh] overflow-y-auto bg-card border-border"
           data-testid="manual-launch-dialog"
         >
           <DialogHeader>
@@ -2273,7 +2273,7 @@ function OrderProgressWorkbenchInner() {
                     '输入 CUS 编号 / 邮箱 / 客户名 / 精确订单号...',
                     'Enter CUS ID, email, customer name, or exact order number...'
                   )}
-                  className="border-[#E5E2DC] bg-[#FFFFFF] pl-9 text-xs"
+                  className="border-border bg-background pl-9 text-xs"
                   data-testid="manual-search-input"
                 />
               </div>
@@ -2281,7 +2281,7 @@ function OrderProgressWorkbenchInner() {
                 type="submit"
                 size="sm"
                 disabled={manualSearching}
-                className="bg-[#0B0B0B] text-white hover:bg-[#0B0B0B]/90"
+                className="bg-primary text-primary-foreground hover:bg-primary/90"
                 data-testid="manual-search-btn"
               >
                 {manualSearching ? (
@@ -2304,7 +2304,7 @@ function OrderProgressWorkbenchInner() {
             !manualSearching &&
             !manualSearchError &&
             manualCandidates.length === 0 ? (
-              <div className="rounded-lg border border-dashed border-[#E5E2DC] bg-[#F7F6F3] px-4 py-6 text-center text-xs text-muted-foreground">
+              <div className="rounded-lg border border-dashed border-border bg-muted/60 px-4 py-6 text-center text-xs text-muted-foreground">
                 {t('未找到匹配的客户或订单', 'No matching customer or order found.')}
               </div>
             ) : null}
@@ -2320,14 +2320,14 @@ function OrderProgressWorkbenchInner() {
                       onClick={() => void loadManualCustomerOrders(cust.customer_no)}
                       className={`rounded-lg border px-3 py-2 text-left text-xs transition-colors cursor-pointer ${
                         active
-                          ? 'border-[#0B0B0B] bg-[#0B0B0B] text-white'
-                          : 'border-[#E5E2DC] bg-[#FFFFFF] text-[#0B0B0B] hover:bg-[#F7F6F3]'
+                          ? 'border-primary bg-primary text-primary-foreground'
+                          : 'border-border bg-background text-foreground hover:bg-muted'
                       }`}
                     >
                       <div className="font-semibold truncate">
                         {cust.display_name || cust.customer_email || cust.customer_no}
                       </div>
-                      <div className={`font-mono text-[11px] ${active ? 'text-white/80' : 'text-muted-foreground'}`}>
+                      <div className={`font-mono text-[11px] ${active ? 'text-primary-foreground/75' : 'text-muted-foreground'}`}>
                         {cust.customer_no}
                         {cust.customer_email && cust.display_name ? ` · ${cust.customer_email}` : ''}
                       </div>
@@ -2349,9 +2349,9 @@ function OrderProgressWorkbenchInner() {
               </Alert>
             ) : manualOrdersData ? (
               <div className="space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E5E2DC] bg-[#F7F6F3] px-3 py-2 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/60 px-3 py-2 text-xs">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="rounded bg-[#0B0B0B] px-1.5 py-0.5 font-mono font-semibold text-white">
+                    <span className="rounded bg-primary px-1.5 py-0.5 font-mono font-semibold text-primary-foreground">
                       {manualOrdersData.customer_no}
                     </span>
                     {manualOrdersData.customer_email ? (
@@ -2369,11 +2369,11 @@ function OrderProgressWorkbenchInner() {
                 </div>
 
                 {manualOrdersData.orders.length === 0 ? (
-                  <div className="rounded-lg border border-dashed border-[#E5E2DC] px-4 py-6 text-center text-xs text-muted-foreground">
+                  <div className="rounded-lg border border-dashed border-border px-4 py-6 text-center text-xs text-muted-foreground">
                     {t('该客户暂无可推进订单', 'No eligible orders for this customer.')}
                   </div>
                 ) : (
-                  <div className="divide-y divide-[#E5E2DC] rounded-lg border border-[#E5E2DC]">
+                  <div className="divide-y divide-border rounded-lg border border-border">
                     {manualOrdersData.orders.map((order) => {
                       const selected = Boolean(manualDrafts[order.order_id])
                       const draft =
@@ -2409,7 +2409,7 @@ function OrderProgressWorkbenchInner() {
                           key={order.order_id}
                           data-testid={`manual-order-row-${order.order_id}`}
                           className={`flex flex-col gap-2.5 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between ${
-                            selected ? 'bg-[#F7F6F3]' : ''
+                            selected ? 'bg-muted/60' : ''
                           }`}
                         >
                           <div className="flex items-start gap-2.5 min-w-0 flex-1">
@@ -2421,15 +2421,15 @@ function OrderProgressWorkbenchInner() {
                             />
                             <div className="min-w-0 flex-1 space-y-0.5">
                               <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="font-mono text-xs font-semibold text-[#0B0B0B]">
+                                <span className="font-mono text-xs font-semibold text-foreground">
                                   {order.order_no}
                                 </span>
-                                <span className="truncate text-xs font-medium text-[#0B0B0B] max-w-[220px]">
+                                <span className="truncate text-xs font-medium text-foreground max-w-[220px]">
                                   {order.title || order.product_title}
                                 </span>
                                 {order.fulfillment_mode === 'standard' ? t('标品', 'Standard') : null}
                                 {draft.notify_bucket ? (
-                                  <span className="text-xs text-[#0B0B0B]">
+                                  <span className="text-xs text-foreground">
                                     {formatNotifyBucketBadge(draft.notify_bucket, null, locale === 'en' ? 'en' : 'zh')}
                                   </span>
                                 ) : null}
@@ -2469,10 +2469,10 @@ function OrderProgressWorkbenchInner() {
                                     onChange={(e) =>
                                       updateManualDraft(order, { amount_input: e.target.value })
                                     }
-                                    className={`h-7 bg-[#FFFFFF] pl-5 text-xs font-mono tabular-nums ${
+                                    className={`h-7 bg-background pl-5 text-xs font-mono tabular-nums ${
                                       parsedCents === null || isOver
                                         ? 'border-red-500'
-                                        : 'border-[#E5E2DC]'
+                                        : 'border-border'
                                     }`}
                                   />
                                 </div>
@@ -2489,8 +2489,8 @@ function OrderProgressWorkbenchInner() {
                                     }
                                     className={
                                       parsedCents === 0
-                                        ? 'h-7 bg-[#0B0B0B] px-2 text-xs text-white'
-                                        : 'h-7 border-[#E5E2DC] bg-[#FFFFFF] px-2 text-xs'
+                                        ? 'h-7 bg-primary px-2 text-xs text-primary-foreground'
+                                        : 'h-7 border-border bg-background px-2 text-xs'
                                     }
                                   >
                                     $0
@@ -2499,11 +2499,11 @@ function OrderProgressWorkbenchInner() {
                               </div>
 
                               {isUnpriced ? (
-                                <span className="text-[11px] text-amber-800">
+                                <span className="text-[11px] text-amber-800 dark:text-amber-300">
                                   {t('未定价仅支持 $0 确认', 'Unpriced · $0 only')}
                                 </span>
                               ) : isOver ? (
-                                <span className="text-[11px] text-red-600">
+                                <span className="text-[11px] text-red-600 dark:text-red-400">
                                   {t('超出余款', 'Exceeds remaining')}
                                 </span>
                               ) : null}
@@ -2525,7 +2525,7 @@ function OrderProgressWorkbenchInner() {
             ) : null}
           </div>
 
-          <DialogFooter className="border-t border-[#E5E2DC] pt-3">
+          <DialogFooter className="border-t border-border pt-3">
             {(() => {
               const manualNoticeState = stageLiveChatNoticeEnabled
                 ? resolveManualStageNoticeState(orderedManualDrafts.length)
@@ -2557,7 +2557,7 @@ function OrderProgressWorkbenchInner() {
                   {manualNoticeState === 'too_many' ? (
                     <div
                       data-testid="manual-stage-notice-limit-hint"
-                      className="rounded-md border border-[#E5E2DC] bg-[#F7F6F3] px-3 py-1.5 text-xs text-[#0B0B0B]"
+                      className="rounded-md border border-border bg-muted px-3 py-1.5 text-xs text-foreground"
                     >
                       {t(
                         `阶段通知单次最多 ${MAX_BATCH_STAGE_NOTICES} 单，推进短链支持 1–${PROGRESS_LINK_MAX_ITEMS} 单`,
@@ -2576,7 +2576,7 @@ function OrderProgressWorkbenchInner() {
                           {progressPaymentEnabled ? (
                             <>
                               {' · '}
-                              <strong className="text-[#0B0B0B]">
+                              <strong className="text-foreground">
                                 {manualSummary.totalAmountCents > 0
                                   ? formatMoney(manualSummary.totalAmountCents, 'usd')
                                   : '$0'}
@@ -2602,7 +2602,7 @@ function OrderProgressWorkbenchInner() {
                           size="sm"
                           disabled={manualCreating}
                           onClick={handleOpenManualStageNotice}
-                          className="bg-[#0B0B0B] text-white hover:bg-[#0B0B0B]/90"
+                          className="bg-primary text-primary-foreground hover:bg-primary/90"
                           data-testid="manual-stage-notice-btn"
                         >
                           <MessageSquareText className="h-3.5 w-3.5" />
@@ -2614,7 +2614,7 @@ function OrderProgressWorkbenchInner() {
                           size="sm"
                           disabled={manualCreating}
                           onClick={handleOpenManualStageNotice}
-                          className="bg-[#0B0B0B] text-white hover:bg-[#0B0B0B]/90"
+                          className="bg-primary text-primary-foreground hover:bg-primary/90"
                           data-testid="manual-batch-stage-notice-btn"
                         >
                           <Layers className="h-3.5 w-3.5" />
@@ -2629,7 +2629,7 @@ function OrderProgressWorkbenchInner() {
                           size="sm"
                           variant="outline"
                           disabled
-                          className="border-[#E5E2DC] bg-[#F7F6F3] text-muted-foreground"
+                          className="border-border bg-muted text-muted-foreground"
                           data-testid="manual-stage-notice-disabled-btn"
                         >
                           <Layers className="h-3.5 w-3.5" />
@@ -2649,7 +2649,7 @@ function OrderProgressWorkbenchInner() {
                           manualSummary.overRemainingCount > 0
                         }
                         onClick={() => void handleGenerateFromManual()}
-                        className="bg-[#0B0B0B] text-white hover:bg-[#0B0B0B]/90"
+                        className="bg-primary text-primary-foreground hover:bg-primary/90"
                         data-testid="manual-generate-btn"
                       >
                         {manualCreating ? (

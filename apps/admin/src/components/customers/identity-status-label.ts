@@ -15,7 +15,7 @@ export function identityStatusLabel(
     createElement('button', {
       key: no,
       type: 'button',
-      className: 'font-mono underline underline-offset-2 hover:text-[#0b0b0b] cursor-pointer',
+      className: 'font-mono underline underline-offset-2 hover:text-foreground cursor-pointer',
       onClick: () => onSelectCustomerNo(no),
     }, no)
   )

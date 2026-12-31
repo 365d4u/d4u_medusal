@@ -2018,7 +2018,7 @@ export function PaymentBillDetailSheet({
                         size="sm"
                         variant="outline"
                         disabled={anyWriteInFlight}
-                        className="border-red-200 text-red-700 hover:bg-red-50 hover:text-red-800 dark:border-red-900 dark:text-red-400"
+                        className="border-red-200 text-red-700 hover:bg-red-50 hover:text-red-800 dark:border-red-800/70 dark:text-red-300 dark:hover:bg-red-950/60 dark:hover:text-red-200"
                         onClick={handleOpenVoidDialog}
                         data-testid="detail-void-btn"
                       >

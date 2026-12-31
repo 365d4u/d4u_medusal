@@ -508,7 +508,7 @@ function UnifiedOrdersPageContent() {
                   onClick={handleClearCustomerFilter}
                   aria-label={t('清除客户筛选', 'Clear customer filter')}
                   data-testid="unified-orders-customer-filter-clear"
-                  className="inline-flex h-4 w-4 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-[#0B0B0B] hover:text-white cursor-pointer"
+                  className="inline-flex h-4 w-4 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-primary hover:text-primary-foreground cursor-pointer"
                 >
                   <X className="h-3 w-3" />
                 </button>

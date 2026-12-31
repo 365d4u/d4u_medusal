@@ -56,19 +56,19 @@ export function translateShortLinkCategory(category: ShortLinkNamespace): {
       return {
         zh: '收款链接',
         en: 'Payment',
-        className: 'border-[#0B0B0B]/20 bg-[#F7F6F3] text-[#0B0B0B]',
+        className: 'border-[#0B0B0B]/20 bg-[#F7F6F3] text-[#0B0B0B] dark:border-border dark:bg-muted dark:text-foreground',
       }
     case 'p':
       return {
         zh: '订单推进',
         en: 'Order Progress',
-        className: 'border-amber-300 bg-amber-50 text-amber-900',
+        className: 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/60 dark:text-amber-300',
       }
     case 'g':
       return {
         zh: '通用推广',
         en: 'General',
-        className: 'border-[#E5E2DC] bg-[#FFFFFF] text-[#595959]',
+        className: 'border-[#E5E2DC] bg-[#FFFFFF] text-[#595959] dark:border-border dark:bg-card dark:text-muted-foreground',
       }
   }
 }

@@ -209,17 +209,17 @@ function ProductContextStrip({
       src={thumbnail}
       alt={displayTitle}
       loading="lazy"
-      className="h-12 w-12 shrink-0 rounded-lg border border-stone-200 bg-white object-cover"
+      className="h-12 w-12 shrink-0 rounded-lg border border-border bg-background object-cover"
     />
   ) : (
-    <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg border border-stone-200 bg-stone-100 text-stone-400">
+    <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg border border-border bg-muted text-muted-foreground">
       <Package className="h-5 w-5" />
     </div>
   )
 
   return (
     <div
-      className="flex items-center gap-3 rounded-lg border border-stone-200 bg-[#faf9f7] px-3 py-2.5"
+      className="flex items-center gap-3 rounded-lg border border-border bg-muted/60 px-3 py-2.5"
       data-testid={`product-context-${review.id}`}
     >
       {productUrl ? (
@@ -244,21 +244,21 @@ function ProductContextStrip({
               href={productUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="group inline-flex min-w-0 items-center gap-1.5 text-sm font-semibold text-[#0b0b0b] hover:underline underline-offset-4"
+              className="group inline-flex min-w-0 items-center gap-1.5 text-sm font-semibold text-foreground hover:underline underline-offset-4"
               data-testid={`product-title-link-${review.id}`}
             >
               <span className="truncate">{displayTitle}</span>
-              <ExternalLink className="h-3.5 w-3.5 shrink-0 text-stone-400 transition-colors group-hover:text-[#0b0b0b]" />
+              <ExternalLink className="h-3.5 w-3.5 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground" />
             </a>
           ) : (
-            <span className="truncate text-sm font-semibold text-[#0b0b0b]">{displayTitle}</span>
+            <span className="truncate text-sm font-semibold text-foreground">{displayTitle}</span>
           )}
-          <span className="shrink-0 rounded border border-stone-200 bg-white px-1.5 py-0.5 font-mono text-[11px] text-stone-500">
+          <span className="shrink-0 rounded border border-border bg-background px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
             #{productId}
           </span>
         </div>
         {productUrl && (
-          <div className="truncate text-[11px] text-stone-500">
+          <div className="truncate text-[11px] text-muted-foreground">
             {t('点击商品图或标题打开官网商品页', 'Click thumbnail or title to open storefront product page')}
           </div>
         )}
@@ -700,7 +700,7 @@ export default function ReviewsModerationPage() {
     return (
       <form
         key={`${item.id}-${prodTabSnap.revision}`}
-        className="mt-3 space-y-2.5 rounded-lg border border-stone-200 bg-[#faf9f7] p-3.5"
+        className="mt-3 space-y-2.5 rounded-lg border border-border bg-muted/60 p-3.5"
         data-testid={`edit-comment-form-${item.id}`}
         onSubmit={event => {
           event.preventDefault()
@@ -713,13 +713,13 @@ export default function ReviewsModerationPage() {
           })
         }}
       >
-        <div className="text-xs font-medium text-[#0b0b0b]">{t('编辑内容', 'Edit comment')}</div>
+        <div className="text-xs font-medium text-foreground">{t('编辑内容', 'Edit comment')}</div>
         <Input
           name="title"
           defaultValue={item.title}
           maxLength={200}
           placeholder={t('标题（选填）', 'Title (optional)')}
-          className="bg-white"
+          className="bg-background"
           aria-label={t('标题', 'Title')}
         />
         <Textarea
@@ -728,7 +728,7 @@ export default function ReviewsModerationPage() {
           required
           rows={3}
           maxLength={5000}
-          className="bg-white"
+          className="bg-background"
           aria-label={t('正文', 'Comment')}
         />
         <div className="flex items-center justify-end gap-2">
@@ -739,7 +739,7 @@ export default function ReviewsModerationPage() {
             type="submit"
             size="sm"
             disabled={locked}
-            className="bg-[#0b0b0b] text-white hover:bg-[#0b0b0b]/90"
+            className="bg-primary text-primary-foreground hover:bg-primary/90"
           >
             {t('保存修改', 'Save Changes')}
           </Button>
@@ -1420,7 +1420,7 @@ export default function ReviewsModerationPage() {
                 data-testid="store-policy-btn"
                 className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground hover:bg-accent transition-colors cursor-pointer"
               >
-                <ShieldCheck className="h-3.5 w-3.5 text-emerald-700" />
+                <ShieldCheck className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400" />
                 <span>{t('店铺评价', 'Store')}:</span>
                 <Badge
                   variant={storeSettingsState.data.require_approval ? 'info' : 'warning'}
@@ -1456,7 +1456,7 @@ export default function ReviewsModerationPage() {
                 data-testid="product-policy-btn"
                 className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground hover:bg-accent transition-colors cursor-pointer"
               >
-                <ShieldCheck className="h-3.5 w-3.5 text-emerald-700" />
+                <ShieldCheck className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400" />
                 <span>{t('商品问答', 'Q&A')}:</span>
                 <Badge
                   variant={prodSettingsState.data.require_approval ? 'info' : 'warning'}
@@ -1553,7 +1553,7 @@ export default function ReviewsModerationPage() {
           ) : !pendingHasError && pendingQueue.length === 0 ? (
             <Card>
               <CardContent className="flex flex-col items-center justify-center gap-2 py-14 text-center">
-                <CheckCircle2 className="h-8 w-8 text-emerald-600" />
+                <CheckCircle2 className="h-8 w-8 text-emerald-600 dark:text-emerald-400" />
                 <p className="text-sm font-medium text-foreground">
                   {t('当前待审队列已全部清空', 'All caught up — no pending reviews or Q&A')}
                 </p>
@@ -1573,7 +1573,7 @@ export default function ReviewsModerationPage() {
                   <Card
                     key={key}
                     data-testid={`pending-item-${review.id}`}
-                    className="border-stone-200 bg-white shadow-none"
+                    className="border-border bg-card shadow-none"
                   >
                     <CardContent className="p-4 space-y-3">
                       {isProduct && review.product_id && (
@@ -1598,23 +1598,23 @@ export default function ReviewsModerationPage() {
                               </Badge>
                             )}
                             {review.rating ? <StarRating rating={review.rating} /> : null}
-                            <span className="text-xs font-semibold text-[#0b0b0b]">
+                            <span className="text-xs font-semibold text-foreground">
                               {review.reviewer_name}
                             </span>
                             {review.email && (
-                              <span className="font-mono text-[11px] text-stone-500">
+                              <span className="font-mono text-[11px] text-muted-foreground">
                                 ({review.email})
                               </span>
                             )}
-                            <span className="text-[11px] tabular-nums text-stone-500 ml-auto">
+                            <span className="text-[11px] tabular-nums text-muted-foreground ml-auto">
                               {formatDateTime(review.review_date, locale)}
                             </span>
                           </div>
 
                           {review.title && (
-                            <div className="text-sm font-semibold text-[#0b0b0b]">{review.title}</div>
+                            <div className="text-sm font-semibold text-foreground">{review.title}</div>
                           )}
-                          <p className="text-sm text-[#0b0b0b]/85 whitespace-pre-wrap break-words leading-relaxed">
+                          <p className="text-sm text-foreground/85 whitespace-pre-wrap break-words leading-relaxed">
                             {review.content}
                           </p>
                           <MediaAttachments media={review.media} />
@@ -1628,7 +1628,7 @@ export default function ReviewsModerationPage() {
                               disabled={locked || isStale}
                               onClick={() => void handleModerate(source, review, 'approved', snapshotRev, isStale)}
                               data-testid={`pending-approve-${review.id}`}
-                              className="bg-[#0b0b0b] text-white hover:bg-[#0b0b0b]/90"
+                              className="bg-primary text-primary-foreground hover:bg-primary/90"
                             >
                               {locked ? (
                                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1810,7 +1810,7 @@ export default function ReviewsModerationPage() {
                   <Card
                     key={r.id}
                     data-testid={`store-review-${r.id}`}
-                    className="border-stone-200 bg-white shadow-none"
+                    className="border-border bg-card shadow-none"
                   >
                     <CardContent className="p-4 space-y-3">
                       <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
@@ -1820,36 +1820,36 @@ export default function ReviewsModerationPage() {
                             <Badge variant={statusBadgeVariant(r.status)}>
                               {translateReviewStatus(r.status, locale)}
                             </Badge>
-                            <span className="text-xs font-semibold text-[#0b0b0b]">
+                            <span className="text-xs font-semibold text-foreground">
                               {r.reviewer_name}
                             </span>
                             {r.email && (
-                              <span className="font-mono text-[11px] text-stone-500">
+                              <span className="font-mono text-[11px] text-muted-foreground">
                                 ({r.email})
                               </span>
                             )}
-                            <span className="text-[11px] tabular-nums text-stone-500 ml-auto">
+                            <span className="text-[11px] tabular-nums text-muted-foreground ml-auto">
                               {formatDateTime(r.review_date, locale)}
                             </span>
                           </div>
                           {r.title && (
-                            <div className="text-sm font-semibold text-[#0b0b0b]">{r.title}</div>
+                            <div className="text-sm font-semibold text-foreground">{r.title}</div>
                           )}
-                          <p className="text-sm text-[#0b0b0b]/85 whitespace-pre-wrap break-words leading-relaxed">
+                          <p className="text-sm text-foreground/85 whitespace-pre-wrap break-words leading-relaxed">
                             {r.content}
                           </p>
                           <MediaAttachments media={r.media} />
                           {r.store_reply && (
-                            <div className="rounded-lg border border-stone-200 bg-[#faf9f7] px-3.5 py-2.5 text-sm">
+                            <div className="rounded-lg border border-border bg-muted/60 px-3.5 py-2.5 text-sm">
                               <div className="mb-1 flex items-center gap-1.5">
-                                <span className="inline-flex items-center rounded bg-[#0b0b0b] px-1.5 py-0.5 text-[10px] font-medium text-white">
+                                <span className="inline-flex items-center rounded bg-primary px-1.5 py-0.5 text-[10px] font-medium text-primary-foreground">
                                   {OFFICIAL_SUPPORT_NAME}
                                 </span>
-                                <span className="text-[11px] text-stone-500">
+                                <span className="text-[11px] text-muted-foreground">
                                   {t('官方回复', 'Official Reply')}
                                 </span>
                               </div>
-                              <p className="whitespace-pre-wrap break-words text-[#0b0b0b]/85 leading-relaxed">
+                              <p className="whitespace-pre-wrap break-words text-foreground/85 leading-relaxed">
                                 {r.store_reply}
                               </p>
                             </div>
@@ -1884,7 +1884,7 @@ export default function ReviewsModerationPage() {
                                   )
                                 }
                                 data-testid={`store-approve-${r.id}`}
-                                className="bg-[#0b0b0b] text-white hover:bg-[#0b0b0b]/90"
+                                className="bg-primary text-primary-foreground hover:bg-primary/90"
                               >
                                 {locked ? (
                                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1942,7 +1942,7 @@ export default function ReviewsModerationPage() {
                       {canWriteStore && isEditingStore && (
                         <form
                           key={`${r.id}-${storeTabSnap.revision}`}
-                          className="space-y-2.5 rounded-lg border border-stone-200 bg-[#faf9f7] p-3.5"
+                          className="space-y-2.5 rounded-lg border border-border bg-muted/60 p-3.5"
                           onSubmit={event => {
                             event.preventDefault()
                             const data = new FormData(event.currentTarget)
@@ -1956,10 +1956,10 @@ export default function ReviewsModerationPage() {
                           }}
                         >
                           <div className="flex flex-wrap items-center gap-2">
-                            <span className="inline-flex items-center rounded bg-[#0b0b0b] px-2 py-0.5 text-[11px] font-medium text-white">
+                            <span className="inline-flex items-center rounded bg-primary px-2 py-0.5 text-[11px] font-medium text-primary-foreground">
                               {OFFICIAL_SUPPORT_NAME}
                             </span>
-                            <span className="text-xs text-stone-600">
+                            <span className="text-xs text-muted-foreground">
                               {t('编辑评价内容或公开回复', 'Edit review or publish official reply')}
                             </span>
                           </div>
@@ -1968,7 +1968,7 @@ export default function ReviewsModerationPage() {
                             defaultValue={r.title}
                             maxLength={200}
                             placeholder={t('评价标题（选填）', 'Review title (optional)')}
-                            className="bg-white"
+                            className="bg-background"
                             aria-label={t('标题', 'Title')}
                           />
                           <Textarea
@@ -1977,7 +1977,7 @@ export default function ReviewsModerationPage() {
                             required
                             rows={3}
                             maxLength={5000}
-                            className="bg-white"
+                            className="bg-background"
                             aria-label={t('评价正文', 'Review')}
                           />
                           <Textarea
@@ -1985,7 +1985,7 @@ export default function ReviewsModerationPage() {
                             defaultValue={r.store_reply}
                             rows={2}
                             maxLength={5000}
-                            className="bg-white"
+                            className="bg-background"
                             aria-label={t('官方回复', 'Official reply')}
                             placeholder={t(
                               `以 ${OFFICIAL_SUPPORT_NAME} 名义公开回复...`,
@@ -2000,7 +2000,7 @@ export default function ReviewsModerationPage() {
                               type="submit"
                               size="sm"
                               disabled={locked || storeTabSnap.stale}
-                              className="bg-[#0b0b0b] text-white hover:bg-[#0b0b0b]/90"
+                              className="bg-primary text-primary-foreground hover:bg-primary/90"
                             >
                               {t('保存评价与回复', 'Save review and reply')}
                             </Button>
@@ -2149,7 +2149,7 @@ export default function ReviewsModerationPage() {
                   <Card
                     key={root.id}
                     data-testid={`product-thread-${root.id}`}
-                    className="border-stone-200 bg-white shadow-none"
+                    className="border-border bg-card shadow-none"
                   >
                     <CardContent className="p-4 space-y-3.5">
                       {/* Product context card at top so staff immediately recognize the exact item */}
@@ -2164,7 +2164,7 @@ export default function ReviewsModerationPage() {
                       {/* P2-2: Explicit parent reference banner when cross-page reply's parent is not on this page */}
                       {missingParentId && (
                         <div
-                          className="flex items-center gap-1.5 rounded-md border border-dashed border-stone-200 bg-[#faf9f7] px-2.5 py-1.5 text-[11px] text-stone-500"
+                          className="flex items-center gap-1.5 rounded-md border border-dashed border-border bg-muted/60 px-2.5 py-1.5 text-[11px] text-muted-foreground"
                           data-testid={`cross-page-parent-ref-${root.id}`}
                         >
                           <CornerDownRight className="h-3 w-3 shrink-0" />
@@ -2194,17 +2194,17 @@ export default function ReviewsModerationPage() {
                               </Badge>
                             )}
                             {root.rating ? <StarRating rating={root.rating} /> : null}
-                            <span className="text-xs font-semibold text-[#0b0b0b]">
+                            <span className="text-xs font-semibold text-foreground">
                               {root.reviewer_name}
                             </span>
-                            <span className="text-[11px] tabular-nums text-stone-500 ml-auto">
+                            <span className="text-[11px] tabular-nums text-muted-foreground ml-auto">
                               {formatDateTime(root.review_date, locale)}
                             </span>
                           </div>
                           {root.title && (
-                            <div className="text-sm font-semibold text-[#0b0b0b]">{root.title}</div>
+                            <div className="text-sm font-semibold text-foreground">{root.title}</div>
                           )}
-                          <p className="text-sm text-[#0b0b0b]/90 whitespace-pre-wrap break-words leading-relaxed">
+                          <p className="text-sm text-foreground/90 whitespace-pre-wrap break-words leading-relaxed">
                             {root.content}
                           </p>
                           <MediaAttachments media={root.media} />
@@ -2220,8 +2220,8 @@ export default function ReviewsModerationPage() {
                               data-testid={`open-reply-btn-${root.id}`}
                               className={
                                 isReplying
-                                  ? 'bg-stone-200 text-[#0b0b0b] hover:bg-stone-200'
-                                  : 'bg-[#0b0b0b] text-white hover:bg-[#0b0b0b]/90'
+                                  ? 'bg-secondary text-secondary-foreground hover:bg-secondary/80'
+                                  : 'bg-primary text-primary-foreground hover:bg-primary/90'
                               }
                             >
                               <MessageSquare className="h-3.5 w-3.5" />
@@ -2311,7 +2311,7 @@ export default function ReviewsModerationPage() {
 
                       {/* Nested Replies (P1-8 strict official badge + P2-2 reply Hide action) */}
                       {replies.length > 0 && (
-                        <div className="ml-4 border-l-2 border-stone-200 pl-4 space-y-2.5">
+                        <div className="ml-4 border-l-2 border-border pl-4 space-y-2.5">
                           {replies.map(reply => {
                             const repLockKey = `product-reviews:${reply.id}`
                             const repLocked = mutatingKeys.has(repLockKey) || prodTabSnap.stale
@@ -2322,14 +2322,14 @@ export default function ReviewsModerationPage() {
                                 data-testid={`product-reply-${reply.id}`}
                                 className={
                                   trustedOfficial
-                                    ? 'rounded-lg border border-stone-200 bg-[#faf9f7] p-3 space-y-1.5'
-                                    : 'rounded-lg border border-stone-200 bg-white p-3 space-y-1.5'
+                                    ? 'rounded-lg border border-border bg-muted/60 p-3 space-y-1.5'
+                                    : 'rounded-lg border border-border bg-background p-3 space-y-1.5'
                                 }
                               >
                                 <div className="flex flex-wrap items-center justify-between gap-2">
                                   <div className="flex flex-wrap items-center gap-1.5">
-                                    <CornerDownRight className="h-3.5 w-3.5 text-stone-400" />
-                                    <span className="text-xs font-semibold text-[#0b0b0b]">
+                                    <CornerDownRight className="h-3.5 w-3.5 text-muted-foreground" />
+                                    <span className="text-xs font-semibold text-foreground">
                                       {reply.reviewer_name}
                                     </span>
                                     {trustedOfficial && (
@@ -2347,7 +2347,7 @@ export default function ReviewsModerationPage() {
                                     >
                                       {translateReviewStatus(reply.status, locale)}
                                     </Badge>
-                                    <span className="text-[11px] tabular-nums text-stone-500">
+                                    <span className="text-[11px] tabular-nums text-muted-foreground">
                                       {formatDateTime(reply.review_date, locale)}
                                     </span>
                                   </div>
@@ -2413,7 +2413,7 @@ export default function ReviewsModerationPage() {
                                           type="button"
                                           size="sm"
                                           variant="ghost"
-                                          className="h-7 px-2 text-xs text-red-600 hover:text-red-700"
+                                          className="h-7 px-2 text-xs text-red-600 hover:text-red-700 dark:text-red-400 dark:hover:text-red-300"
                                           disabled={repLocked}
                                           onClick={() =>
                                             setDeleteTarget({
@@ -2429,7 +2429,7 @@ export default function ReviewsModerationPage() {
                                     </div>
                                   )}
                                 </div>
-                                <p className="text-xs text-[#0b0b0b]/85 whitespace-pre-wrap break-words leading-relaxed pl-5">
+                                <p className="text-xs text-foreground/85 whitespace-pre-wrap break-words leading-relaxed pl-5">
                                   {reply.content}
                                 </p>
                                 {renderProductCommentEditor(reply, repLocked)}
@@ -2442,14 +2442,14 @@ export default function ReviewsModerationPage() {
                       {/* Store Quick Reply Form */}
                       {isReplying && canWriteProduct && (
                         <div
-                          className="rounded-lg border border-stone-200 bg-[#faf9f7] p-4 space-y-3"
+                          className="rounded-lg border border-border bg-muted/60 p-4 space-y-3"
                           data-testid={`concierge-reply-form-${root.id}`}
                         >
                           <div className="flex flex-wrap items-center gap-2">
-                            <span className="inline-flex items-center rounded bg-[#0b0b0b] px-2 py-0.5 text-[11px] font-medium text-white">
+                            <span className="inline-flex items-center rounded bg-primary px-2 py-0.5 text-[11px] font-medium text-primary-foreground">
                               {OFFICIAL_SUPPORT_NAME}
                             </span>
-                            <span className="text-xs text-stone-600">
+                            <span className="text-xs text-muted-foreground">
                               {t('立即公开回复', 'Publishes reply immediately')}
                             </span>
                           </div>
@@ -2459,7 +2459,7 @@ export default function ReviewsModerationPage() {
                             onChange={e =>
                               setReplyDrafts(prev => ({ ...prev, [root.id]: e.target.value }))
                             }
-                            className="bg-white"
+                            className="bg-background"
                             placeholder={t(
                               `以 ${OFFICIAL_SUPPORT_NAME} 名义输入回复（如材质、刻字定制、工期说明）...`,
                               `Reply as ${OFFICIAL_SUPPORT_NAME} (e.g. metal options, custom lettering, lead time)...`
@@ -2481,7 +2481,7 @@ export default function ReviewsModerationPage() {
                               disabled={submittingReply}
                               onClick={() => void handleStoreReply(root, prodTabSnap.revision)}
                               data-testid={`concierge-reply-submit-${root.id}`}
-                              className="bg-[#0b0b0b] text-white hover:bg-[#0b0b0b]/90"
+                              className="bg-primary text-primary-foreground hover:bg-primary/90"
                             >
                               {submittingReply ? (
                                 <Loader2 className="h-3.5 w-3.5 animate-spin" />

@@ -705,7 +705,7 @@ export default function FinanceReconciliationPage() {
     return (
       <Card className="max-w-xl" data-testid="finance-access-denied">
         <CardHeader>
-          <div className="flex items-center gap-2 text-amber-700">
+          <div className="flex items-center gap-2 text-amber-700 dark:text-amber-400">
             <ShieldAlert className="h-5 w-5" />
             <CardTitle className="text-base">
               {t('无财务对账权限', 'Finance Access Required')}
@@ -1237,7 +1237,7 @@ export default function FinanceReconciliationPage() {
                         <TableCell className="text-xs tabular-nums">
                           {ev.attempts} / {ev.max_attempts}
                         </TableCell>
-                        <TableCell className="text-xs text-red-700 max-w-[240px] truncate">
+                        <TableCell className="text-xs text-red-700 dark:text-red-400 max-w-[240px] truncate">
                           {ev.last_error || '—'}
                         </TableCell>
                         <TableCell className="text-right">

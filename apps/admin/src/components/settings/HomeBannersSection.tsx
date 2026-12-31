@@ -101,26 +101,26 @@ function formatUploadFailureMessage(err: unknown, isEn: boolean): string {
 function statusBadgeClass(status: HomepageBannerStatus): string {
   switch (status) {
     case 'live':
-      return 'border-emerald-200 bg-emerald-50 text-emerald-800'
+      return 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-800/70 dark:bg-emerald-950/60 dark:text-emerald-300'
     case 'scheduled':
-      return 'border-amber-200 bg-amber-50 text-amber-800'
+      return 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/60 dark:text-amber-300'
     case 'ended':
-      return 'border-[#E5E2DC] bg-[#F7F6F3] text-[#5C5852]'
+      return 'border-border bg-muted text-muted-foreground'
     case 'disabled':
-      return 'border-zinc-200 bg-zinc-100 text-zinc-600'
+      return 'border-zinc-200 bg-zinc-100 text-zinc-600 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-300'
   }
 }
 
 function statusDotClass(status: HomepageBannerStatus): string {
   switch (status) {
     case 'live':
-      return 'bg-emerald-600'
+      return 'bg-emerald-600 dark:bg-emerald-400'
     case 'scheduled':
-      return 'bg-amber-500'
+      return 'bg-amber-500 dark:bg-amber-400'
     case 'ended':
-      return 'bg-[#8A857C]'
+      return 'bg-muted-foreground'
     case 'disabled':
-      return 'bg-zinc-400'
+      return 'bg-zinc-400 dark:bg-zinc-500'
   }
 }
 
@@ -384,46 +384,46 @@ export function HomeBannersSection({
 
   return (
     <Card
-      className="border-[#E5E2DC] bg-[#FFFFFF] text-[#0B0B0B] shadow-none"
+      className="border-border bg-card text-card-foreground shadow-none"
       data-testid="home-banners-section"
     >
-      <CardHeader className="border-b border-[#E5E2DC] pb-4">
+      <CardHeader className="border-b border-border pb-4">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div className="space-y-1">
-            <CardTitle className="flex flex-wrap items-center gap-2 text-base font-semibold tracking-tight text-[#0B0B0B]">
-              <ImageIcon className="h-4 w-4 text-[#0B0B0B]" />
+            <CardTitle className="flex flex-wrap items-center gap-2 text-base font-semibold tracking-tight text-foreground">
+              <ImageIcon className="h-4 w-4 text-foreground" />
               {t('首页 Banner 轮播与定时排期', 'Homepage Hero Banners & Schedule')}
             </CardTitle>
-            <CardDescription className="text-xs leading-relaxed text-[#5C5852]">
+            <CardDescription className="text-xs leading-relaxed text-muted-foreground">
               {t(
                 '按列表顺序在前台首页轮播展示，支持一键上下架及按北京时间定时自动切换，保存后立即生效。',
                 'Displayed in order on the storefront homepage with one-click visibility and scheduled go-live/end times.'
               )}
             </CardDescription>
-            <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] text-[#5C5852]">
-              <span className="inline-flex items-center gap-1 rounded-full border border-[#E5E2DC] bg-[#F7F6F3] px-2.5 py-0.5 font-medium text-[#0B0B0B] tabular-nums">
+            <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] text-muted-foreground">
+              <span className="inline-flex items-center gap-1 rounded-full border border-border bg-muted px-2.5 py-0.5 font-medium text-foreground tabular-nums">
                 {t(`共 ${drafts.length} 张`, `${drafts.length} total`)}
               </span>
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 font-medium text-emerald-800 tabular-nums">
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-600" />
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 font-medium text-emerald-800 dark:border-emerald-800/70 dark:bg-emerald-950/60 dark:text-emerald-300 tabular-nums">
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-600 dark:bg-emerald-400" />
                 {t(`展示中 ${statusCounts.live}`, `${statusCounts.live} live`)}
               </span>
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 font-medium text-amber-800 tabular-nums">
-                <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 font-medium text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/60 dark:text-amber-300 tabular-nums">
+                <span className="h-1.5 w-1.5 rounded-full bg-amber-500 dark:bg-amber-400" />
                 {t(`待上线 ${statusCounts.scheduled}`, `${statusCounts.scheduled} scheduled`)}
               </span>
               {statusCounts.ended > 0 && (
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-[#E5E2DC] bg-[#F7F6F3] px-2.5 py-0.5 font-medium text-[#5C5852] tabular-nums">
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-muted px-2.5 py-0.5 font-medium text-muted-foreground tabular-nums">
                   {t(`已结束 ${statusCounts.ended}`, `${statusCounts.ended} ended`)}
                 </span>
               )}
               {statusCounts.disabled > 0 && (
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-zinc-200 bg-zinc-100 px-2.5 py-0.5 font-medium text-zinc-600 tabular-nums">
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-zinc-200 bg-zinc-100 px-2.5 py-0.5 font-medium text-zinc-600 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-300 tabular-nums">
                   {t(`已下架 ${statusCounts.disabled}`, `${statusCounts.disabled} hidden`)}
                 </span>
               )}
               {serverBeijingNowLabel && (
-                <span className="text-[#78736A] tabular-nums">
+                <span className="text-muted-foreground tabular-nums">
                   {t(`当前北京时间：${serverBeijingNowLabel}`, `Beijing time: ${serverBeijingNowLabel}`)}
                 </span>
               )}
@@ -437,7 +437,7 @@ export function HomeBannersSection({
               variant="outline"
               disabled={reloading || saving}
               onClick={() => void handleRefreshLatest()}
-              className="border-[#E5E2DC] bg-[#FFFFFF] text-[#0B0B0B] hover:bg-[#F7F6F3]"
+              className="border-border bg-background text-foreground hover:bg-muted"
               data-testid="home-banners-refresh-btn"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${reloading ? 'animate-spin' : ''}`} />
@@ -448,7 +448,7 @@ export function HomeBannersSection({
               size="sm"
               disabled={!canWrite || saving || hasConflict}
               onClick={handleAddBanner}
-              className="bg-[#0B0B0B] text-[#FFFFFF] hover:bg-[#242424]"
+              className="bg-primary text-primary-foreground hover:bg-primary/90"
               data-testid="home-banners-add-btn"
             >
               <Plus className="h-3.5 w-3.5" />
@@ -462,16 +462,16 @@ export function HomeBannersSection({
         {hasConflict && (
           <Alert
             variant="warning"
-            className="border-amber-300 bg-amber-50 text-amber-950"
+            className="border-amber-300 bg-amber-50 text-amber-950 dark:border-amber-800/70 dark:bg-amber-950/60 dark:text-amber-200"
             data-testid="home-banners-conflict-alert"
           >
-            <AlertTriangle className="h-4 w-4 text-amber-700" />
+            <AlertTriangle className="h-4 w-4 text-amber-700 dark:text-amber-400" />
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
               <div>
-                <AlertTitle className="text-sm font-semibold text-amber-950">
+                <AlertTitle className="text-sm font-semibold text-amber-950 dark:text-amber-200">
                   {t('配置已被他人更新，请先刷新最新数据', 'Configuration updated elsewhere')}
                 </AlertTitle>
-                <AlertDescription className="text-xs text-amber-900">
+                <AlertDescription className="text-xs text-amber-900 dark:text-amber-300">
                   {t(
                     '为避免覆盖同事刚刚保存的首页排期，当前保存已暂停。请先刷新最新数据，核对后再重新保存。',
                     'Saving is paused to avoid overwriting recent changes. Refresh to load the latest data first.'
@@ -484,7 +484,7 @@ export function HomeBannersSection({
                 variant="outline"
                 disabled={reloading}
                 onClick={() => void handleRefreshLatest()}
-                className="shrink-0 border-amber-400 bg-[#FFFFFF] text-amber-950 hover:bg-amber-100"
+                className="shrink-0 border-amber-400 bg-background text-amber-950 hover:bg-amber-100 dark:border-amber-700 dark:text-amber-200 dark:hover:bg-amber-950"
                 data-testid="home-banners-conflict-refresh-btn"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${reloading ? 'animate-spin' : ''}`} />
@@ -503,13 +503,13 @@ export function HomeBannersSection({
 
         {drafts.length === 0 ? (
           <div
-            className="rounded-lg border border-dashed border-[#D8D4CC] bg-[#F7F6F3] px-6 py-10 text-center"
+            className="rounded-lg border border-dashed border-border bg-muted/60 px-6 py-10 text-center"
             data-testid="home-banners-empty"
           >
-            <p className="text-sm font-medium text-[#0B0B0B]">
+            <p className="text-sm font-medium text-foreground">
               {t('当前暂无首页 Banner', 'No homepage banners yet')}
             </p>
-            <p className="mt-1 text-xs text-[#5C5852]">
+            <p className="mt-1 text-xs text-muted-foreground">
               {t(
                 '点击右上角「新增 Banner」上传活动主图并设定上下架排期。',
                 'Click "Add Banner" to upload artwork and schedule display dates.'
@@ -534,15 +534,15 @@ export function HomeBannersSection({
               return (
                 <div
                   key={draft.id}
-                  className="rounded-xl border border-[#E5E2DC] bg-[#FFFFFF] overflow-hidden"
+                  className="rounded-xl border border-border bg-card overflow-hidden"
                   data-testid={`home-banner-card-${idx}`}
                   data-banner-id={draft.id}
                   data-banner-status={status}
                 >
                   {/* Card Header: Order, 4-State Status Badge, One-Click Toggle, Sort & Delete */}
-                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5E2DC] bg-[#F7F6F3] px-4 py-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border bg-muted/60 px-4 py-3">
                     <div className="flex flex-wrap items-center gap-2.5">
-                      <span className="inline-flex h-6 min-w-7 items-center justify-center rounded-md border border-[#E5E2DC] bg-[#FFFFFF] px-1.5 text-xs font-semibold text-[#0B0B0B] tabular-nums">
+                      <span className="inline-flex h-6 min-w-7 items-center justify-center rounded-md border border-border bg-background px-1.5 text-xs font-semibold text-foreground tabular-nums">
                         #{idx + 1}
                       </span>
                       <Badge
@@ -554,15 +554,15 @@ export function HomeBannersSection({
                         {translateBannerStatus(status, locale)}
                       </Badge>
                       {draft.title.trim() ? (
-                        <span className="max-w-[260px] truncate text-xs font-medium text-[#0B0B0B]">
+                        <span className="max-w-[260px] truncate text-xs font-medium text-foreground">
                           {draft.title.trim()}
                         </span>
                       ) : draft.alt.trim() ? (
-                        <span className="max-w-[260px] truncate text-xs text-[#5C5852]">
+                        <span className="max-w-[260px] truncate text-xs text-muted-foreground">
                           {draft.alt.trim()}
                         </span>
                       ) : (
-                        <span className="text-xs text-[#78736A]">
+                        <span className="text-xs text-muted-foreground">
                           {t('纯图片 Banner', 'Image-only Banner')}
                         </span>
                       )}
@@ -571,7 +571,7 @@ export function HomeBannersSection({
                     <div className="flex flex-wrap items-center gap-3">
                       <label
                         htmlFor={`banner-enabled-${draft.id}`}
-                        className="inline-flex items-center gap-2 rounded-full border border-[#E5E2DC] bg-[#FFFFFF] px-3 py-1 text-xs font-medium text-[#0B0B0B] cursor-pointer"
+                        className="inline-flex items-center gap-2 rounded-full border border-border bg-background px-3 py-1 text-xs font-medium text-foreground cursor-pointer"
                       >
                         <span>{draft.enabled ? t('已上架', 'On') : t('已下架', 'Off')}</span>
                         <Switch
@@ -593,7 +593,7 @@ export function HomeBannersSection({
                           disabled={!canWrite || idx === 0 || saving}
                           onClick={() => handleMoveBanner(idx, idx - 1)}
                           aria-label={t('上移', 'Move up')}
-                          className="h-8 w-8 border-[#E5E2DC] bg-[#FFFFFF] p-0 text-[#0B0B0B] hover:bg-[#ECE9E2]"
+                          className="h-8 w-8 border-border bg-background p-0 text-foreground hover:bg-muted"
                           data-testid={`home-banner-up-${idx}`}
                         >
                           <ArrowUp className="h-3.5 w-3.5" />
@@ -605,7 +605,7 @@ export function HomeBannersSection({
                           disabled={!canWrite || idx === drafts.length - 1 || saving}
                           onClick={() => handleMoveBanner(idx, idx + 1)}
                           aria-label={t('下移', 'Move down')}
-                          className="h-8 w-8 border-[#E5E2DC] bg-[#FFFFFF] p-0 text-[#0B0B0B] hover:bg-[#ECE9E2]"
+                          className="h-8 w-8 border-border bg-background p-0 text-foreground hover:bg-muted"
                           data-testid={`home-banner-down-${idx}`}
                         >
                           <ArrowDown className="h-3.5 w-3.5" />
@@ -617,7 +617,7 @@ export function HomeBannersSection({
                           disabled={!canWrite || saving}
                           onClick={() => handleDeleteBanner(idx)}
                           aria-label={t('删除 Banner', 'Delete banner')}
-                          className="h-8 w-8 border-[#E5E2DC] bg-[#FFFFFF] p-0 text-red-600 hover:border-red-200 hover:bg-red-50"
+                          className="h-8 w-8 border-border bg-background p-0 text-red-600 hover:border-red-200 hover:bg-red-50 dark:text-red-400 dark:hover:border-red-800/70 dark:hover:bg-red-950/60"
                           data-testid={`home-banner-delete-${idx}`}
                         >
                           <Trash2 className="h-3.5 w-3.5" />
@@ -631,13 +631,13 @@ export function HomeBannersSection({
                     {/* 1. Desktop & Mobile Artwork Uploads + Previews */}
                     <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]">
                       {/* Desktop Cover (2000×888) */}
-                      <div className="space-y-2 rounded-lg border border-[#E5E2DC] bg-[#FFFFFF] p-3">
+                      <div className="space-y-2 rounded-lg border border-border bg-card p-3">
                         <div className="flex items-center justify-between gap-2">
                           <div>
-                            <div className="text-xs font-semibold text-[#0B0B0B]">
+                            <div className="text-xs font-semibold text-foreground">
                               {t('电脑端封面图', 'Desktop Artwork')}
                             </div>
-                            <div className="text-[11px] text-[#78736A]">
+                            <div className="text-[11px] text-muted-foreground">
                               {t('推荐尺寸 2000 × 888', 'Recommended 2000 × 888')}
                             </div>
                           </div>
@@ -655,10 +655,10 @@ export function HomeBannersSection({
                               data-testid={`home-banner-pc-file-${idx}`}
                             />
                             <span
-                              className={`inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-md border border-[#E5E2DC] bg-[#F7F6F3] px-2.5 text-xs font-medium text-[#0B0B0B] transition-colors ${
+                              className={`inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-md border border-border bg-muted px-2.5 text-xs font-medium text-foreground transition-colors ${
                                 !canWrite || saving || pcUploading
                                   ? 'opacity-50 pointer-events-none'
-                                  : 'cursor-pointer hover:border-[#0B0B0B] hover:bg-[#0B0B0B] hover:text-[#FFFFFF]'
+                                  : 'cursor-pointer hover:border-primary hover:bg-primary hover:text-primary-foreground'
                               }`}
                             >
                               {pcUploading ? (
@@ -671,7 +671,7 @@ export function HomeBannersSection({
                           </label>
                         </div>
 
-                        <div className="relative aspect-[2000/888] w-full overflow-hidden rounded-md border border-[#E5E2DC] bg-[#F7F6F3]">
+                        <div className="relative aspect-[2000/888] w-full overflow-hidden rounded-md border border-border bg-muted">
                           {draft.pcImageUrl.trim() ? (
                             // eslint-disable-next-line @next/next/no-img-element
                             <img
@@ -680,7 +680,7 @@ export function HomeBannersSection({
                               className="h-full w-full object-cover"
                             />
                           ) : (
-                            <div className="flex h-full w-full flex-col items-center justify-center gap-1 text-[#8A857C]">
+                            <div className="flex h-full w-full flex-col items-center justify-center gap-1 text-muted-foreground">
                               <ImageIcon className="h-5 w-5" />
                               <span className="text-[11px]">
                                 {t('暂未设置电脑端图片（2000×888）', 'No desktop image yet (2000×888)')}
@@ -697,19 +697,19 @@ export function HomeBannersSection({
                             const val = e.target.value
                             updateDraft(idx, prev => ({ ...prev, pcImageUrl: val }))
                           }}
-                          className="h-8 border-[#E5E2DC] bg-[#FFFFFF] text-xs"
+                          className="h-8 border-border bg-background text-xs"
                           data-testid={`home-banner-pc-url-${idx}`}
                         />
                       </div>
 
                       {/* Mobile Cover (1200×1200) */}
-                      <div className="space-y-2 rounded-lg border border-[#E5E2DC] bg-[#FFFFFF] p-3">
+                      <div className="space-y-2 rounded-lg border border-border bg-card p-3">
                         <div className="flex items-center justify-between gap-2">
                           <div>
-                            <div className="text-xs font-semibold text-[#0B0B0B]">
+                            <div className="text-xs font-semibold text-foreground">
                               {t('手机端封面图', 'Mobile Artwork')}
                             </div>
-                            <div className="text-[11px] text-[#78736A]">
+                            <div className="text-[11px] text-muted-foreground">
                               {t('推荐尺寸 1200 × 1200（留空沿用电脑端）', 'Recommended 1200 × 1200 (optional)')}
                             </div>
                           </div>
@@ -727,10 +727,10 @@ export function HomeBannersSection({
                               data-testid={`home-banner-mobile-file-${idx}`}
                             />
                             <span
-                              className={`inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-md border border-[#E5E2DC] bg-[#F7F6F3] px-2.5 text-xs font-medium text-[#0B0B0B] transition-colors ${
+                              className={`inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-md border border-border bg-muted px-2.5 text-xs font-medium text-foreground transition-colors ${
                                 !canWrite || saving || mobileUploading
                                   ? 'opacity-50 pointer-events-none'
-                                  : 'cursor-pointer hover:border-[#0B0B0B] hover:bg-[#0B0B0B] hover:text-[#FFFFFF]'
+                                  : 'cursor-pointer hover:border-primary hover:bg-primary hover:text-primary-foreground'
                               }`}
                             >
                               {mobileUploading ? (
@@ -744,7 +744,7 @@ export function HomeBannersSection({
                         </div>
 
                         <div className="flex items-center gap-3">
-                          <div className="relative h-[108px] w-[108px] shrink-0 overflow-hidden rounded-md border border-[#E5E2DC] bg-[#F7F6F3]">
+                          <div className="relative h-[108px] w-[108px] shrink-0 overflow-hidden rounded-md border border-border bg-muted">
                             {mobilePreviewSrc ? (
                               // eslint-disable-next-line @next/next/no-img-element
                               <img
@@ -753,14 +753,14 @@ export function HomeBannersSection({
                                 className="h-full w-full object-cover"
                               />
                             ) : (
-                              <div className="flex h-full w-full flex-col items-center justify-center gap-1 text-[#8A857C]">
+                              <div className="flex h-full w-full flex-col items-center justify-center gap-1 text-muted-foreground">
                                 <ImageIcon className="h-4 w-4" />
                                 <span className="text-[10px]">1200×1200</span>
                               </div>
                             )}
                           </div>
                           <div className="flex-1 space-y-1.5 min-w-0">
-                            <p className="text-[11px] leading-relaxed text-[#5C5852]">
+                            <p className="text-[11px] leading-relaxed text-muted-foreground">
                               {draft.mobileImageUrl.trim()
                                 ? t('已配置独立手机端方图。', 'Using dedicated 1:1 mobile artwork.')
                                 : draft.pcImageUrl.trim()
@@ -775,7 +775,7 @@ export function HomeBannersSection({
                                 const val = e.target.value
                                 updateDraft(idx, prev => ({ ...prev, mobileImageUrl: val }))
                               }}
-                              className="h-8 border-[#E5E2DC] bg-[#FFFFFF] text-xs"
+                              className="h-8 border-border bg-background text-xs"
                               data-testid={`home-banner-mobile-url-${idx}`}
                             />
                           </div>
@@ -784,13 +784,13 @@ export function HomeBannersSection({
                     </div>
 
                     {/* 2. Scheduling Panel (Beijing Time UTC+8 -> Real-time US Eastern EST/EDT) */}
-                    <div className="rounded-lg border border-[#E5E2DC] bg-[#F7F6F3] p-3.5 space-y-3">
+                    <div className="rounded-lg border border-border bg-muted/60 p-3.5 space-y-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5 text-xs font-semibold text-[#0B0B0B]">
-                          <CalendarClock className="h-3.5 w-3.5 text-[#0B0B0B]" />
+                        <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                          <CalendarClock className="h-3.5 w-3.5 text-foreground" />
                           {t('定时上下架排期（按北京时间 UTC+8 设置）', 'Schedule (Beijing Time, UTC+8)')}
                         </div>
-                        <span className="text-[11px] text-[#5C5852]">
+                        <span className="text-[11px] text-muted-foreground">
                           {t(
                             '实时对照美东时间（自动适配冬/夏令时），到点前台自动切换',
                             'Live US Eastern (EST/EDT) preview — storefront switches automatically on time'
@@ -800,11 +800,11 @@ export function HomeBannersSection({
 
                       <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                         {/* Starts At */}
-                        <div className="space-y-1.5 rounded-md border border-[#E5E2DC] bg-[#FFFFFF] p-3">
+                        <div className="space-y-1.5 rounded-md border border-border bg-card p-3">
                           <div className="flex items-center justify-between gap-2">
                             <Label
                               htmlFor={`banner-start-${draft.id}`}
-                              className="text-xs font-medium text-[#0B0B0B]"
+                              className="text-xs font-medium text-foreground"
                             >
                               {t('定时上架时间（北京时间）', 'Start Time (Beijing)')}
                             </Label>
@@ -814,7 +814,7 @@ export function HomeBannersSection({
                                 onClick={() =>
                                   updateDraft(idx, prev => ({ ...prev, startsAtBeijing: '' }))
                                 }
-                                className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[#5C5852] hover:text-[#0B0B0B] cursor-pointer"
+                                className="inline-flex items-center gap-0.5 text-[11px] font-medium text-muted-foreground hover:text-foreground cursor-pointer"
                                 data-testid={`home-banner-start-clear-${idx}`}
                               >
                                 <X className="h-3 w-3" />
@@ -831,22 +831,22 @@ export function HomeBannersSection({
                               const val = e.target.value
                               updateDraft(idx, prev => ({ ...prev, startsAtBeijing: val }))
                             }}
-                            className="h-8 border-[#E5E2DC] bg-[#FFFFFF] text-xs tabular-nums"
+                            className="h-8 border-border bg-background text-xs tabular-nums"
                             data-testid={`home-banner-start-${idx}`}
                           />
                           <div
-                            className="text-[11px] text-[#5C5852] tabular-nums"
+                            className="text-[11px] text-muted-foreground tabular-nums"
                             data-testid={`home-banner-start-ny-${idx}`}
                           >
                             {startNy ? (
-                              <span className="inline-flex items-center gap-1 font-medium text-[#0B0B0B]">
-                                <span className="text-[#78736A] font-normal">
+                              <span className="inline-flex items-center gap-1 font-medium text-foreground">
+                                <span className="text-muted-foreground font-normal">
                                   {t('对应美东时间：', 'US Eastern: ')}
                                 </span>
                                 {startNy}
                               </span>
                             ) : (
-                              <span className="text-[#78736A]">
+                              <span className="text-muted-foreground">
                                 {t('留空 = 保存后立即生效', 'Leave blank to go live immediately')}
                               </span>
                             )}
@@ -854,11 +854,11 @@ export function HomeBannersSection({
                         </div>
 
                         {/* Ends At */}
-                        <div className="space-y-1.5 rounded-md border border-[#E5E2DC] bg-[#FFFFFF] p-3">
+                        <div className="space-y-1.5 rounded-md border border-border bg-card p-3">
                           <div className="flex items-center justify-between gap-2">
                             <Label
                               htmlFor={`banner-end-${draft.id}`}
-                              className="text-xs font-medium text-[#0B0B0B]"
+                              className="text-xs font-medium text-foreground"
                             >
                               {t('定时下架时间（北京时间）', 'End Time (Beijing)')}
                             </Label>
@@ -868,7 +868,7 @@ export function HomeBannersSection({
                                 onClick={() =>
                                   updateDraft(idx, prev => ({ ...prev, endsAtBeijing: '' }))
                                 }
-                                className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[#5C5852] hover:text-[#0B0B0B] cursor-pointer"
+                                className="inline-flex items-center gap-0.5 text-[11px] font-medium text-muted-foreground hover:text-foreground cursor-pointer"
                                 data-testid={`home-banner-end-clear-${idx}`}
                               >
                                 <X className="h-3 w-3" />
@@ -885,22 +885,22 @@ export function HomeBannersSection({
                               const val = e.target.value
                               updateDraft(idx, prev => ({ ...prev, endsAtBeijing: val }))
                             }}
-                            className="h-8 border-[#E5E2DC] bg-[#FFFFFF] text-xs tabular-nums"
+                            className="h-8 border-border bg-background text-xs tabular-nums"
                             data-testid={`home-banner-end-${idx}`}
                           />
                           <div
-                            className="text-[11px] text-[#5C5852] tabular-nums"
+                            className="text-[11px] text-muted-foreground tabular-nums"
                             data-testid={`home-banner-end-ny-${idx}`}
                           >
                             {endNy ? (
-                              <span className="inline-flex items-center gap-1 font-medium text-[#0B0B0B]">
-                                <span className="text-[#78736A] font-normal">
+                              <span className="inline-flex items-center gap-1 font-medium text-foreground">
+                                <span className="text-muted-foreground font-normal">
                                   {t('对应美东时间：', 'US Eastern: ')}
                                 </span>
                                 {endNy}
                               </span>
                             ) : (
-                              <span className="text-[#78736A]">
+                              <span className="text-muted-foreground">
                                 {t('留空 = 长期展示直至手动下架', 'Leave blank to display indefinitely')}
                               </span>
                             )}
@@ -910,7 +910,7 @@ export function HomeBannersSection({
 
                       {rangeError && (
                         <p
-                          className="text-xs font-medium text-red-600"
+                          className="text-xs font-medium text-red-600 dark:text-red-400"
                           data-testid={`home-banner-range-error-${idx}`}
                         >
                           {rangeError}
@@ -921,7 +921,7 @@ export function HomeBannersSection({
                     {/* 3. Click Action & Live Sale Toggle */}
                     <div className="grid grid-cols-1 gap-3 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-start">
                       <div className="space-y-2.5">
-                        <div className="text-xs font-semibold text-[#0B0B0B]">
+                        <div className="text-xs font-semibold text-foreground">
                           {t('点击行为', 'Click Behavior')}
                         </div>
                         <div
@@ -969,8 +969,8 @@ export function HomeBannersSection({
                                 data-testid={`home-banner-action-${idx}-${option.value}`}
                                 className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 ${
                                   active
-                                    ? 'border-[#0B0B0B] bg-[#0B0B0B] text-[#FFFFFF]'
-                                    : 'border-[#E5E2DC] bg-[#FFFFFF] text-[#0B0B0B] hover:bg-[#F7F6F3]'
+                                    ? 'border-primary bg-primary text-primary-foreground'
+                                    : 'border-border bg-background text-foreground hover:bg-muted'
                                 }`}
                               >
                                 <Icon className="h-3.5 w-3.5" />
@@ -984,7 +984,7 @@ export function HomeBannersSection({
                           <div className="space-y-1">
                             <Label
                               htmlFor={`banner-link-${draft.id}`}
-                              className="text-[11px] text-[#5C5852]"
+                              className="text-[11px] text-muted-foreground"
                             >
                               {t('跳转地址（必填，支持站内路径如 /shop 或完整网址）', 'Destination Link (required, e.g. /shop or https://...)')}
                             </Label>
@@ -997,19 +997,19 @@ export function HomeBannersSection({
                                 const val = e.target.value
                                 updateDraft(idx, prev => ({ ...prev, linkUrl: val }))
                               }}
-                              className="h-8 border-[#E5E2DC] bg-[#FFFFFF] text-xs"
+                              className="h-8 border-border bg-background text-xs"
                               data-testid={`home-banner-link-${idx}`}
                             />
                           </div>
                         ) : draft.clickAction === 'contact_menu' ? (
-                          <p className="text-[11px] text-[#5C5852]">
+                          <p className="text-[11px] text-muted-foreground">
                             {t(
                               '访客点击 Banner 时留在首页，直接弹出右下角 Message Us 联系菜单。',
                               'Clicking the banner opens the Message Us contact menu right on the homepage.'
                             )}
                           </p>
                         ) : (
-                          <p className="text-[11px] text-[#5C5852]">
+                          <p className="text-[11px] text-muted-foreground">
                             {t(
                               '纯视觉海报展示，前台不绑定点击跳转，不会自动附加默认链接。',
                               'Pure visual display — no click link or default fallback will be added.'
@@ -1019,13 +1019,13 @@ export function HomeBannersSection({
                       </div>
 
                       {/* Live Sale Switch */}
-                      <div className="rounded-lg border border-[#E5E2DC] bg-[#F7F6F3] px-3.5 py-2.5 lg:min-w-[240px]">
+                      <div className="rounded-lg border border-border bg-muted/60 px-3.5 py-2.5 lg:min-w-[240px]">
                         <div className="flex items-center justify-between gap-3">
                           <Label
                             htmlFor={`banner-live-sale-${draft.id}`}
-                            className="flex items-center gap-1.5 text-xs font-medium text-[#0B0B0B] cursor-pointer"
+                            className="flex items-center gap-1.5 text-xs font-medium text-foreground cursor-pointer"
                           >
-                            <Radio className="h-3.5 w-3.5 text-[#0B0B0B]" />
+                            <Radio className="h-3.5 w-3.5 text-foreground" />
                             {t('直播专场时保留展示', 'Keep During Live Sale')}
                           </Label>
                           <Switch
@@ -1041,7 +1041,7 @@ export function HomeBannersSection({
                             data-testid={`home-banner-live-sale-${idx}`}
                           />
                         </div>
-                        <p className="mt-1 text-[11px] leading-relaxed text-[#5C5852]">
+                        <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
                           {t(
                             '开启后，官网有直播热卖商品时该 Banner 仍保留展示。',
                             'When enabled, this banner remains visible while Live Sale products are active.'
@@ -1051,7 +1051,7 @@ export function HomeBannersSection({
                     </div>
 
                     {/* 4. Optional Collapsible Text Overlay & Accessibility Copy */}
-                    <div className="border-t border-[#E5E2DC] pt-3">
+                    <div className="border-t border-border pt-3">
                       <button
                         type="button"
                         onClick={() =>
@@ -1060,7 +1060,7 @@ export function HomeBannersSection({
                             [draft.id]: !showTextFields,
                           }))
                         }
-                        className="inline-flex items-center gap-1.5 text-xs font-medium text-[#5C5852] hover:text-[#0B0B0B] cursor-pointer"
+                        className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground cursor-pointer"
                         data-testid={`home-banner-copy-toggle-${idx}`}
                       >
                         {showTextFields ? (
@@ -1073,7 +1073,7 @@ export function HomeBannersSection({
                           'Optional Copy & Alt Text (leave blank for image-only banners)'
                         )}
                         {hasCopy && !showTextFields && (
-                          <span className="ml-1 rounded-full border border-[#E5E2DC] bg-[#F7F6F3] px-2 py-0.5 text-[10px] font-medium text-[#0B0B0B]">
+                          <span className="ml-1 rounded-full border border-border bg-muted px-2 py-0.5 text-[10px] font-medium text-foreground">
                             {t('已填说明', 'Filled')}
                           </span>
                         )}
@@ -1084,7 +1084,7 @@ export function HomeBannersSection({
                           <div className="space-y-1 md:col-span-2">
                             <Label
                               htmlFor={`banner-alt-${draft.id}`}
-                              className="text-[11px] text-[#5C5852]"
+                              className="text-[11px] text-muted-foreground"
                             >
                               {t('图片说明（无障碍与搜索描述）', 'Image Description (Alt Text)')}
                             </Label>
@@ -1097,14 +1097,14 @@ export function HomeBannersSection({
                                 const val = e.target.value
                                 updateDraft(idx, prev => ({ ...prev, alt: val }))
                               }}
-                              className="h-8 border-[#E5E2DC] bg-[#FFFFFF] text-xs"
+                              className="h-8 border-border bg-background text-xs"
                               data-testid={`home-banner-alt-${idx}`}
                             />
                           </div>
                           <div className="space-y-1">
                             <Label
                               htmlFor={`banner-eyebrow-${draft.id}`}
-                              className="text-[11px] text-[#5C5852]"
+                              className="text-[11px] text-muted-foreground"
                             >
                               {t('眉标（可选）', 'Eyebrow (Optional)')}
                             </Label>
@@ -1117,13 +1117,13 @@ export function HomeBannersSection({
                                 const val = e.target.value
                                 updateDraft(idx, prev => ({ ...prev, eyebrow: val }))
                               }}
-                              className="h-8 border-[#E5E2DC] bg-[#FFFFFF] text-xs"
+                              className="h-8 border-border bg-background text-xs"
                             />
                           </div>
                           <div className="space-y-1">
                             <Label
                               htmlFor={`banner-title-${draft.id}`}
-                              className="text-[11px] text-[#5C5852]"
+                              className="text-[11px] text-muted-foreground"
                             >
                               {t('主标题（可选）', 'Headline (Optional)')}
                             </Label>
@@ -1136,14 +1136,14 @@ export function HomeBannersSection({
                                 const val = e.target.value
                                 updateDraft(idx, prev => ({ ...prev, title: val }))
                               }}
-                              className="h-8 border-[#E5E2DC] bg-[#FFFFFF] text-xs"
+                              className="h-8 border-border bg-background text-xs"
                               data-testid={`home-banner-title-${idx}`}
                             />
                           </div>
                           <div className="space-y-1">
                             <Label
                               htmlFor={`banner-subtitle-${draft.id}`}
-                              className="text-[11px] text-[#5C5852]"
+                              className="text-[11px] text-muted-foreground"
                             >
                               {t('副标题（可选）', 'Subtitle (Optional)')}
                             </Label>
@@ -1156,13 +1156,13 @@ export function HomeBannersSection({
                                 const val = e.target.value
                                 updateDraft(idx, prev => ({ ...prev, subtitle: val }))
                               }}
-                              className="h-8 border-[#E5E2DC] bg-[#FFFFFF] text-xs"
+                              className="h-8 border-border bg-background text-xs"
                             />
                           </div>
                           <div className="space-y-1">
                             <Label
                               htmlFor={`banner-cta-${draft.id}`}
-                              className="text-[11px] text-[#5C5852]"
+                              className="text-[11px] text-muted-foreground"
                             >
                               {t('按钮文案（可选）', 'Button Label (Optional)')}
                             </Label>
@@ -1175,7 +1175,7 @@ export function HomeBannersSection({
                                 const val = e.target.value
                                 updateDraft(idx, prev => ({ ...prev, ctaLabel: val }))
                               }}
-                              className="h-8 border-[#E5E2DC] bg-[#FFFFFF] text-xs"
+                              className="h-8 border-border bg-background text-xs"
                             />
                           </div>
                         </div>
@@ -1189,12 +1189,11 @@ export function HomeBannersSection({
         )}
 
         {/* Sticky Footer Action Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#E5E2DC] pt-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
           <div className="flex items-center gap-2">
             {dirty && (
               <Badge
                 variant="warning"
-                className="border-amber-200 bg-amber-50 text-amber-800"
                 data-testid="home-banners-dirty-badge"
               >
                 {t('有未保存的 Banner 排期修改', 'Unsaved banner changes')}
@@ -1208,7 +1207,7 @@ export function HomeBannersSection({
               variant="outline"
               disabled={!canWrite || !dirty || saving}
               onClick={handleReset}
-              className="border-[#E5E2DC] bg-[#FFFFFF] text-[#0B0B0B] hover:bg-[#F7F6F3]"
+              className="border-border bg-background text-foreground hover:bg-muted"
               data-testid="home-banners-reset-btn"
             >
               <RotateCcw className="h-3.5 w-3.5" />
@@ -1219,7 +1218,7 @@ export function HomeBannersSection({
               size="sm"
               disabled={!canWrite || saving || hasConflict || !dirty}
               onClick={() => void handleSave()}
-              className="bg-[#0B0B0B] text-[#FFFFFF] hover:bg-[#242424]"
+              className="bg-primary text-primary-foreground hover:bg-primary/90"
               data-testid="home-banners-save-btn"
             >
               {saving ? (

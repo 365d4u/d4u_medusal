@@ -1084,16 +1084,16 @@ export function NativeOrderActions({
             className="rounded-lg border border-amber-200 bg-amber-50/70 dark:border-amber-900/60 dark:bg-amber-950/40 px-3.5 py-2.5 text-xs space-y-1"
             data-testid="native-unshipped-fulfillments"
           >
-            <div className="flex items-center justify-between gap-2 font-medium text-amber-950">
+            <div className="flex items-center justify-between gap-2 font-medium text-amber-950 dark:text-amber-200">
               <span className="flex items-center gap-1.5">
-                <PackageCheck className="h-3.5 w-3.5 text-amber-700" />
+                <PackageCheck className="h-3.5 w-3.5 text-amber-700 dark:text-amber-400" />
                 {t(
                   `已有 ${fulfillmentState.unshippedFulfillments.length} 笔待发配货单`,
                   `${fulfillmentState.unshippedFulfillments.length} packed fulfillment(s) awaiting shipment`
                 )}
               </span>
             </div>
-            <div className="text-[11px] text-amber-900 font-mono">
+            <div className="text-[11px] text-amber-900 dark:text-amber-300 font-mono">
               {fulfillmentState.unshippedFulfillments.map(f => f.id).join(', ')}
             </div>
           </div>
@@ -1114,7 +1114,7 @@ export function NativeOrderActions({
                   className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200 flex items-start gap-2"
                   data-testid="native-fulfill-blocked-reason"
                 >
-                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-amber-700" />
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-amber-700 dark:text-amber-400" />
                   <span>{currentFulfillGate.reason}</span>
                 </div>
               )}
@@ -1176,7 +1176,7 @@ export function NativeOrderActions({
                   className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200 flex items-start gap-2"
                   data-testid="native-ship-target-changed-notice"
                 >
-                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-amber-700" />
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-amber-700 dark:text-amber-400" />
                   <span>{draftResetNotice}</span>
                 </div>
               )}
@@ -1503,7 +1503,7 @@ export function NativeOrderActions({
           >
             <div className="flex items-start justify-between gap-2">
               <div className="flex items-start gap-2 min-w-0">
-                <Clock className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />
+                <Clock className="h-4 w-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
                 <div className="space-y-0.5">
                   <div className="font-semibold">
                     {pendingIntents.some(i => i.status === 'pending_confirmation')
@@ -1516,7 +1516,7 @@ export function NativeOrderActions({
                           'Unconfirmed refund attempt detected'
                         )}
                   </div>
-                  <div className="text-[11px] text-amber-900">
+                  <div className="text-[11px] text-amber-900 dark:text-amber-300">
                     {t(
                       '请先刷新核账确认渠道是否已处理；若仍需重试，使用相同参数提交会自动去重，防止重复退款。',
                       'Refresh to reconcile first. Retrying with identical parameters is automatically deduplicated to prevent double refunds.'
@@ -1639,7 +1639,7 @@ export function NativeOrderActions({
                 </div>
 
                 {payment.reservedMinor > 0 && (
-                  <div className="text-[11px] text-amber-800 tabular-nums">
+                  <div className="text-[11px] text-amber-800 dark:text-amber-300 tabular-nums">
                     {t('处理中预留', 'Reserved Pending')}:{' '}
                     {formatMinorAmount(
                       payment.reservedMinor,
@@ -1651,7 +1651,7 @@ export function NativeOrderActions({
 
                 {payment.unsupportedRefundReason && (
                   <div
-                    className="text-[11px] text-amber-800"
+                    className="text-[11px] text-amber-800 dark:text-amber-300"
                     data-testid={`native-payment-unsupported-${payment.id}`}
                   >
                     {payment.unsupportedRefundReason}
@@ -1660,7 +1660,7 @@ export function NativeOrderActions({
 
                 {!payment.unsupportedRefundReason && payment.evidenceBlockReason && (
                   <div
-                    className="text-[11px] text-amber-800"
+                    className="text-[11px] text-amber-800 dark:text-amber-300"
                     data-testid={`native-payment-evidence-${payment.id}`}
                   >
                     {payment.evidenceBlockReason}
@@ -1710,7 +1710,7 @@ export function NativeOrderActions({
               </div>
               {!actionGates.cancel.allowed && actionGates.cancel.reason && (
                 <div
-                  className="text-[11px] text-amber-800"
+                  className="text-[11px] text-amber-800 dark:text-amber-300"
                   data-testid="native-cancel-disabled-reason"
                 >
                   {actionGates.cancel.reason}
@@ -1744,7 +1744,7 @@ export function NativeOrderActions({
       >
         <DialogContent className="sm:max-w-md bg-card" data-testid="native-cancel-dialog">
           <DialogHeader>
-            <DialogTitle className="flex items-center gap-2 text-red-700">
+            <DialogTitle className="flex items-center gap-2 text-red-700 dark:text-red-400">
               <AlertTriangle className="h-4 w-4 shrink-0" />
               <span>{t('高危操作：确认取消订单', 'High-Risk Action: Cancel Order')}</span>
             </DialogTitle>

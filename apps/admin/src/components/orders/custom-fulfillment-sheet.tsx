@@ -805,7 +805,7 @@ export function CustomFulfillmentSheet({
                               ` · ${t('改价后水位不足', 'Underfunded after repricing')}`}
                           </div>
                           {st.blocking_reasons.length > 0 && !st.is_already_unlocked && (
-                            <div className="text-[11px] text-amber-700">
+                            <div className="text-[11px] text-amber-700 dark:text-amber-400">
                               {st.blocking_reasons
                                 .map(r => translateBlockingReason(r, locale))
                                 .join(' · ')}
@@ -872,7 +872,7 @@ export function CustomFulfillmentSheet({
 
                       {canOfferOverride && (
                         <div className="rounded-lg border border-amber-200 bg-amber-50/70 dark:border-amber-900/60 dark:bg-amber-950/40 p-3 space-y-2.5">
-                          <label className="flex items-center gap-2 text-xs font-medium text-amber-900 cursor-pointer">
+                          <label className="flex items-center gap-2 text-xs font-medium text-amber-900 dark:text-amber-300 cursor-pointer">
                             <Checkbox
                               checked={useOverride}
                               onCheckedChange={checked => setUseOverride(checked === true)}

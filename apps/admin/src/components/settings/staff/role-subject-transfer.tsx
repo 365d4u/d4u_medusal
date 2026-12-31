@@ -257,7 +257,7 @@ export function RoleSubjectTransfer({
                 type="button"
                 variant="ghost"
                 size="sm"
-                className="h-6 px-2 text-[11px] text-zinc-600 hover:text-red-700"
+                className="h-6 px-2 text-[11px] text-muted-foreground hover:text-red-700 dark:hover:text-red-400"
                 onClick={handleClearAll}
                 data-testid="transfer-clear-all"
               >
@@ -326,7 +326,7 @@ export function RoleSubjectTransfer({
                               onClick={() => handleRemoveSubject(subj)}
                               aria-label={t('移除部门', 'Remove department')}
                               data-testid={`remove-selected-dept-${subj.id}`}
-                              className="rounded p-1 text-zinc-500 hover:bg-[#E5E2DC] hover:text-[#0B0B0B] cursor-pointer disabled:opacity-40"
+                              className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground cursor-pointer disabled:opacity-40"
                             >
                               <X className="h-3.5 w-3.5" />
                             </button>
@@ -389,7 +389,7 @@ export function RoleSubjectTransfer({
                               disabled={disabled}
                               onClick={() => handleRemoveSubject(subj)}
                               aria-label={t('移除成员', 'Remove employee')}
-                              className="rounded p-1 text-zinc-500 hover:bg-[#F7F6F3] hover:text-[#0B0B0B] cursor-pointer disabled:opacity-40"
+                              className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground cursor-pointer disabled:opacity-40"
                             >
                               <X className="h-3.5 w-3.5" />
                             </button>

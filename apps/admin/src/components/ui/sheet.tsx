@@ -17,7 +17,7 @@ const SheetOverlay = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <SheetPrimitive.Overlay
     className={cn(
-      'fixed inset-0 z-50 bg-zinc-950/35 transition-opacity data-[state=open]:opacity-100 data-[state=closed]:opacity-0',
+      'fixed inset-0 z-50 bg-zinc-950/35 dark:bg-black/70 transition-opacity data-[state=open]:opacity-100 data-[state=closed]:opacity-0',
       className
     )}
     {...props}
@@ -27,7 +27,7 @@ const SheetOverlay = React.forwardRef<
 SheetOverlay.displayName = SheetPrimitive.Overlay.displayName
 
 const sheetVariants = cva(
-  'fixed z-50 flex flex-col bg-background shadow-xl transition-transform duration-200 ease-out border-border',
+  'fixed z-50 flex flex-col bg-card text-card-foreground shadow-xl transition-transform duration-200 ease-out border-border',
   {
     variants: {
       side: {
