@@ -387,6 +387,10 @@ export function formatCommsError(err: unknown, locale: AdminLocale): string {
         return isEn
           ? 'Email content includes unsupported layout tags or scripts. Remove them and try again.'
           : '邮件正文包含不支持的排版标签或脚本，请清理后再试。'
+      case 'notice_content_required':
+        return isEn
+          ? 'Order progress notice email must keep {{CONTENT}} once in HTML body and {{TEXT}} once in plain-text fallback.'
+          : '订单阶段进度通知邮件的正文必须保留一次 {{CONTENT}}，纯文本备用版本必须保留一次 {{TEXT}}。'
       case 'tracking_url_required':
         return isEn
           ? 'Order shipped SMS must keep the {{TRACKING_URL}} variable and cannot include other external links.'
@@ -568,6 +572,7 @@ export function translateTemplateName(
     paid_notification: ['收款成功内部通知', 'Payment Received – Internal'],
     customer_processing_order: ['订单收款回执', 'Order Payment Receipt'],
     account_auth_code: ['账号安全验证码', 'Account Verification Code'],
+    order_progress_notice: ['订单阶段进度通知', 'Order Progress Notice'],
     custom_order_milestone: ['定制订单收款回执', 'Custom Order Receipt'],
     installment_payment_failed: ['分期付款重试提醒', 'Installment Payment Retry'],
     klarna_internal_alert: ['分期支付异常内部提醒', 'Installment Failure – Internal'],
@@ -1240,6 +1245,18 @@ export function buildLocalEmailReadOnlyPreview(
         return translateTemplateName(template.template_key, template.name, locale)
       }
       if (key === 'CONTENT') {
+        if (template.template_key === 'order_progress_notice') {
+          return isHtml
+            ? `<div style="color:#18181B;font-size:13px;line-height:20px;">
+                <h3 style="margin:0 0 6px;font-size:15px;font-weight:600;color:#0B0B0B;">#200001 · Sketch V2</h3>
+                <p style="margin:0 0 12px;color:#404040;">Your order is ready for review.</p>
+                <hr style="border:none;border-top:1px solid #ECE9E2;margin:12px 0;">
+                <h3 style="margin:0 0 6px;font-size:15px;font-weight:600;color:#0B0B0B;">#200002 · Finished V1</h3>
+                <p style="margin:0 0 16px;color:#404040;">Your order is ready for review.</p>
+                <p style="margin:0;"><a style="display:inline-block;background:#111111;color:#FFFFFF;padding:12px 22px;text-decoration:none;border-radius:6px;font-weight:600;" href="https://www.365d4u.com">Open Live Chat</a></p>
+              </div>`
+            : '#200001 · Sketch V2\nYour order is ready for review.'
+        }
         return isHtml
           ? `<div style="padding:16px;border:1px solid #ECE9E2;border-radius:10px;background:#FAF9F6;color:#404040;font-size:13px;line-height:20px;">
               <strong style="display:block;color:#0B0B0B;margin-bottom:6px;">${escapeHtml(

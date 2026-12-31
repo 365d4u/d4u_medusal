@@ -65,9 +65,13 @@ import {
   isTerminalNoticeGuestError,
   mapNoticeGuestUiError,
   prepareNoticeGuestUpload,
+  resolveNoticeDrawerHeaderSubtitle,
   resolveNoticeDrawerViewFromInfo,
+  resolveNoticeGuestAnchorState,
+  resolveNoticeTranscriptScrollAction,
   sendNoticeGuestMessage,
   type NoticeDrawerViewState,
+  type NoticeTranscriptScrollTrigger,
 } from '@/lib/live-chat/notice-guest-client'
 import { SITE_BRAND_ASSETS } from '@/lib/site-assets'
 
@@ -554,6 +558,7 @@ function NoticeGuestChatSessionBody({
   token,
   maskedEmail,
   anchorMessageId,
+  onBatchDetected,
   onDegradeToOtp,
   onDegradeToUnavailable,
   onWrongAccount,
@@ -563,6 +568,7 @@ function NoticeGuestChatSessionBody({
   token: string
   maskedEmail: string
   anchorMessageId: string | null
+  onBatchDetected: (isBatch: boolean) => void
   onDegradeToOtp: () => void
   onDegradeToUnavailable: () => void
   onWrongAccount: () => void
@@ -601,6 +607,8 @@ function NoticeGuestChatSessionBody({
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const previewUrlsRef = useRef<Set<string>>(new Set())
+  const knownMessageIdsRef = useRef<Set<string>>(new Set())
+  const scrollTriggerRef = useRef<NoticeTranscriptScrollTrigger | null>('initial')
 
   const wipeLocalGuestState = useCallback(() => {
     managerRef.current?.clear()
@@ -689,6 +697,8 @@ function NoticeGuestChatSessionBody({
     try {
       const page = await fetchNoticeGuestMessages(manager, { limit: 50 })
       if (!mountedRef.current) return
+      knownMessageIdsRef.current = new Set(page.messages.map((m) => m.id))
+      scrollTriggerRef.current = 'initial'
       setMessages(page.messages)
       setHasMore(page.hasMore)
       const maxSeq = computeMaxSequenceId(page.messages)
@@ -792,6 +802,8 @@ function NoticeGuestChatSessionBody({
       try {
         const page = await fetchNoticeGuestMessages(manager, { limit: 50 })
         if (disposed || !mountedRef.current) return
+        knownMessageIdsRef.current = new Set(page.messages.map((m) => m.id))
+        scrollTriggerRef.current = 'resync'
         setMessages(page.messages)
         setHasMore(page.hasMore)
         const maxSeq = computeMaxSequenceId(page.messages)
@@ -859,6 +871,10 @@ function NoticeGuestChatSessionBody({
               if (compareSeqStrings(candidateSeq, lastEventIdRef.current) > 0) {
                 lastEventIdRef.current = candidateSeq
               }
+              if (!knownMessageIdsRef.current.has(event.message.id)) {
+                knownMessageIdsRef.current.add(event.message.id)
+                scrollTriggerRef.current = 'live_reply'
+              }
               setMessages((prev) => mergeMessages(prev, [event.message]))
             } else if (event.type === 'resync.required') {
               void performResync()
@@ -897,13 +913,30 @@ function NoticeGuestChatSessionBody({
     wipeLocalGuestState,
   ])
 
-  // Frame single initial anchor notice from top so header/card are never clipped;
-  // auto-scroll to latest message once conversation has replies.
+  const anchorState = useMemo(
+    () => resolveNoticeGuestAnchorState(messages, resolvedAnchorId),
+    [messages, resolvedAnchorId]
+  )
+
+  useEffect(() => {
+    onBatchDetected(anchorState.isBatch)
+  }, [anchorState.isBatch, onBatchDetected])
+
+  // Pin initial load & resync to top (scrollTop = 0) so the first order update card
+  // is framed cleanly even when a batch delivers 2–5 cards; only scroll to bottom
+  // when the customer sends a reply or a new live reply arrives.
   useEffect(() => {
     const box = scrollerRef.current
-    if (!box) return
-    box.scrollTop = messages.length <= 1 ? 0 : box.scrollHeight
-  }, [messages.length])
+    const trigger = scrollTriggerRef.current
+    if (!box || !trigger) return
+    const action = resolveNoticeTranscriptScrollAction(trigger)
+    if (action === 'top') {
+      box.scrollTop = 0
+    } else if (action === 'bottom') {
+      box.scrollTop = box.scrollHeight
+    }
+    scrollTriggerRef.current = null
+  }, [messages])
 
   const resolveMediaUrl = useCallback(
     async (
@@ -946,6 +979,10 @@ function NoticeGuestChatSessionBody({
         limit: 30,
       })
       if (!mountedRef.current) return
+      for (const m of page.messages) {
+        knownMessageIdsRef.current.add(m.id)
+      }
+      scrollTriggerRef.current = 'load_older'
       setMessages((prev) => mergeMessages(prev, page.messages))
       setHasMore(page.hasMore)
     } catch (err) {
@@ -1170,6 +1207,7 @@ function NoticeGuestChatSessionBody({
     for (const u of readyUploads) {
       pendingFilesRef.current.delete(u.localId)
     }
+    scrollTriggerRef.current = 'customer_send'
     setMessages((prev) => upsertOptimisticMessage(prev, optimistic))
 
     try {
@@ -1179,9 +1217,11 @@ function NoticeGuestChatSessionBody({
         ...(uploadIds.length > 0 ? { upload_ids: uploadIds } : {}),
       })
       if (!mountedRef.current) return
+      knownMessageIdsRef.current.add(serverMsg.id)
       if (compareSeqStrings(serverMsg.sequenceId, lastEventIdRef.current) > 0) {
         lastEventIdRef.current = serverMsg.sequenceId
       }
+      scrollTriggerRef.current = 'customer_send'
       setMessages((prev) =>
         resolveOptimisticMessage(prev, clientMessageId, serverMsg)
       )
@@ -1217,9 +1257,11 @@ function NoticeGuestChatSessionBody({
         ...(uploadIds.length > 0 ? { upload_ids: uploadIds } : {}),
       })
       if (!mountedRef.current) return
+      knownMessageIdsRef.current.add(serverMsg.id)
       if (compareSeqStrings(serverMsg.sequenceId, lastEventIdRef.current) > 0) {
         lastEventIdRef.current = serverMsg.sequenceId
       }
+      scrollTriggerRef.current = 'customer_send'
       setMessages((prev) =>
         resolveOptimisticMessage(prev, clientMessageId, serverMsg)
       )
@@ -1395,13 +1437,19 @@ function NoticeGuestChatSessionBody({
               const showDateDivider =
                 !prev || getDateKey(prev.occurredAt) !== getDateKey(msg.occurredAt)
               const mine = msg.senderRole === 'customer'
-              const isAnchor = Boolean(resolvedAnchorId && msg.id === resolvedAnchorId)
+              const anchorIndex = anchorState.anchorIds.indexOf(msg.id)
+              const isAnchor = anchorIndex >= 0
               const previewMap = new Map<string, string>(
                 (msg.localPreviews ?? []).map((p) => [p.uploadId, p.objectUrl])
               )
 
               return (
-                <div key={msg.clientMessageId ?? msg.id} data-message-id={msg.id}>
+                <div
+                  key={msg.clientMessageId ?? msg.id}
+                  data-message-id={msg.id}
+                  data-anchor-index={isAnchor ? anchorIndex + 1 : undefined}
+                  data-batch-anchor={isAnchor && anchorState.isBatch ? 'true' : undefined}
+                >
                   {showDateDivider ? (
                     <div className="mb-3 flex items-center gap-3 py-1">
                       <span className="h-px flex-1 bg-[#ece8e1]" aria-hidden="true" />
@@ -1438,8 +1486,17 @@ function NoticeGuestChatSessionBody({
                             365D4U Support
                           </span>
                           {isAnchor ? (
-                            <span className="rounded-full border border-[#dfd9cf] bg-[#faf9f6] px-2 py-0.5 text-[9.5px] font-medium uppercase tracking-[0.1em] text-[#7c756b]">
-                              Order Update
+                            <span
+                              data-testid={
+                                anchorState.isBatch
+                                  ? `notice-batch-anchor-badge-${anchorIndex + 1}`
+                                  : 'notice-anchor-badge'
+                              }
+                              className="rounded-full border border-[#dfd9cf] bg-[#faf9f6] px-2 py-0.5 text-[9.5px] font-medium uppercase tracking-[0.1em] text-[#7c756b]"
+                            >
+                              {anchorState.isBatch
+                                ? `Order Update · ${anchorIndex + 1}/${anchorState.anchorIds.length}`
+                                : 'Order Update'}
                             </span>
                           ) : null}
                         </div>
@@ -1695,6 +1752,7 @@ export function NoticeLiveChatDrawer({
       : { kind: 'loading' }
   )
   const [lookupRevision, setLookupRevision] = useState(0)
+  const [isBatchNotice, setIsBatchNotice] = useState(false)
   const [switchingAccount, setSwitchingAccount] = useState(false)
   const [switchError, setSwitchError] = useState<string | null>(null)
   const [isMobileViewport, setIsMobileViewport] = useState(() =>
@@ -1804,6 +1862,7 @@ export function NoticeLiveChatDrawer({
 
     const controller = new AbortController()
     const token = handoff.token
+    setIsBatchNotice(false)
     setView({ kind: 'loading' })
 
     void readChatNoticeGuest(token, { signal: controller.signal })
@@ -1871,16 +1930,7 @@ export function NoticeLiveChatDrawer({
     }
   }
 
-  const headerSubtitle =
-    view.kind === 'guest_ready'
-      ? 'Order Update · Quick Reply'
-      : view.kind === 'otp_required'
-        ? 'Order Update · Verify to Continue'
-        : view.kind === 'wrong_account'
-          ? 'Order Update · Account Check'
-          : view.kind === 'unavailable'
-            ? 'Order Update'
-            : 'Opening your order update…'
+  const headerSubtitle = resolveNoticeDrawerHeaderSubtitle(view.kind, isBatchNotice)
 
   return (
     <aside
@@ -1890,6 +1940,7 @@ export function NoticeLiveChatDrawer({
       aria-label="365D4U Support Live Chat"
       data-testid="live-chat-notice-drawer"
       data-notice-state={view.kind}
+      data-notice-scope={isBatchNotice ? 'batch' : 'single'}
       data-motion-state={motionState}
       data-clarity-mask="true"
       style={transformOrigin ? { transformOrigin } : undefined}
@@ -1954,6 +2005,7 @@ export function NoticeLiveChatDrawer({
           token={view.token}
           maskedEmail={view.maskedEmail}
           anchorMessageId={view.anchorMessageId}
+          onBatchDetected={setIsBatchNotice}
           onDegradeToOtp={() =>
             setView({
               kind: 'otp_required',

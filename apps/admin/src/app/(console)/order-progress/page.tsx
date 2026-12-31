@@ -11,6 +11,7 @@ import {
   Copy,
   ExternalLink,
   Gem,
+  Layers,
   MessageSquareText,
   Plus,
   RefreshCw,
@@ -35,6 +36,8 @@ import { formatMoney } from '@/lib/format'
 import { useAdminI18n } from '@/lib/i18n'
 import {
   isAdminOrderStageLiveChatNoticeEnabled,
+  MAX_BATCH_STAGE_NOTICES,
+  resolveBatchSelectionState,
   resolveQueueRowLiveChatBadge,
 } from '@/lib/stage-live-chat-notice-helpers'
 import { formatBigIntUsd } from '@/lib/unified-orders-api'
@@ -78,6 +81,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { StageLiveChatNoticeModal } from '@/components/orders/StageLiveChatNoticeModal'
+import { BatchStageNoticeModal } from '@/components/orders/BatchStageNoticeModal'
 
 type TopTab = 'pending' | 'notified' | 'confirmed' | 'history'
 type HistoryStatusFilter = 'all' | 'active' | 'revoked' | 'expired'
@@ -209,6 +213,7 @@ function OrderProgressWorkbenchInner() {
     stageBucket?: OrderProgressFocusStage | null
     versionNo?: number | null
   }>({ open: false, orderId: null })
+  const [batchStageNoticeOpen, setBatchStageNoticeOpen] = React.useState(false)
 
   const deepLinkHandledRef = React.useRef(false)
   const manualOrdersAbortRef = React.useRef<AbortController | null>(null)
@@ -1655,7 +1660,9 @@ function OrderProgressWorkbenchInner() {
                                       className="h-8 border-[#0B0B0B] bg-[#FFFFFF] px-2.5 text-xs font-medium text-[#0B0B0B] hover:bg-[#0B0B0B] hover:text-white dark:border-foreground dark:bg-background dark:text-foreground"
                                     >
                                       <Send className="h-3 w-3" />
-                                      {t('发 Live Chat 通知', 'Send Live Chat')}
+                                      {order.live_chat_recipient_mode === 'no_account'
+                                        ? t('发邮件通知', 'Send Email Notice')
+                                        : t('发 Live Chat 通知', 'Send Live Chat')}
                                     </Button>
                                   ) : null}
 
@@ -1783,7 +1790,7 @@ function OrderProgressWorkbenchInner() {
                   ) : null}
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
                   <Button
                     type="button"
                     size="sm"
@@ -1795,6 +1802,33 @@ function OrderProgressWorkbenchInner() {
                   >
                     {t('清空', 'Clear')}
                   </Button>
+                  {stageLiveChatNoticeEnabled &&
+                  resolveBatchSelectionState(orderedSelectedDrafts.length) === 'ready' ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() => setBatchStageNoticeOpen(true)}
+                      className="bg-[#0B0B0B] text-white hover:bg-[#0B0B0B]/90"
+                      data-testid="batch-stage-notice-btn"
+                    >
+                      <Layers className="h-3.5 w-3.5" />
+                      {t(
+                        `批量发阶段通知（${orderedSelectedDrafts.length} 单）`,
+                        `Batch Stage Notice (${orderedSelectedDrafts.length})`
+                      )}
+                    </Button>
+                  ) : stageLiveChatNoticeEnabled &&
+                    resolveBatchSelectionState(orderedSelectedDrafts.length) === 'too_many' ? (
+                    <span
+                      data-testid="batch-stage-notice-limit-hint"
+                      className="rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-900"
+                    >
+                      {t(
+                        `批量阶段通知单次最多 ${MAX_BATCH_STAGE_NOTICES} 单`,
+                        `Batch stage notice supports up to ${MAX_BATCH_STAGE_NOTICES} orders`
+                      )}
+                    </span>
+                  ) : null}
                   <Button
                     type="button"
                     size="sm"
@@ -2544,6 +2578,25 @@ function OrderProgressWorkbenchInner() {
           orderId={liveChatModal.orderId}
           initialStageBucket={liveChatModal.stageBucket}
           initialVersionNo={liveChatModal.versionNo}
+          onSent={() => {
+            if (activeTab !== 'history') {
+              void loadQueue({
+                status: activeTab,
+                bucket: bucketFilter,
+                q: debouncedQuery,
+                offset: queueOffset,
+              })
+            }
+          }}
+        />
+      ) : null}
+
+      {/* Batch Multi-Order Stage Notice Modal */}
+      {stageLiveChatNoticeEnabled ? (
+        <BatchStageNoticeModal
+          open={batchStageNoticeOpen}
+          onOpenChange={setBatchStageNoticeOpen}
+          orderIds={orderedSelectedDrafts.map((d) => d.order_id)}
           onSent={() => {
             if (activeTab !== 'history') {
               void loadQueue({

@@ -87,6 +87,7 @@ interface CommsTemplatesTabProps {
   allowedLinkHosts: readonly string[]
   smsProviderMode: SmsProviderMode
   smsRoutingPolicy?: SmsRoutingPolicy
+  initialTemplateKey?: string | null
   onReloadTemplates: () => Promise<void>
   onTemplateSaved: (updated: CommsTemplate) => void
   onSwitchToLogs: () => void
@@ -100,6 +101,7 @@ export function CommsTemplatesTab({
   allowedLinkHosts,
   smsProviderMode,
   smsRoutingPolicy,
+  initialTemplateKey,
   onReloadTemplates,
   onTemplateSaved,
   onSwitchToLogs,
@@ -108,6 +110,7 @@ export function CommsTemplatesTab({
 
   const [channelFilter, setChannelFilter] = React.useState<'all' | CommsChannel>('all')
   const [selectedId, setSelectedId] = React.useState<string>('')
+  const initialTemplateAppliedRef = React.useRef(false)
   const [draft, setDraft] = React.useState<TemplateDraft | null>(null)
   const [showEmailPlainText, setShowEmailPlainText] = React.useState(false)
   const [previewAppearance, setPreviewAppearance] = React.useState<'light' | 'dark'>('light')
@@ -149,8 +152,13 @@ export function CommsTemplatesTab({
     const byId = filteredTemplates.find(
       item => `${item.channel}:${item.template_key}` === selectedId
     )
-    return byId ?? filteredTemplates[0] ?? null
-  }, [filteredTemplates, selectedId])
+    if (byId) return byId
+    if (!initialTemplateAppliedRef.current && initialTemplateKey) {
+      const byInitial = filteredTemplates.find(item => item.template_key === initialTemplateKey)
+      if (byInitial) return byInitial
+    }
+    return filteredTemplates[0] ?? null
+  }, [filteredTemplates, selectedId, initialTemplateKey])
 
   const selectedKeyComposite = selectedTemplate
     ? `${selectedTemplate.channel}:${selectedTemplate.template_key}`
@@ -164,6 +172,9 @@ export function CommsTemplatesTab({
       syncedTemplateRef.current = ''
       return
     }
+    if (!initialTemplateAppliedRef.current && initialTemplateKey && selectedTemplate.template_key === initialTemplateKey) {
+      initialTemplateAppliedRef.current = true
+    }
     const stamp = `${selectedTemplate.channel}:${selectedTemplate.template_key}@${selectedTemplate.version}:${selectedTemplate.updated_at ?? ''}`
     if (syncedTemplateRef.current !== stamp) {
       syncedTemplateRef.current = stamp
@@ -173,7 +184,7 @@ export function CommsTemplatesTab({
       setPreviewError(null)
       setServerEmailPreview(null)
     }
-  }, [selectedTemplate])
+  }, [selectedTemplate, initialTemplateKey])
 
   const fetchEmailPreview = React.useCallback(
     async (tpl: CommsTemplate, currentDraft: TemplateDraft) => {
@@ -659,6 +670,20 @@ export function CommsTemplatesTab({
 
                   {selectedTemplate.channel === 'email' ? (
                     <div className="space-y-4">
+                      {selectedTemplate.template_key === 'order_progress_notice' && (
+                        <div
+                          className="rounded-lg border border-[#E5E2DC] bg-[#FAF9F6] px-3.5 py-2.5 text-xs text-muted-foreground dark:border-zinc-800 dark:bg-zinc-900"
+                          data-testid="comms-order-progress-notice-hint"
+                        >
+                          <span className="font-medium text-foreground">
+                            {t('订单阶段进度通知模板说明：', 'Order Progress Notice Template Note: ')}
+                          </span>
+                          {t(
+                            '发送时会自动填充所选订单的阶段文案、每单最多 4 张实拍预览图（含视频提醒）及 1 个汇总主按钮。正文中需保留一次 {{CONTENT}}，纯文本备用版本中需保留一次 {{TEXT}}。',
+                            'Populates selected order stage updates, up to 4 preview photos per order (with video notice), and a single summary button. Keep {{CONTENT}} once in HTML body and {{TEXT}} once in plain-text fallback.'
+                          )}
+                        </div>
+                      )}
                       <div className="space-y-1.5">
                         <Label htmlFor="comms-email-subject">
                           {t('邮件标题', 'Email Subject')}

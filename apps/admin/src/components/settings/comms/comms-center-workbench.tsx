@@ -46,6 +46,8 @@ export function CommsCenterWorkbench() {
 
   const canManage = canManageComms(session)
 
+  const initialTemplateKey = (searchParams.get('template') || '').trim() || null
+
   const [activeTab, setActiveTab] = React.useState<CommsTabKey>(() =>
     resolveInitialTab(searchParams.get('tab'))
   )
@@ -280,6 +282,7 @@ export function CommsCenterWorkbench() {
             allowedLinkHosts={allowedLinkHosts}
             smsProviderMode={overview?.sms_channel.provider_mode ?? 'disabled'}
             smsRoutingPolicy={overview?.sms_channel.routing_policy}
+            initialTemplateKey={initialTemplateKey}
             onReloadTemplates={loadTemplates}
             onTemplateSaved={handleTemplateSaved}
             onSwitchToLogs={handleSwitchToLogs}

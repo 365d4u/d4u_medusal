@@ -21,14 +21,25 @@ import {
   formatNoticeStageLabel,
   formatNoticeStageVersion,
   isAdminOrderStageLiveChatNoticeEnabled,
+  isChatDeliveryInProgress,
+  isEmailDeliveryInProgress,
+  isRecipientEmailEdited,
+  isStageBatchResponse,
+  isValidRecipientEmail,
   listAvailableNoticeStages,
   listVersionsForNoticeStage,
+  MAX_BATCH_STAGE_NOTICES,
   MAX_LIVE_CHAT_NOTICE_MEDIA,
+  resolveBatchNoticeSubmitLabel,
+  resolveBatchSelectionState,
+  resolveInitialNoticeChannels,
   resolveInitialNoticeSelection,
   resolveInitialRecipientCustomerId,
   resolveQueueRowLiveChatBadge,
+  resolveSingleNoticeSubmitLabel,
   selectDefaultSendableMediaIds,
   toggleSelectedNoticeMediaId,
+  translateEmailDeliveryStatus,
   translateNoticeDeliveryStatus,
   translateUnsendableMediaReason,
   type NoticeHistoryItem,
@@ -574,4 +585,254 @@ test('all admin UI entry points and modal mounts are gated behind isAdminOrderSt
     ),
     true
   )
+  assert.equal(
+    /stageLiveChatNoticeEnabled\s*\?\s*\(\s*<BatchStageNoticeModal/s.test(queueSrc),
+    true
+  )
+  assert.equal(queueSrc.includes('batch-stage-notice-btn'), true)
+  assert.equal(queueSrc.includes('batch-stage-notice-limit-hint'), true)
+})
+
+test('proxy-guard allowlists all 5 batch progress-notices and email-retry routes with strict HTTP methods', () => {
+  const VALID_BATCH_ID = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+  const VALID_EMAIL_ID = 'ffffffff-1111-4222-8333-444444444444'
+
+  const routes: Array<{
+    segments: string[]
+    expectedPath: string
+    allowedMethods: string[]
+    rejectedMethods: string[]
+    allowHeader: string
+  }> = [
+    {
+      segments: ['unified-orders', 'progress-notices', 'batch', 'preview'],
+      expectedPath: '/admin/unified-orders/progress-notices/batch/preview',
+      allowedMethods: ['POST'],
+      rejectedMethods: ['GET', 'PUT', 'PATCH', 'DELETE'],
+      allowHeader: 'POST',
+    },
+    {
+      segments: ['unified-orders', 'progress-notices', 'batch'],
+      expectedPath: '/admin/unified-orders/progress-notices/batch',
+      allowedMethods: ['POST'],
+      rejectedMethods: ['GET', 'PUT', 'PATCH', 'DELETE'],
+      allowHeader: 'POST',
+    },
+    {
+      segments: ['unified-orders', 'progress-notices', 'batches', VALID_BATCH_ID],
+      expectedPath: `/admin/unified-orders/progress-notices/batches/${VALID_BATCH_ID}`,
+      allowedMethods: ['GET'],
+      rejectedMethods: ['POST', 'PUT', 'PATCH', 'DELETE'],
+      allowHeader: 'GET',
+    },
+    {
+      segments: ['unified-orders', 'progress-notices', 'batches', VALID_BATCH_ID, 'notice-link'],
+      expectedPath: `/admin/unified-orders/progress-notices/batches/${VALID_BATCH_ID}/notice-link`,
+      allowedMethods: ['POST'],
+      rejectedMethods: ['GET', 'PUT', 'PATCH', 'DELETE'],
+      allowHeader: 'POST',
+    },
+    {
+      segments: ['unified-orders', 'progress-notice-emails', VALID_EMAIL_ID, 'retry'],
+      expectedPath: `/admin/unified-orders/progress-notice-emails/${VALID_EMAIL_ID}/retry`,
+      allowedMethods: ['POST'],
+      rejectedMethods: ['GET', 'PUT', 'PATCH', 'DELETE'],
+      allowHeader: 'POST',
+    },
+  ]
+
+  for (const route of routes) {
+    const segRes = validateAdminProxySegments(route.segments)
+    assert.equal(segRes.ok, true, `Expected ${route.segments.join('/')} to pass`)
+    if (!segRes.ok) continue
+    assert.equal(segRes.adminPath, route.expectedPath)
+
+    for (const method of route.allowedMethods) {
+      const mRes = validateAdminProxyMethod('unified-orders', segRes.adminPath, method)
+      assert.equal(mRes.ok, true, `Expected ${method} ${segRes.adminPath} to be allowed`)
+    }
+    for (const badMethod of route.rejectedMethods) {
+      const mRes = validateAdminProxyMethod('unified-orders', segRes.adminPath, badMethod)
+      assert.equal(mRes.ok, false, `Expected ${badMethod} ${segRes.adminPath} to be rejected`)
+      if (!mRes.ok) {
+        assert.equal(mRes.status, 405)
+        assert.equal(mRes.allow, route.allowHeader)
+      }
+    }
+  }
+
+  const blocked: string[][] = [
+    ['unified-orders', 'progress-notices', 'batch', 'unknown'],
+    ['unified-orders', 'progress-notices', 'batches', 'not-a-uuid'],
+    ['unified-orders', 'progress-notices', 'batches', VALID_BATCH_ID, 'retry'],
+    ['unified-orders', 'progress-notices', 'batches', VALID_BATCH_ID, 'notice-link', 'extra'],
+    ['unified-orders', 'progress-notice-emails'],
+    ['unified-orders', 'progress-notice-emails', VALID_EMAIL_ID],
+    ['unified-orders', 'progress-notice-emails', 'bad-uuid', 'retry'],
+    ['unified-orders', 'progress-notice-emails', VALID_EMAIL_ID, 'cancel'],
+    ['unified-orders', 'progress-notice-emails', 'progress-notices'],
+  ]
+  for (const segs of blocked) {
+    assert.equal(
+      validateAdminProxySegments(segs).ok,
+      false,
+      `Expected ${JSON.stringify(segs)} to be blocked`
+    )
+  }
+})
+
+test('email notification toggles, edited address detection, no-account email-only fallback, and batch helpers behave accurately', () => {
+  // Single account with enabled email template -> both Live Chat & Email default on
+  const dualInit = resolveInitialNoticeChannels('single_account', {
+    default_email: 'vip@atelier.com',
+    default_email_source: 'billing',
+    template_enabled: true,
+    can_send_email_only: true,
+  })
+  assert.deepEqual(dualInit, {
+    sendLiveChat: true,
+    sendEmail: true,
+    recipientEmail: 'vip@atelier.com',
+    emailOnlyMode: false,
+  })
+
+  // Template disabled -> Email default off
+  const disabledInit = resolveInitialNoticeChannels('single_account', {
+    default_email: 'vip@atelier.com',
+    default_email_source: 'account',
+    template_enabled: false,
+    can_send_email_only: false,
+  })
+  assert.equal(disabledInit.sendLiveChat, true)
+  assert.equal(disabledInit.sendEmail, false)
+
+  // No storefront account + can_send_email_only -> automatically enters email-only mode
+  const noAccountEmailOnly = resolveInitialNoticeChannels('no_account', {
+    default_email: 'guest@atelier.com',
+    default_email_source: 'billing',
+    template_enabled: true,
+    can_send_email_only: true,
+  })
+  assert.deepEqual(noAccountEmailOnly, {
+    sendLiveChat: false,
+    sendEmail: true,
+    recipientEmail: 'guest@atelier.com',
+    emailOnlyMode: true,
+  })
+
+  // Edited email detection & validation
+  assert.equal(isRecipientEmailEdited('VIP@atelier.com ', 'vip@atelier.com'), false)
+  assert.equal(isRecipientEmailEdited('alt@atelier.com', 'vip@atelier.com'), true)
+  assert.equal(isRecipientEmailEdited('', 'vip@atelier.com'), false)
+  assert.equal(isValidRecipientEmail('alt@atelier.com'), true)
+  assert.equal(isValidRecipientEmail('not-an-email'), false)
+
+  // Dynamic button labels
+  assert.equal(
+    resolveSingleNoticeSubmitLabel({
+      sendLiveChat: true,
+      sendEmail: true,
+      submitting: false,
+      locale: 'zh-CN',
+    }),
+    '发送 Live Chat 并同步邮件'
+  )
+  assert.equal(
+    resolveSingleNoticeSubmitLabel({
+      sendLiveChat: true,
+      sendEmail: false,
+      submitting: false,
+      locale: 'zh-CN',
+    }),
+    '仅发送至 Live Chat'
+  )
+  assert.equal(
+    resolveSingleNoticeSubmitLabel({
+      sendLiveChat: false,
+      sendEmail: true,
+      submitting: false,
+      locale: 'zh-CN',
+    }),
+    '仅发送邮件通知'
+  )
+
+  // Batch count gating (2-5 ready, <2 too_few, >5 too_many)
+  assert.equal(MAX_BATCH_STAGE_NOTICES, 5)
+  assert.equal(resolveBatchSelectionState(1), 'too_few')
+  assert.equal(resolveBatchSelectionState(2), 'ready')
+  assert.equal(resolveBatchSelectionState(5), 'ready')
+  assert.equal(resolveBatchSelectionState(6), 'too_many')
+  assert.equal(
+    resolveBatchNoticeSubmitLabel({
+      count: 3,
+      sendLiveChat: true,
+      sendEmail: true,
+      submitting: false,
+      locale: 'zh-CN',
+    }),
+    '全部发送（3 单 · 聊天+汇总邮件）'
+  )
+
+  // Email delivery status mapping (only failed is retryable; uncertain warns against blind resend)
+  assert.equal(translateEmailDeliveryStatus('waiting_live_chat').zh, '等待聊天送达')
+  assert.equal(translateEmailDeliveryStatus('waiting_live_chat', { isBatch: true }).zh, '等待全员送达')
+  assert.equal(translateEmailDeliveryStatus('queued').zh, '排队发送中')
+  assert.equal(translateEmailDeliveryStatus('sent').zh, '已发送')
+  assert.equal(translateEmailDeliveryStatus('failed').canRetry, true)
+  assert.equal(translateEmailDeliveryStatus('uncertain').canRetry, false)
+  assert.match(translateEmailDeliveryStatus('uncertain').zh, /不可盲重发/)
+  assert.equal(isEmailDeliveryInProgress('waiting_live_chat'), true)
+  assert.equal(isEmailDeliveryInProgress('queued'), true)
+  assert.equal(isEmailDeliveryInProgress('sent'), false)
+  assert.equal(isChatDeliveryInProgress('delivering'), true)
+  assert.equal(isChatDeliveryInProgress('sent'), false)
+  assert.equal(
+    isStageBatchResponse({
+      batch_id: VALID_DELIVERY_ID,
+      status: 'pending',
+      items: [
+        {
+          order_id: VALID_ORDER_ID,
+          order_no: '200001',
+          stage_bucket: 'cad',
+          version_no: 1,
+          delivery_id: VALID_DELIVERY_ID,
+          status: 'pending',
+        },
+      ],
+      email_delivery: null,
+      notice_url: null,
+      notice_expires_at: null,
+      summary_sms_text: null,
+      deduplicated: false,
+    }),
+    true
+  )
+})
+
+test('BatchStageNoticeModal enforces zero backdrop-blur, zero technical jargon, and never logs notice URLs', () => {
+  const batchModalPath = path.join(ADMIN_SRC, 'components/orders/BatchStageNoticeModal.tsx')
+  assert.equal(existsSync(batchModalPath), true)
+  const src = readFileSync(batchModalPath, 'utf8')
+  assert.equal(/backdrop-blur|backdrop-filter/i.test(src), false)
+  assert.equal(/console\.(?:log|info|debug|warn|error)\s*\(/i.test(src), false)
+
+  const withoutImports = src
+    .split('\n')
+    .filter(line => !line.trimStart().startsWith('import '))
+    .join('\n')
+  assert.equal(
+    /\b(?:Outbox|SMTP|Webhook|BFF|R2|API|idempotency_key|Worker|PostgreSQL|Redis|JWT|UUID|Graphile)\b/i.test(
+      withoutImports
+    ),
+    false,
+    'BatchStageNoticeModal must not expose technical jargon'
+  )
+
+  assert.equal(src.includes('同步发送 1 封汇总邮件'), true)
+  assert.equal(src.includes('仅本次通知使用，不会修改客户档案邮箱；收件人可通过邮件内链接查看本次进度'), true)
+  assert.equal(src.includes('重试本单'), true)
+  assert.equal(src.includes('复制直达短链'), true)
+  assert.equal(src.includes('复制汇总英文话术'), true)
+  assert.equal(src.includes('batch-multi-account-confirm-checkbox'), true)
 })

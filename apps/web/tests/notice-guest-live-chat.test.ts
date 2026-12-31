@@ -24,7 +24,10 @@ import {
   isTerminalNoticeGuestError,
   mapNoticeGuestUiError,
   prepareNoticeGuestUpload,
+  resolveNoticeDrawerHeaderSubtitle,
   resolveNoticeDrawerViewFromInfo,
+  resolveNoticeGuestAnchorState,
+  resolveNoticeTranscriptScrollAction,
   sendNoticeGuestMessage,
 } from '../src/lib/live-chat/notice-guest-client.ts'
 import { sanitizeGa4PageLocation } from '../src/lib/tracking/ga4.ts'
@@ -745,4 +748,65 @@ test('NoticeLiveChatDrawer renders multi-image attachments in a single-column ve
     omniSource,
     /message\.attachments\.length > 0 \? \(\s*<div className="space-y-2">\s*\{message\.attachments\.map/
   )
+})
+
+test('NoticeLiveChatDrawer batch multi-anchor support preserves all 2–5 cards in order and pins first card to top on initial load', () => {
+  // Single notice anchor detection
+  const singleState = resolveNoticeGuestAnchorState(
+    [{ id: 'msg_1', senderRole: 'support' }],
+    'msg_1'
+  )
+  assert.deepEqual(singleState.anchorIds, ['msg_1'])
+  assert.equal(singleState.isBatch, false)
+  assert.equal(resolveNoticeDrawerHeaderSubtitle('guest_ready', singleState.isBatch), 'Order Update · Quick Reply')
+
+  // Batch notice (3 orders) before customer reply -> all 3 preserved in order, isBatch=true
+  const batchInitial = resolveNoticeGuestAnchorState(
+    [
+      { id: 'msg_1', senderRole: 'support' },
+      { id: 'msg_2', senderRole: 'support' },
+      { id: 'msg_3', senderRole: 'support' },
+    ],
+    'msg_1'
+  )
+  assert.deepEqual(batchInitial.anchorIds, ['msg_1', 'msg_2', 'msg_3'])
+  assert.equal(batchInitial.isBatch, true)
+  assert.equal(
+    resolveNoticeDrawerHeaderSubtitle('guest_ready', batchInitial.isBatch),
+    'Order Updates · Quick Reply'
+  )
+
+  // Batch notice after customer reply and subsequent support reply -> only leading 3 are anchors
+  const batchWithReplies = resolveNoticeGuestAnchorState(
+    [
+      { id: 'msg_1', senderRole: 'support' },
+      { id: 'msg_2', senderRole: 'support' },
+      { id: 'msg_3', senderRole: 'support' },
+      { id: 'msg_cust_4', senderRole: 'customer' },
+      { id: 'msg_sup_5', senderRole: 'support' },
+    ],
+    'msg_1'
+  )
+  assert.deepEqual(batchWithReplies.anchorIds, ['msg_1', 'msg_2', 'msg_3'])
+  assert.equal(batchWithReplies.isBatch, true)
+
+  // Scroll behavior: initial load and resync ALWAYS pin to top (scrollTop = 0); only customer send / live reply scroll to bottom
+  assert.equal(resolveNoticeTranscriptScrollAction('initial'), 'top')
+  assert.equal(resolveNoticeTranscriptScrollAction('resync'), 'top')
+  assert.equal(resolveNoticeTranscriptScrollAction('customer_send'), 'bottom')
+  assert.equal(resolveNoticeTranscriptScrollAction('live_reply'), 'bottom')
+  assert.equal(resolveNoticeTranscriptScrollAction('load_older'), 'preserve')
+
+  // Drawer source verifies batch scope, top pinning, and isolation from full-history endpoints
+  const drawerSource = readFileSync(
+    path.join(process.cwd(), 'src/components/live-chat/NoticeLiveChatDrawer.tsx'),
+    'utf8'
+  )
+  assert.match(drawerSource, /resolveNoticeGuestAnchorState/)
+  assert.match(drawerSource, /resolveNoticeTranscriptScrollAction/)
+  assert.match(drawerSource, /resolveNoticeDrawerHeaderSubtitle/)
+  assert.match(drawerSource, /data-notice-scope=\{isBatchNotice \? 'batch' : 'single'\}/)
+  assert.match(drawerSource, /notice-batch-anchor-badge-/)
+  assert.doesNotMatch(drawerSource, /\/v1\/chat\/messages/)
+  assert.doesNotMatch(drawerSource, /backdrop-blur/)
 })

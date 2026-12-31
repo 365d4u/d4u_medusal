@@ -12,6 +12,7 @@ import {
   Image as ImageIcon,
   Link2,
   Loader2,
+  Mail,
   MessageSquareText,
   Play,
   RefreshCw,
@@ -19,9 +20,9 @@ import {
   Send,
 } from 'lucide-react'
 import type {
-  AdminOrderProgressNoticeResponse,
   AdminOrderProgressNoticesResponse,
   OrderProgressFocusStage,
+  StageEmailDelivery,
 } from '@d4u/contracts'
 import { adminApi } from '@/lib/api-client'
 import { formatDateTime } from '@/lib/format'
@@ -37,21 +38,31 @@ import {
   findPriorNoticeForStageVersion,
   formatNoticeStageLabel,
   formatNoticeStageVersion,
+  isChatDeliveryInProgress,
+  isEmailDeliveryInProgress,
+  isRecipientEmailEdited,
+  isStageBatchResponse,
+  isValidRecipientEmail,
   listAvailableNoticeStages,
   listVersionsForNoticeStage,
   MAX_LIVE_CHAT_NOTICE_MEDIA,
+  resolveInitialNoticeChannels,
   resolveInitialNoticeSelection,
   resolveInitialRecipientCustomerId,
+  resolveSingleNoticeSubmitLabel,
   selectDefaultSendableMediaIds,
   toggleSelectedNoticeMediaId,
+  translateEmailDeliveryStatus,
   translateNoticeDeliveryStatus,
   translateUnsendableMediaReason,
+  type NoticeDeliveryStatus,
   type NoticeHistoryItem,
   type NoticeMediaItem,
 } from '@/lib/stage-live-chat-notice-helpers'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import {
   Dialog,
   DialogContent,
@@ -59,6 +70,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import {
   Select,
@@ -80,15 +92,19 @@ export interface StageLiveChatNoticeModalProps {
 }
 
 interface SentNoticeReceipt {
-  deliveryId: string
-  status: AdminOrderProgressNoticeResponse['status']
+  batchId: string | null
+  deliveryId: string | null
+  chatStatus: NoticeDeliveryStatus | null
+  emailDelivery: StageEmailDelivery | null
   noticeUrl: string | null
   noticeExpiresAt: string | null
-  recipientEmail: string
+  recipientEmail: string | null
   stageBucket: OrderProgressFocusStage
   versionNo: number
   attachmentCount: number
   sentText: string
+  sendLiveChat: boolean
+  sendEmail: boolean
 }
 
 interface FallbackLinkReceipt {
@@ -97,14 +113,20 @@ interface FallbackLinkReceipt {
   message: string
 }
 
-function statusPillClasses(tone: 'sending' | 'sent' | 'failed' | 'cancelled'): string {
+function statusPillClasses(
+  tone: 'waiting' | 'sending' | 'sent' | 'failed' | 'uncertain' | 'cancelled'
+): string {
   switch (tone) {
     case 'sent':
       return 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300'
+    case 'waiting':
+      return 'border-stone-300 bg-stone-100 text-stone-800 dark:border-stone-700 dark:bg-stone-900 dark:text-stone-200'
     case 'sending':
       return 'border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-200'
     case 'failed':
       return 'border-red-200 bg-red-50 text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300'
+    case 'uncertain':
+      return 'border-orange-300 bg-orange-50 text-orange-900 dark:border-orange-800/60 dark:bg-orange-950/40 dark:text-orange-200'
     case 'cancelled':
       return 'border-[#E5E2DC] bg-[#F7F6F3] text-muted-foreground dark:border-border dark:bg-muted'
   }
@@ -129,6 +151,9 @@ export function StageLiveChatNoticeModal({
   const [selectedVersion, setSelectedVersion] = React.useState<number | null>(null)
   const [selectedMediaIds, setSelectedMediaIds] = React.useState<string[]>([])
   const [recipientCustomerId, setRecipientCustomerId] = React.useState<string>('')
+  const [sendLiveChat, setSendLiveChat] = React.useState(true)
+  const [sendEmail, setSendEmail] = React.useState(false)
+  const [recipientEmail, setRecipientEmail] = React.useState('')
   const [messageText, setMessageText] = React.useState('')
   const [messageDirty, setMessageDirty] = React.useState(false)
 
@@ -138,12 +163,14 @@ export function StageLiveChatNoticeModal({
   const [sentReceipt, setSentReceipt] = React.useState<SentNoticeReceipt | null>(null)
   const [fallbackReceipt, setFallbackReceipt] = React.useState<FallbackLinkReceipt | null>(null)
   const [retryingDeliveryId, setRetryingDeliveryId] = React.useState<string | null>(null)
+  const [retryingEmailId, setRetryingEmailId] = React.useState<string | null>(null)
   const [issuingLinkDeliveryId, setIssuingLinkDeliveryId] = React.useState<string | null>(null)
   const [copiedKey, setCopiedKey] = React.useState<string | null>(null)
 
   const abortRef = React.useRef<AbortController | null>(null)
   const requestIdRef = React.useRef<string>(createNoticeRequestId())
   const initializedKeyRef = React.useRef<string | null>(null)
+  const linkAutoIssuedRef = React.useRef<string | null>(null)
 
   const resetRequestId = React.useCallback(() => {
     requestIdRef.current = createNoticeRequestId()
@@ -166,13 +193,15 @@ export function StageLiveChatNoticeModal({
   )
 
   const loadNotices = React.useCallback(
-    async (opts?: { initializeSelection?: boolean }) => {
+    async (opts?: { initializeSelection?: boolean; silent?: boolean }) => {
       if (!orderId) return
       abortRef.current?.abort()
       const controller = new AbortController()
       abortRef.current = controller
 
-      setLoading(true)
+      if (!opts?.silent) {
+        setLoading(true)
+      }
       setLoadError(null)
       try {
         const res = await adminApi.getUnifiedOrderProgressNotices(orderId, controller.signal)
@@ -204,10 +233,18 @@ export function StageLiveChatNoticeModal({
 
           const initialRecipient = resolveInitialRecipientCustomerId(res.recipient_resolution)
           setRecipientCustomerId(initialRecipient ?? '')
+
+          const channelInit = resolveInitialNoticeChannels(
+            res.recipient_resolution.mode,
+            res.email_notification
+          )
+          setSendLiveChat(channelInit.sendLiveChat)
+          setSendEmail(channelInit.sendEmail)
+          setRecipientEmail(channelInit.recipientEmail)
           resetRequestId()
         }
       } catch (err) {
-        if (!controller.signal.aborted) {
+        if (!controller.signal.aborted && !opts?.silent) {
           setLoadError(
             err instanceof Error
               ? err.message
@@ -215,7 +252,7 @@ export function StageLiveChatNoticeModal({
           )
         }
       } finally {
-        if (!controller.signal.aborted) setLoading(false)
+        if (!controller.signal.aborted && !opts?.silent) setLoading(false)
       }
     },
     [orderId, initialStageBucket, initialVersionNo, resetRequestId, t]
@@ -225,11 +262,13 @@ export function StageLiveChatNoticeModal({
     if (!open || !orderId) {
       abortRef.current?.abort()
       initializedKeyRef.current = null
+      linkAutoIssuedRef.current = null
       return
     }
     const openKey = `${orderId}:${initialStageBucket ?? ''}:${initialVersionNo ?? ''}`
     if (initializedKeyRef.current === openKey) return
     initializedKeyRef.current = openKey
+    linkAutoIssuedRef.current = null
 
     setData(null)
     setSubmitError(null)
@@ -242,6 +281,82 @@ export function StageLiveChatNoticeModal({
       abortRef.current?.abort()
     }
   }, [open, orderId, initialStageBucket, initialVersionNo, loadNotices])
+
+  // Poll live status while receipt or history has active in-progress deliveries
+  const hasPendingReceipt = Boolean(
+    sentReceipt &&
+      (isChatDeliveryInProgress(sentReceipt.chatStatus) ||
+        isEmailDeliveryInProgress(sentReceipt.emailDelivery?.status))
+  )
+  const hasPendingHistory = React.useMemo(() => {
+    if (!data) return false
+    const pendingChat = data.notices.some(n => isChatDeliveryInProgress(n.status))
+    const pendingMail = (data.email_deliveries ?? []).some(e =>
+      isEmailDeliveryInProgress(e.status)
+    )
+    return pendingChat || pendingMail
+  }, [data])
+
+  React.useEffect(() => {
+    if (!open || !orderId || (!hasPendingReceipt && !hasPendingHistory)) return
+    let cancelled = false
+    const timer = window.setInterval(async () => {
+      if (cancelled) return
+      try {
+        if (sentReceipt?.batchId) {
+          const fresh = await adminApi.getUnifiedOrderProgressNoticeBatch(sentReceipt.batchId)
+          if (cancelled) return
+          const firstItem = fresh.items[0]
+          let nextUrl = fresh.notice_url ?? sentReceipt.noticeUrl
+          let nextExpiresAt = fresh.notice_expires_at ?? sentReceipt.noticeExpiresAt
+
+          if (
+            firstItem?.status === 'sent' &&
+            firstItem.delivery_id &&
+            !nextUrl &&
+            linkAutoIssuedRef.current !== firstItem.delivery_id
+          ) {
+            linkAutoIssuedRef.current = firstItem.delivery_id
+            try {
+              const linkRes = await adminApi.issueUnifiedOrderProgressNoticeLink(
+                orderId,
+                firstItem.delivery_id
+              )
+              if (!cancelled) {
+                nextUrl = linkRes.notice_url
+                nextExpiresAt = linkRes.notice_expires_at
+              }
+            } catch {
+              // Operator can still issue link from button
+            }
+          }
+
+          if (!cancelled) {
+            setSentReceipt(prev =>
+              prev && prev.batchId === fresh.batch_id
+                ? {
+                    ...prev,
+                    deliveryId: firstItem?.delivery_id ?? prev.deliveryId,
+                    chatStatus: firstItem?.status ?? prev.chatStatus,
+                    emailDelivery: fresh.email_delivery ?? prev.emailDelivery,
+                    noticeUrl: nextUrl,
+                    noticeExpiresAt: nextExpiresAt,
+                  }
+                : prev
+            )
+          }
+        }
+        await loadNotices({ initializeSelection: false, silent: true })
+      } catch {
+        // Silent background refresh
+      }
+    }, 2500)
+
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [open, orderId, hasPendingReceipt, hasPendingHistory, sentReceipt, loadNotices])
 
   const availableStages = React.useMemo(
     () => (data ? listAvailableNoticeStages(data.stage_versions) : []),
@@ -274,6 +389,18 @@ export function StageLiveChatNoticeModal({
     if (!data || !selectedStage || selectedVersion === null) return null
     return findPriorNoticeForStageVersion(data.notices, selectedStage, selectedVersion)
   }, [data, selectedStage, selectedVersion])
+
+  const recipientMode = data?.recipient_resolution.mode ?? null
+  const primaryAccount = data?.recipient_resolution.accounts[0] ?? null
+  const isNoAccount = recipientMode === 'no_account'
+  const fallbackEligible = data?.recipient_resolution.fallback_track_eligible ?? false
+  const emailInfo = data?.email_notification ?? null
+  const emailTemplateEnabled = Boolean(emailInfo?.template_enabled)
+  const canSendEmailOnly = Boolean(emailInfo?.can_send_email_only && emailTemplateEnabled)
+  const defaultEmail = emailInfo?.default_email ?? null
+  const emailEdited = sendEmail && isRecipientEmailEdited(recipientEmail, defaultEmail)
+  const emailDeliveries = data?.email_deliveries ?? []
+  const showComposeForm = !sentReceipt && (!isNoAccount || canSendEmailOnly)
 
   const handleSelectStage = (stage: OrderProgressFocusStage) => {
     if (!data) return
@@ -331,11 +458,31 @@ export function StageLiveChatNoticeModal({
     resetRequestId()
   }
 
-  const handleSendLiveChat = async () => {
+  const handleSendNotice = async () => {
     if (!orderId || !data || !selectedStage || selectedVersion === null || submitting) return
     const trimmedText = messageText.trim()
-    if (!recipientCustomerId) {
+    const trimmedEmail = recipientEmail.trim()
+
+    if (!sendLiveChat && !sendEmail) {
+      setSubmitError(
+        t('请至少勾选一种发送渠道（Live Chat 或邮件通知）', 'Select at least one delivery channel.')
+      )
+      return
+    }
+    if (sendLiveChat && !recipientCustomerId) {
       setSubmitError(t('请先选择客户的官网接收账号', 'Please select a customer account first.'))
+      return
+    }
+    if (sendEmail && !emailTemplateEnabled) {
+      setSubmitError(
+        t('邮件模板未开启，请先在通讯设置中开启或取消勾选邮件通知', 'Email template is disabled.')
+      )
+      return
+    }
+    if (sendEmail && !isValidRecipientEmail(trimmedEmail)) {
+      setSubmitError(
+        t('请输入有效的收件邮箱地址', 'Please enter a valid recipient email address.')
+      )
       return
     }
     if (selectedMediaIds.length === 0) {
@@ -355,41 +502,92 @@ export function StageLiveChatNoticeModal({
         version_no: selectedVersion,
         media_ids: selectedMediaIds,
         text: trimmedText,
-        medusa_customer_id: recipientCustomerId,
-        create_notice_link: true,
+        send_live_chat: sendLiveChat,
+        send_email: sendEmail,
+        ...(sendLiveChat && recipientCustomerId ? { medusa_customer_id: recipientCustomerId } : {}),
+        ...(sendEmail && trimmedEmail ? { recipient_email: trimmedEmail } : {}),
+        create_notice_link: sendLiveChat,
         request_id: requestIdRef.current,
       })
 
-      let finalUrl = res.notice_url
-      let finalExpiresAt = res.notice_expires_at
-      if (!finalUrl) {
-        try {
-          const linkRes = await adminApi.issueUnifiedOrderProgressNoticeLink(orderId, res.delivery_id)
-          finalUrl = linkRes.notice_url
-          finalExpiresAt = linkRes.notice_expires_at
-        } catch {
-          // Receipt still succeeds; operator can copy link from history row
+      if (isStageBatchResponse(res)) {
+        const firstItem = res.items[0]
+        const deliveryId = firstItem?.delivery_id ?? null
+        const chatStatus = firstItem?.status ?? null
+        let finalUrl = res.notice_url
+        let finalExpiresAt = res.notice_expires_at
+
+        if (sendLiveChat && deliveryId && chatStatus === 'sent' && !finalUrl) {
+          linkAutoIssuedRef.current = deliveryId
+          try {
+            const linkRes = await adminApi.issueUnifiedOrderProgressNoticeLink(orderId, deliveryId)
+            finalUrl = linkRes.notice_url
+            finalExpiresAt = linkRes.notice_expires_at
+          } catch {
+            // Operator can still issue link from receipt or history
+          }
         }
+
+        const matchedAccountEmail =
+          data.recipient_resolution.accounts.find(a => a.medusa_customer_id === recipientCustomerId)
+            ?.email ?? null
+
+        setSentReceipt({
+          batchId: res.batch_id,
+          deliveryId,
+          chatStatus,
+          emailDelivery: res.email_delivery,
+          noticeUrl: finalUrl,
+          noticeExpiresAt: finalExpiresAt,
+          recipientEmail: res.email_delivery?.recipient_email ?? matchedAccountEmail,
+          stageBucket: selectedStage,
+          versionNo: selectedVersion,
+          attachmentCount: selectedMediaIds.length,
+          sentText: trimmedText,
+          sendLiveChat,
+          sendEmail,
+        })
+      } else {
+        let finalUrl = res.notice_url
+        let finalExpiresAt = res.notice_expires_at
+        if (!finalUrl) {
+          try {
+            const linkRes = await adminApi.issueUnifiedOrderProgressNoticeLink(
+              orderId,
+              res.delivery_id
+            )
+            finalUrl = linkRes.notice_url
+            finalExpiresAt = linkRes.notice_expires_at
+          } catch {
+            // Operator can copy link from history row
+          }
+        }
+        setSentReceipt({
+          batchId: null,
+          deliveryId: res.delivery_id,
+          chatStatus: res.status,
+          emailDelivery: null,
+          noticeUrl: finalUrl,
+          noticeExpiresAt: finalExpiresAt,
+          recipientEmail: res.recipient_email,
+          stageBucket: res.stage_bucket,
+          versionNo: res.version_no,
+          attachmentCount: res.attachment_count,
+          sentText: trimmedText,
+          sendLiveChat: true,
+          sendEmail: false,
+        })
       }
 
-      setSentReceipt({
-        deliveryId: res.delivery_id,
-        status: res.status,
-        noticeUrl: finalUrl,
-        noticeExpiresAt: finalExpiresAt,
-        recipientEmail: res.recipient_email,
-        stageBucket: res.stage_bucket,
-        versionNo: res.version_no,
-        attachmentCount: res.attachment_count,
-        sentText: trimmedText,
-      })
       resetRequestId()
       toast.success(
-        res.status === 'sent'
-          ? t('已送达客户 Live Chat', 'Delivered to customer Live Chat.')
-          : t('已提交发送至 Live Chat', 'Submitted to Live Chat.')
+        sendLiveChat && sendEmail
+          ? t('阶段通知已提交，邮件将随聊天送达自动发出', 'Notice submitted for Live Chat & Email.')
+          : sendEmail
+            ? t('邮件阶段通知已排队发送', 'Email stage notice queued.')
+            : t('已提交发送至 Live Chat', 'Submitted to Live Chat.')
       )
-      await loadNotices({ initializeSelection: false })
+      await loadNotices({ initializeSelection: false, silent: true })
       onSent?.()
     } catch (err) {
       setSubmitError(
@@ -444,13 +642,16 @@ export function StageLiveChatNoticeModal({
     }
   }
 
-  const handleRetryNotice = async (notice: NoticeHistoryItem) => {
+  const handleRetryNotice = async (deliveryId: string) => {
     if (!orderId || retryingDeliveryId) return
-    setRetryingDeliveryId(notice.delivery_id)
+    setRetryingDeliveryId(deliveryId)
     try {
-      await adminApi.retryUnifiedOrderProgressNotice(orderId, notice.delivery_id)
+      await adminApi.retryUnifiedOrderProgressNotice(orderId, deliveryId)
       toast.success(t('已重新提交发送至 Live Chat', 'Notice re-queued for Live Chat delivery.'))
-      await loadNotices({ initializeSelection: false })
+      if (sentReceipt && sentReceipt.deliveryId === deliveryId) {
+        setSentReceipt(prev => (prev ? { ...prev, chatStatus: 'pending' } : prev))
+      }
+      await loadNotices({ initializeSelection: false, silent: true })
       onSent?.()
     } catch (err) {
       toast.error(
@@ -458,6 +659,37 @@ export function StageLiveChatNoticeModal({
       )
     } finally {
       setRetryingDeliveryId(null)
+    }
+  }
+
+  const handleRetryEmailDelivery = async (emailDeliveryId: string) => {
+    if (retryingEmailId) return
+    setRetryingEmailId(emailDeliveryId)
+    try {
+      await adminApi.retryUnifiedOrderProgressNoticeEmail(emailDeliveryId)
+      toast.success(t('已重新排队发送邮件通知', 'Email notification re-queued.'))
+      if (sentReceipt?.emailDelivery?.id === emailDeliveryId) {
+        setSentReceipt(prev =>
+          prev && prev.emailDelivery
+            ? {
+                ...prev,
+                emailDelivery: {
+                  ...prev.emailDelivery,
+                  status: 'queued',
+                  last_error: null,
+                },
+              }
+            : prev
+        )
+      }
+      await loadNotices({ initializeSelection: false, silent: true })
+      onSent?.()
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : t('邮件重试失败，请稍后再试', 'Email retry failed.')
+      )
+    } finally {
+      setRetryingEmailId(null)
     }
   }
 
@@ -483,20 +715,58 @@ export function StageLiveChatNoticeModal({
     }
   }
 
-  const recipientMode = data?.recipient_resolution.mode ?? null
-  const primaryAccount = data?.recipient_resolution.accounts[0] ?? null
-  const isNoAccount = recipientMode === 'no_account'
-  const fallbackEligible = data?.recipient_resolution.fallback_track_eligible ?? false
-  const canSendLiveChat =
+  const handleIssueReceiptLink = async () => {
+    if (!orderId || !sentReceipt?.deliveryId || issuingLinkDeliveryId) return
+    setIssuingLinkDeliveryId(sentReceipt.deliveryId)
+    try {
+      const res = await adminApi.issueUnifiedOrderProgressNoticeLink(
+        orderId,
+        sentReceipt.deliveryId
+      )
+      setSentReceipt(prev =>
+        prev
+          ? {
+              ...prev,
+              noticeUrl: res.notice_url,
+              noticeExpiresAt: res.notice_expires_at,
+            }
+          : prev
+      )
+      await copyToClipboard(
+        res.notice_url,
+        'receipt-url',
+        '7 天聊天直达短链已复制',
+        '7-day Live Chat link copied'
+      )
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : t('获取聊天短链失败，请稍后重试', 'Failed to issue chat link.')
+      )
+    } finally {
+      setIssuingLinkDeliveryId(null)
+    }
+  }
+
+  const canSubmitNotice =
     !loading &&
     !submitting &&
     Boolean(data) &&
-    !isNoAccount &&
-    Boolean(recipientCustomerId) &&
+    (sendLiveChat || sendEmail) &&
+    (!sendLiveChat || (!isNoAccount && Boolean(recipientCustomerId))) &&
+    (!sendEmail || (emailTemplateEnabled && isValidRecipientEmail(recipientEmail))) &&
     selectedStage !== null &&
     selectedVersion !== null &&
     selectedMediaIds.length > 0 &&
     messageText.trim().length > 0
+
+  const submitButtonLabel = resolveSingleNoticeSubmitLabel({
+    sendLiveChat,
+    sendEmail,
+    submitting,
+    locale,
+  })
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -525,8 +795,8 @@ export function StageLiveChatNoticeModal({
             {data
               ? data.order.title
               : t(
-                  '直发官网 Live Chat（同步留档 CRM 收件箱），并生成 7 天聊天直达短链',
-                  'Send stage updates directly to customer Live Chat and archive in CRM inbox.'
+                  '直发官网 Live Chat 并同步发送阶段进度邮件，同时生成 7 天直达短链',
+                  'Send stage updates to customer Live Chat and email with a 7-day direct link.'
                 )}
           </DialogDescription>
         </DialogHeader>
@@ -558,89 +828,122 @@ export function StageLiveChatNoticeModal({
             </Alert>
           ) : data ? (
             <>
-              {/* 1. 客户接收账号区（三态清晰） */}
+              {/* 1. 发送渠道与接收人区（Live Chat + 内置邮件通知） */}
               <section
-                className="rounded-lg border border-[#E5E2DC] bg-[#F7F6F3]/70 px-3.5 py-3 dark:border-border dark:bg-muted/30"
+                className="rounded-lg border border-[#E5E2DC] bg-[#F7F6F3] px-3.5 py-3 space-y-3 dark:border-border dark:bg-muted/30"
                 data-testid="notice-recipient-section"
                 data-recipient-mode={data.recipient_resolution.mode}
               >
+                {/* Live Chat 渠道区 */}
                 {recipientMode === 'single_account' && primaryAccount ? (
-                  <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="flex items-start gap-2 min-w-0">
-                      <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-emerald-600" />
-                      <div className="min-w-0 space-y-0.5">
-                        <p className="text-xs font-medium text-[#0B0B0B] dark:text-foreground">
-                          {t(
-                            '将直发至客户官网 Live Chat，并自动同步留档到 CRM 收件箱（标「系统通知 — 订单进度」）',
-                            'Delivers directly to customer Live Chat and archives in CRM inbox (System Notice — Order Progress).'
-                          )}
-                        </p>
-                        <p className="text-[11px] text-muted-foreground">
-                          {t('接收账号：', 'Recipient: ')}
-                          <span
-                            className="font-mono font-semibold text-[#0B0B0B] dark:text-foreground"
-                            data-testid="notice-single-account-email"
-                          >
-                            {primaryAccount.email}
-                          </span>
-                        </p>
-                      </div>
+                  <div className="flex items-start gap-2.5">
+                    <Checkbox
+                      id="notice-send-live-chat-checkbox"
+                      checked={sendLiveChat}
+                      disabled={Boolean(sentReceipt) || submitting}
+                      onCheckedChange={checked => {
+                        setSendLiveChat(Boolean(checked))
+                        setSubmitError(null)
+                        resetRequestId()
+                      }}
+                      data-testid="notice-send-live-chat-checkbox"
+                      className="mt-0.5"
+                    />
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <Label
+                        htmlFor="notice-send-live-chat-checkbox"
+                        className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-[#0B0B0B] cursor-pointer dark:text-foreground"
+                      >
+                        <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-600" />
+                        <span>{t('发送至 Live Chat', 'Send to Live Chat')}</span>
+                        <span
+                          className="font-mono font-medium text-muted-foreground"
+                          data-testid="notice-single-account-email"
+                        >
+                          ({primaryAccount.email})
+                        </span>
+                      </Label>
+                      <p className="text-[11px] text-muted-foreground">
+                        {t(
+                          '将直发至客户官网 Live Chat，并自动同步留档到 CRM 收件箱（标「系统通知 — 订单进度」）',
+                          'Delivers directly to customer Live Chat and archives in CRM inbox (System Notice — Order Progress).'
+                        )}
+                      </p>
                     </div>
                   </div>
                 ) : recipientMode === 'multiple_accounts' ? (
                   <div className="space-y-2">
-                    <div className="flex items-center gap-2">
-                      <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-600" />
-                      <Label
-                        htmlFor="notice-recipient-select"
-                        className="text-xs font-semibold text-[#0B0B0B] dark:text-foreground"
-                      >
-                        {t(
-                          '该客户关联多个官网账号，请选择本次接收邮箱',
-                          'Multiple storefront accounts found — select the recipient email'
-                        )}
-                      </Label>
+                    <div className="flex items-start gap-2.5">
+                      <Checkbox
+                        id="notice-send-live-chat-checkbox"
+                        checked={sendLiveChat}
+                        disabled={Boolean(sentReceipt) || submitting}
+                        onCheckedChange={checked => {
+                          setSendLiveChat(Boolean(checked))
+                          setSubmitError(null)
+                          resetRequestId()
+                        }}
+                        data-testid="notice-send-live-chat-checkbox"
+                        className="mt-0.5"
+                      />
+                      <div className="min-w-0 flex-1 space-y-2">
+                        <Label
+                          htmlFor="notice-send-live-chat-checkbox"
+                          className="flex items-center gap-1.5 text-xs font-semibold text-[#0B0B0B] cursor-pointer dark:text-foreground"
+                        >
+                          <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-600" />
+                          <span>
+                            {t(
+                              '发送至 Live Chat（该客户关联多个官网账号，请选择本次接收邮箱）',
+                              'Send to Live Chat (multiple accounts found — select recipient)'
+                            )}
+                          </span>
+                        </Label>
+                        <Select
+                          disabled={!sendLiveChat || Boolean(sentReceipt) || submitting}
+                          value={recipientCustomerId}
+                          onValueChange={val => {
+                            setRecipientCustomerId(val)
+                            setSubmitError(null)
+                            resetRequestId()
+                          }}
+                        >
+                          <SelectTrigger
+                            id="notice-recipient-select"
+                            className="h-9 bg-[#FFFFFF] border-[#E5E2DC] text-xs font-mono"
+                            data-testid="notice-recipient-select"
+                          >
+                            <SelectValue
+                              placeholder={t('请选择客户官网邮箱', 'Select customer email')}
+                            />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {data.recipient_resolution.accounts.map(acc => {
+                              const isRecommended =
+                                acc.medusa_customer_id ===
+                                data.recipient_resolution.recommended_medusa_customer_id
+                              return (
+                                <SelectItem
+                                  key={acc.medusa_customer_id}
+                                  value={acc.medusa_customer_id}
+                                >
+                                  <span className="font-mono">{acc.email}</span>
+                                  {acc.is_primary || isRecommended
+                                    ? ` · ${t('推荐主账号', 'Primary')}`
+                                    : ''}
+                                </SelectItem>
+                              )
+                            })}
+                          </SelectContent>
+                        </Select>
+                        <p className="text-[11px] text-muted-foreground">
+                          {t(
+                            '将直发至客户官网 Live Chat，并自动同步留档到 CRM 收件箱（标「系统通知 — 订单进度」）',
+                            'Delivers to the selected account Live Chat and archives in CRM inbox.'
+                          )}
+                        </p>
+                      </div>
                     </div>
-                    <Select
-                      value={recipientCustomerId}
-                      onValueChange={val => {
-                        setRecipientCustomerId(val)
-                        setSubmitError(null)
-                        resetRequestId()
-                      }}
-                    >
-                      <SelectTrigger
-                        id="notice-recipient-select"
-                        className="h-9 bg-[#FFFFFF] border-[#E5E2DC] text-xs font-mono"
-                        data-testid="notice-recipient-select"
-                      >
-                        <SelectValue placeholder={t('请选择客户官网邮箱', 'Select customer email')} />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {data.recipient_resolution.accounts.map(acc => {
-                          const isRecommended =
-                            acc.medusa_customer_id ===
-                            data.recipient_resolution.recommended_medusa_customer_id
-                          return (
-                            <SelectItem
-                              key={acc.medusa_customer_id}
-                              value={acc.medusa_customer_id}
-                            >
-                              <span className="font-mono">{acc.email}</span>
-                              {acc.is_primary || isRecommended
-                                ? ` · ${t('推荐主账号', 'Primary')}`
-                                : ''}
-                            </SelectItem>
-                          )
-                        })}
-                      </SelectContent>
-                    </Select>
-                    <p className="text-[11px] text-muted-foreground">
-                      {t(
-                        '将直发至所选官网账号的 Live Chat，并自动同步留档到 CRM 收件箱（标「系统通知 — 订单进度」）。',
-                        'Delivers to the selected account Live Chat and archives in CRM inbox.'
-                      )}
-                    </p>
                   </div>
                 ) : (
                   <div className="flex items-start gap-2.5">
@@ -656,22 +959,136 @@ export function StageLiveChatNoticeModal({
                         )}
                       </p>
                       <p className="text-[11px] text-muted-foreground">
-                        {fallbackEligible
+                        {canSendEmailOnly
                           ? t(
-                              '可直接点击底部按钮生成「免登录进度链接」并复制英文话术，通过 WhatsApp、IG 或邮件发给客户。',
-                              'Generate a login-free progress link and copy the English message below to share via WhatsApp, Instagram, or email.'
+                              '已自动切换为「仅发送邮件通知（主按钮将自动附免登录进度页链接）」，选好阶段素材即可直接发送；也可在底部生成免登录进度短链手工转发。',
+                              'Switched automatically to Email Notice Only with a login-free progress page button included.'
                             )
-                          : t(
-                              '该订单暂不支持生成免登录进度链接，请在订单详情核对客户信息。',
-                              'Login-free progress link is unavailable for this order.'
-                            )}
+                          : fallbackEligible
+                            ? t(
+                                '可直接点击底部按钮生成「免登录进度链接」并复制英文话术，通过 WhatsApp、IG 或邮件发给客户。',
+                                'Generate a login-free progress link and copy the English message below to share via WhatsApp, Instagram, or email.'
+                              )
+                            : t(
+                                '该订单暂不支持生成免登录进度链接，请在订单详情核对客户信息。',
+                                'Login-free progress link is unavailable for this order.'
+                              )}
                       </p>
                     </div>
                   </div>
                 )}
+
+                {/* 同步发送邮件通知区块 */}
+                <div
+                  className="border-t border-[#E5E2DC] pt-3 space-y-2 dark:border-border"
+                  data-testid="notice-email-section"
+                >
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="flex items-start gap-2.5">
+                      <Checkbox
+                        id="notice-send-email-checkbox"
+                        checked={sendEmail}
+                        disabled={
+                          !emailTemplateEnabled ||
+                          Boolean(sentReceipt) ||
+                          submitting ||
+                          (isNoAccount && canSendEmailOnly)
+                        }
+                        onCheckedChange={checked => {
+                          setSendEmail(Boolean(checked))
+                          setSubmitError(null)
+                          resetRequestId()
+                        }}
+                        data-testid="notice-send-email-checkbox"
+                        className="mt-0.5"
+                      />
+                      <div className="min-w-0 space-y-0.5">
+                        <Label
+                          htmlFor="notice-send-email-checkbox"
+                          className={`flex flex-wrap items-center gap-1.5 text-xs font-semibold ${
+                            emailTemplateEnabled
+                              ? 'text-[#0B0B0B] cursor-pointer dark:text-foreground'
+                              : 'text-muted-foreground cursor-not-allowed'
+                          }`}
+                        >
+                          <Mail className="h-3.5 w-3.5 shrink-0" />
+                          <span>
+                            {isNoAccount && canSendEmailOnly
+                              ? t('仅发送邮件通知', 'Send Email Notice Only')
+                              : t('同步发送邮件通知', 'Also Send Email Notice')}
+                          </span>
+                          {isNoAccount && canSendEmailOnly ? (
+                            <span
+                              data-testid="notice-email-only-badge"
+                              className="rounded-full border border-[#0B0B0B] bg-[#0B0B0B] px-2 py-0.5 text-[10px] font-medium text-white"
+                            >
+                              {t('自动附免登录进度页链接', 'Includes login-free progress link')}
+                            </span>
+                          ) : null}
+                        </Label>
+
+                        {!emailTemplateEnabled ? (
+                          <p
+                            className="text-[11px] text-muted-foreground"
+                            data-testid="notice-email-template-disabled"
+                          >
+                            {t(
+                              '邮件模板未开启（可在通讯设置中开启）',
+                              'Email template is disabled (enable it in Comms Settings).'
+                            )}
+                          </p>
+                        ) : (
+                          <p className="text-[11px] text-muted-foreground">
+                            {sendLiveChat
+                              ? t(
+                                  'Live Chat 送达后自动发送阶段进度邮件，内含实拍预览图与直达聊天按钮',
+                                  'Automatically emails stage photos and a direct Live Chat button once delivered.'
+                                )
+                              : t(
+                                  '发送阶段进度邮件，内含实拍预览图与免登录进度页按钮',
+                                  'Emails stage photos and a login-free order progress button.'
+                                )}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* 收件邮箱输入框（可编辑） */}
+                    {emailTemplateEnabled ? (
+                      <div className="sm:w-72 shrink-0">
+                        <Input
+                          type="email"
+                          value={recipientEmail}
+                          disabled={!sendEmail || Boolean(sentReceipt) || submitting}
+                          onChange={e => {
+                            setRecipientEmail(e.target.value)
+                            setSubmitError(null)
+                            resetRequestId()
+                          }}
+                          placeholder={t('输入收件邮箱地址', 'Recipient email address')}
+                          aria-label={t('邮件通知收件邮箱', 'Notification recipient email')}
+                          data-testid="notice-recipient-email-input"
+                          className="h-8 border-[#E5E2DC] bg-[#FFFFFF] font-mono text-xs text-[#0B0B0B] disabled:bg-[#F1EFEA] disabled:text-muted-foreground"
+                        />
+                      </div>
+                    ) : null}
+                  </div>
+
+                  {emailEdited ? (
+                    <p
+                      data-testid="notice-email-edited-hint"
+                      className="rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-200"
+                    >
+                      {t(
+                        '仅本次通知使用，不会修改客户档案邮箱；收件人可通过邮件内链接查看本次进度',
+                        'Used for this notice only and will not change the customer profile email; the recipient can view this progress via the link inside the email.'
+                      )}
+                    </p>
+                  ) : null}
+                </div>
               </section>
 
-              {/* 发送成功回执卡（Live Chat 成功） */}
+              {/* 发送成功回执卡（Live Chat + 邮件双态） */}
               {sentReceipt ? (
                 <section
                   data-testid="notice-sent-receipt"
@@ -681,18 +1098,35 @@ export function StageLiveChatNoticeModal({
                     <div className="flex flex-wrap items-center gap-2">
                       <CheckCircle2 className="h-4 w-4 text-emerald-700 shrink-0" />
                       <span className="text-sm font-semibold text-[#0B0B0B] dark:text-foreground">
-                        {t('阶段通知已发送', 'Stage Notice Sent')}
+                        {t('阶段通知已提交', 'Stage Notice Submitted')}
                       </span>
-                      <span
-                        className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium ${statusPillClasses(
-                          translateNoticeDeliveryStatus(sentReceipt.status).tone
-                        )}`}
-                        data-testid="notice-receipt-status"
-                      >
-                        {sentReceipt.status === 'sent'
-                          ? t('已送达 Live Chat', 'Delivered to Live Chat')
-                          : t('已提交发送', 'Submitted')}
-                      </span>
+                      {sentReceipt.sendLiveChat && sentReceipt.chatStatus ? (
+                        <span
+                          className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium ${statusPillClasses(
+                            translateNoticeDeliveryStatus(sentReceipt.chatStatus).tone
+                          )}`}
+                          data-testid="notice-receipt-status"
+                        >
+                          {t(
+                            translateNoticeDeliveryStatus(sentReceipt.chatStatus).zh,
+                            translateNoticeDeliveryStatus(sentReceipt.chatStatus).en
+                          )}
+                        </span>
+                      ) : null}
+                      {sentReceipt.emailDelivery ? (
+                        <span
+                          className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium ${statusPillClasses(
+                            translateEmailDeliveryStatus(sentReceipt.emailDelivery.status).tone
+                          )}`}
+                          data-testid="notice-receipt-email-status"
+                        >
+                          {t('邮件：', 'Email: ')}
+                          {t(
+                            translateEmailDeliveryStatus(sentReceipt.emailDelivery.status).zh,
+                            translateEmailDeliveryStatus(sentReceipt.emailDelivery.status).en
+                          )}
+                        </span>
+                      ) : null}
                     </div>
                     <button
                       type="button"
@@ -713,11 +1147,89 @@ export function StageLiveChatNoticeModal({
                       )}
                     </span>
                     <span>
-                      {t(`已附 ${sentReceipt.attachmentCount} 件素材`, `${sentReceipt.attachmentCount} media item(s)`)}
+                      {t(
+                        `已附 ${sentReceipt.attachmentCount} 件素材`,
+                        `${sentReceipt.attachmentCount} media item(s)`
+                      )}
                     </span>
-                    <span className="font-mono">{sentReceipt.recipientEmail}</span>
+                    {sentReceipt.recipientEmail ? (
+                      <span className="font-mono">{sentReceipt.recipientEmail}</span>
+                    ) : null}
                   </div>
 
+                  {/* 邮件投递明细条 */}
+                  {sentReceipt.emailDelivery ? (
+                    <div
+                      data-testid="notice-receipt-email-row"
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E5E2DC] bg-[#F7F6F3] px-3 py-2 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center gap-2 min-w-0">
+                        <Mail className="h-3.5 w-3.5 shrink-0 text-[#0B0B0B]" />
+                        <span className="font-mono text-[#0B0B0B]">
+                          {sentReceipt.emailDelivery.recipient_email}
+                        </span>
+                        {sentReceipt.emailDelivery.email_edited ? (
+                          <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
+                            {t('本次改址', 'Edited')}
+                          </Badge>
+                        ) : null}
+                        <span className="text-[11px] text-muted-foreground">
+                          {t(
+                            translateEmailDeliveryStatus(sentReceipt.emailDelivery.status).zh,
+                            translateEmailDeliveryStatus(sentReceipt.emailDelivery.status).en
+                          )}
+                        </span>
+                      </div>
+
+                      {sentReceipt.emailDelivery.status === 'failed' ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={Boolean(retryingEmailId)}
+                          onClick={() =>
+                            void handleRetryEmailDelivery(sentReceipt.emailDelivery!.id)
+                          }
+                          className="h-7 border-red-200 bg-[#FFFFFF] px-2.5 text-[11px] text-red-700 hover:bg-red-50"
+                          data-testid="notice-receipt-email-retry-btn"
+                        >
+                          {retryingEmailId === sentReceipt.emailDelivery.id ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <RotateCcw className="h-3 w-3" />
+                          )}
+                          {t('重试', 'Retry')}
+                        </Button>
+                      ) : null}
+                    </div>
+                  ) : null}
+
+                  {/* Live Chat 失败原位重试 */}
+                  {sentReceipt.sendLiveChat &&
+                  sentReceipt.chatStatus === 'failed' &&
+                  sentReceipt.deliveryId ? (
+                    <div className="flex items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
+                      <span>
+                        {t(
+                          'Live Chat 发送未完成，可点击右侧按钮重试发送。',
+                          'Live Chat delivery failed. Click Retry to send again.'
+                        )}
+                      </span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={Boolean(retryingDeliveryId)}
+                        onClick={() => void handleRetryNotice(sentReceipt.deliveryId!)}
+                        className="h-7 border-red-300 bg-[#FFFFFF] text-red-700 hover:bg-red-50 text-xs"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        {t('一键重试', 'Retry')}
+                      </Button>
+                    </div>
+                  ) : null}
+
+                  {/* Live Chat 7 天直达短链复制区 */}
                   {sentReceipt.noticeUrl ? (
                     <div className="space-y-2.5">
                       <div className="flex flex-col gap-2 rounded-lg border border-[#E5E2DC] bg-[#F7F6F3] px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between dark:border-border dark:bg-muted/40">
@@ -791,16 +1303,41 @@ export function StageLiveChatNoticeModal({
                       </div>
                       <p className="text-[11px] text-muted-foreground">
                         {t(
-                          '提示：客户点击该直达短链即可快速进入官网 Live Chat 查看本次素材并回复，方便您同步发至 WhatsApp / IG / 邮件提醒。',
-                          'Tip: Share this link via WhatsApp, Instagram, or email so the customer can jump straight into Live Chat to review and reply.'
+                          '提示：客户点击该直达短链即可快速进入官网 Live Chat 查看本次素材并回复，方便您同步发至 WhatsApp / IG / 短信提醒。',
+                          'Tip: Share this link via WhatsApp, Instagram, or SMS so the customer can jump straight into Live Chat.'
                         )}
                       </p>
+                    </div>
+                  ) : sentReceipt.sendLiveChat &&
+                    sentReceipt.chatStatus === 'sent' &&
+                    sentReceipt.deliveryId ? (
+                    <div className="flex items-center justify-between gap-2 rounded-lg border border-[#E5E2DC] bg-[#F7F6F3] px-3 py-2 text-xs">
+                      <span className="text-muted-foreground">
+                        {t(
+                          'Live Chat 已送达，可立即生成 7 天聊天直达短链。',
+                          'Delivered to Live Chat. Generate a 7-day direct chat link.'
+                        )}
+                      </span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        className="h-7 bg-[#0B0B0B] text-white hover:bg-[#0B0B0B]/90 text-xs"
+                        disabled={Boolean(issuingLinkDeliveryId)}
+                        onClick={() => void handleIssueReceiptLink()}
+                      >
+                        {issuingLinkDeliveryId ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <Link2 className="h-3 w-3" />
+                        )}
+                        {t('获取并复制短链', 'Get & Copy Link')}
+                      </Button>
                     </div>
                   ) : null}
                 </section>
               ) : null}
 
-              {/* 无账号回退：免登录进度链接回执卡 */}
+              {/* 无账号手工回退：免登录进度链接回执卡 */}
               {fallbackReceipt ? (
                 <section
                   data-testid="notice-fallback-receipt"
@@ -867,8 +1404,8 @@ export function StageLiveChatNoticeModal({
                 </section>
               ) : null}
 
-              {/* 2. 阶段 / 版本选择 & 素材勾选网格 & 英文话术（发送中/未发送时展示） */}
-              {!sentReceipt && !isNoAccount ? (
+              {/* 2. 阶段 / 版本选择 & 素材勾选网格 & 英文话术 */}
+              {showComposeForm ? (
                 <div className="space-y-4">
                   {/* 阶段 & 版本选择栏 */}
                   <section className="space-y-2.5" data-testid="notice-stage-picker">
@@ -910,7 +1447,7 @@ export function StageLiveChatNoticeModal({
 
                     {availableStages.length === 0 ? (
                       <div
-                        className="rounded-lg border border-dashed border-[#E5E2DC] bg-[#F7F6F3]/60 px-4 py-6 text-center text-xs text-muted-foreground"
+                        className="rounded-lg border border-dashed border-[#E5E2DC] bg-[#F7F6F3] px-4 py-6 text-center text-xs text-muted-foreground"
                         data-testid="notice-no-media-empty"
                       >
                         <ImageIcon className="mx-auto mb-1.5 h-5 w-5 text-muted-foreground/60" />
@@ -921,7 +1458,6 @@ export function StageLiveChatNoticeModal({
                       </div>
                     ) : (
                       <>
-                        {/* Stage Pills + Version Pills */}
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex flex-wrap items-center gap-1.5">
                             {availableStages.map(stage => {
@@ -970,11 +1506,10 @@ export function StageLiveChatNoticeModal({
                           ) : null}
                         </div>
 
-                        {/* 防手抖重复提醒条（温和提示，不锁死发送按钮） */}
                         {priorNotice ? (
                           <div
                             data-testid="notice-duplicate-reminder"
-                            className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50/80 px-3 py-2 text-xs text-amber-950 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-200"
+                            className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-950 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-200"
                           >
                             <Clock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700" />
                             <span>
@@ -986,7 +1521,6 @@ export function StageLiveChatNoticeModal({
                           </div>
                         ) : null}
 
-                        {/* 缩略图勾选网格 */}
                         {activeStageVersion ? (
                           <div
                             className="grid grid-cols-3 sm:grid-cols-4 gap-2.5"
@@ -1042,7 +1576,6 @@ export function StageLiveChatNoticeModal({
                                       </div>
                                     )}
 
-                                    {/* Top-right Checkbox Indicator */}
                                     <span
                                       aria-hidden="true"
                                       className={`absolute right-1.5 top-1.5 flex h-5 w-5 items-center justify-center rounded border transition-colors ${
@@ -1134,9 +1667,9 @@ export function StageLiveChatNoticeModal({
                 </Alert>
               ) : null}
 
-              {/* 4. 本单通知记录区 */}
+              {/* 4. 本单通知记录区（Live Chat + 邮件通知记录） */}
               <section
-                className="space-y-2.5 border-t border-[#E5E2DC] pt-4 dark:border-border"
+                className="space-y-3 border-t border-[#E5E2DC] pt-4 dark:border-border"
                 data-testid="notice-history-section"
               >
                 <div className="flex items-center justify-between gap-2">
@@ -1145,7 +1678,7 @@ export function StageLiveChatNoticeModal({
                       {t('本单通知记录', 'Notice History')}
                     </h4>
                     <Badge variant="muted" className="px-1.5 py-0 text-[10px] tabular-nums">
-                      {data.notices.length}
+                      {data.notices.length + emailDeliveries.length}
                     </Badge>
                   </div>
                   <button
@@ -1160,114 +1693,213 @@ export function StageLiveChatNoticeModal({
                   </button>
                 </div>
 
-                {data.notices.length === 0 ? (
+                {/* Live Chat 记录 */}
+                {data.notices.length === 0 && emailDeliveries.length === 0 ? (
                   <div
-                    className="rounded-lg border border-dashed border-[#E5E2DC] bg-[#F7F6F3]/60 px-4 py-4 text-center text-xs text-muted-foreground"
+                    className="rounded-lg border border-dashed border-[#E5E2DC] bg-[#F7F6F3] px-4 py-4 text-center text-xs text-muted-foreground"
                     data-testid="notice-history-empty"
                   >
-                    {t('暂无 Live Chat 阶段通知记录', 'No Live Chat stage notices sent yet.')}
+                    {t('暂无阶段通知发送记录', 'No stage notices sent yet.')}
                   </div>
                 ) : (
-                  <div className="divide-y divide-[#E5E2DC] rounded-lg border border-[#E5E2DC] bg-[#FFFFFF] dark:divide-border dark:border-border dark:bg-card">
-                    {data.notices.map(notice => {
-                      const statusMeta = translateNoticeDeliveryStatus(notice.status)
-                      const isRetrying = retryingDeliveryId === notice.delivery_id
-                      const isIssuingLink = issuingLinkDeliveryId === notice.delivery_id
-                      const linkCopied = copiedKey === `history-link-${notice.delivery_id}`
+                  <div className="space-y-2.5">
+                    {data.notices.length > 0 ? (
+                      <div className="divide-y divide-[#E5E2DC] rounded-lg border border-[#E5E2DC] bg-[#FFFFFF] dark:divide-border dark:border-border dark:bg-card">
+                        {data.notices.map(notice => {
+                          const statusMeta = translateNoticeDeliveryStatus(notice.status)
+                          const isRetrying = retryingDeliveryId === notice.delivery_id
+                          const isIssuingLink = issuingLinkDeliveryId === notice.delivery_id
+                          const linkCopied = copiedKey === `history-link-${notice.delivery_id}`
 
-                      return (
-                        <div
-                          key={notice.delivery_id}
-                          data-testid={`notice-history-row-${notice.delivery_id}`}
-                          className="flex flex-col gap-2 px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between"
-                        >
-                          <div className="min-w-0 space-y-1">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="text-xs font-semibold text-[#0B0B0B] dark:text-foreground">
-                                {formatNoticeStageVersion(
-                                  notice.stage_bucket,
-                                  notice.version_no,
-                                  locale
-                                )}
-                              </span>
-                              <span
-                                className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium ${statusPillClasses(
-                                  statusMeta.tone
-                                )}`}
-                                data-testid={`notice-history-status-${notice.delivery_id}`}
-                              >
-                                {t(statusMeta.zh, statusMeta.en)}
-                              </span>
-                              <span className="text-[11px] text-muted-foreground tabular-nums">
-                                {t(`${notice.attachment_count} 件素材`, `${notice.attachment_count} files`)}
-                              </span>
+                          return (
+                            <div
+                              key={notice.delivery_id}
+                              data-testid={`notice-history-row-${notice.delivery_id}`}
+                              className="flex flex-col gap-2 px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between"
+                            >
+                              <div className="min-w-0 space-y-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
+                                    Live Chat
+                                  </Badge>
+                                  <span className="text-xs font-semibold text-[#0B0B0B] dark:text-foreground">
+                                    {formatNoticeStageVersion(
+                                      notice.stage_bucket,
+                                      notice.version_no,
+                                      locale
+                                    )}
+                                  </span>
+                                  <span
+                                    className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium ${statusPillClasses(
+                                      statusMeta.tone
+                                    )}`}
+                                    data-testid={`notice-history-status-${notice.delivery_id}`}
+                                  >
+                                    {t(statusMeta.zh, statusMeta.en)}
+                                  </span>
+                                  <span className="text-[11px] text-muted-foreground tabular-nums">
+                                    {t(
+                                      `${notice.attachment_count} 件素材`,
+                                      `${notice.attachment_count} files`
+                                    )}
+                                  </span>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-muted-foreground tabular-nums">
+                                  <span>{formatDateTime(notice.created_at, locale)}</span>
+                                  <span>
+                                    {t('操作人：', 'By ')}
+                                    {notice.operator_name || t('运营人员', 'Staff')}
+                                  </span>
+                                  {notice.recipient_email ? (
+                                    <span className="font-mono truncate max-w-[200px]">
+                                      {notice.recipient_email}
+                                    </span>
+                                  ) : null}
+                                </div>
+                                {notice.status === 'failed' ? (
+                                  <p className="text-[11px] text-red-700 dark:text-red-300">
+                                    {t(
+                                      '本次发送未完成，请点击右侧「一键重试」重新送达。',
+                                      'Delivery did not complete. Click Retry to send again.'
+                                    )}
+                                  </p>
+                                ) : null}
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                                {notice.can_retry ? (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={Boolean(retryingDeliveryId)}
+                                    onClick={() => void handleRetryNotice(notice.delivery_id)}
+                                    className="h-7 border-red-200 bg-[#FFFFFF] px-2.5 text-[11px] text-red-700 hover:bg-red-50"
+                                    data-testid={`notice-retry-btn-${notice.delivery_id}`}
+                                  >
+                                    {isRetrying ? (
+                                      <Loader2 className="h-3 w-3 animate-spin" />
+                                    ) : (
+                                      <RotateCcw className="h-3 w-3" />
+                                    )}
+                                    {isRetrying
+                                      ? t('重试中...', 'Retrying...')
+                                      : t('一键重试', 'Retry')}
+                                  </Button>
+                                ) : null}
+
+                                {notice.can_issue_notice_link ? (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={Boolean(issuingLinkDeliveryId)}
+                                    onClick={() => void handleCopyHistoryNoticeLink(notice)}
+                                    className="h-7 border-[#E5E2DC] bg-[#FFFFFF] px-2.5 text-[11px] text-[#0B0B0B] hover:border-[#0B0B0B]"
+                                    data-testid={`notice-history-link-btn-${notice.delivery_id}`}
+                                  >
+                                    {isIssuingLink ? (
+                                      <Loader2 className="h-3 w-3 animate-spin" />
+                                    ) : linkCopied ? (
+                                      <Check className="h-3 w-3 text-emerald-700" />
+                                    ) : (
+                                      <Link2 className="h-3 w-3" />
+                                    )}
+                                    {t('复制聊天短链', 'Copy Chat Link')}
+                                  </Button>
+                                ) : null}
+                              </div>
                             </div>
-                            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-muted-foreground tabular-nums">
-                              <span>{formatDateTime(notice.created_at, locale)}</span>
-                              <span>
-                                {t('操作人：', 'By ')}
-                                {notice.operator_name || t('运营人员', 'Staff')}
-                              </span>
-                              {notice.recipient_email ? (
-                                <span className="font-mono truncate max-w-[200px]">
-                                  {notice.recipient_email}
-                                </span>
-                              ) : null}
+                          )
+                        })}
+                      </div>
+                    ) : null}
+
+                    {/* 邮件通知记录 */}
+                    {emailDeliveries.length > 0 ? (
+                      <div
+                        className="divide-y divide-[#E5E2DC] rounded-lg border border-[#E5E2DC] bg-[#FFFFFF] dark:divide-border dark:border-border dark:bg-card"
+                        data-testid="notice-email-history-list"
+                      >
+                        {emailDeliveries.map(mail => {
+                          const statusMeta = translateEmailDeliveryStatus(mail.status)
+                          const isRetrying = retryingEmailId === mail.id
+                          return (
+                            <div
+                              key={mail.id}
+                              data-testid={`notice-email-history-row-${mail.id}`}
+                              className="flex flex-col gap-2 px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between"
+                            >
+                              <div className="min-w-0 space-y-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
+                                    <Mail className="mr-1 h-2.5 w-2.5" />
+                                    {t('邮件通知', 'Email')}
+                                  </Badge>
+                                  <span className="font-mono text-xs font-medium text-[#0B0B0B] dark:text-foreground truncate max-w-[240px]">
+                                    {mail.recipient_email}
+                                  </span>
+                                  {mail.email_edited ? (
+                                    <Badge variant="muted" className="px-1.5 py-0 text-[10px]">
+                                      {t('本次改址', 'Edited')}
+                                    </Badge>
+                                  ) : null}
+                                  <span
+                                    className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium ${statusPillClasses(
+                                      statusMeta.tone
+                                    )}`}
+                                    data-testid={`notice-email-history-status-${mail.id}`}
+                                  >
+                                    {t(statusMeta.zh, statusMeta.en)}
+                                  </span>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-muted-foreground tabular-nums">
+                                  <span>{formatDateTime(mail.sent_at ?? mail.created_at, locale)}</span>
+                                  <span>
+                                    {t('操作人：', 'By ')}
+                                    {mail.operator_name || t('运营人员', 'Staff')}
+                                  </span>
+                                  {mail.attempt_count > 1 ? (
+                                    <span>
+                                      {t(`第 ${mail.attempt_count} 次投递`, `Attempt ${mail.attempt_count}`)}
+                                    </span>
+                                  ) : null}
+                                </div>
+                                {mail.status === 'uncertain' ? (
+                                  <p className="text-[11px] text-orange-800 dark:text-orange-300">
+                                    {t(
+                                      '投递状态待核实，不可盲重发，请先在邮件发送记录核对是否已到达客户邮箱。',
+                                      'Delivery status unconfirmed. Check delivery logs before resending.'
+                                    )}
+                                  </p>
+                                ) : null}
+                              </div>
+
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {statusMeta.canRetry ? (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={Boolean(retryingEmailId)}
+                                    onClick={() => void handleRetryEmailDelivery(mail.id)}
+                                    className="h-7 border-red-200 bg-[#FFFFFF] px-2.5 text-[11px] text-red-700 hover:bg-red-50"
+                                    data-testid={`notice-email-retry-btn-${mail.id}`}
+                                  >
+                                    {isRetrying ? (
+                                      <Loader2 className="h-3 w-3 animate-spin" />
+                                    ) : (
+                                      <RotateCcw className="h-3 w-3" />
+                                    )}
+                                    {isRetrying ? t('重试中...', 'Retrying...') : t('重试', 'Retry')}
+                                  </Button>
+                                ) : null}
+                              </div>
                             </div>
-                            {notice.status === 'failed' ? (
-                              <p className="text-[11px] text-red-700 dark:text-red-300">
-                                {t(
-                                  '本次发送未完成，请点击右侧「一键重试」重新送达。',
-                                  'Delivery did not complete. Click Retry to send again.'
-                                )}
-                              </p>
-                            ) : null}
-                          </div>
-
-                          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                            {notice.can_retry ? (
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="outline"
-                                disabled={Boolean(retryingDeliveryId)}
-                                onClick={() => void handleRetryNotice(notice)}
-                                className="h-7 border-red-200 bg-[#FFFFFF] px-2.5 text-[11px] text-red-700 hover:bg-red-50"
-                                data-testid={`notice-retry-btn-${notice.delivery_id}`}
-                              >
-                                {isRetrying ? (
-                                  <Loader2 className="h-3 w-3 animate-spin" />
-                                ) : (
-                                  <RotateCcw className="h-3 w-3" />
-                                )}
-                                {isRetrying ? t('重试中...', 'Retrying...') : t('一键重试', 'Retry')}
-                              </Button>
-                            ) : null}
-
-                            {notice.can_issue_notice_link ? (
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="outline"
-                                disabled={Boolean(issuingLinkDeliveryId)}
-                                onClick={() => void handleCopyHistoryNoticeLink(notice)}
-                                className="h-7 border-[#E5E2DC] bg-[#FFFFFF] px-2.5 text-[11px] text-[#0B0B0B] hover:border-[#0B0B0B]"
-                                data-testid={`notice-history-link-btn-${notice.delivery_id}`}
-                              >
-                                {isIssuingLink ? (
-                                  <Loader2 className="h-3 w-3 animate-spin" />
-                                ) : linkCopied ? (
-                                  <Check className="h-3 w-3 text-emerald-700" />
-                                ) : (
-                                  <Link2 className="h-3 w-3" />
-                                )}
-                                {t('复制聊天短链', 'Copy Chat Link')}
-                              </Button>
-                            ) : null}
-                          </div>
-                        </div>
-                      )
-                    })}
+                          )
+                        })}
+                      </div>
+                    ) : null}
                   </div>
                 )}
               </section>
@@ -1278,14 +1910,18 @@ export function StageLiveChatNoticeModal({
         {/* Fixed Footer */}
         <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-t border-[#E5E2DC] bg-[#FFFFFF] px-6 py-3.5 dark:border-border dark:bg-card">
           <div className="text-[11px] text-muted-foreground">
-            {isNoAccount
-              ? t('免登录进度链接零阻断兜底', 'Login-free progress link fallback')
-              : sentReceipt
-                ? t('已自动生成 7 天聊天直达短链', '7-day chat link ready')
-                : t('发送后自动生成 7 天聊天直达短链', 'Auto-generates a 7-day chat link')}
+            {isNoAccount && canSendEmailOnly
+              ? t('无账号订单自动附免登录进度页链接', 'Includes login-free progress link automatically')
+              : isNoAccount
+                ? t('免登录进度链接零阻断兜底', 'Login-free progress link fallback')
+                : sentReceipt
+                  ? t('可在上方或记录区随时刷新状态与复制短链', 'Refresh status or copy link above')
+                  : sendLiveChat
+                    ? t('发送后自动生成 7 天聊天直达短链', 'Auto-generates a 7-day chat link')
+                    : t('仅发送阶段进度邮件通知', 'Email notification only')}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button
               type="button"
               size="sm"
@@ -1298,41 +1934,46 @@ export function StageLiveChatNoticeModal({
               {sentReceipt || fallbackReceipt ? t('完成', 'Done') : t('取消', 'Cancel')}
             </Button>
 
-            {isNoAccount ? (
+            {isNoAccount && fallbackEligible && !sentReceipt ? (
               <Button
                 type="button"
                 size="sm"
-                disabled={submitting || !fallbackEligible}
+                variant={canSendEmailOnly ? 'outline' : 'default'}
+                disabled={submitting}
                 onClick={() => void handleFallbackProgressLink()}
-                className="bg-[#0B0B0B] text-white hover:bg-[#0B0B0B]/90 dark:bg-primary dark:text-primary-foreground"
+                className={
+                  canSendEmailOnly
+                    ? 'border-[#E5E2DC] bg-[#FFFFFF] text-[#0B0B0B] hover:border-[#0B0B0B]'
+                    : 'bg-[#0B0B0B] text-white hover:bg-[#0B0B0B]/90 dark:bg-primary dark:text-primary-foreground'
+                }
                 data-testid="notice-fallback-link-btn"
               >
-                {submitting ? (
+                {submitting && !canSendEmailOnly ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 ) : (
                   <Link2 className="h-3.5 w-3.5" />
                 )}
-                {submitting
-                  ? t('生成中...', 'Generating...')
-                  : t('生成免登录进度链接并复制话术', 'Create Login-Free Link & Copy')}
+                {t('生成免登录进度链接并复制话术', 'Create Login-Free Link & Copy')}
               </Button>
-            ) : !sentReceipt ? (
+            ) : null}
+
+            {showComposeForm ? (
               <Button
                 type="button"
                 size="sm"
-                disabled={!canSendLiveChat}
-                onClick={() => void handleSendLiveChat()}
+                disabled={!canSubmitNotice}
+                onClick={() => void handleSendNotice()}
                 className="bg-[#0B0B0B] text-white hover:bg-[#0B0B0B]/90 dark:bg-primary dark:text-primary-foreground"
                 data-testid="notice-send-live-chat-btn"
               >
                 {submitting ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
+                ) : sendLiveChat ? (
                   <Send className="h-3.5 w-3.5" />
+                ) : (
+                  <Mail className="h-3.5 w-3.5" />
                 )}
-                {submitting
-                  ? t('发送中...', 'Sending...')
-                  : t('发送至 Live Chat', 'Send to Live Chat')}
+                {submitButtonLabel}
               </Button>
             ) : null}
           </div>

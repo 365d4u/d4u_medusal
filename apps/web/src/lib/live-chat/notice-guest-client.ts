@@ -846,3 +846,90 @@ export function mapNoticeGuestUiError(error: unknown): string {
   }
   return 'We could not complete your request right now. Please try again.'
 }
+
+export type NoticeTranscriptScrollTrigger =
+  | 'initial'
+  | 'resync'
+  | 'customer_send'
+  | 'live_reply'
+  | 'load_older'
+
+export interface NoticeGuestAnchorState {
+  anchorIds: string[]
+  anchorIdSet: ReadonlySet<string>
+  isBatch: boolean
+}
+
+/**
+ * Identifies the ordered anchor order-update messages returned by the scoped guest
+ * endpoint. Before the customer sends their first reply, the scoped guest endpoint
+ * returns strictly the 1 (single) or 2–5 (batch) outbound support anchor messages
+ * in sequence order. Subsequent support replies only appear after the first customer
+ * message, so the leading contiguous run of support messages equals the full anchor set.
+ */
+export function resolveNoticeGuestAnchorState(
+  messages: readonly Pick<OmniChatMessage, 'id' | 'senderRole'>[],
+  primaryAnchorId: string | null
+): NoticeGuestAnchorState {
+  const anchorIds: string[] = []
+  for (const msg of messages) {
+    if (msg.senderRole !== 'support') break
+    if (!anchorIds.includes(msg.id)) {
+      anchorIds.push(msg.id)
+    }
+  }
+  if (
+    anchorIds.length === 0 &&
+    primaryAnchorId &&
+    messages.some((m) => m.id === primaryAnchorId)
+  ) {
+    anchorIds.push(primaryAnchorId)
+  }
+  return {
+    anchorIds,
+    anchorIdSet: new Set(anchorIds),
+    isBatch: anchorIds.length >= 2,
+  }
+}
+
+/**
+ * Determines how the guest transcript scroll position should update after a list change:
+ * - On initial load and resync, always pin to the top (`scrollTop = 0`) so the first
+ *   order update card is framed cleanly even when a batch contains 2–5 cards.
+ * - Only auto-scroll to bottom when the customer sends a reply or a new live reply arrives.
+ * - Preserve scroll position when loading earlier messages.
+ */
+export function resolveNoticeTranscriptScrollAction(
+  trigger: NoticeTranscriptScrollTrigger
+): 'top' | 'bottom' | 'preserve' {
+  switch (trigger) {
+    case 'initial':
+    case 'resync':
+      return 'top'
+    case 'customer_send':
+    case 'live_reply':
+      return 'bottom'
+    case 'load_older':
+      return 'preserve'
+  }
+}
+
+export function resolveNoticeDrawerHeaderSubtitle(
+  viewKind: NoticeDrawerViewState['kind'],
+  isBatch: boolean
+): string {
+  switch (viewKind) {
+    case 'guest_ready':
+      return isBatch ? 'Order Updates · Quick Reply' : 'Order Update · Quick Reply'
+    case 'otp_required':
+      return isBatch
+        ? 'Order Updates · Verify to Continue'
+        : 'Order Update · Verify to Continue'
+    case 'wrong_account':
+      return 'Order Update · Account Check'
+    case 'unavailable':
+      return 'Order Update'
+    default:
+      return 'Opening your order update…'
+  }
+}

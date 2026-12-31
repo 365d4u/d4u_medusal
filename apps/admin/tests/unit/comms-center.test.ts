@@ -32,6 +32,7 @@ import {
   parseAllowedLinkHosts,
   resolveLogRouteBadge,
   resolveSmsTestRoutePreview,
+  translateTemplateName,
   type CommsDeliveryLogEntry,
   type InternalRecipientsRead,
   type SmsChannelRead,
@@ -645,4 +646,42 @@ test('Static UI guardrails: Comms Center files contain zero backdrop-blur and ze
   )
   assert.equal(/EmailTemplatesPanel|EmailLogPanel|store-tab-email/.test(storePageSrc), false)
   assert.match(storePageSrc, /\/settings\/comms/)
+})
+
+test('Comms Center supports order_progress_notice template translation, error copy, and read-only preview', () => {
+  assert.equal(
+    translateTemplateName('order_progress_notice', 'Order progress notice', 'zh-CN'),
+    '订单阶段进度通知'
+  )
+  assert.equal(
+    translateTemplateName('order_progress_notice', 'Order progress notice', 'en'),
+    'Order Progress Notice'
+  )
+
+  const errZh = formatCommsError(
+    new CommsApiError(400, 'HTTP 400', { code: 'notice_content_required' }),
+    'zh-CN'
+  )
+  assert.match(errZh, /\{\{CONTENT\}\}/)
+  assert.match(errZh, /\{\{TEXT\}\}/)
+
+  const preview = buildLocalEmailReadOnlyPreview(
+    {
+      template_key: 'order_progress_notice',
+      name: 'Order progress notice',
+      subject: '{{SUBJECT}}',
+      body_html: '{{CONTENT}}',
+      use_brand_layout: true,
+    },
+    'zh-CN'
+  )
+  assert.equal(preview.subject, '订单阶段进度通知')
+  assert.match(preview.html, /#200001/)
+  assert.match(preview.html, /Open Live Chat/)
+
+  const templatesTabSrc = readFileSync(
+    path.join(ADMIN_SRC_DIR, 'components/settings/comms/comms-templates-tab.tsx'),
+    'utf8'
+  )
+  assert.equal(templatesTabSrc.includes('comms-order-progress-notice-hint'), true)
 })

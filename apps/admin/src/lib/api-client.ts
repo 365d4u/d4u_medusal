@@ -31,6 +31,12 @@ import {
   type AdminOrderProgressNoticeResponse,
   type AdminOrderProgressNoticeRetryResponse,
   type AdminOrderProgressNoticesResponse,
+  type StageBatchLinkResponse,
+  type StageBatchPreviewResponse,
+  type StageBatchRequest,
+  type StageBatchResponse,
+  type StageEmailDelivery,
+  type StageNoticeSubmitResponse,
   type AdminOrderProgressOrdersResponse,
   type AdminOrderProgressQueueRequest,
   type AdminOrderProgressQueueResponse,
@@ -315,6 +321,15 @@ const CODE_MESSAGES: Record<string, string> = {
   NOTICE_NOT_FOUND: '未找到该条发送记录，请刷新后查看 / Notice record not found.',
   NOTICE_UNAVAILABLE: '该条发送记录已取消，无法继续操作 / This notice was cancelled and can no longer be updated.',
   NOTICE_NOT_FAILED: '该条记录当前并非失败状态，无需重试 / Only failed notices can be retried.',
+  TEMPLATE_DISABLED: '邮件模板未开启，请先前往通讯设置开启或取消勾选邮件通知 / Email template is disabled.',
+  TRACK_UNAVAILABLE: '当前订单暂不支持纯邮件免登录进度链接，请核对客户信息 / Email-only progress link is unavailable for this order.',
+  NOTICE_NOT_READY: '聊天通知尚未全部送达，请稍候再获取直达短链 / Live Chat deliveries are not all completed yet.',
+  NOTICE_REISSUE_REQUIRED: '原有短链需要重新签发，请点击按钮重新获取 / Please generate a fresh link.',
+  BATCH_NOT_FOUND: '未找到对应的批量通知记录，请刷新后重试 / Batch notice record not found.',
+  EMAIL_NOT_FAILED: '该邮件记录当前并非失败状态，无需重试 / Only failed emails can be retried.',
+  SMTP_UNCONFIRMED_CHECK_PROVIDER_BEFORE_RESENDING:
+    '邮件投递状态待核实，不可盲重发，请先核对发信记录 / Delivery status unconfirmed. Check provider records before resending.',
+  NOTICE_SECRET_UNAVAILABLE: '通知链接签名服务暂未就绪，请联系系统管理员 / Notice signing service is temporarily unavailable.',
   PROGRESS_PAYMENT_DISABLED: getTransitionDeniedMessage('PROGRESS_PAYMENT_DISABLED', 'zh-CN'),
   TRANSITION_MANAGED_BY_FLOW: getTransitionDeniedMessage('TRANSITION_MANAGED_BY_FLOW', 'zh-CN'),
   [SELF_SERVE_PDF_ERROR]:
@@ -1392,12 +1407,71 @@ export const adminApi = {
   sendUnifiedOrderProgressNotice(
     id: string,
     body: AdminOrderProgressNoticeRequest
-  ): Promise<AdminOrderProgressNoticeResponse> {
-    return requestJson<AdminOrderProgressNoticeResponse>(
+  ): Promise<StageNoticeSubmitResponse> {
+    return requestJson<StageNoticeSubmitResponse>(
       `/api/admin/unified-orders/${encodeURIComponent(id)}/progress-notices`,
       {
         method: 'POST',
         body: body as unknown as Record<string, unknown>,
+        strictJson: true,
+      }
+    )
+  },
+  previewUnifiedOrderProgressNoticeBatch(
+    orderIds: string[],
+    signal?: AbortSignal
+  ): Promise<StageBatchPreviewResponse> {
+    return requestJson<StageBatchPreviewResponse>(
+      '/api/admin/unified-orders/progress-notices/batch/preview',
+      {
+        method: 'POST',
+        body: { order_ids: orderIds },
+        signal,
+        strictJson: true,
+      }
+    )
+  },
+  sendUnifiedOrderProgressNoticeBatch(
+    body: StageBatchRequest
+  ): Promise<StageBatchResponse> {
+    return requestJson<StageBatchResponse>(
+      '/api/admin/unified-orders/progress-notices/batch',
+      {
+        method: 'POST',
+        body: body as unknown as Record<string, unknown>,
+        strictJson: true,
+      }
+    )
+  },
+  getUnifiedOrderProgressNoticeBatch(
+    batchId: string,
+    signal?: AbortSignal
+  ): Promise<StageBatchResponse> {
+    return requestJson<StageBatchResponse>(
+      `/api/admin/unified-orders/progress-notices/batches/${encodeURIComponent(batchId)}`,
+      { signal, strictJson: true }
+    )
+  },
+  issueUnifiedOrderProgressNoticeBatchLink(
+    batchId: string
+  ): Promise<StageBatchLinkResponse> {
+    return requestJson<StageBatchLinkResponse>(
+      `/api/admin/unified-orders/progress-notices/batches/${encodeURIComponent(batchId)}/notice-link`,
+      {
+        method: 'POST',
+        body: {},
+        strictJson: true,
+      }
+    )
+  },
+  retryUnifiedOrderProgressNoticeEmail(
+    emailDeliveryId: string
+  ): Promise<{ id: string; status: 'queued' }> {
+    return requestJson<{ id: string; status: 'queued' }>(
+      `/api/admin/unified-orders/progress-notice-emails/${encodeURIComponent(emailDeliveryId)}/retry`,
+      {
+        method: 'POST',
+        body: {},
         strictJson: true,
       }
     )

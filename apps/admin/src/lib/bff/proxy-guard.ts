@@ -529,6 +529,7 @@ export function validateAdminProxySegments(
       normalized[1] !== 'manual-refunds' &&
       normalized[1] !== 'stage-media' &&
       normalized[1] !== 'progress-notices' &&
+      normalized[1] !== 'progress-notice-emails' &&
       UNIFIED_ORDER_ID_SEGMENT_RE.test(normalized[1])
     const isDetail = len === 2 && isValidOrderId
     const isPricing = len === 3 && isValidOrderId && normalized[2] === 'pricing'
@@ -547,6 +548,29 @@ export function validateAdminProxySegments(
       normalized[2] === 'progress-notices' &&
       PROGRESS_NOTICE_DELIVERY_ID_RE.test(normalized[3]) &&
       normalized[4] === 'notice-link'
+    const isProgressNoticeBatchPreview =
+      len === 4 &&
+      normalized[1] === 'progress-notices' &&
+      normalized[2] === 'batch' &&
+      normalized[3] === 'preview'
+    const isProgressNoticeBatchCreate =
+      len === 3 && normalized[1] === 'progress-notices' && normalized[2] === 'batch'
+    const isProgressNoticeBatchStatus =
+      len === 4 &&
+      normalized[1] === 'progress-notices' &&
+      normalized[2] === 'batches' &&
+      PROGRESS_NOTICE_DELIVERY_ID_RE.test(normalized[3])
+    const isProgressNoticeBatchLink =
+      len === 5 &&
+      normalized[1] === 'progress-notices' &&
+      normalized[2] === 'batches' &&
+      PROGRESS_NOTICE_DELIVERY_ID_RE.test(normalized[3]) &&
+      normalized[4] === 'notice-link'
+    const isProgressNoticeEmailRetry =
+      len === 4 &&
+      normalized[1] === 'progress-notice-emails' &&
+      PROGRESS_NOTICE_DELIVERY_ID_RE.test(normalized[2]) &&
+      normalized[3] === 'retry'
     const isStageMediaCommit = len === 3 && isValidOrderId && normalized[2] === 'stage-media'
     const isStageMediaVersions =
       len === 4 &&
@@ -582,6 +606,11 @@ export function validateAdminProxySegments(
       !isProgressNotices &&
       !isProgressNoticeRetry &&
       !isProgressNoticeLink &&
+      !isProgressNoticeBatchPreview &&
+      !isProgressNoticeBatchCreate &&
+      !isProgressNoticeBatchStatus &&
+      !isProgressNoticeBatchLink &&
+      !isProgressNoticeEmailRetry &&
       !isStageMediaCommit &&
       !isStageMediaVersions &&
       !isStageMediaVersionVisibility &&
@@ -922,7 +951,8 @@ export function validateAdminProxyMethod(
       rest.startsWith('/products/') ||
       rest.startsWith('/manual-refunds/') ||
       rest.startsWith('/stage-media/') ||
-      rest.startsWith('/progress-notices/')
+      rest.startsWith('/progress-notices/') ||
+      rest.startsWith('/progress-notice-emails/')
     const isDetail =
       /^\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(rest) &&
       rest !== '/pricing' &&
@@ -931,7 +961,8 @@ export function validateAdminProxyMethod(
       rest !== '/products' &&
       rest !== '/manual-refunds' &&
       rest !== '/stage-media' &&
-      rest !== '/progress-notices'
+      rest !== '/progress-notices' &&
+      rest !== '/progress-notice-emails'
     const isPatchAction =
       /^\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}\/(?:pricing|milestones)$/.test(rest) &&
       !hasReservedOrderId
@@ -945,6 +976,19 @@ export function validateAdminProxyMethod(
       /^\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}\/progress-notices\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/(?:retry|notice-link)$/i.test(
         rest
       ) && !hasReservedOrderId
+    const isProgressNoticeBatchPost =
+      rest === '/progress-notices/batch/preview' ||
+      rest === '/progress-notices/batch' ||
+      /^\/progress-notices\/batches\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/notice-link$/i.test(
+        rest
+      ) ||
+      /^\/progress-notice-emails\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/retry$/i.test(
+        rest
+      )
+    const isProgressNoticeBatchStatus =
+      /^\/progress-notices\/batches\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+        rest
+      )
     const isStageMediaPost =
       /^\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}\/stage-media(?:\/(?:versions|presign))?$/.test(rest) &&
       !hasReservedOrderId
@@ -958,7 +1002,13 @@ export function validateAdminProxyMethod(
       !isStageMediaPost &&
       !hasReservedOrderId
 
-    if (isPaymentLinkClaim || isManualRefunds || isStageMediaPost || isProgressNoticeAction) {
+    if (
+      isPaymentLinkClaim ||
+      isManualRefunds ||
+      isStageMediaPost ||
+      isProgressNoticeAction ||
+      isProgressNoticeBatchPost
+    ) {
       if (method !== 'POST') {
         return {
           ok: false,
@@ -970,7 +1020,7 @@ export function validateAdminProxyMethod(
       }
       return { ok: true }
     }
-    if (isProductSearch) {
+    if (isProductSearch || isProgressNoticeBatchStatus) {
       if (method !== 'GET') {
         return {
           ok: false,

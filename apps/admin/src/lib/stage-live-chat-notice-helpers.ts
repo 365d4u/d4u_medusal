@@ -8,14 +8,21 @@ import type {
   LatestChatDelivery,
   LiveChatRecipientMode,
   ProgressNoticeRecipientResolution,
+  StageBatchResponse,
+  StageEmailDelivery,
+  StageNoticeSubmitResponse,
 } from '../../../../packages/contracts/src/order-progress-notices.ts'
 
 export type NoticeStageVersion = AdminOrderProgressNoticesResponse['stage_versions'][number]
 export type NoticeMediaItem = NoticeStageVersion['media'][number]
 export type NoticeHistoryItem = AdminOrderProgressNoticesResponse['notices'][number]
 export type NoticeDeliveryStatus = LatestChatDelivery['status']
+export type StageEmailInfo = NonNullable<AdminOrderProgressNoticesResponse['email_notification']>
+export type StageEmailDeliveryStatus = StageEmailDelivery['status']
 
 export const MAX_LIVE_CHAT_NOTICE_MEDIA = 20
+export const MIN_BATCH_STAGE_NOTICES = 2
+export const MAX_BATCH_STAGE_NOTICES = 5
 
 /**
  * Feature flag controlling all Item 1055 "Order Stage Live Chat Notice" UI entry points
@@ -333,4 +340,172 @@ export function countVisibleMediaInVersion(
     if (item.is_visible) count += 1
   }
   return count
+}
+
+export function isStageBatchResponse(
+  res: StageNoticeSubmitResponse
+): res is StageBatchResponse {
+  return 'batch_id' in res
+}
+
+export function isValidRecipientEmail(email: string): boolean {
+  const trimmed = email.trim()
+  if (!trimmed || trimmed.length > 320) return false
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)
+}
+
+export function isRecipientEmailEdited(
+  inputEmail: string,
+  defaultEmail: string | null | undefined
+): boolean {
+  const normalizedInput = inputEmail.trim().toLowerCase()
+  const normalizedDefault = (defaultEmail ?? '').trim().toLowerCase()
+  if (!normalizedInput) return false
+  return normalizedInput !== normalizedDefault
+}
+
+export function resolveInitialNoticeChannels(
+  recipientMode: LiveChatRecipientMode,
+  emailNotification?: StageEmailInfo | null
+): {
+  sendLiveChat: boolean
+  sendEmail: boolean
+  recipientEmail: string
+  emailOnlyMode: boolean
+} {
+  const defaultEmail = emailNotification?.default_email ?? ''
+  const templateEnabled = Boolean(emailNotification?.template_enabled)
+  const canSendEmailOnly = Boolean(emailNotification?.can_send_email_only)
+
+  if (recipientMode === 'no_account') {
+    if (canSendEmailOnly && templateEnabled) {
+      return {
+        sendLiveChat: false,
+        sendEmail: true,
+        recipientEmail: defaultEmail,
+        emailOnlyMode: true,
+      }
+    }
+    return {
+      sendLiveChat: false,
+      sendEmail: false,
+      recipientEmail: defaultEmail,
+      emailOnlyMode: false,
+    }
+  }
+
+  return {
+    sendLiveChat: true,
+    sendEmail: templateEnabled,
+    recipientEmail: defaultEmail,
+    emailOnlyMode: false,
+  }
+}
+
+export function resolveSingleNoticeSubmitLabel(params: {
+  sendLiveChat: boolean
+  sendEmail: boolean
+  submitting: boolean
+  locale: 'zh-CN' | 'en'
+}): string {
+  const isEn = params.locale === 'en'
+  if (params.submitting) {
+    return isEn ? 'Sending...' : '发送中...'
+  }
+  if (params.sendLiveChat && params.sendEmail) {
+    return isEn ? 'Send Live Chat & Email' : '发送 Live Chat 并同步邮件'
+  }
+  if (params.sendLiveChat) {
+    return isEn ? 'Send to Live Chat Only' : '仅发送至 Live Chat'
+  }
+  if (params.sendEmail) {
+    return isEn ? 'Send Email Notice Only' : '仅发送邮件通知'
+  }
+  return isEn ? 'Select at least one channel' : '请选择至少一种发送方式'
+}
+
+export function resolveBatchNoticeSubmitLabel(params: {
+  count: number
+  sendLiveChat: boolean
+  sendEmail: boolean
+  submitting: boolean
+  locale: 'zh-CN' | 'en'
+}): string {
+  const isEn = params.locale === 'en'
+  if (params.submitting) {
+    return isEn ? 'Sending All...' : '全部发送中...'
+  }
+  if (params.sendLiveChat && params.sendEmail) {
+    return isEn
+      ? `Send All (${params.count} · Chat + Email)`
+      : `全部发送（${params.count} 单 · 聊天+汇总邮件）`
+  }
+  if (params.sendLiveChat) {
+    return isEn
+      ? `Send All to Live Chat (${params.count})`
+      : `全部发送至 Live Chat（${params.count} 单）`
+  }
+  if (params.sendEmail) {
+    return isEn
+      ? `Send 1 Summary Email (${params.count} orders)`
+      : `仅发送 1 封汇总邮件（${params.count} 单）`
+  }
+  return isEn ? 'Select at least one channel' : '请选择至少一种发送方式'
+}
+
+export function translateEmailDeliveryStatus(
+  status: StageEmailDeliveryStatus,
+  options?: { isBatch?: boolean }
+): {
+  zh: string
+  en: string
+  tone: 'waiting' | 'sending' | 'sent' | 'failed' | 'uncertain' | 'cancelled'
+  canRetry: boolean
+} {
+  switch (status) {
+    case 'waiting_live_chat':
+      return {
+        zh: options?.isBatch ? '等待全员送达' : '等待聊天送达',
+        en: options?.isBatch ? 'Waiting for all chats' : 'Waiting for Live Chat',
+        tone: 'waiting',
+        canRetry: false,
+      }
+    case 'queued':
+      return { zh: '排队发送中', en: 'Queued', tone: 'sending', canRetry: false }
+    case 'sending':
+      return { zh: '正在发送中', en: 'Sending', tone: 'sending', canRetry: false }
+    case 'sent':
+      return { zh: '已发送', en: 'Sent', tone: 'sent', canRetry: false }
+    case 'failed':
+      return { zh: '发送失败', en: 'Send Failed', tone: 'failed', canRetry: true }
+    case 'uncertain':
+      return {
+        zh: '投递状态待核实，不可盲重发',
+        en: 'Delivery status unconfirmed — check before resending',
+        tone: 'uncertain',
+        canRetry: false,
+      }
+    case 'cancelled':
+      return { zh: '已取消', en: 'Cancelled', tone: 'cancelled', canRetry: false }
+  }
+}
+
+export function isChatDeliveryInProgress(
+  status: NoticeDeliveryStatus | null | undefined
+): boolean {
+  return status === 'pending' || status === 'delivering'
+}
+
+export function isEmailDeliveryInProgress(
+  status: StageEmailDeliveryStatus | null | undefined
+): boolean {
+  return status === 'waiting_live_chat' || status === 'queued' || status === 'sending'
+}
+
+export function resolveBatchSelectionState(
+  selectedCount: number
+): 'too_few' | 'ready' | 'too_many' {
+  if (selectedCount < MIN_BATCH_STAGE_NOTICES) return 'too_few'
+  if (selectedCount > MAX_BATCH_STAGE_NOTICES) return 'too_many'
+  return 'ready'
 }
