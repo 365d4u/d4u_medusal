@@ -41,13 +41,23 @@ defaults:
     shell: bash
 
 jobs:
-  deploy:
+  preflight:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: production
     permissions:
       contents: read
     timeout-minutes: 25
+    outputs:
+      backend: ${{ steps.plan.outputs.BUILD_BACKEND }}
+      web: ${{ steps.plan.outputs.BUILD_WEB }}
+      admin: ${{ steps.plan.outputs.BUILD_ADMIN }}
+      include_backend: ${{ steps.plan.outputs.INCLUDE_NM_BACKEND }}
+      include_web: ${{ steps.plan.outputs.INCLUDE_NM_WEB }}
+      include_admin: ${{ steps.plan.outputs.INCLUDE_NM_ADMIN }}
+      release: ${{ steps.plan.outputs.RELEASE_NAME }}
+      drain: ${{ steps.plan.outputs.DRAIN_SECONDS }}
+      baseline: ${{ steps.plan.outputs.baseline }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -108,7 +118,7 @@ jobs:
           echo "### Production release $RELEASE_NAME ($TARGETS) at $HEAD_SHA" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Test release checks and blue-green service selection
-        run: python3 -B -m unittest scripts/test_production_guard.py scripts/test_production_release.py scripts/test_web_bluegreen_deploy.py
+        run: python3 -B -m unittest scripts/test_production_*.py scripts/test_web_bluegreen_deploy.py
 
       - name: Preflight production and compare dependency locks
         id: preflight
@@ -122,7 +132,7 @@ jobs:
           set -euo pipefail
           umask 077
           # Remove the private key before running any build or dependency scripts.
-          trap 'rm -f "$RUNNER_TEMP/deploy_key"' EXIT
+          trap 'rm -f "$RUNNER_TEMP/deploy_key" "$RUNNER_TEMP/known_hosts"' EXIT
           printf '%s\n' "${PROD_SSH_KEY:?}" > "$RUNNER_TEMP/deploy_key"
           printf '%s\n' "${PROD_SSH_KNOWN_HOSTS:?}" > "$RUNNER_TEMP/known_hosts"
           chmod 600 "$RUNNER_TEMP/deploy_key" "$RUNNER_TEMP/known_hosts"
@@ -231,25 +241,45 @@ jobs:
           BASE_RELEASE: ${{ steps.preflight.outputs.active }}
         run: python3 -B scripts/production_guard.py preflight
 
+      - name: Export validated plan and inventory
+        id: plan
+        run: |
+          set -euo pipefail
+          {
+            for key in BUILD_BACKEND BUILD_WEB BUILD_ADMIN INCLUDE_NM_BACKEND INCLUDE_NM_WEB INCLUDE_NM_ADMIN RELEASE_NAME DRAIN_SECONDS; do
+              echo "$key=${!key}"
+            done
+            echo "baseline=$(base64 -w0 "$RUNNER_TEMP/production.json")"
+          } >> "$GITHUB_OUTPUT"
+
+  build-backend:
+    needs: preflight
+    if: needs.preflight.outputs.backend == 'true'
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+    timeout-minutes: 25
+    outputs:
+      sha256: ${{ steps.package.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
       - uses: actions/setup-node@v4
-        if: inputs.targets != 'verify'
         with:
           node-version: '22.22.2'
 
-      - name: Install shared contracts dependencies
-        if: env.BUILD_WEB == 'true' || env.BUILD_ADMIN == 'true'
-        working-directory: packages/contracts
-        run: npm ci
-
       - uses: actions/cache@v4
-        if: env.BUILD_BACKEND == 'true'
         with:
           path: ${{ runner.temp }}/npm-backend/_cacache
           key: npm-backend-${{ runner.os }}-${{ hashFiles('apps/backend/package-lock.json') }}
           restore-keys: npm-backend-${{ runner.os }}-
 
       - name: Build backend without the Medusa admin
-        if: env.BUILD_BACKEND == 'true'
         working-directory: apps/backend
         env:
           NPM_CONFIG_CACHE: ${{ runner.temp }}/npm-backend
@@ -273,22 +303,60 @@ jobs:
             exit 1
           fi
 
+      - name: Package backend and check archive contents
+        id: package
+        env:
+          TARGETS: ${{ inputs.targets }}
+          RELEASE_NAME: ${{ needs.preflight.outputs.release }}
+          INCLUDE_NM: ${{ needs.preflight.outputs.include_backend }}
+        run: bash scripts/production_package.sh backend
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: production-${{ github.run_attempt }}-backend
+          path: ${{ runner.temp }}/bundles/backend.tar.gz
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
+  build-web:
+    needs: preflight
+    if: needs.preflight.outputs.web == 'true'
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+    timeout-minutes: 25
+    outputs:
+      sha256: ${{ steps.package.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.22.2'
+
+      - name: Install shared contracts dependencies
+        working-directory: packages/contracts
+        run: npm ci
+
       - uses: actions/cache@v4
-        if: env.BUILD_WEB == 'true'
         with:
           path: ${{ runner.temp }}/npm-web/_cacache
           key: npm-web-${{ runner.os }}-${{ hashFiles('apps/web/package-lock.json') }}
           restore-keys: npm-web-${{ runner.os }}-
 
       - uses: actions/cache@v4
-        if: env.BUILD_WEB == 'true'
         with:
           path: apps/web/.next/cache
           key: next-web-${{ runner.os }}-${{ hashFiles('apps/web/package-lock.json') }}-${{ github.sha }}
           restore-keys: next-web-${{ runner.os }}-${{ hashFiles('apps/web/package-lock.json') }}-
 
       - name: Check storefront configuration and build web
-        if: env.BUILD_WEB == 'true'
         working-directory: apps/web
         env:
           NPM_CONFIG_CACHE: ${{ runner.temp }}/npm-web
@@ -336,22 +404,60 @@ jobs:
               { echo "::error::Missing required static route $route"; exit 1; }
           done
 
+      - name: Package web and check archive contents
+        id: package
+        env:
+          TARGETS: ${{ inputs.targets }}
+          RELEASE_NAME: ${{ needs.preflight.outputs.release }}
+          INCLUDE_NM: ${{ needs.preflight.outputs.include_web }}
+        run: bash scripts/production_package.sh web
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: production-${{ github.run_attempt }}-web
+          path: ${{ runner.temp }}/bundles/web.tar.gz
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
+  build-admin:
+    needs: preflight
+    if: needs.preflight.outputs.admin == 'true'
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+    timeout-minutes: 25
+    outputs:
+      sha256: ${{ steps.package.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.22.2'
+
+      - name: Install shared contracts dependencies
+        working-directory: packages/contracts
+        run: npm ci
+
       - uses: actions/cache@v4
-        if: env.BUILD_ADMIN == 'true'
         with:
           path: ${{ runner.temp }}/npm-admin/_cacache
           key: npm-admin-${{ runner.os }}-${{ hashFiles('apps/admin/package-lock.json') }}
           restore-keys: npm-admin-${{ runner.os }}-
 
       - uses: actions/cache@v4
-        if: env.BUILD_ADMIN == 'true'
         with:
           path: apps/admin/.next/cache
           key: next-admin-${{ runner.os }}-${{ hashFiles('apps/admin/package-lock.json') }}-${{ github.sha }}
           restore-keys: next-admin-${{ runner.os }}-${{ hashFiles('apps/admin/package-lock.json') }}-
 
       - name: Build admin and reject the retired invoices route
-        if: env.BUILD_ADMIN == 'true'
         working-directory: apps/admin
         env:
           NPM_CONFIG_CACHE: ${{ runner.temp }}/npm-admin
@@ -370,168 +476,126 @@ jobs:
           jq -e 'type == "object" and all(keys[]; test("(^|/)invoices(/|$)") | not)' \
             .next/server/app-paths-manifest.json
 
-      - name: Package selected runtimes and check archive contents
+      - name: Package admin and check archive contents
+        id: package
+        env:
+          TARGETS: ${{ inputs.targets }}
+          RELEASE_NAME: ${{ needs.preflight.outputs.release }}
+          INCLUDE_NM: ${{ needs.preflight.outputs.include_admin }}
+        run: bash scripts/production_package.sh admin
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: production-${{ github.run_attempt }}-admin
+          path: ${{ runner.temp }}/bundles/admin.tar.gz
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
+  activate:
+    needs: [preflight, build-backend, build-web, build-admin]
+    if: >-
+      !cancelled() && needs.preflight.result == 'success' &&
+      needs.build-backend.result == (needs.preflight.outputs.backend == 'true' && 'success' || 'skipped') &&
+      needs.build-web.result == (needs.preflight.outputs.web == 'true' && 'success' || 'skipped') &&
+      needs.build-admin.result == (needs.preflight.outputs.admin == 'true' && 'success' || 'skipped')
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+    timeout-minutes: 25
+    env:
+      TARGETS: ${{ inputs.targets }}
+      RELEASE_NAME: ${{ needs.preflight.outputs.release }}
+      STAGE_ID: run-${{ github.run_id }}-${{ github.run_attempt }}
+      DRAIN_SECONDS: ${{ needs.preflight.outputs.drain }}
+      KEEP_RELEASES: ${{ inputs.keep_releases }}
+      DEPLOY_BACKEND: ${{ needs.preflight.outputs.backend }}
+      DEPLOY_WEB: ${{ needs.preflight.outputs.web }}
+      DEPLOY_ADMIN: ${{ needs.preflight.outputs.admin }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Start artifact timer
         if: inputs.targets != 'verify'
+        run: echo "DOWNLOAD_START=$(date +%s)" >> "$GITHUB_ENV"
+
+      - uses: actions/download-artifact@v4
+        if: inputs.targets != 'verify'
+        with:
+          pattern: production-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/bundles
+          merge-multiple: true
+
+      - name: Verify selected archives and restore guard inputs
+        if: inputs.targets != 'verify'
+        env:
+          BASELINE: ${{ needs.preflight.outputs.baseline }}
+          SHA_BACKEND: ${{ needs.build-backend.outputs.sha256 }}
+          SHA_WEB: ${{ needs.build-web.outputs.sha256 }}
+          SHA_ADMIN: ${{ needs.build-admin.outputs.sha256 }}
         run: |
           set -euo pipefail
-          mkdir "$RUNNER_TEMP/bundles"
+          echo "[timing] Artifact download: $(($(date +%s) - DOWNLOAD_START))s"
+          start=$SECONDS
+          printf '%s' "${BASELINE:?}" | base64 -d > "$RUNNER_TEMP/production.json"
           IFS=, read -ra selected <<< "$TARGETS"
           for target in "${selected[@]}"; do
-            cd "$GITHUB_WORKSPACE/apps/$target"
-            files=(package.json package-lock.json)
-            case "$target" in
-              backend)
-                # check:shared verified the bundled src/shared copy of packages.
-                files+=(.medusa/server src scripts medusa-config.* tsconfig.json instrumentation.ts)
-                if [[ -d assets ]]; then files+=(assets); fi
-                include=$INCLUDE_NM_BACKEND
-                ;;
-              web)
-                files+=(.next public next.config.ts src/invoice-routes.mjs src/lib/preview-orders-path.ts src/lib/site-assets.ts)
-                include=$INCLUDE_NM_WEB
-                ;;
-              admin)
-                files+=(.next next.config.ts src/lib/base-path.ts)
-                if [[ -d public ]]; then files+=(public); fi
-                include=$INCLUDE_NM_ADMIN
-                ;;
-            esac
-            if [[ "$include" == true ]]; then
-              # Next loads typescript at startup to evaluate next.config.ts.
-              if [[ "$target" != backend ]]; then
-                mv node_modules/typescript "$RUNNER_TEMP/$target-typescript"
-              fi
-              NPM_CONFIG_CACHE="$RUNNER_TEMP/npm-$target" npm prune --omit=dev --no-save
-              if [[ "$target" != backend ]]; then
-                mv "$RUNNER_TEMP/$target-typescript" node_modules/typescript
-              else
-                test -x node_modules/.bin/medusa
-              fi
-              files+=(node_modules)
-            fi
-            git diff --exit-code --quiet -- package.json package-lock.json
-            python3 -B "$GITHUB_WORKSPACE/scripts/production_guard.py" package "$target"
+            key="SHA_$(tr '[:lower:]' '[:upper:]' <<< "$target")"
             archive="$RUNNER_TEMP/bundles/$target.tar.gz"
-            tar -czf "$archive" --exclude='.env*' --exclude='.next/cache' "${files[@]}" -C "$RUNNER_TEMP/revisions/$target" .d4u-revision.json
-            tar -tzf "$archive" > "$RUNNER_TEMP/$target.files"
-            if grep -E '(^|/)\.env|(^|/)\.next/cache(/|$)' "$RUNNER_TEMP/$target.files" > /dev/null; then
-              echo "::error::Disallowed file in $target archive"
-              exit 1
-            fi
-            if [[ "$target" == backend ]]; then
-              grep -Fxq '.medusa/server/src/worker/index.js' "$RUNNER_TEMP/$target.files" ||
-                { echo "::error::Missing .medusa/server/src/worker/index.js in backend archive"; exit 1; }
-              if grep -E '(^|/)\.medusa/server/public/admin(/|$)' "$RUNNER_TEMP/$target.files" > /dev/null; then
-                echo "::error::Disallowed .medusa/server/public/admin in backend archive"
-                exit 1
-              fi
-            fi
-            if [[ "$target" == web ]]; then
-              for required in next.config.ts src/invoice-routes.mjs src/lib/preview-orders-path.ts src/lib/site-assets.ts; do
-                grep -Fxq "$required" "$RUNNER_TEMP/$target.files" || { echo "::error::Missing $required in web archive"; exit 1; }
-              done
-            fi
+            [[ "${!key}" =~ ^[0-9a-f]{64}$ ]]
+            digest=$(sha256sum "$archive")
+            [[ "${digest%% *}" == "${!key}" ]] || { echo "::error::Invalid $target archive digest"; exit 1; }
+            mkdir -p "$RUNNER_TEMP/revisions/$target"
+            tar -xOzf "$archive" .d4u-revision.json > "$RUNNER_TEMP/revisions/$target/.d4u-revision.json"
           done
+          echo "[timing] Artifact verification: $((SECONDS - start))s"
+
+      - name: Open prod165 SSH master
+        if: inputs.targets != 'verify'
+        env:
+          SSH_HOST: ${{ secrets.PROD_SSH_HOST }}
+          SSH_PORT: ${{ secrets.PROD_SSH_PORT }}
+          SSH_USER: ${{ secrets.PROD_SSH_USER }}
+          SSH_KEY: ${{ secrets.PROD_SSH_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.PROD_SSH_KNOWN_HOSTS }}
+        run: bash scripts/production_ssh.sh prod165
+
+      - name: Open worker69 SSH master
+        if: inputs.targets != 'verify' && env.DEPLOY_BACKEND == 'true'
+        env:
+          SSH_HOST: ${{ secrets.WORKER_69_SSH_HOST }}
+          SSH_PORT: ${{ secrets.WORKER_69_SSH_PORT }}
+          SSH_USER: ${{ secrets.WORKER_69_SSH_USER }}
+          SSH_KEY: ${{ secrets.WORKER_69_SSH_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.WORKER_69_SSH_KNOWN_HOSTS }}
+        run: bash scripts/production_ssh.sh worker69
 
       - name: Stage, assemble, activate and collect old releases
         if: inputs.targets != 'verify'
         env:
           GH_TOKEN: ${{ github.token }}
-          PROD_SSH_HOST: ${{ secrets.PROD_SSH_HOST }}
-          PROD_SSH_PORT: ${{ secrets.PROD_SSH_PORT }}
-          PROD_SSH_USER: ${{ secrets.PROD_SSH_USER }}
-          PROD_SSH_KEY: ${{ secrets.PROD_SSH_KEY }}
-          PROD_SSH_KNOWN_HOSTS: ${{ secrets.PROD_SSH_KNOWN_HOSTS }}
-        run: |
-          set -euo pipefail
-          umask 077
-          printf '%s\n' "${PROD_SSH_KEY:?}" > "$RUNNER_TEMP/deploy_key"
-          printf '%s\n' "${PROD_SSH_KNOWN_HOSTS:?}" > "$RUNNER_TEMP/known_hosts"
-          chmod 600 "$RUNNER_TEMP/deploy_key" "$RUNNER_TEMP/known_hosts"
-          unset PROD_SSH_KEY PROD_SSH_KNOWN_HOSTS
-          options=(-i "$RUNNER_TEMP/deploy_key" -o StrictHostKeyChecking=yes
-            -o UserKnownHostsFile="$RUNNER_TEMP/known_hosts" -o IdentitiesOnly=yes
-            -o BatchMode=yes -o ConnectTimeout=15)
-          remote="${PROD_SSH_USER:?}@${PROD_SSH_HOST:?}"
-          stage="/data/d4u_medusal/actions-stage/${STAGE_ID}"
-          run_remote() { ssh "${options[@]}" -p "${PROD_SSH_PORT:?}" "$remote" "$@"; }
-          check_active() {
-            local active
-            active=$(run_remote sudo /usr/local/sbin/d4u-actions-deploy status | sed -n 's|^ACTIVE=/data/d4u_medusal/releases/||p')
-            [[ "$active" == "${1:?}" ]] || { echo "::error::Unexpected active production release"; exit 1; }
-          }
-          check_baseline() {
-            local args=()
-            if [[ "$1" == activate ]]; then args+=("$RELEASE_NAME"); fi
-            run_remote python3 - "${args[@]}" < scripts/production_inventory.py |
-              python3 -B scripts/production_guard.py "$1"
-          }
-          check_baseline upload
-          run_remote mkdir -m 700 "$stage"
-          scp "${options[@]}" -P "$PROD_SSH_PORT" "$RUNNER_TEMP"/bundles/*.tar.gz "$remote:$stage/"
-          run_remote sudo /usr/local/sbin/d4u-actions-deploy assemble --release "$RELEASE_NAME" --targets "$TARGETS" --stage-id "$STAGE_ID"
-          check_baseline activate
-          run_remote sudo /usr/local/sbin/d4u-actions-deploy activate --release "$RELEASE_NAME" --targets "$TARGETS" --drain-seconds "$DRAIN_SECONDS"
-          check_active "$RELEASE_NAME"
-          if [[ "$DEPLOY_BACKEND" == true ]]; then
-            run_remote curl -fsS http://127.0.0.1:9055/health --max-time 30 -o /dev/null
-            echo "- Backend health check passed on 165" >> "$GITHUB_STEP_SUMMARY"
-          fi
-          echo "Verified active release: $RELEASE_NAME ($TARGETS) at $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
-          run_remote sudo /usr/local/sbin/d4u-actions-deploy gc --keep "$KEEP_RELEASES"
-          run_remote sudo /usr/local/sbin/d4u-actions-deploy status
-
-      - name: Sync backend release to worker 69
-        if: inputs.targets != 'verify' && env.DEPLOY_BACKEND == 'true'
-        env:
-          WORKER_69_SSH_HOST: ${{ secrets.WORKER_69_SSH_HOST }}
-          WORKER_69_SSH_PORT: ${{ secrets.WORKER_69_SSH_PORT }}
-          WORKER_69_SSH_USER: ${{ secrets.WORKER_69_SSH_USER }}
-          WORKER_69_SSH_KEY: ${{ secrets.WORKER_69_SSH_KEY }}
-          WORKER_69_SSH_KNOWN_HOSTS: ${{ secrets.WORKER_69_SSH_KNOWN_HOSTS }}
-        run: |
-          set -euo pipefail
-          umask 077
-          trap 'rm -f "$RUNNER_TEMP/worker69_key" "$RUNNER_TEMP/worker69_known_hosts"' EXIT
-          printf '%s\n' "${WORKER_69_SSH_KEY:?}" > "$RUNNER_TEMP/worker69_key"
-          printf '%s\n' "${WORKER_69_SSH_KNOWN_HOSTS:?}" > "$RUNNER_TEMP/worker69_known_hosts"
-          chmod 600 "$RUNNER_TEMP/worker69_key" "$RUNNER_TEMP/worker69_known_hosts"
-          unset WORKER_69_SSH_KEY WORKER_69_SSH_KNOWN_HOSTS
-          options=(-i "$RUNNER_TEMP/worker69_key" -o StrictHostKeyChecking=yes
-            -o UserKnownHostsFile="$RUNNER_TEMP/worker69_known_hosts" -o IdentitiesOnly=yes
-            -o BatchMode=yes -o ConnectTimeout=15)
-          remote="${WORKER_69_SSH_USER:?}@${WORKER_69_SSH_HOST:?}"
-          stage="/opt/d4u-medusa-worker/actions-stage/${STAGE_ID}"
-          run_remote() { ssh "${options[@]}" -p "${WORKER_69_SSH_PORT:?}" "$remote" "$@"; }
-          status_field() {
-            awk -F= -v key="$1" '$1 == key {print substr($0, length(key)+2); exit}' <<< "$2"
-          }
-          test -f "$RUNNER_TEMP/bundles/backend.tar.gz"
-          run_remote mkdir -m 700 "$stage"
-          scp "${options[@]}" -P "${WORKER_69_SSH_PORT:?}" "$RUNNER_TEMP/bundles/backend.tar.gz" "$remote:$stage/"
-          run_remote sudo /usr/local/sbin/d4u-worker-deploy stage --release "$RELEASE_NAME" --stage-id "$STAGE_ID"
-          run_remote sudo /usr/local/sbin/d4u-worker-deploy activate --release "$RELEASE_NAME"
-          status_out=$(run_remote sudo /usr/local/sbin/d4u-worker-deploy status)
-          active=$(status_field ACTIVE "$status_out")
-          svc_worker=$(status_field SVC_WORKER "$status_out")
-          nrestarts=$(status_field WORKER_NRESTARTS "$status_out")
-          [[ "$active" == "/opt/d4u-medusa-worker/releases/${RELEASE_NAME}" ]] ||
-            { echo "::error::Unexpected active worker 69 release: ${active:-missing}"; exit 1; }
-          [[ "$svc_worker" == active ]] ||
-            { echo "::error::Worker 69 service is not active after activate: ${svc_worker:-missing}"; exit 1; }
-          [[ "$nrestarts" == 0 ]] ||
-            { echo "::error::Worker 69 reported non-zero restarts after activate: ${nrestarts:-missing}"; exit 1; }
-          echo "Verified worker 69 active release: $RELEASE_NAME" >> "$GITHUB_STEP_SUMMARY"
-          run_remote sudo /usr/local/sbin/d4u-worker-deploy gc --keep "$KEEP_RELEASES"
-          run_remote sudo /usr/local/sbin/d4u-worker-deploy status
+        run: bash scripts/production_activate.sh
 
       - name: Remove production SSH credentials
         if: always()
-        run: rm -f "$RUNNER_TEMP/deploy_key" "$RUNNER_TEMP/known_hosts" "$RUNNER_TEMP/worker69_key" "$RUNNER_TEMP/worker69_known_hosts"
+        run: |
+          for host in prod165 worker69; do
+            socket="$RUNNER_TEMP/$host.sock"
+            if [[ -S "$socket" ]]; then
+              ssh -S "$socket" -O exit "$host" || echo "::warning::Cannot close $host master"
+            fi
+            rm -f "$socket" "$RUNNER_TEMP/$host.ssh.log" "$RUNNER_TEMP/$host.key" "$RUNNER_TEMP/$host.known_hosts"
+          done
 
       - name: Smoke test public endpoints
         run: |
           set -euo pipefail
+          trap 'echo "[timing] Public smoke test: ${SECONDS}s"' EXIT
           urls=(https://www.365d4u.com/)
           if [[ "$DEPLOY_WEB" == true || "$TARGETS" == verify ]]; then
             urls+=(https://www.365d4u.com/checkout https://www.365d4u.com/pay https://www.365d4u.com/feeds/catalog.xml)
@@ -555,15 +619,31 @@ jobs:
 
   # actions/cache saves misses during post-job hooks. Prune after those saves finish.
   prune-caches:
-    needs: deploy
-    if: always() && github.ref == 'refs/heads/main' && inputs.targets != 'verify' && needs.deploy.result == 'success'
+    needs: [preflight, build-backend, build-web, build-admin, activate]
+    if: always() && github.ref == 'refs/heads/main' && inputs.targets != 'verify'
     runs-on: ubuntu-latest
     permissions:
       actions: write
     timeout-minutes: 5
     steps:
+      # Also run on partial builds and failed activation. Expiry covers interrupted runners.
+      - name: Delete temporary production artifacts for this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api="/repos/$GITHUB_REPOSITORY/actions"
+          ids=$(gh api --paginate "$api/runs/$GITHUB_RUN_ID/artifacts?per_page=100" |
+            jq -r '.artifacts[] | select(.name | test("^production-[0-9]+-(backend|web|admin)$")) | .id')
+          failed=0
+          while read -r id; do
+            [[ "$id" =~ ^[0-9]+$ ]] || continue
+            gh api --silent --method DELETE "$api/artifacts/$id" || failed=1
+          done <<< "$ids"
+          exit "$failed"
+
       - name: Keep the newest cache for each production prefix
-        if: always()
+        if: always() && needs.activate.result == 'success'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}

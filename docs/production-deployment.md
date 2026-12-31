@@ -24,6 +24,8 @@ gh workflow run deploy-production.yml --ref main -f targets=verify -f expected_s
 
 - verify 只检查线上版本、差异、后端健康和公网入口，不构建、不上传、不切换。发现迁移时先单独核实数据库实际状态、兼容性、备份和回滚。迁移路径会显示在运行日志中。工作流只发代码，不执行迁移或数据回填。
 - Actions 直接核对生产目录、各服务提交、启动文件、依赖锁及可读构建文件。旧受限管理后台仅核对已确认的提交和可读启动文件。兼容服务原样保留。新版本包内记录每个服务的提交和文件摘要，未更新的服务保留原版本。上传和切换前核对 main 与线上快照，切换后验收实际版本、页面和健康状态。保留回滚版本。
+- 预检通过后，backend、web、admin 按所选目标并行构建。激活任务校验本次尝试的压缩包摘要，再向 165 上传。涉及 backend 时，69 并行预传，完成 stage 后才允许 165 切换，165 验活后才切换 69。耗时见激活日志中的 `[timing]`。
+- `prune-caches` 在构建或激活失败时也清理本次运行的临时制品，异常中断时保留期为 1 天。重试请选择 **Re-run all jobs**，单独重跑失败任务可能缺少已清理的制品。
 - 也可使用 Biz。先 `biz start`、`biz context`，再执行 `biz project deploy d4u_medusa_prod --check`，审阅后执行 `biz project deploy d4u_medusa_prod --yes --plan <plan_sha256>`。计划摘要只在本机核对，不作为 Actions 入参。两次命令均可加 `--verify-only`。回执查询用 `--status --receipt <run_id>`。
 - 超时或烟测失败时先查看原运行和实际活动版本。回退时在 main 上提交并测试针对本次变动的回退，沿用同一 Actions 入口，保留新增业务数据。
 

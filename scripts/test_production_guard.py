@@ -1,4 +1,5 @@
 """Offline tests for GitHub Actions. No credentials or production requests."""
+import base64
 import hashlib
 import json
 import os
@@ -7,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import textwrap
 import unittest
@@ -22,14 +24,14 @@ WORKFLOW_PATH = Path(__file__).resolve().parents[1] / ".github/workflows/deploy-
 
 
 def _workflow_steps(body):
-    """Parse named steps under jobs.deploy using stdlib only."""
-    deploy_section = body.split("\n  prune-caches:\n", 1)[0]
+    """Parse named workflow steps using stdlib only."""
+    deploy_section = body
     parts = re.split(r"(?=^      - (?:name|uses): )", deploy_section, flags=re.M)
     steps = []
     for part in parts[1:]:
         match = re.match(r"^      - name: (.+)$", part, flags=re.M)
         if match:
-            steps.append((match.group(1).strip(), part))
+            steps.append((match.group(1).strip(), re.split(r"^  [^ ]", part, flags=re.M)[0]))
     return steps
 
 
@@ -108,6 +110,8 @@ class Guard(unittest.TestCase):
 
     def test_workflow_is_independent_of_biz_and_never_runs_sql(self):
         body = (Path(__file__).resolve().parents[1]/".github/workflows/deploy-production.yml").read_text()
+        for path in WORKFLOW_PATH.parents[2].glob("scripts/production_*.sh"):
+            body += path.read_text()
         for value in ("biz_plan", "BIZ_PLAN", "MEDUSA_APPLIED_MIGRATIONS_SHA256", "db:migrate", "bizcli.custom365d.com"):
             self.assertNotIn(value, body)
         for value in ("check_baseline upload", "check_baseline activate", "production_inventory.py", "environment: production"):
@@ -130,8 +134,21 @@ class Guard(unittest.TestCase):
         self.assertIn("  workflow_dispatch:\n", on_section)
         for forbidden_trigger in ("  push:", "  pull_request:", "  schedule:"):
             self.assertNotIn(forbidden_trigger, on_section)
-        for forbidden_action in ("actions/upload-artifact", "actions/download-artifact"):
-            self.assertNotIn(forbidden_action, body)
+        for target in ("backend", "web", "admin"):
+            job = body.split(f"\n  build-{target}:\n")[1].split("\n  build-")[0].split("\n  activate:")[0]
+            for value in ("needs: preflight", f"if: needs.preflight.outputs.{target} == 'true'",
+                          "actions/cache@v4", f"bash scripts/production_package.sh {target}",
+                          "actions/upload-artifact@v4", "retention-days: 1", "compression-level: 0"):
+                self.assertIn(value, job)
+            self.assertNotIn("_SSH_", job)
+            self.assertIn(f"needs.build-{target}.result == (needs.preflight.outputs.{target} == 'true' && 'success' || 'skipped')", body)
+        self.assertIn("needs: [preflight, build-backend, build-web, build-admin]", body)
+        self.assertIn("!cancelled() && needs.preflight.result == 'success'", body)
+        self.assertIn("actions/download-artifact@v4", body)
+        self.assertIn("Invalid $target archive digest", body)
+        self.assertIn("count >= 31", body)
+        self.assertIn("npm run check:shared", body)
+        self.assertIn('test("(^|/)invoices(/|$)") | not', body)
 
         steps = _workflow_steps(body)
         step_map = dict(steps)
@@ -141,9 +158,10 @@ class Guard(unittest.TestCase):
             "Preflight worker 69 and compare backend dependency lock",
             "Verify per-service ancestry, production files, targets and remote HEAD",
             "Build backend without the Medusa admin",
-            "Package selected runtimes and check archive contents",
+            "Package backend and check archive contents",
+            "Open prod165 SSH master",
+            "Open worker69 SSH master",
             "Stage, assemble, activate and collect old releases",
-            "Sync backend release to worker 69",
             "Remove production SSH credentials",
         ]
         self.assertEqual([names.index(n) for n in expected_order], sorted(names.index(n) for n in expected_order))
@@ -161,11 +179,11 @@ class Guard(unittest.TestCase):
         self.assertNotIn("secrets.PROD_SSH_", preflight69)
         self.assertIn("trap 'rm -f \"$RUNNER_TEMP/worker69_key\"", preflight69)
 
-        package_step = step_map["Package selected runtimes and check archive contents"]
+        package_step = Path(__file__).with_name("production_package.sh").read_text()
         self.assertIn(".medusa/server/src/worker/index.js", package_step)
         self.assertIn(".medusa/server/public/admin", package_step)
 
-        sync69 = step_map["Sync backend release to worker 69"]
+        sync69 = step_map["Open worker69 SSH master"]
         self.assertIn("if: inputs.targets != 'verify' && env.DEPLOY_BACKEND == 'true'", sync69)
         for secret in (
             "WORKER_69_SSH_HOST",
@@ -176,25 +194,72 @@ class Guard(unittest.TestCase):
         ):
             self.assertIn(f"secrets.{secret}", sync69)
         self.assertNotIn("secrets.PROD_SSH_", sync69)
-        self.assertIn("$RUNNER_TEMP/bundles/backend.tar.gz", sync69)
-        self.assertIn("trap 'rm -f \"$RUNNER_TEMP/worker69_key\" \"$RUNNER_TEMP/worker69_known_hosts\"' EXIT", sync69)
-
+        self.assertIn("bash scripts/production_ssh.sh worker69", sync69)
         for name, block in steps:
-            if name not in (
-                "Preflight worker 69 and compare backend dependency lock",
-                "Sync backend release to worker 69",
-            ):
+            if name not in ("Preflight worker 69 and compare backend dependency lock", "Open worker69 SSH master"):
                 self.assertNotIn("WORKER_69_SSH_", block, f"Unexpected WORKER_69_SSH_ in step {name}")
-
         cleanup = step_map["Remove production SSH credentials"]
-        self.assertIn("if: always()", cleanup)
-        for cred in (
-            "$RUNNER_TEMP/deploy_key",
-            "$RUNNER_TEMP/known_hosts",
-            "$RUNNER_TEMP/worker69_key",
-            "$RUNNER_TEMP/worker69_known_hosts",
-        ):
-            self.assertIn(cred, cleanup)
+        for value in ("if: always()", "prod165 worker69", "-O exit", '"$socket"', "$host.key", "$host.known_hosts"):
+            self.assertIn(value, cleanup)
+
+    def test_restore_only_selected_archives_and_reject_corruption(self):
+        steps = dict(_workflow_steps(WORKFLOW_PATH.read_text()))
+        script = _step_run_script(steps["Verify selected archives and restore guard inputs"])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _ensure_sha256sum(root)
+            (root / "bundles").mkdir()
+            marker = root / ".d4u-revision.json"
+            marker.write_text('{"commit":"fixture"}')
+            archive = root / "bundles/web.tar.gz"
+            with tarfile.open(archive, "w:gz") as bundle:
+                bundle.add(marker, arcname=marker.name)
+            env = dict(PATH=f"{tmp}:{os.environ['PATH']}", RUNNER_TEMP=tmp, TARGETS="web",
+                       DOWNLOAD_START="0", BASELINE=base64.b64encode(b'{"active":"fixture"}').decode(),
+                       SHA_WEB=hashlib.sha256(archive.read_bytes()).hexdigest())
+            proc = subprocess.run(["bash", "-c", script], env=env, text=True, capture_output=True)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual((root / "production.json").read_text(), '{"active":"fixture"}')
+            self.assertEqual((root / "revisions/web" / marker.name).read_bytes(), marker.read_bytes())
+            for changes in ({"SHA_WEB": "1" * 64}, {"TARGETS": "web,admin", "SHA_ADMIN": "2" * 64}):
+                proc = subprocess.run(["bash", "-c", script], env=dict(env, **changes), capture_output=True)
+                self.assertNotEqual(proc.returncode, 0)
+
+    def test_cleanup_scoped_to_run_even_after_failure(self):
+        prune = WORKFLOW_PATH.read_text().split("\n  prune-caches:")[1]
+        self.assertIn("if: always() && github.ref == 'refs/heads/main' && inputs.targets != 'verify'\n", prune)
+        script = _step_run_script(dict(_workflow_steps(prune))["Delete temporary production artifacts for this run"])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_exe(root / "gh", """#!/bin/sh
+echo "$*" >> "$LOG"
+case "$*" in
+  *--paginate*) echo '{"artifacts":[{"name":"production-2-web","id":12},{"name":"other","id":13}]}' ;;
+esac
+""")
+            env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}", LOG=str(root/"log"),
+                       GITHUB_REPOSITORY="org/repo", GITHUB_RUN_ID="55")
+            subprocess.run(["bash", "-c", script], env=env, check=True)
+            self.assertEqual((root/"log").read_text().splitlines(), [
+                "api --paginate /repos/org/repo/actions/runs/55/artifacts?per_page=100",
+                "api --silent --method DELETE /repos/org/repo/actions/artifacts/12"])
+
+    def test_master_removes_private_files_even_on_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_exe(root / "ssh", "#!/bin/sh\nset -eu\n"
+                       + _check_mode_600_shell('"$RUNNER_TEMP/worker69.key"') + "\n"
+                       + _check_mode_600_shell('"$RUNNER_TEMP/worker69.known_hosts"') + "\n"
+                       + 'echo "$*" > "$RUNNER_TEMP/command"\nexit "$RESULT"\n')
+            for code in (0, 42):
+                env = dict(PATH=f"{tmp}:{os.environ['PATH']}", RUNNER_TEMP=tmp, SSH_HOST="host", SSH_USER="deploy",
+                           SSH_PORT="2222", SSH_KEY="fixture", SSH_KNOWN_HOSTS="fixture", RESULT=str(code))
+                proc = subprocess.run(["bash", Path(__file__).with_name("production_ssh.sh"), "worker69"],
+                                      env=env, capture_output=True, text=True)
+                self.assertEqual(proc.returncode, code, proc.stderr)
+                for value in ("ControlMaster=yes", "StrictHostKeyChecking=yes", "worker69.sock", "deploy@host"):
+                    self.assertIn(value, (root / "command").read_text())
+                self.assertEqual(set(root.iterdir()), {root / "ssh", root / "command"})
 
     def test_worker69_preflight_merges_dual_host_backend_lock_and_cleans_key(self):
         step_map = dict(_workflow_steps(WORKFLOW_PATH.read_text()))
@@ -313,44 +378,46 @@ class Guard(unittest.TestCase):
                     self.assertNotEqual(proc.returncode, 0)
 
     def test_worker69_sync_step_order_verification_and_cleanup(self):
-        step_map = dict(_workflow_steps(WORKFLOW_PATH.read_text()))
-        script = _step_run_script(step_map["Sync backend release to worker 69"])
-
+        script = Path(__file__).with_name("production_activate.sh").read_text()
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             bin_dir = root / "bin"
             bin_dir.mkdir()
-            _write_exe(
-                bin_dir / "ssh",
-                "#!/bin/sh\n"
-                "set -eu\n"
-                + _check_mode_600_shell('"$RUNNER_TEMP/worker69_key"') + "\n"
-                + _check_mode_600_shell('"$RUNNER_TEMP/worker69_known_hosts"') + "\n"
-                + 'echo "ssh $*" >> "$FAKE_LOG"\n'
-                + 'case "$*" in\n'
-                + '  *"d4u-worker-deploy status"*)\n'
-                + "    printf '%s\\n' \"$FAKE_STATUS_OUT\"\n"
-                + "    ;;\n"
-                + "esac\n",
-            )
-            _write_exe(
-                bin_dir / "scp",
-                "#!/bin/sh\n"
-                "set -eu\n"
-                + _check_mode_600_shell('"$RUNNER_TEMP/worker69_key"') + "\n"
-                + _check_mode_600_shell('"$RUNNER_TEMP/worker69_known_hosts"') + "\n"
-                + 'echo "scp $*" >> "$FAKE_LOG"\n',
-            )
+            (root / "scripts").mkdir()
+            (root / "scripts/production_inventory.py").touch()
+            _write_exe(bin_dir / "python3", "#!/bin/sh\ncat >/dev/null\n")
+            _write_exe(bin_dir / "ssh", """#!/bin/sh
+set -eu
+echo "ssh $*" >> "$FAKE_LOG"
+case "$*" in
+  *"d4u-actions-deploy status"*) echo "ACTIVE=/data/d4u_medusal/releases/$RELEASE_NAME" ;;
+  *"d4u-worker-deploy status"*) echo "$FAKE_STATUS_OUT" ;;
+  *"d4u-worker-deploy stage"*) if test "$FAIL" = stage; then exit 1; fi ;;
+  *"9055/health"*) if test "$FAIL" = health; then exit 1; fi ;;
+esac
+""")
+            # Both uploads must begin before either returns.
+            _write_exe(bin_dir / "scp", """#!/bin/sh
+set -eu
+echo "scp $*" >> "$FAKE_LOG"
+if test "$DEPLOY_BACKEND" = false; then exit 0; fi
+case "$*" in
+  *worker69:*) touch "$RUNNER_TEMP/worker"; other=prod ;;
+  *prod165:*) touch "$RUNNER_TEMP/prod"; other=worker ;;
+  *) exit 1 ;;
+esac
+while ! test -f "$RUNNER_TEMP/$other"; do sleep 0.02; done
+""")
 
             release_name = "20261227-abcdef1-r99"
             stage_id = "run-12345-1"
 
-            def run_sync(status_lines):
+            def run_sync(status_lines, fail="", target="backend"):
                 runner_temp = root / "runner_temp"
                 if runner_temp.exists():
                     shutil.rmtree(runner_temp)
                 (runner_temp / "bundles").mkdir(parents=True)
-                (runner_temp / "bundles/backend.tar.gz").write_bytes(b"archive-bytes")
+                (runner_temp / f"bundles/{target}.tar.gz").write_bytes(b"archive-bytes")
                 gh_sum = root / "gh_sum"
                 log = root / "sync.log"
                 gh_sum.write_text("")
@@ -362,11 +429,8 @@ class Guard(unittest.TestCase):
                     "RELEASE_NAME": release_name,
                     "STAGE_ID": stage_id,
                     "KEEP_RELEASES": "3",
-                    "WORKER_69_SSH_HOST": "150.107.38.69",
-                    "WORKER_69_SSH_PORT": "2222",
-                    "WORKER_69_SSH_USER": "d4udeploy",
-                    "WORKER_69_SSH_KEY": "FAKE-PRIVATE-KEY-MATERIAL",
-                    "WORKER_69_SSH_KNOWN_HOSTS": "150.107.38.69 ssh-ed25519 AAAA",
+                    "TARGETS": target, "DEPLOY_BACKEND": str(target == "backend").lower(),
+                    "GITHUB_SHA": HEAD, "DRAIN_SECONDS": "15", "FAIL": fail,
                     "FAKE_LOG": str(log),
                     "FAKE_STATUS_OUT": "\n".join(status_lines),
                 }
@@ -378,8 +442,6 @@ class Guard(unittest.TestCase):
                     capture_output=True,
                     timeout=10,
                 )
-                self.assertFalse((runner_temp / "worker69_key").exists())
-                self.assertFalse((runner_temp / "worker69_known_hosts").exists())
                 return proc, gh_sum.read_text(), log.read_text().splitlines()
 
             good_status = [
@@ -395,11 +457,20 @@ class Guard(unittest.TestCase):
             ]
             proc, gh_sum, commands = run_sync(good_status)
             self.assertEqual(proc.returncode, 0, proc.stderr)
+            health = next(i for i, cmd in enumerate(commands) if "9055/health" in cmd)
+            switch = next(i for i, cmd in enumerate(commands) if "d4u-worker-deploy activate" in cmd)
+            prod_switch = next(i for i, cmd in enumerate(commands) if "d4u-actions-deploy activate" in cmd)
+            self.assertLess(prod_switch, health)
+            self.assertLess(health, switch)
+            for label in ("165 upload", "165 assemble", "165 activate and drain", "69 stage wait", "69 activate, health and gc"):
+                self.assertRegex(proc.stdout, rf"\[timing\] {label}: [0-9]+s")
+            self.assertTrue(all("ControlPath=" in cmd and "ProxyCommand=false" in cmd for cmd in commands))
+            commands = [cmd for cmd in commands if "worker69.sock" in cmd]
             self.assertEqual(len(commands), 7, commands)
             self.assertIn(f"mkdir -m 700 /opt/d4u-medusa-worker/actions-stage/{stage_id}", commands[0])
             self.assertTrue(commands[1].startswith("scp "))
             self.assertIn("/bundles/backend.tar.gz", commands[1])
-            self.assertIn(f"d4udeploy@150.107.38.69:/opt/d4u-medusa-worker/actions-stage/{stage_id}/", commands[1])
+            self.assertIn(f"worker69:/opt/d4u-medusa-worker/actions-stage/{stage_id}/", commands[1])
             self.assertIn(
                 f"sudo /usr/local/sbin/d4u-worker-deploy stage --release {release_name} --stage-id {stage_id}",
                 commands[2],
@@ -409,6 +480,18 @@ class Guard(unittest.TestCase):
             self.assertIn("sudo /usr/local/sbin/d4u-worker-deploy gc --keep 3", commands[5])
             self.assertIn("sudo /usr/local/sbin/d4u-worker-deploy status", commands[6])
             self.assertIn(f"Verified worker 69 active release: {release_name}", gh_sum)
+
+            proc, _, log = run_sync([], target="web")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertFalse(any("worker69" in cmd for cmd in log))
+            self.assertTrue(any("/bundles/web.tar.gz" in cmd for cmd in log))
+
+            for failure in ("stage", "health"):
+                proc, _, log = run_sync(good_status, failure)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertFalse(any("d4u-worker-deploy activate" in cmd for cmd in log))
+                if failure == "stage":
+                    self.assertFalse(any("d4u-actions-deploy activate" in cmd for cmd in log))
 
             for bad_field in (
                 "ACTIVE=/opt/d4u-medusa-worker/releases/20261226-0000000-r1",

@@ -169,7 +169,8 @@ class Environments(HostCase):
             assert.equal((await rejected.json()).code, 'FORBIDDEN_ORIGIN')
             assert.deepEqual(calls, ['http://127.0.0.1:9055' + path])
         """
-        subprocess.run(['node', '--experimental-strip-types', f'--env-file={env_file}', '--input-type=module',
+        subprocess.run(['node', '--import', './tests/ts-resolve-hook.mjs', '--experimental-strip-types',
+                        f'--env-file={env_file}', '--input-type=module',
                         '-e', probe], cwd=SCRIPTS.parent/'apps/web', env={'PATH': os.environ['PATH']}, check=True)
 
     def test_r2_rejects_invalid_and_conflicting_locations(self):
