@@ -7,7 +7,8 @@ description: 365D4U 营销落地页 AI Work 双模式入口与模式 A（3 分�
 
 ## 双模式路由
 
-1. **模式 A（常规活动/投放页 — 90% 场景，走本 Skill）**：复用现有 9 块标准积木，通过 JSON 配置 (`apps/lp/src/content/pages/<slug>.json`) 在 3 分钟内拼装新落地页，自动继承锁死的官方 365D4U 品牌壳（官方 Logo + 受控 Header + 统一 Footer + 1:1 官网同款 `Message Us` 悬浮插件）。
+1. **模式 A（常规活动/投放页 — 90% 场景，走本 Skill）**：复用现有 11 块标准积木（24 个变体），通过 JSON 配置 (`apps/lp/src/content/pages/<slug>.json`) 在 3 分钟内拼装新落地页，自动继承锁死的官方 365D4U 品牌壳（官方 Logo + 受控 Header + 统一 Footer + 1:1 官网同款 `Message Us` 悬浮插件）。
+   - 标准积木含：`hero`、`trust-bar`、`process-steps`、`media-gallery`、`material-compare`、`reviews-grid`、`estimator-cta`、`faq-accordion`、`closing-cta`、**`product-item`**（`product-grid` / `featured-spotlight` / `compact-carousel`，支持 `white` / `stone` / `obsidian` 三底色、悬停副图、色点、Klarna/Afterpay 分期轻提示及 `productHandle` 构建期动态拉取兜底）、**`waterfall-showcase`**（`pinterest-masonry` / `editorial-mosaic`，支持 `white` / `stone` / `obsidian` 三底色、均衡防跳动分列、图文/短视频混排、分类 Tab、Load More 与无模糊纯实色 Lightbox）。
 2. **模式 B（沉淀全新版图/交互积木样式 — 走 `d4u-lp-block` Skill）**：当现有积木和 `variant` 无法满足新创意版图时，切换到 `d4u-lp-block` Skill，用 `d4u lp block scaffold <block-id>` 开发并注册新标准积木。
 
 ## 安全与边界红线
@@ -26,9 +27,10 @@ description: 365D4U 营销落地页 AI Work 双模式入口与模式 A（3 分�
 3. **一键生成受校验的 JSON 拼装页**：
    - 运行 `d4u lp compose <slug> --preset custom-jewelry|pinterest-lookbook|blank --json`；
    - 在 `apps/lp/src/content/pages/<slug>.json` 中按需求调整 `shell.headerMode`（`minimal` 默认转化模式 / `standard` 官网标准导航模式）、`shell.showMessageUs` 与 `blocks[]` 数组。
-4. **图片与素材规范**：
+4. **图片、视频与素材规范**：
    - 新增图片先经 `d4u media compress <文件> --profile catalog --out ./compressed --json` 压缩后上传官方 R2（`https://img.3654u.top/...` 或 `https://img.365d4u.com/...`），或使用 `apps/lp/public/images/` 本地矢量素材。
-   - 所有 CTA 跳转必须使用同域相对路径（`/product-category/high-custom`、`/contact?...`、`/shop`、`/product/<handle>`）并配齐 `ctaId` / `event` / `trackId`。
+   - 短视频卡片（`waterfall-showcase` 中 `mediaType: "video"`）必须使用白名单视频地址（`https://img.3654u.top/*`、`https://img.365d4u.com/*`、`https://media.365d4u.com/*` 或 `/lp/videos/*` 的 `.mp4` / `.webm`），视频封面图仍走图片白名单；Lightbox 播放自动挂载 `data-track-id="lp_video_player"`。
+   - 所有 CTA 跳转必须使用同域相对路径（`/product-category/high-custom`、`/contact?...`、`/shop`、`/product/<handle>` 或 `?contact=1` 呼出 `Message Us`）并配齐 `ctaId` / `event` / `trackId`。
 5. **强 Schema 校验与静态构建**：
    - 运行 `d4u lp check <slug> --json`，确保 Zod Schema 校验、静态护栏、`astro check` 与 `astro build` 全部通过（0 违规）。
 6. **生成零追踪预览并交真人确认发布**：

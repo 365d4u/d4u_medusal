@@ -13,6 +13,8 @@ import { reviewsGridPreviews } from './reviews-grid/preview'
 import { estimatorCtaPreviews } from './estimator-cta/preview'
 import { faqAccordionPreviews } from './faq-accordion/preview'
 import { closingCtaPreviews } from './closing-cta/preview'
+import { productItemPreviews } from './product-item/preview'
+import { waterfallShowcasePreviews } from './waterfall-showcase/preview'
 
 export interface LpBlockVariantEntry {
   readonly variant: string
@@ -44,6 +46,11 @@ const VARIANT_DESCRIPTIONS: Record<string, string> = {
   'faq-accordion:two-column': 'Asymmetric editorial FAQ layout pairing left sticky-feel overview with right accordion stack.',
   'closing-cta:obsidian-atelier': 'Signature obsidian #0B0B0B closing band with champagne-gold eyebrow and high-contrast white CTA.',
   'closing-cta:ivory-minimal': 'Warm-stone #F7F6F3 minimal closing band bordered by #E7E2DA hairline with obsidian primary CTA.',
+  'product-item:product-grid': 'Storefront-aligned responsive jewelry grid (2–4 cols desktop, crisp 2 cols at 393px) with hover image swap, metal swatches, optional filters, and restrained Klarna/Afterpay hint.',
+  'product-item:featured-spotlight': 'Hero single-piece spotlight with interactive multi-image gallery, solid click-to-zoom preview, finish swatches, spec checklist, and dual CTAs.',
+  'product-item:compact-carousel': 'Horizontal snap-scroll product strip with desktop navigation controls and zero outer horizontal overflow—demonstrated on obsidian #0B0B0B surface.',
+  'waterfall-showcase:pinterest-masonry': 'Balanced no-jump staggered waterfall with mixed photo + video cards, category filters, progressive Load More, and pure solid Lightbox.',
+  'waterfall-showcase:editorial-mosaic': 'Frameless haute-joaillerie mosaic on obsidian #0B0B0B surface highlighting mixed photography, workshop film, and solid Lightbox inspection.',
 }
 
 const PREVIEWS_BY_TYPE: Record<LpBlockType, Record<string, LpBlock>> = {
@@ -56,6 +63,8 @@ const PREVIEWS_BY_TYPE: Record<LpBlockType, Record<string, LpBlock>> = {
   'estimator-cta': estimatorCtaPreviews,
   'faq-accordion': faqAccordionPreviews,
   'closing-cta': closingCtaPreviews,
+  'product-item': productItemPreviews,
+  'waterfall-showcase': waterfallShowcasePreviews,
 }
 
 export const LP_BLOCK_REGISTRY: readonly LpBlockRegistryEntry[] = LP_BLOCK_CATALOG.map((entry) => {

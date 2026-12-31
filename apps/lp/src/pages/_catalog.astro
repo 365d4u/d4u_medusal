@@ -110,6 +110,11 @@ const totalVariants = LP_BLOCK_REGISTRY.reduce((sum, item) => sum + item.variant
                       <code class="rounded bg-[#FFFFFF] border border-[#E5D7BC] px-2 py-0.5 text-[12.5px] font-semibold text-[#0B0B0B]">
                         {variantEntry.variant}
                       </code>
+                      {variantEntry.preview.surface && (
+                        <span class="rounded-full border border-[#E7E2DA] bg-[#FFFFFF] px-2 py-0.5 text-[10.5px] font-medium text-[#555555]">
+                          surface: {variantEntry.preview.surface}
+                        </span>
+                      )}
                     </div>
                     <p class="m-0 text-[12.5px] text-[#555555]">{variantEntry.description}</p>
                   </div>
@@ -124,7 +129,7 @@ const totalVariants = LP_BLOCK_REGISTRY.reduce((sum, item) => sum + item.variant
                 </div>
 
                 <div class="bg-[#FFFFFF]">
-                  <LpBlockRenderer blocks={[variantEntry.preview]} />
+                  <LpBlockRenderer blocks={[variantEntry.preview]} disableLiveHydration={true} />
                 </div>
               </div>
             )

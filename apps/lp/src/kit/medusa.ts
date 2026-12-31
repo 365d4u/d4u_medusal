@@ -6,6 +6,13 @@
  * builds always render reliably with zero broken images or failed requests.
  */
 
+import {
+  isSafeLpMediaUrl,
+  isSafeLpText,
+  type LpProductItemCard,
+  type LpProductMedia,
+} from '../../../../packages/contracts/src/lp-blocks'
+
 export interface LpShowcaseProduct {
   id: string
   handle: string
@@ -314,4 +321,178 @@ export async function fetchLpTopAnnouncements(): Promise<readonly LpTopAnnouncem
 
 export async function fetchLpVerifiedReviews(): Promise<readonly LpVerifiedReview[]> {
   return FALLBACK_REVIEWS
+}
+
+interface StoreApiProductSummary {
+  handle?: string
+  title?: string
+  subtitle?: string | null
+  thumbnail?: string | null
+  images?: Array<{ url?: string | null }> | null
+  variants?: Array<{
+    calculated_price?: { calculated_amount?: number | null } | null
+    prices?: Array<{ amount?: number | null; currency_code?: string | null }> | null
+  }> | null
+}
+
+function extractLivePriceUsd(product: StoreApiProductSummary): number | null {
+  const firstVariant = Array.isArray(product.variants) ? product.variants[0] : undefined
+  if (!firstVariant) return null
+  const calculated = firstVariant.calculated_price?.calculated_amount
+  if (typeof calculated === 'number' && Number.isFinite(calculated) && calculated > 0) {
+    return calculated
+  }
+  const usdPrice = firstVariant.prices?.find(
+    (entry) =>
+      typeof entry.currency_code === 'string' &&
+      entry.currency_code.toLowerCase() === 'usd' &&
+      typeof entry.amount === 'number' &&
+      Number.isFinite(entry.amount) &&
+      entry.amount > 0,
+  )
+  return usdPrice && typeof usdPrice.amount === 'number' ? usdPrice.amount : null
+}
+
+/**
+ * Optionally hydrates `product-item` cards with live storefront titles, media,
+ * and pricing at build time when `productHandle` is configured.
+ *
+ * Uses a strict short timeout and degrades silently to static fallback fields
+ * on any timeout, missing backend config, or network failure so builds never fail.
+ */
+export async function hydrateLpProductItems(
+  items: readonly LpProductItemCard[],
+  options?: { enabled?: boolean; timeoutMs?: number },
+): Promise<LpProductItemCard[]> {
+  if (options?.enabled === false || items.length === 0) {
+    return [...items]
+  }
+
+  const backendUrl = import.meta.env.PUBLIC_MEDUSA_BACKEND_URL?.trim().replace(/\/+$/, '')
+  const publishableKey = import.meta.env.PUBLIC_MEDUSA_PUBLISHABLE_KEY?.trim()
+  if (!backendUrl) {
+    return [...items]
+  }
+
+  const handles = Array.from(
+    new Set(
+      items
+        .map((item) => item.productHandle?.trim())
+        .filter((handle): handle is string => Boolean(handle)),
+    ),
+  )
+  if (handles.length === 0) {
+    return [...items]
+  }
+
+  const timeoutMs = Math.max(400, Math.min(options?.timeoutMs ?? 1800, 4000))
+  const byHandle = new Map<string, StoreApiProductSummary>()
+
+  await Promise.allSettled(
+    handles.map(async (handle) => {
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), timeoutMs)
+      try {
+        const res = await fetch(
+          `${backendUrl}/store/products?handle=${encodeURIComponent(handle)}&limit=1`,
+          {
+            headers: {
+              Accept: 'application/json',
+              ...(publishableKey ? { 'x-publishable-api-key': publishableKey } : {}),
+            },
+            signal: controller.signal,
+          },
+        )
+        if (!res.ok) return
+        const payload = (await res.json()) as { products?: StoreApiProductSummary[] }
+        const matched = Array.isArray(payload.products) ? payload.products[0] : undefined
+        if (matched && matched.handle) {
+          byHandle.set(handle, matched)
+        }
+      } catch {
+        // Silent static fallback
+      } finally {
+        clearTimeout(timer)
+      }
+    }),
+  )
+
+  if (byHandle.size === 0) {
+    return [...items]
+  }
+
+  return items.map((item) => {
+    const handle = item.productHandle?.trim()
+    if (!handle) return item
+    const live = byHandle.get(handle)
+    if (!live) return item
+
+    const liveTitle =
+      typeof live.title === 'string' && live.title.trim().length > 0 && isSafeLpText(live.title.trim())
+        ? live.title.trim().slice(0, 140)
+        : item.title
+    const liveSubtitle =
+      typeof live.subtitle === 'string' &&
+      live.subtitle.trim().length > 0 &&
+      isSafeLpText(live.subtitle.trim())
+        ? live.subtitle.trim().slice(0, 240)
+        : item.subtitle
+
+    const safeImageUrls: string[] = []
+    if (typeof live.thumbnail === 'string' && isSafeLpMediaUrl(live.thumbnail)) {
+      safeImageUrls.push(live.thumbnail)
+    }
+    if (Array.isArray(live.images)) {
+      for (const img of live.images) {
+        if (
+          typeof img?.url === 'string' &&
+          isSafeLpMediaUrl(img.url) &&
+          !safeImageUrls.includes(img.url)
+        ) {
+          safeImageUrls.push(img.url)
+        }
+      }
+    }
+
+    const primaryImage: LpProductMedia = safeImageUrls[0]
+      ? { ...item.image, src: safeImageUrls[0], alt: item.image.alt || liveTitle }
+      : item.image
+
+    const hoverImage: LpProductMedia | undefined = safeImageUrls[1]
+      ? {
+          src: safeImageUrls[1],
+          alt: item.hoverImage?.alt || `${liveTitle} alternate view`,
+          ...(item.hoverImage?.width ? { width: item.hoverImage.width } : {}),
+          ...(item.hoverImage?.height ? { height: item.hoverImage.height } : {}),
+        }
+      : item.hoverImage
+
+    const gallery: LpProductMedia[] | undefined =
+      safeImageUrls.length > 1
+        ? safeImageUrls.slice(0, 8).map((src, idx) => ({
+            src,
+            alt: `${liveTitle} view ${idx + 1}`,
+          }))
+        : item.gallery
+
+    const livePriceUsd = extractLivePriceUsd(live)
+    const nextPriceUsd = livePriceUsd !== null ? livePriceUsd : item.priceUsd
+    const nextCompareAtPriceUsd =
+      item.compareAtPriceUsd !== undefined &&
+      nextPriceUsd !== undefined &&
+      item.compareAtPriceUsd >= nextPriceUsd
+        ? item.compareAtPriceUsd
+        : undefined
+
+    return {
+      ...item,
+      title: liveTitle,
+      ...(liveSubtitle ? { subtitle: liveSubtitle } : {}),
+      image: primaryImage,
+      ...(hoverImage ? { hoverImage } : {}),
+      ...(gallery ? { gallery } : {}),
+      ...(nextPriceUsd !== undefined ? { priceUsd: nextPriceUsd } : {}),
+      ...(nextCompareAtPriceUsd !== undefined ? { compareAtPriceUsd: nextCompareAtPriceUsd } : {}),
+    }
+  })
 }

@@ -7,6 +7,7 @@ import {
   LP_PAGE_SCHEMA_VERSION,
   LP_RESERVED_SLUGS,
   LP_SLUG_RE,
+  isSafeLpVideoUrl,
   lpPageSchema,
   validateLpPageConfig,
   type LpPageConfig,
@@ -39,6 +40,7 @@ export interface LpGuardrailViolation {
     | 'BACKDROP_BLUR_FORBIDDEN'
     | 'FIXED_BOTTOM_BAR_FORBIDDEN'
     | 'INVALID_CTA_LINK'
+    | 'INVALID_VIDEO_URL'
     | 'VENDOR_WORD_IN_COPY'
     | 'INVALID_LP_PAGE_SCHEMA'
   file: string
@@ -1044,6 +1046,18 @@ function scanGuardrails(lpDir: string, slug?: string): LpGuardrailViolation[] {
           file: rel,
           line: lineOf(src, am.index ?? 0),
           message: `Invalid link href "${href}".`,
+        })
+      }
+    }
+    for (const vm of src.matchAll(/<(?:video|source)\b[^>]*>/gi)) {
+      const videoSrc = vm[0].match(/\bsrc\s*=\s*["']([^"']*)["']/i)?.[1]?.trim()
+      if (videoSrc === undefined) continue
+      if (!isSafeLpVideoUrl(videoSrc)) {
+        v.push({
+          code: 'INVALID_VIDEO_URL',
+          file: rel,
+          line: lineOf(src, vm.index ?? 0),
+          message: `Untrusted or invalid video URL "${videoSrc}". Use /lp/videos/*.mp4|webm or trusted 365D4U CDN.`,
         })
       }
     }

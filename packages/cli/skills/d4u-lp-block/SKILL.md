@@ -5,7 +5,7 @@ description: 365D4U 营销落地页模式 B SOP：当现有标准积木无法满
 
 # 365D4U LP 新积木开发 SOP（模式 B：`d4u-lp-block`）
 
-当现有 9 块标准积木及其 `variant` 无法满足新营销创意时，使用本流程将新版图沉淀为可复用的标准积木。若只需拼装已有积木，请改用 `d4u-lp` Skill（模式 A）。
+当现有 11 块标准积木（24 个变体，含 `product-item` 商品 Item 积木与 `waterfall-showcase` 瀑布流展示积木）及其 `variant` 无法满足新营销创意时，使用本流程将新版图沉淀为可复用的标准积木。若只需拼装已有积木，请改用 `d4u-lp` Skill（模式 A）。
 
 ## 严格边界
 
@@ -22,8 +22,9 @@ description: 365D4U 营销落地页模式 B SOP：当现有标准积木无法满
 2. **响应式硬标准**：
    - 必须在 `1440px` 桌面端与 `393px` 手机端均无横向溢出（`overflow-x` 为 0）、文字折行清晰、CTA 触控面积充足。
 3. **归因与埋点契约**：
-   - 根 `<section>` 必须输出 `data-lp-block="<block-id>"`、`data-lp-variant={variant}`、`data-track-id={block.trackId ?? 'lp_<block_id>'}`；
-   - 每个主/次 CTA 必须输出 `data-d4u-cta`、`data-d4u-event`、`data-d4u-placement`、`data-track-id`，严禁内联任何第三方像素 `<script>`。
+   - 根 `<section>` 必须输出 `data-lp-block="<block-id>"`、`data-lp-variant={variant}`、`data-track-id={block.trackId ?? 'lp_<block_id>'}`，并按 `surface: 'white' | 'stone' | 'obsidian'` 真实切换三底色；
+   - 每个主/次 CTA 必须输出 `data-d4u-cta`、`data-d4u-event`、`data-d4u-placement`、`data-track-id`（支持 `/product/<handle>` 与 `?contact=1` 呼出 `Message Us`），严禁内联任何第三方像素 `<script>`；
+   - 涉及视频播放的积木须遵守 `lpVideoUrlSchema` 白名单（`img.3654u.top` / `img.365d4u.com` / `media.365d4u.com` / `/lp/videos/*.mp4|webm`），并在 `<video>` 上挂载 `data-track-id="lp_video_player"` 以联动规则引擎 `video_play` 埋点，弹窗遮罩严禁使用 `backdrop-blur`（统一使用实色半透明 `bg-[#0B0B0B]/85`）。
 
 ## 标准开发步骤
 

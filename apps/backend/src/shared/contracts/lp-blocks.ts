@@ -15,6 +15,8 @@ export const LP_BLOCK_TYPES = [
   'estimator-cta',
   'faq-accordion',
   'closing-cta',
+  'product-item',
+  'waterfall-showcase',
 ] as const
 export type LpBlockType = (typeof LP_BLOCK_TYPES)[number]
 
@@ -28,6 +30,8 @@ export const LP_BLOCK_VARIANTS = {
   'estimator-cta': ['split-calculator', 'compact-card'] as const,
   'faq-accordion': ['clean-divider', 'two-column'] as const,
   'closing-cta': ['obsidian-atelier', 'ivory-minimal'] as const,
+  'product-item': ['product-grid', 'featured-spotlight', 'compact-carousel'] as const,
+  'waterfall-showcase': ['pinterest-masonry', 'editorial-mosaic'] as const,
 } as const
 
 export interface LpBlockCatalogEntry {
@@ -122,6 +126,24 @@ export const LP_BLOCK_CATALOG: readonly LpBlockCatalogEntry[] = [
     defaultTrackId: 'lp_closing_cta',
     interactive: false,
   },
+  {
+    type: 'product-item',
+    label: 'Product Item Showcase',
+    summary: 'Storefront-aligned jewelry product cards in responsive grid, featured spotlight gallery, or compact horizontal carousel with hover swap and optional live hydration.',
+    variants: LP_BLOCK_VARIANTS['product-item'],
+    defaultVariant: 'product-grid',
+    defaultTrackId: 'lp_product_item',
+    interactive: true,
+  },
+  {
+    type: 'waterfall-showcase',
+    label: 'Waterfall Visual Showcase',
+    summary: 'Balanced multi-column Pinterest masonry or editorial mosaic with mixed photography and short videos, category filters, Load More pagination, and solid Lightbox.',
+    variants: LP_BLOCK_VARIANTS['waterfall-showcase'],
+    defaultVariant: 'pinterest-masonry',
+    defaultTrackId: 'lp_waterfall_showcase',
+    interactive: true,
+  },
 ] as const
 
 export const LP_RESERVED_SLUGS: ReadonlySet<string> = new Set([
@@ -141,6 +163,7 @@ const CONTROL_CHARS_RE = /[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2
 const UNSAFE_MARKUP_RE = /[<>]|(?:java|vb)script\s*:|data\s*:\s*text\/html|\bon\w+\s*=/i
 const EXAMPLE_HOST_RE = /^https?:\/\/(?:[^/]+\.)?example\.(?:com|org|net)(?:\/|$)/i
 const TRUSTED_MEDIA_HOSTS = new Set(['img.3654u.top', 'img.365d4u.com'])
+const TRUSTED_VIDEO_HOSTS = new Set(['img.3654u.top', 'img.365d4u.com', 'media.365d4u.com'])
 
 export function isSafeLpText(value: string): boolean {
   return !CONTROL_CHARS_RE.test(value) && !UNSAFE_MARKUP_RE.test(value)
@@ -153,6 +176,9 @@ export function isSafeLpHref(raw: string): boolean {
   if (EXAMPLE_HOST_RE.test(value)) return false
   if (value.startsWith('#')) {
     return /^#[a-z0-9][a-z0-9_-]{0,63}$/i.test(value)
+  }
+  if (value.startsWith('?')) {
+    return /^\?[a-z0-9][a-z0-9_=&.%+-]{0,255}$/i.test(value)
   }
   if (value.startsWith('/')) {
     return !value.startsWith('//') && !/\s/.test(value)
@@ -187,6 +213,25 @@ export function isSafeLpMediaUrl(raw: string): boolean {
   }
 }
 
+export function isSafeLpVideoUrl(raw: string): boolean {
+  const value = raw.trim()
+  if (!value || CONTROL_CHARS_RE.test(value) || value.length > 512 || /\s/.test(value)) return false
+  if (value.startsWith('/lp/videos/') && !value.includes('..')) {
+    return /^\/lp\/videos\/[a-z0-9._/-]+\.(?:mp4|webm)$/i.test(value)
+  }
+  try {
+    const parsed = new URL(value)
+    return (
+      parsed.protocol === 'https:' &&
+      TRUSTED_VIDEO_HOSTS.has(parsed.host) &&
+      !parsed.pathname.includes('..') &&
+      /\.(?:mp4|webm)$/i.test(parsed.pathname)
+    )
+  } catch {
+    return false
+  }
+}
+
 const safeText = (min: number, max: number) =>
   z.string().trim().min(min).max(max).refine(isSafeLpText, 'Unsafe characters or markup are not allowed')
 
@@ -195,7 +240,7 @@ export const lpHrefSchema = z
   .trim()
   .min(1)
   .max(512)
-  .refine(isSafeLpHref, 'Invalid href: use a relative path (/...), safe anchor (#...), or HTTPS URL')
+  .refine(isSafeLpHref, 'Invalid href: use a relative path (/...), query (?contact=1), safe anchor (#...), or HTTPS URL')
 
 export const lpMediaUrlSchema = z
   .string()
@@ -205,6 +250,16 @@ export const lpMediaUrlSchema = z
   .refine(
     isSafeLpMediaUrl,
     'Invalid media URL: use /lp/images/* or trusted CDN (https://img.3654u.top/* or https://img.365d4u.com/*)',
+  )
+
+export const lpVideoUrlSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(512)
+  .refine(
+    isSafeLpVideoUrl,
+    'Invalid video URL: use /lp/videos/*.mp4|webm or trusted CDN (img.3654u.top, img.365d4u.com, media.365d4u.com)',
   )
 
 const trackIdSchema = z.string().regex(/^[a-z][a-z0-9_-]{2,63}$/, 'Invalid trackId format')
@@ -485,6 +540,137 @@ export const lpClosingCtaBlockSchema = z.strictObject({
   footnote: safeText(1, 200).optional(),
 })
 
+// 10. Product Item block
+export const lpProductSwatchSchema = z.strictObject({
+  label: safeText(1, 40),
+  hex: z.string().regex(/^#[0-9a-fA-F]{6}$/, 'Swatch hex must be #RRGGBB'),
+  active: z.boolean().default(false),
+})
+export type LpProductSwatch = z.infer<typeof lpProductSwatchSchema>
+
+export const lpProductMediaSchema = z.strictObject({
+  src: lpMediaUrlSchema,
+  alt: safeText(1, 200),
+  width: z.number().int().min(100).max(4096).optional(),
+  height: z.number().int().min(100).max(4096).optional(),
+})
+export type LpProductMedia = z.infer<typeof lpProductMediaSchema>
+
+export const lpProductItemCardSchema = z
+  .strictObject({
+    id: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/),
+    productHandle: z.string().regex(/^[a-z0-9][\w.-]{0,127}$/i).optional(),
+    category: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,31}$/).optional(),
+    categoryLabel: safeText(1, 48).optional(),
+    badge: safeText(1, 40).optional(),
+    title: safeText(1, 140),
+    subtitle: safeText(1, 240).optional(),
+    image: lpProductMediaSchema,
+    hoverImage: lpProductMediaSchema.optional(),
+    gallery: z.array(lpProductMediaSchema).max(8).optional(),
+    priceUsd: z.number().min(0).max(500000).optional(),
+    compareAtPriceUsd: z.number().min(0).max(500000).optional(),
+    priceLabel: safeText(1, 64).optional(),
+    showKlarnaHint: z.boolean().default(false),
+    swatches: z.array(lpProductSwatchSchema).max(6).optional(),
+    specs: z.array(safeText(1, 120)).max(5).optional(),
+    rating: z.number().min(1).max(5).optional(),
+    reviewCount: z.number().int().min(0).max(99999).optional(),
+    primaryCta: lpCtaSchema,
+    secondaryCta: lpCtaSchema.optional(),
+  })
+  .refine(
+    (item) =>
+      item.compareAtPriceUsd === undefined ||
+      item.priceUsd === undefined ||
+      item.compareAtPriceUsd >= item.priceUsd,
+    {
+      message: 'compareAtPriceUsd must be >= priceUsd',
+      path: ['compareAtPriceUsd'],
+    },
+  )
+export type LpProductItemCard = z.infer<typeof lpProductItemCardSchema>
+
+export const lpProductItemBlockSchema = z.strictObject({
+  ...blockBase,
+  type: z.literal('product-item'),
+  variant: z.enum(LP_BLOCK_VARIANTS['product-item']).default('product-grid'),
+  eyebrow: safeText(1, 80).optional(),
+  title: safeText(1, 140),
+  subtitle: safeText(1, 320).optional(),
+  headerCta: lpCtaSchema.optional(),
+  columns: z.union([z.literal(2), z.literal(3), z.literal(4)]).default(4),
+  enableFilters: z.boolean().default(false),
+  filters: z
+    .array(
+      z.strictObject({
+        id: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,31}$/),
+        label: safeText(1, 40),
+      }),
+    )
+    .max(8)
+    .optional(),
+  hydrateLive: z.boolean().default(true),
+  items: z.array(lpProductItemCardSchema).min(1).max(24),
+})
+
+// 11. Waterfall Showcase block
+export const lpWaterfallAspectRatioSchema = z.enum(['portrait', 'tall', 'square', 'landscape', 'auto'])
+export type LpWaterfallAspectRatio = z.infer<typeof lpWaterfallAspectRatioSchema>
+
+export const lpWaterfallItemSchema = z
+  .strictObject({
+    id: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/),
+    category: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,31}$/).optional(),
+    categoryLabel: safeText(1, 48).optional(),
+    mediaType: z.enum(['image', 'video']).default('image'),
+    aspectRatio: lpWaterfallAspectRatioSchema.default('portrait'),
+    image: lpProductMediaSchema,
+    videoUrl: lpVideoUrlSchema.optional(),
+    videoDuration: safeText(1, 16).optional(),
+    gallery: z.array(lpProductMediaSchema).max(8).optional(),
+    badge: safeText(1, 40).optional(),
+    title: safeText(1, 120),
+    subtitle: safeText(1, 240).optional(),
+    meta: safeText(1, 120).optional(),
+    priceLabel: safeText(1, 64).optional(),
+    specs: z.array(safeText(1, 100)).max(5).optional(),
+    cta: lpCtaSchema.optional(),
+    secondaryCta: lpCtaSchema.optional(),
+    productHandle: z.string().regex(/^[a-z0-9][\w.-]{0,127}$/i).optional(),
+  })
+  .refine((item) => item.mediaType !== 'video' || Boolean(item.videoUrl), {
+    message: 'videoUrl is required when mediaType is video',
+    path: ['videoUrl'],
+  })
+export type LpWaterfallItem = z.infer<typeof lpWaterfallItemSchema>
+
+export const lpWaterfallShowcaseBlockSchema = z.strictObject({
+  ...blockBase,
+  type: z.literal('waterfall-showcase'),
+  variant: z.enum(LP_BLOCK_VARIANTS['waterfall-showcase']).default('pinterest-masonry'),
+  eyebrow: safeText(1, 80).optional(),
+  title: safeText(1, 140),
+  subtitle: safeText(1, 320).optional(),
+  headerCta: lpCtaSchema.optional(),
+  columns: z.union([z.literal(2), z.literal(3), z.literal(4)]).default(4),
+  enableFilters: z.boolean().default(false),
+  filters: z
+    .array(
+      z.strictObject({
+        id: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,31}$/),
+        label: safeText(1, 40),
+      }),
+    )
+    .max(8)
+    .optional(),
+  initialCount: z.number().int().min(1).max(36).default(8),
+  loadMoreStep: z.number().int().min(1).max(16).default(8),
+  loadMoreLabel: safeText(1, 48).default('Load More Pieces'),
+  enableLightbox: z.boolean().default(true),
+  items: z.array(lpWaterfallItemSchema).min(1).max(36),
+})
+
 export const lpBlockSchema = z.discriminatedUnion('type', [
   lpHeroBlockSchema,
   lpTrustBarBlockSchema,
@@ -495,6 +681,8 @@ export const lpBlockSchema = z.discriminatedUnion('type', [
   lpEstimatorCtaBlockSchema,
   lpFaqAccordionBlockSchema,
   lpClosingCtaBlockSchema,
+  lpProductItemBlockSchema,
+  lpWaterfallShowcaseBlockSchema,
 ])
 export type LpBlock = z.infer<typeof lpBlockSchema>
 export type LpHeroBlock = z.infer<typeof lpHeroBlockSchema>
@@ -506,6 +694,8 @@ export type LpReviewsGridBlock = z.infer<typeof lpReviewsGridBlockSchema>
 export type LpEstimatorCtaBlock = z.infer<typeof lpEstimatorCtaBlockSchema>
 export type LpFaqAccordionBlock = z.infer<typeof lpFaqAccordionBlockSchema>
 export type LpClosingCtaBlock = z.infer<typeof lpClosingCtaBlockSchema>
+export type LpProductItemBlock = z.infer<typeof lpProductItemBlockSchema>
+export type LpWaterfallShowcaseBlock = z.infer<typeof lpWaterfallShowcaseBlockSchema>
 
 export const lpPageShellSchema = z.strictObject({
   headerMode: z.enum(LP_HEADER_MODES).default('minimal'),

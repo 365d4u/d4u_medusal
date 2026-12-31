@@ -53,11 +53,11 @@ test('d4u lp list discovers flagship JSON landing pages in apps/lp', async () =>
   }
 })
 
-test('d4u lp blocks returns all 9 standard building blocks with variants', async () => {
+test('d4u lp blocks returns all 11 standard building blocks and 24 variants', async () => {
   const run = makeRunner(realLpDir)
   const res = await run(['lp', 'blocks'])
   assert.equal(res.schema_version, 1)
-  assert.equal(res.total, 9)
+  assert.equal(res.total, 11)
   assert.equal(res.catalog_path, '/lp/_catalog/')
   assert.deepEqual(
     res.blocks.map((b) => b.type),
@@ -71,8 +71,12 @@ test('d4u lp blocks returns all 9 standard building blocks with variants', async
       'estimator-cta',
       'faq-accordion',
       'closing-cta',
+      'product-item',
+      'waterfall-showcase',
     ],
   )
+  const totalVariants = res.blocks.reduce((sum, b) => sum + b.variants.length, 0)
+  assert.equal(totalVariants, 24)
 })
 
 test('d4u lp compose creates schema-valid JSON pages for all presets and check rejects bad JSON', async (t) => {
@@ -238,6 +242,111 @@ const secret = "sk_live_1234567890abcdef"
   assert.ok(codes.has('FIXED_BOTTOM_BAR_FORBIDDEN'))
   assert.ok(codes.has('INVALID_CTA_LINK'))
   assert.ok(codes.has('VENDOR_WORD_IN_COPY'))
+})
+
+test('d4u lp check validates product-item, waterfall-showcase, and video URL allowlist', async (t) => {
+  const lpDir = tempLpWorkspace(t)
+  const run = makeRunner(lpDir)
+  fs.mkdirSync(join(lpDir, 'src', 'content', 'pages'), { recursive: true })
+
+  // Valid JSON page using both new blocks + trusted video URL + ?contact=1
+  fs.writeFileSync(
+    join(lpDir, 'src', 'content', 'pages', 'jewelry-collection.json'),
+    JSON.stringify({
+      schemaVersion: 1,
+      slug: 'jewelry-collection',
+      title: 'Signature Jewelry Collection',
+      description: 'Fine jewelry pieces and workshop showcase by 365D4U.',
+      blocks: [
+        {
+          type: 'product-item',
+          variant: 'product-grid',
+          surface: 'white',
+          title: 'Best Sellers',
+          columns: 4,
+          items: [
+            {
+              id: 'item_1',
+              title: '3mm VVS Tennis Bracelet',
+              image: { src: 'https://img.3654u.top/c365/2025/10/01-10-1.jpg', alt: 'Tennis Bracelet' },
+              priceUsd: 299,
+              showKlarnaHint: true,
+              primaryCta: { label: 'View Piece', href: '/product/3mm-7-8-9-inch-silver-tennis-bracelet' },
+              secondaryCta: { label: 'Ask a Jeweler', href: '?contact=1' },
+            },
+          ],
+        },
+        {
+          type: 'waterfall-showcase',
+          variant: 'editorial-mosaic',
+          surface: 'obsidian',
+          title: 'Atelier Visual Archive',
+          items: [
+            {
+              id: 'wf_1',
+              mediaType: 'video',
+              aspectRatio: 'portrait',
+              title: 'Atelier Reel',
+              image: { src: 'https://img.3654u.top/c365/2025/10/04-9-1.jpg', alt: 'Reel Poster' },
+              videoUrl: 'https://img.3654u.top/c365/2026/04/output.mp4',
+              cta: { label: 'Ask a Jeweler', href: '?contact=1' },
+            },
+          ],
+        },
+      ],
+    }),
+    'utf8',
+  )
+
+  const okRes = await run(['lp', 'check', 'jewelry-collection', '--static-only'])
+  assert.equal(okRes.ok, true)
+  assert.equal(okRes.static_guardrails.violation_count, 0)
+
+  // Invalid video URL in JSON page fails schema validation
+  fs.writeFileSync(
+    join(lpDir, 'src', 'content', 'pages', 'bad-video-json.json'),
+    JSON.stringify({
+      schemaVersion: 1,
+      slug: 'bad-video-json',
+      title: 'Bad Video',
+      description: 'Should fail video URL whitelist.',
+      blocks: [
+        {
+          type: 'waterfall-showcase',
+          title: 'Bad Video Showcase',
+          items: [
+            {
+              id: 'wf_bad',
+              mediaType: 'video',
+              title: 'Untrusted Clip',
+              image: { src: 'https://img.3654u.top/c365/2025/10/01-10-1.jpg', alt: 'Poster' },
+              videoUrl: 'https://untrusted.cdn.test/clip.mp4',
+            },
+          ],
+        },
+      ],
+    }),
+    'utf8',
+  )
+  const badJsonRes = await run(['lp', 'check', 'bad-video-json', '--static-only'], { expectCode: 1 })
+  assert.equal(badJsonRes.code, 'LP_CHECK_FAILED')
+  assert.ok(badJsonRes.static_guardrails.violations.some((v) => v.code === 'INVALID_LP_PAGE_SCHEMA'))
+
+  // Invalid video URL in static .astro page fails static guardrail
+  fs.writeFileSync(
+    join(lpDir, 'src', 'pages', 'bad-video-astro.astro'),
+    `---
+import LpBaseLayout from '../kit/LpBaseLayout.astro'
+---
+<LpBaseLayout slug="bad-video-astro" title="Bad Video" description="Bad">
+  <video src="https://evil.cdn.test/clip.mp4" controls></video>
+</LpBaseLayout>
+`,
+    'utf8',
+  )
+  const badAstroRes = await run(['lp', 'check', 'bad-video-astro', '--static-only'], { expectCode: 1 })
+  assert.equal(badAstroRes.code, 'LP_CHECK_FAILED')
+  assert.ok(badAstroRes.static_guardrails.violations.some((v) => v.code === 'INVALID_VIDEO_URL'))
 })
 
 test('d4u lp preview --dry-run outputs zero-tracking preview URL and draft branch', async (t) => {
