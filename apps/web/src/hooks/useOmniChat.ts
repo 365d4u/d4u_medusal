@@ -40,6 +40,7 @@ import {
   getWarmChannelSnapshot,
   invalidateCachedChatPlaybackUrl,
   isIncomingSupportMessage,
+  isLiveChatOrderRequiredError,
   markChatRead,
   markOptimisticFailed,
   mergeMessages,
@@ -86,6 +87,7 @@ export interface UseOmniChatOptions {
   initialChannel?: LiveChatChannelFilter
   onUnreadCountChange?: (count: number, version?: string | null) => void
   onSessionInvalid?: () => void
+  onOrderRequired?: () => void
   onIncomingSupportMessage?: (message: OmniChatMessage) => void
   onKnownMessagesLoaded?: (messageIds: readonly string[]) => void
   onMessageDeleted?: (messageId: string) => void
@@ -172,6 +174,7 @@ export function useOmniChat({
   initialChannel = 'all',
   onUnreadCountChange,
   onSessionInvalid,
+  onOrderRequired,
   onIncomingSupportMessage,
   onKnownMessagesLoaded,
   onMessageDeleted,
@@ -251,6 +254,8 @@ export function useOmniChat({
   onUnreadChangeRef.current = onUnreadCountChange
   const onSessionInvalidRef = useRef(onSessionInvalid)
   onSessionInvalidRef.current = onSessionInvalid
+  const onOrderRequiredRef = useRef(onOrderRequired)
+  onOrderRequiredRef.current = onOrderRequired
   const onIncomingSupportMessageRef = useRef(onIncomingSupportMessage)
   onIncomingSupportMessageRef.current = onIncomingSupportMessage
   const onKnownMessagesLoadedRef = useRef(onKnownMessagesLoaded)
@@ -400,6 +405,10 @@ export function useOmniChat({
         setError(null)
       } catch (err) {
         if (!mountedRef.current || reqId !== loadSeqRef.current) return
+        if (isLiveChatOrderRequiredError(err)) {
+          onOrderRequiredRef.current?.()
+          return
+        }
         if (err instanceof LiveChatApiError && err.status === 401) {
           onSessionInvalidRef.current?.()
           return
@@ -417,7 +426,7 @@ export function useOmniChat({
   )
 
   const syncIncremental = useCallback(async () => {
-    if (!enabled || !mountedRef.current) return
+    if (!enabled || !mountedRef.current || tokenManager.isOrderRequiredTripped) return
     const since = maxSeqRef.current
     try {
       const [boot, page] = await Promise.all([
@@ -446,6 +455,10 @@ export function useOmniChat({
         })
       }
     } catch (err) {
+      if (isLiveChatOrderRequiredError(err)) {
+        onOrderRequiredRef.current?.()
+        return
+      }
       if (err instanceof LiveChatApiError && err.status === 401) {
         onSessionInvalidRef.current?.()
       }
@@ -505,7 +518,7 @@ export function useOmniChat({
   // Stays connected when tab goes to background (`visibility: 'hidden'`) and immediately
   // sends `leaving: true` on drawer close / unmount / `pagehide` so no zombie `chat` session lingers.
   useEffect(() => {
-    if (!enabled) return
+    if (!enabled || tokenManager.isOrderRequiredTripped) return
 
     let disposed = false
     let streamController: AbortController | null = null
@@ -525,8 +538,12 @@ export function useOmniChat({
     }
 
     const startPolling = () => {
-      if (pollTimer !== null || disposed) return
+      if (pollTimer !== null || disposed || tokenManager.isOrderRequiredTripped) return
       pollTimer = setInterval(() => {
+        if (disposed || tokenManager.isOrderRequiredTripped) {
+          stopPolling()
+          return
+        }
         if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
           return
         }
@@ -535,7 +552,10 @@ export function useOmniChat({
     }
 
     const scheduleReconnect = () => {
-      if (disposed) return
+      if (disposed || tokenManager.isOrderRequiredTripped) {
+        stopPolling()
+        return
+      }
       setConnectionState('reconnecting')
       startPolling()
       const baseDelay =
@@ -549,7 +569,10 @@ export function useOmniChat({
     }
 
     const connect = async () => {
-      if (disposed) return
+      if (disposed || tokenManager.isOrderRequiredTripped) {
+        stopPolling()
+        return
+      }
       streamController?.abort()
       const controller = new AbortController()
       streamController = controller
@@ -640,6 +663,13 @@ export function useOmniChat({
         }
       } catch (err) {
         if (disposed || controller.signal.aborted) return
+        if (isLiveChatOrderRequiredError(err)) {
+          disposed = true
+          stopPolling()
+          presence.reportLeaving('chat')
+          onOrderRequiredRef.current?.()
+          return
+        }
         if (err instanceof LiveChatApiError && err.status === 401) {
           presence.reportLeaving('chat')
           onSessionInvalidRef.current?.()
@@ -655,7 +685,7 @@ export function useOmniChat({
     void connect()
 
     const handleVisibilityChange = () => {
-      if (disposed) return
+      if (disposed || tokenManager.isOrderRequiredTripped) return
       const nextVis = readDocumentPresenceVisibility()
       presence.reportState('chat', nextVis)
       if (nextVis === 'visible') {
@@ -668,7 +698,7 @@ export function useOmniChat({
     }
 
     const handlePageShow = (evt: PageTransitionEvent) => {
-      if (disposed) return
+      if (disposed || tokenManager.isOrderRequiredTripped) return
       if (evt.persisted && !connected) {
         if (reconnectTimer !== null) {
           clearTimeout(reconnectTimer)
@@ -734,7 +764,8 @@ export function useOmniChat({
       setError(null)
     } catch (err) {
       if (!mountedRef.current) return
-      if (err instanceof LiveChatApiError && err.status === 401) onSessionInvalidRef.current?.()
+      if (isLiveChatOrderRequiredError(err)) onOrderRequiredRef.current?.()
+      else if (err instanceof LiveChatApiError && err.status === 401) onSessionInvalidRef.current?.()
       else setError(getFriendlyChatError(err))
     } finally {
       contextBusy.current = false
@@ -764,7 +795,9 @@ export function useOmniChat({
       return page.messages.length
     } catch (err) {
       if (mountedRef.current) {
-        if (err instanceof LiveChatApiError && err.status === 401) {
+        if (isLiveChatOrderRequiredError(err)) {
+          onOrderRequiredRef.current?.()
+        } else if (err instanceof LiveChatApiError && err.status === 401) {
           onSessionInvalidRef.current?.()
         } else {
           setError(getFriendlyChatError(err))

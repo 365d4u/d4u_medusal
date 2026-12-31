@@ -38,6 +38,7 @@ import {
   isAdminOrderStageLiveChatNoticeEnabled,
   MAX_BATCH_STAGE_NOTICES,
   resolveBatchSelectionState,
+  resolveManualStageNoticeState,
   resolveQueueRowLiveChatBadge,
 } from '@/lib/stage-live-chat-notice-helpers'
 import { formatBigIntUsd } from '@/lib/unified-orders-api'
@@ -213,7 +214,10 @@ function OrderProgressWorkbenchInner() {
     stageBucket?: OrderProgressFocusStage | null
     versionNo?: number | null
   }>({ open: false, orderId: null })
-  const [batchStageNoticeOpen, setBatchStageNoticeOpen] = React.useState(false)
+  const [batchStageNoticeModal, setBatchStageNoticeModal] = React.useState<{
+    open: boolean
+    orderIds: string[]
+  }>({ open: false, orderIds: [] })
 
   const deepLinkHandledRef = React.useRef(false)
   const manualOrdersAbortRef = React.useRef<AbortController | null>(null)
@@ -1807,7 +1811,12 @@ function OrderProgressWorkbenchInner() {
                     <Button
                       type="button"
                       size="sm"
-                      onClick={() => setBatchStageNoticeOpen(true)}
+                      onClick={() =>
+                        setBatchStageNoticeModal({
+                          open: true,
+                          orderIds: orderedSelectedDrafts.map((d) => d.order_id),
+                        })
+                      }
                       className="bg-[#0B0B0B] text-white hover:bg-[#0B0B0B]/90"
                       data-testid="batch-stage-notice-btn"
                     >
@@ -2241,10 +2250,15 @@ function OrderProgressWorkbenchInner() {
           <DialogHeader>
             <DialogTitle>{t('手动补充发起订单推进', 'Manual Order Progress Launch')}</DialogTitle>
             <DialogDescription>
-              {t(
-                '搜索任意客户或精确订单号，选择同一客户的 1–20 笔订单生成推进短链。',
-                'Search any customer or exact order number to create a progress link for 1–20 orders.'
-              )}
+              {stageLiveChatNoticeEnabled
+                ? t(
+                    '搜索任意客户或精确订单号，选择同一客户订单发送阶段通知或生成推进短链。',
+                    'Search any customer or exact order number to send stage notices or create a progress link.'
+                  )
+                : t(
+                    '搜索任意客户或精确订单号，选择同一客户的 1–20 笔订单生成推进短链。',
+                    'Search any customer or exact order number to create a progress link for 1–20 orders.'
+                  )}
             </DialogDescription>
           </DialogHeader>
 
@@ -2512,58 +2526,146 @@ function OrderProgressWorkbenchInner() {
           </div>
 
           <DialogFooter className="border-t border-[#E5E2DC] pt-3">
-            <div className="flex w-full flex-wrap items-center justify-between gap-2">
-              <div className="text-xs text-muted-foreground tabular-nums">
-                {orderedManualDrafts.length > 0 ? (
-                  <>
-                    {t(`已选 ${manualSummary.selectedCount} 单`, `${manualSummary.selectedCount} selected`)}
-                    {progressPaymentEnabled ? (
-                      <>
-                        {' · '}
-                        <strong className="text-[#0B0B0B]">
-                          {manualSummary.totalAmountCents > 0
-                            ? formatMoney(manualSummary.totalAmountCents, 'usd')
-                            : '$0'}
-                        </strong>
-                      </>
-                    ) : null}
-                  </>
-                ) : null}
-              </div>
-              <div className="flex items-center gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={manualCreating}
-                  onClick={() => setManualOpen(false)}
-                >
-                  {t('关闭', 'Close')}
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  disabled={
-                    manualCreating ||
-                    orderedManualDrafts.length === 0 ||
-                    manualSummary.hasInvalidAmount ||
-                    manualSummary.overRemainingCount > 0
-                  }
-                  onClick={() => void handleGenerateFromManual()}
-                  className="bg-[#0B0B0B] text-white hover:bg-[#0B0B0B]/90"
-                  data-testid="manual-generate-btn"
-                >
-                  {manualCreating ? (
-                    <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Send className="h-3.5 w-3.5" />
-                  )}
-                  {manualCreating
-                    ? t('生成中...', 'Generating...')
-                    : t('生成推进短链', 'Create Progress Short Link')}
-                </Button>
-              </div>
-            </div>
+            {(() => {
+              const manualNoticeState = stageLiveChatNoticeEnabled
+                ? resolveManualStageNoticeState(orderedManualDrafts.length)
+                : 'none'
+              const handleOpenManualStageNotice = () => {
+                if (manualNoticeState === 'single') {
+                  const target = orderedManualDrafts[0]
+                  if (!target) return
+                  setManualOpen(false)
+                  setLiveChatModal({
+                    open: true,
+                    orderId: target.order_id,
+                    stageBucket: target.notify_bucket ?? null,
+                    versionNo: null,
+                  })
+                } else if (manualNoticeState === 'batch') {
+                  const targetOrderIds = orderedManualDrafts.map((d) => d.order_id)
+                  if (targetOrderIds.length < 2) return
+                  setManualOpen(false)
+                  setBatchStageNoticeModal({
+                    open: true,
+                    orderIds: targetOrderIds,
+                  })
+                }
+              }
+
+              return (
+                <div className="flex w-full flex-col gap-2">
+                  {manualNoticeState === 'too_many' ? (
+                    <div
+                      data-testid="manual-stage-notice-limit-hint"
+                      className="rounded-md border border-[#E5E2DC] bg-[#F7F6F3] px-3 py-1.5 text-xs text-[#0B0B0B]"
+                    >
+                      {t(
+                        `阶段通知单次最多 ${MAX_BATCH_STAGE_NOTICES} 单，推进短链支持 1–${PROGRESS_LINK_MAX_ITEMS} 单`,
+                        `Stage notices support up to ${MAX_BATCH_STAGE_NOTICES} orders; progress links support 1–${PROGRESS_LINK_MAX_ITEMS} orders`
+                      )}
+                    </div>
+                  ) : null}
+                  <div className="flex w-full flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs text-muted-foreground tabular-nums">
+                      {orderedManualDrafts.length > 0 ? (
+                        <>
+                          {t(
+                            `已选 ${manualSummary.selectedCount} 单`,
+                            `${manualSummary.selectedCount} selected`
+                          )}
+                          {progressPaymentEnabled ? (
+                            <>
+                              {' · '}
+                              <strong className="text-[#0B0B0B]">
+                                {manualSummary.totalAmountCents > 0
+                                  ? formatMoney(manualSummary.totalAmountCents, 'usd')
+                                  : '$0'}
+                              </strong>
+                            </>
+                          ) : null}
+                        </>
+                      ) : null}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={manualCreating}
+                        onClick={() => setManualOpen(false)}
+                      >
+                        {t('关闭', 'Close')}
+                      </Button>
+                      {manualNoticeState === 'single' ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={manualCreating}
+                          onClick={handleOpenManualStageNotice}
+                          className="bg-[#0B0B0B] text-white hover:bg-[#0B0B0B]/90"
+                          data-testid="manual-stage-notice-btn"
+                        >
+                          <MessageSquareText className="h-3.5 w-3.5" />
+                          {t('发阶段通知', 'Send Stage Notice')}
+                        </Button>
+                      ) : manualNoticeState === 'batch' ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={manualCreating}
+                          onClick={handleOpenManualStageNotice}
+                          className="bg-[#0B0B0B] text-white hover:bg-[#0B0B0B]/90"
+                          data-testid="manual-batch-stage-notice-btn"
+                        >
+                          <Layers className="h-3.5 w-3.5" />
+                          {t(
+                            `批量发阶段通知（${orderedManualDrafts.length} 单）`,
+                            `Batch Stage Notice (${orderedManualDrafts.length})`
+                          )}
+                        </Button>
+                      ) : manualNoticeState === 'too_many' ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled
+                          className="border-[#E5E2DC] bg-[#F7F6F3] text-muted-foreground"
+                          data-testid="manual-stage-notice-disabled-btn"
+                        >
+                          <Layers className="h-3.5 w-3.5" />
+                          {t(
+                            `批量发阶段通知（${orderedManualDrafts.length} 单）`,
+                            `Batch Stage Notice (${orderedManualDrafts.length})`
+                          )}
+                        </Button>
+                      ) : null}
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={
+                          manualCreating ||
+                          orderedManualDrafts.length === 0 ||
+                          manualSummary.hasInvalidAmount ||
+                          manualSummary.overRemainingCount > 0
+                        }
+                        onClick={() => void handleGenerateFromManual()}
+                        className="bg-[#0B0B0B] text-white hover:bg-[#0B0B0B]/90"
+                        data-testid="manual-generate-btn"
+                      >
+                        {manualCreating ? (
+                          <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Send className="h-3.5 w-3.5" />
+                        )}
+                        {manualCreating
+                          ? t('生成中...', 'Generating...')
+                          : t('生成推进短链', 'Create Progress Short Link')}
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              )
+            })()}
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -2594,9 +2696,14 @@ function OrderProgressWorkbenchInner() {
       {/* Batch Multi-Order Stage Notice Modal */}
       {stageLiveChatNoticeEnabled ? (
         <BatchStageNoticeModal
-          open={batchStageNoticeOpen}
-          onOpenChange={setBatchStageNoticeOpen}
-          orderIds={orderedSelectedDrafts.map((d) => d.order_id)}
+          open={batchStageNoticeModal.open}
+          onOpenChange={(nextOpen) =>
+            setBatchStageNoticeModal((prev) => ({
+              open: nextOpen,
+              orderIds: nextOpen ? prev.orderIds : [],
+            }))
+          }
+          orderIds={batchStageNoticeModal.orderIds}
           onSent={() => {
             if (activeTab !== 'history') {
               void loadQueue({

@@ -12,6 +12,8 @@ import {
 import {
   LiveChatApiError,
   LiveChatTokenManager,
+  consumeChatEventStream,
+  isLiveChatOrderRequiredError,
   requestChatSession,
 } from '../src/lib/live-chat/client.ts'
 import {
@@ -763,5 +765,185 @@ describe('Item 1091: Order-Gated Live Chat frontend contract & 3-state UI routin
     )
     assert.match(providerSrc, /syncCustomerEligibility/)
     assert.match(providerSrc, /mark_order_required/)
+  })
+
+  it('Item 1123: hard-breaks on 403 LIVE_CHAT_ORDER_REQUIRED with zero secondary chat-session retries until re-login or eligible=true', async () => {
+    const storage = createMemoryStorage()
+    setLiveChatAuthHint(true, storage)
+
+    let chatSessionCalls = 0
+    const mockFetch: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (url.includes('/account/api/chat-session')) {
+        chatSessionCalls += 1
+        return new Response(
+          JSON.stringify({
+            code: 'LIVE_CHAT_ORDER_REQUIRED',
+            message: 'Order Support Chat requires an order.',
+          }),
+          { status: 403, headers: { 'Content-Type': 'application/json' } }
+        )
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`)
+    }
+
+    const manager = new LiveChatTokenManager({
+      fetchImpl: mockFetch,
+      storage,
+    })
+
+    let listenerCalls = 0
+    const unsub = manager.subscribeOrderRequired(() => {
+      listenerCalls += 1
+    })
+
+    // First call hits /account/api/chat-session once and trips the circuit breaker.
+    const first = await manager.ensureSession(false)
+    assert.equal(first.status, 'order_required')
+    assert.equal(chatSessionCalls, 1)
+    assert.equal(listenerCalls, 1)
+    assert.equal(manager.isOrderRequiredTripped, true)
+    assert.equal(readLiveChatAuthHint(storage), true)
+    assert.equal(readLiveChatEligibilityHint(storage), false)
+
+    // Subsequent ensureSession(false), ensureSession(true), fetchAuthorized, and SSE stream
+    // MUST short-circuit locally with ZERO additional network calls.
+    const second = await manager.ensureSession(false)
+    assert.equal(second.status, 'order_required')
+    const forced = await manager.ensureSession(true)
+    assert.equal(forced.status, 'order_required')
+
+    await assert.rejects(
+      () => manager.fetchAuthorized('/bootstrap'),
+      (err: unknown) => isLiveChatOrderRequiredError(err)
+    )
+
+    const ac = new AbortController()
+    await assert.rejects(
+      () =>
+        consumeChatEventStream(manager, {
+          surface: 'site',
+          signal: ac.signal,
+          onEvent: () => {},
+        }),
+      (err: unknown) => isLiveChatOrderRequiredError(err)
+    )
+
+    assert.equal(
+      chatSessionCalls,
+      1,
+      'Must make zero secondary chat-session requests after 403 LIVE_CHAT_ORDER_REQUIRED'
+    )
+
+    // A brand-new TokenManager sharing the same storage with eligibilityHint=false also makes 0 calls.
+    const secondTabManager = new LiveChatTokenManager({
+      fetchImpl: mockFetch,
+      storage,
+    })
+    assert.equal(secondTabManager.isOrderRequiredTripped, true)
+    const tab2Res = await secondTabManager.ensureSession(false)
+    assert.equal(tab2Res.status, 'order_required')
+    assert.equal(chatSessionCalls, 1)
+
+    // Clearing the session (logout/re-login) or explicitly resetting on eligible=true unlocks the breaker.
+    manager.clear()
+    assert.equal(manager.isOrderRequiredTripped, false)
+    assert.equal(readLiveChatEligibilityHint(storage), null)
+
+    // Re-trip and verify explicit resetOrderRequired + eligibilityHint=true unlocks.
+    await manager.ensureSession(false)
+    assert.equal(chatSessionCalls, 2)
+    assert.equal(manager.isOrderRequiredTripped, true)
+    setLiveChatEligibilityHint(true, storage)
+    manager.resetOrderRequired()
+    assert.equal(manager.isOrderRequiredTripped, false)
+
+    unsub()
+  })
+
+  it('Item 1123: trips breaker when an already-open tab refreshes an expired JWT (401) and receives 403 LIVE_CHAT_ORDER_REQUIRED', async () => {
+    const storage = createMemoryStorage()
+    setLiveChatAuthHint(true, storage)
+
+    let sessionCallCount = 0
+    let streamCallCount = 0
+    const mockFetch: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (url.includes('/account/api/chat-session')) {
+        sessionCallCount += 1
+        if (sessionCallCount === 1) {
+          // Tab opened before order gate was enabled: receives a valid token.
+          return new Response(
+            JSON.stringify({
+              enabled: true,
+              token: 'jwt_before_gate',
+              expires_at: new Date(Date.now() + 300_000).toISOString(),
+              chat_api_base_url: 'https://chat.365d4u.com',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        }
+        // Order gate is now active on backend.
+        return new Response(
+          JSON.stringify({ code: 'LIVE_CHAT_ORDER_REQUIRED' }),
+          { status: 403, headers: { 'Content-Type': 'application/json' } }
+        )
+      }
+      if (url.includes('/v1/chat/stream')) {
+        streamCallCount += 1
+        // Old JWT expired -> 401 triggers refresh in fetchAuthorized.
+        return new Response(JSON.stringify({ code: 'UNAUTHORIZED' }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      throw new Error(`Unexpected URL: ${url}`)
+    }
+
+    const manager = new LiveChatTokenManager({ fetchImpl: mockFetch, storage })
+    let trippedCount = 0
+    manager.subscribeOrderRequired(() => {
+      trippedCount += 1
+    })
+
+    // Initial connect succeeds before gate
+    const init = await manager.ensureSession(false)
+    assert.equal(init.status, 'enabled')
+    assert.equal(sessionCallCount, 1)
+
+    // Token expires -> /v1/chat/stream returns 401 -> refresh hits 403 LIVE_CHAT_ORDER_REQUIRED
+    await assert.rejects(
+      () => manager.fetchAuthorized('/stream'),
+      (err: unknown) => isLiveChatOrderRequiredError(err)
+    )
+    assert.equal(streamCallCount, 1)
+    assert.equal(sessionCallCount, 2)
+    assert.equal(trippedCount, 1)
+    assert.equal(manager.isOrderRequiredTripped, true)
+
+    // Any further retry attempts produce ZERO network calls
+    await assert.rejects(
+      () => manager.fetchAuthorized('/stream'),
+      (err: unknown) => isLiveChatOrderRequiredError(err)
+    )
+    await assert.rejects(
+      () => manager.fetchAuthorized('/bootstrap'),
+      (err: unknown) => isLiveChatOrderRequiredError(err)
+    )
+    assert.equal(sessionCallCount, 2)
+    assert.equal(streamCallCount, 1)
+  })
+
+  it('Item 1123: LiveChatProvider and useOmniChat stop SSE reconnect, 5s polling, and visibility/pageshow retries on 403 LIVE_CHAT_ORDER_REQUIRED', () => {
+    const providerSrc = readSrc('components/live-chat/LiveChatProvider.tsx')
+    assert.match(providerSrc, /tokenManager\.subscribeOrderRequired/)
+    assert.match(providerSrc, /isLiveChatOrderRequiredError\(err\)/)
+    assert.match(providerSrc, /tokenManager\.isOrderRequiredTripped/)
+    assert.match(providerSrc, /tokenManager\.resetOrderRequired\(\)/)
+
+    const hookSrc = readSrc('hooks/useOmniChat.ts')
+    assert.match(hookSrc, /isLiveChatOrderRequiredError\(err\)/)
+    assert.match(hookSrc, /tokenManager\.isOrderRequiredTripped/)
+    assert.match(hookSrc, /stopPolling\(\)/)
   })
 })

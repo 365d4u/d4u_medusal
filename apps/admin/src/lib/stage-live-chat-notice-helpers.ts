@@ -509,3 +509,12 @@ export function resolveBatchSelectionState(
   if (selectedCount > MAX_BATCH_STAGE_NOTICES) return 'too_many'
   return 'ready'
 }
+
+export function resolveManualStageNoticeState(
+  selectedCount: number
+): 'none' | 'single' | 'batch' | 'too_many' {
+  if (selectedCount <= 0) return 'none'
+  if (selectedCount === 1) return 'single'
+  if (selectedCount <= MAX_BATCH_STAGE_NOTICES) return 'batch'
+  return 'too_many'
+}

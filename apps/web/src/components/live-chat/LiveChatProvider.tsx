@@ -22,6 +22,7 @@ import {
   type NoticeHandoffPayload,
 } from '@/lib/chat-notice'
 import {
+  LiveChatApiError,
   LiveChatTokenManager,
   applyStreamEvent,
   buildMessagesUrlWithContext,
@@ -40,6 +41,7 @@ import {
   isIncomingSupportMessage,
   isLiveChatFeatureEnabled,
   isLiveChatFullScreenMessagesRoute,
+  isLiveChatOrderRequiredError,
   isLiveChatPaymentRoute,
   isTrackOrIsolatedNoAuthProbePath,
   maybeShowDesktopChatNotification,
@@ -323,12 +325,38 @@ function LiveChatProviderInner({ children }: { children: ReactNode }) {
     setActiveToast(null)
   }, [resetUnreadCount, setAvailabilitySync, tokenManager])
 
+  const markOrderRequired = useCallback(() => {
+    probeEpochRef.current += 1
+    warmPrefetchInflightRef.current = null
+    sitePresenceReporterRef.current?.reportLeaving('site')
+    notificationDeduperRef.current.clear()
+    clearLiveChatWarmCache(tokenManager)
+    if (!tokenManager.isOrderRequiredTripped) {
+      tokenManager.tripOrderRequired()
+    } else {
+      setLiveChatEligibilityHint(false)
+    }
+    resetUnreadCount()
+    setDrawerOpen(false)
+    setPendingFocusMessageId(null)
+    setActiveToast(null)
+    setAvailabilitySync('order_required')
+  }, [resetUnreadCount, setAvailabilitySync, tokenManager])
+
+  useEffect(() => {
+    return tokenManager.subscribeOrderRequired(() => {
+      if (!mountedRef.current) return
+      markOrderRequired()
+    })
+  }, [markOrderRequired, tokenManager])
+
   const refreshAvailability = useCallback(
     async (options?: { force?: boolean }): Promise<LiveChatAvailability> => {
       if (
-        !options?.force &&
-        readLiveChatAuthHint() &&
-        readLiveChatEligibilityHint() === false
+        tokenManager.isOrderRequiredTripped ||
+        (!options?.force &&
+          readLiveChatAuthHint() &&
+          readLiveChatEligibilityHint() === false)
       ) {
         setAvailabilitySync('order_required')
         resetUnreadCount()
@@ -341,7 +369,10 @@ function LiveChatProviderInner({ children }: { children: ReactNode }) {
         warmPrefetchInflightRef.current = null
         unreadTrackerRef.current.reset()
         clearLiveChatWarmCache(tokenManager)
-        tokenManager.clear({ preserveAuthHint: readLiveChatAuthHint() })
+        tokenManager.clear({
+          preserveAuthHint: readLiveChatAuthHint(),
+          preserveOrderRequired: tokenManager.isOrderRequiredTripped,
+        })
       }
       if (availabilityRef.current !== 'enabled' || options?.force) {
         setAvailabilitySync('loading')
@@ -411,34 +442,29 @@ function LiveChatProviderInner({ children }: { children: ReactNode }) {
   const syncCustomerEligibility = useCallback(
     (eligible: boolean | undefined) => {
       if (eligible === false) {
-        setLiveChatEligibilityHint(false)
-        probeEpochRef.current += 1
-        warmPrefetchInflightRef.current = null
-        sitePresenceReporterRef.current?.reportLeaving('site')
-        notificationDeduperRef.current.clear()
-        clearLiveChatWarmCache(tokenManager)
-        tokenManager.clear({ preserveAuthHint: true })
-        resetUnreadCount()
-        setDrawerOpen(false)
-        setPendingFocusMessageId(null)
-        setActiveToast(null)
-        setAvailabilitySync('order_required')
+        markOrderRequired()
         return
       }
-      setLiveChatEligibilityHint(true)
-      if (
-        availabilityRef.current === 'order_required' &&
-        !isTrackOrIsolatedNoAuthProbePath(pathname, browserPathname)
-      ) {
-        void refreshAvailability({ force: true })
+      if (eligible === true) {
+        setLiveChatEligibilityHint(true)
+        tokenManager.resetOrderRequired()
+        if (
+          availabilityRef.current === 'order_required' &&
+          !isTrackOrIsolatedNoAuthProbePath(pathname, browserPathname)
+        ) {
+          void refreshAvailability({ force: true })
+        }
+        return
+      }
+      if (!tokenManager.isOrderRequiredTripped && availabilityRef.current !== 'order_required') {
+        setLiveChatEligibilityHint(true)
       }
     },
     [
       browserPathname,
+      markOrderRequired,
       pathname,
       refreshAvailability,
-      resetUnreadCount,
-      setAvailabilitySync,
       tokenManager,
     ]
   )
@@ -501,6 +527,7 @@ function LiveChatProviderInner({ children }: { children: ReactNode }) {
         return
       }
       if (hasAuthHintAfterEvent && eligibilityHintAfterEvent === false) {
+        tokenManager.tripOrderRequired()
         setAvailabilitySync('order_required')
         return
       }
@@ -693,6 +720,8 @@ function LiveChatProviderInner({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (
       availability !== 'enabled' ||
+      tokenManager.isOrderRequiredTripped ||
+      readLiveChatEligibilityHint() === false ||
       drawerOpen ||
       onFullScreenMessagesRoute ||
       onIsolatedNoProbeRoute
@@ -710,7 +739,13 @@ function LiveChatProviderInner({ children }: { children: ReactNode }) {
     sitePresenceReporterRef.current = presence
 
     const connectUnreadStream = async () => {
-      if (disposed) return
+      if (
+        disposed ||
+        tokenManager.isOrderRequiredTripped ||
+        availabilityRef.current !== 'enabled'
+      ) {
+        return
+      }
       controller?.abort()
       const nextController = new AbortController()
       controller = nextController
@@ -777,18 +812,38 @@ function LiveChatProviderInner({ children }: { children: ReactNode }) {
                       setUnreadCount(boot.unreadCount, boot.version)
                     }
                   })
-                  .catch(() => {})
+                  .catch((err) => {
+                    if (isLiveChatOrderRequiredError(err)) {
+                      disposed = true
+                      markOrderRequired()
+                    }
+                  })
               }
             }
           },
         })
-      } catch {
-        // Reconnect gently in background.
+      } catch (err) {
+        if (isLiveChatOrderRequiredError(err)) {
+          disposed = true
+          markOrderRequired()
+          return
+        }
+        if (err instanceof LiveChatApiError && err.status === 401) {
+          disposed = true
+          markSessionExpired()
+          return
+        }
+        // Reconnect gently in background for transient errors.
       } finally {
         connected = false
         presence.setConnectionId(null)
       }
-      if (!disposed && !nextController.signal.aborted) {
+      if (
+        !disposed &&
+        !nextController.signal.aborted &&
+        !tokenManager.isOrderRequiredTripped &&
+        availabilityRef.current === 'enabled'
+      ) {
         reconnectTimer = setTimeout(() => {
           reconnectTimer = null
           backoffMs = Math.min(30_000, backoffMs * 2)
@@ -800,7 +855,13 @@ function LiveChatProviderInner({ children }: { children: ReactNode }) {
     void connectUnreadStream()
 
     const onVisibility = () => {
-      if (disposed) return
+      if (
+        disposed ||
+        tokenManager.isOrderRequiredTripped ||
+        availabilityRef.current !== 'enabled'
+      ) {
+        return
+      }
       const nextVis = readDocumentPresenceVisibility()
       presence.reportState('site', nextVis)
       if (nextVis === 'visible') {
@@ -808,7 +869,12 @@ function LiveChatProviderInner({ children }: { children: ReactNode }) {
           .then((boot) => {
             if (!disposed) setUnreadCount(boot.unreadCount, boot.version)
           })
-          .catch(() => {})
+          .catch((err) => {
+            if (isLiveChatOrderRequiredError(err)) {
+              disposed = true
+              markOrderRequired()
+            }
+          })
       }
     }
 
@@ -817,7 +883,13 @@ function LiveChatProviderInner({ children }: { children: ReactNode }) {
     }
 
     const onPageShow = (evt: PageTransitionEvent) => {
-      if (disposed) return
+      if (
+        disposed ||
+        tokenManager.isOrderRequiredTripped ||
+        availabilityRef.current !== 'enabled'
+      ) {
+        return
+      }
       if (evt.persisted && !connected) {
         if (reconnectTimer !== null) {
           clearTimeout(reconnectTimer)
@@ -830,7 +902,12 @@ function LiveChatProviderInner({ children }: { children: ReactNode }) {
         .then((boot) => {
           if (!disposed) setUnreadCount(boot.unreadCount, boot.version)
         })
-        .catch(() => {})
+        .catch((err) => {
+          if (isLiveChatOrderRequiredError(err)) {
+            disposed = true
+            markOrderRequired()
+          }
+        })
     }
 
     if (typeof document !== 'undefined') {
@@ -861,6 +938,8 @@ function LiveChatProviderInner({ children }: { children: ReactNode }) {
   }, [
     availability,
     drawerOpen,
+    markOrderRequired,
+    markSessionExpired,
     notifyIncomingSupportMessage,
     onFullScreenMessagesRoute,
     onIsolatedNoProbeRoute,

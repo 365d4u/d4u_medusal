@@ -17,6 +17,8 @@ import {
 import { getAttributionSnapshot } from '../tracking/attribution'
 import {
   isLiveChatPaymentRoute,
+  readLiveChatAuthHint,
+  readLiveChatEligibilityHint,
   sanitizeLiveChatUrl,
   setLiveChatAuthHint,
   setLiveChatEligibilityHint,
@@ -55,6 +57,14 @@ export class LiveChatApiError extends Error {
     this.status = status
     this.code = code
   }
+}
+
+export function isLiveChatOrderRequiredError(err: unknown): boolean {
+  return (
+    err instanceof LiveChatApiError &&
+    err.status === 403 &&
+    err.code === 'LIVE_CHAT_ORDER_REQUIRED'
+  )
 }
 
 export async function requestChatSession(
@@ -176,14 +186,21 @@ export class LiveChatTokenManager {
   private inflightController: AbortController | null = null
   private generation = 0
   private clearGeneration = 0
+  private orderRequiredTripped = false
+  private orderRequiredMessage: string | undefined = undefined
+  private readonly orderRequiredListeners = new Set<(message?: string) => void>()
   private readonly fetchImpl: typeof fetch
   private readonly nowMs: () => number
-  private readonly storage?: Pick<Storage, 'setItem' | 'removeItem'> | null
+  private readonly storage?:
+    | (Pick<Storage, 'setItem' | 'removeItem'> & Partial<Pick<Storage, 'getItem'>>)
+    | null
 
   constructor(options?: {
     fetchImpl?: typeof fetch
     nowMs?: () => number
-    storage?: Pick<Storage, 'setItem' | 'removeItem'> | null
+    storage?:
+      | (Pick<Storage, 'setItem' | 'removeItem'> & Partial<Pick<Storage, 'getItem'>>)
+      | null
   }) {
     this.fetchImpl = options?.fetchImpl ?? ((...args) => fetch(...args))
     this.nowMs = options?.nowMs ?? (() => Date.now())
@@ -198,7 +215,50 @@ export class LiveChatTokenManager {
     return this.generation
   }
 
-  clear(options?: { preserveAuthHint?: boolean }): void {
+  get isOrderRequiredTripped(): boolean {
+    return this.orderRequiredTripped || this.hasPersistedOrderRequiredHint()
+  }
+
+  private getReadableStorage(): Pick<Storage, 'getItem'> | null | undefined {
+    if (this.storage === undefined) return undefined
+    if (this.storage && typeof this.storage.getItem === 'function') {
+      return this.storage as Pick<Storage, 'getItem'>
+    }
+    return null
+  }
+
+  private hasPersistedOrderRequiredHint(): boolean {
+    const readable = this.getReadableStorage()
+    if (readable === null) return false
+    return (
+      readLiveChatAuthHint(readable) &&
+      readLiveChatEligibilityHint(readable) === false
+    )
+  }
+
+  private notifyOrderRequiredListeners(message?: string): void {
+    for (const listener of this.orderRequiredListeners) {
+      try {
+        listener(message)
+      } catch {
+        // Isolate subscriber errors.
+      }
+    }
+  }
+
+  subscribeOrderRequired(listener: (message?: string) => void): () => void {
+    this.orderRequiredListeners.add(listener)
+    return () => {
+      this.orderRequiredListeners.delete(listener)
+    }
+  }
+
+  tripOrderRequired(message?: string): void {
+    const alreadyTripped = this.orderRequiredTripped
+    this.orderRequiredTripped = true
+    if (message !== undefined) {
+      this.orderRequiredMessage = message
+    }
     this.attributionEnabled = false
     this.generation += 1
     this.clearGeneration += 1
@@ -206,6 +266,34 @@ export class LiveChatTokenManager {
     this.inflightController = null
     this.session = null
     this.inflightRefresh = null
+    setLiveChatAuthHint(true, this.storage)
+    setLiveChatEligibilityHint(false, this.storage)
+    controller?.abort()
+    if (!alreadyTripped) {
+      this.notifyOrderRequiredListeners(this.orderRequiredMessage)
+    }
+  }
+
+  resetOrderRequired(): void {
+    this.orderRequiredTripped = false
+    this.orderRequiredMessage = undefined
+  }
+
+  clear(options?: {
+    preserveAuthHint?: boolean
+    preserveOrderRequired?: boolean
+  }): void {
+    this.attributionEnabled = false
+    this.generation += 1
+    this.clearGeneration += 1
+    const controller = this.inflightController
+    this.inflightController = null
+    this.session = null
+    this.inflightRefresh = null
+    if (!options?.preserveOrderRequired) {
+      this.orderRequiredTripped = false
+      this.orderRequiredMessage = undefined
+    }
     if (!options?.preserveAuthHint) {
       setLiveChatAuthHint(false, this.storage)
       setLiveChatEligibilityHint(null, this.storage)
@@ -214,6 +302,21 @@ export class LiveChatTokenManager {
   }
 
   async ensureSession(forceRefresh = false): Promise<ChatSessionProbeResult> {
+    if (this.orderRequiredTripped || this.hasPersistedOrderRequiredHint()) {
+      const wasTripped = this.orderRequiredTripped
+      this.orderRequiredTripped = true
+      this.session = null
+      if (!wasTripped) {
+        this.notifyOrderRequiredListeners(this.orderRequiredMessage)
+      }
+      return {
+        status: 'order_required',
+        ...(this.orderRequiredMessage
+          ? { message: this.orderRequiredMessage }
+          : {}),
+      }
+    }
+
     const now = this.nowMs()
     if (
       !forceRefresh &&
@@ -254,15 +357,25 @@ export class LiveChatTokenManager {
           return { status: 'unauthenticated' }
         }
         if (result.status === 'enabled') {
+          this.orderRequiredTripped = false
+          this.orderRequiredMessage = undefined
           this.session = result.session
           setLiveChatAuthHint(true, this.storage)
           setLiveChatEligibilityHint(true, this.storage)
         } else if (result.status === 'order_required') {
+          const wasTripped = this.orderRequiredTripped
           this.session = null
+          this.orderRequiredTripped = true
+          this.orderRequiredMessage = result.message
           setLiveChatAuthHint(true, this.storage)
           setLiveChatEligibilityHint(false, this.storage)
+          if (!wasTripped) {
+            this.notifyOrderRequiredListeners(result.message)
+          }
         } else if (result.status === 'unauthenticated') {
           this.session = null
+          this.orderRequiredTripped = false
+          this.orderRequiredMessage = undefined
           setLiveChatAuthHint(false, this.storage)
           setLiveChatEligibilityHint(null, this.storage)
         } else if (result.status === 'disabled' || result.status === 'forbidden') {
@@ -337,6 +450,13 @@ export class LiveChatTokenManager {
 
     if (response.status === 401 && allowRetry && this.clearGeneration === reqClearGen) {
       const refreshed = await this.ensureSession(true)
+      if (refreshed.status === 'order_required' && this.clearGeneration === reqClearGen) {
+        throw new LiveChatApiError(
+          403,
+          'LIVE_CHAT_ORDER_REQUIRED',
+          refreshed.message
+        )
+      }
       if (refreshed.status === 'enabled' && this.clearGeneration === reqClearGen) {
         const retryHeaders = new Headers(init.headers)
         retryHeaders.set('Authorization', `Bearer ${refreshed.session.token}`)

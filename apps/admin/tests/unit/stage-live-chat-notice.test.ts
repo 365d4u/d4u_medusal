@@ -35,6 +35,7 @@ import {
   resolveInitialNoticeChannels,
   resolveInitialNoticeSelection,
   resolveInitialRecipientCustomerId,
+  resolveManualStageNoticeState,
   resolveQueueRowLiveChatBadge,
   resolveSingleNoticeSubmitLabel,
   selectDefaultSendableMediaIds,
@@ -835,4 +836,49 @@ test('BatchStageNoticeModal enforces zero backdrop-blur, zero technical jargon, 
   assert.equal(src.includes('复制直达短链'), true)
   assert.equal(src.includes('复制汇总英文话术'), true)
   assert.equal(src.includes('batch-multi-account-confirm-checkbox'), true)
+})
+
+test('Manual launch dialog supports 1-order, 2-5-order, and >5-order stage notice actions gated by stageLiveChatNoticeEnabled', () => {
+  assert.equal(resolveManualStageNoticeState(0), 'none')
+  assert.equal(resolveManualStageNoticeState(1), 'single')
+  assert.equal(resolveManualStageNoticeState(2), 'batch')
+  assert.equal(resolveManualStageNoticeState(5), 'batch')
+  assert.equal(resolveManualStageNoticeState(6), 'too_many')
+  assert.equal(resolveManualStageNoticeState(20), 'too_many')
+
+  const progressPagePath = path.join(ADMIN_SRC, 'app/(console)/order-progress/page.tsx')
+  const pageSrc = readFileSync(progressPagePath, 'utf8')
+
+  // Must remain zero backdrop-blur
+  assert.equal(/backdrop-blur|backdrop-filter/i.test(pageSrc), false)
+
+  // Subtitle aligned for stage notice + progress link when enabled
+  assert.equal(
+    pageSrc.includes('搜索任意客户或精确订单号，选择同一客户订单发送阶段通知或生成推进短链。'),
+    true
+  )
+
+  // Manual launch footer gated by stageLiveChatNoticeEnabled via resolveManualStageNoticeState
+  assert.equal(
+    /const manualNoticeState = stageLiveChatNoticeEnabled\s*\?\s*resolveManualStageNoticeState\(orderedManualDrafts\.length\)\s*:\s*'none'/.test(
+      pageSrc
+    ),
+    true
+  )
+  assert.equal(pageSrc.includes('manual-stage-notice-btn'), true)
+  assert.equal(pageSrc.includes('发阶段通知'), true)
+  assert.equal(pageSrc.includes('manual-batch-stage-notice-btn'), true)
+  assert.equal(pageSrc.includes('manual-stage-notice-disabled-btn'), true)
+  assert.equal(pageSrc.includes('manual-stage-notice-limit-hint'), true)
+  assert.equal(
+    pageSrc.includes('阶段通知单次最多 ${MAX_BATCH_STAGE_NOTICES} 单，推进短链支持 1–${PROGRESS_LINK_MAX_ITEMS} 单'),
+    true
+  )
+
+  // Preserves manual progress link generation untouched
+  assert.equal(pageSrc.includes('manual-generate-btn'), true)
+  assert.equal(pageSrc.includes('handleGenerateFromManual'), true)
+
+  // BatchStageNoticeModal receives explicit orderIds (supports both queue and manual dialog)
+  assert.equal(pageSrc.includes('orderIds={batchStageNoticeModal.orderIds}'), true)
 })
