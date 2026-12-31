@@ -69,7 +69,7 @@ async function setup(t) {
       upstream_app_id text,upstream_subject text,display_name text,avatar_url text);
     INSERT INTO d4u_staff_iam_binding VALUES ('b','staff1','https://iam.test','u','feishu','fixture','open','Ada');
     CREATE TABLE d4u_staff_iam_revoked_session(issuer text,iam_session_id text);
-    CREATE TABLE customer(id text PRIMARY KEY,email text,has_account bool,deleted_at timestamptz,metadata jsonb);
+    CREATE TABLE customer(id text PRIMARY KEY,email text,has_account bool,deleted_at timestamptz,metadata jsonb,first_name text,last_name text);
     CREATE TABLE "order"(id text,customer_id text,deleted_at timestamptz,is_draft_order bool,status text,metadata jsonb);
     CREATE TABLE d4u_customer_auth_identity(deleted_at timestamptz,email_normalized text,customer_id text,email_verified bool);
     CREATE TABLE provider_identity(auth_identity_id text,deleted_at timestamptz,provider text,entity_id text);

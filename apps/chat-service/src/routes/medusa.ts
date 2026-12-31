@@ -3,7 +3,7 @@ import type { FastifyInstance } from 'fastify'
 import type { Pool } from 'pg'
 import { ChatError, type Config } from '../config'
 import { checkAnchor } from '../db/notice'
-import { noticeGuestAnchor, medusaOutboundRequest, medusaOutboundResponse } from '../contracts'
+import { outboundDisplayName, noticeGuestAnchor, medusaOutboundRequest, medusaOutboundResponse } from '../contracts'
 import { authenticate } from '../crm-bridge/signature'
 import { canonical } from '../crm-bridge/webhooks'
 import { notify } from '../crm-bridge/events'
@@ -38,11 +38,23 @@ export async function medusa(app:FastifyInstance,{pool,config,streams}:Dependenc
     const {m,b,deduplicated} = await transaction(pool,async tx=>{
       await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[key])
       const {rows:[prior]} = await tx.query('SELECT * FROM chat_messages WHERE outbound_idempotency_key=$1',[key])
-      if (prior && prior.payload_hash!==hash) throw new ChatError(409,'IDEMPOTENCY_CONFLICT')
-      await tx.query(`INSERT INTO chat_customer_bindings
-        (medusa_customer_id,external_conversation_id,session_iat,allow_crm_history)
-        VALUES($1,$2,0,false) ON CONFLICT (medusa_customer_id) DO NOTHING`,[owner,conversationId(owner)])
-      const {rows:[b]} = await tx.query('SELECT * FROM chat_customer_bindings WHERE medusa_customer_id=$1 FOR UPDATE',[owner])
+      // Live hints may change between attempts. Replay the original hints for
+      // hash comparison, including messages accepted before hints were sent.
+      const {customer_hints:hints,...message} = data
+      if (prior && prior.payload_hash!==hash) {
+        const original = prior.context_json?.customer_hints
+        if (prior.payload_hash!==sha(canonical(original ? {...message,customer_hints:original} : message)))
+          throw new ChatError(409,'IDEMPOTENCY_CONFLICT')
+      }
+      const {rows:[b]} = await tx.query(`INSERT INTO chat_customer_bindings
+        (medusa_customer_id,external_conversation_id,session_iat,allow_crm_history,flow_crm_id,cus_code,verified_email,display_name)
+        VALUES($1,$2,0,false,$3,$4,$5,$6) ON CONFLICT (medusa_customer_id) DO UPDATE SET
+          flow_crm_id=COALESCE(chat_customer_bindings.flow_crm_id,EXCLUDED.flow_crm_id),
+          cus_code=COALESCE(chat_customer_bindings.cus_code,EXCLUDED.cus_code),
+          verified_email=COALESCE(chat_customer_bindings.verified_email,EXCLUDED.verified_email),
+          display_name=COALESCE(chat_customer_bindings.display_name,EXCLUDED.display_name)
+        RETURNING *`,
+        [owner,conversationId(owner),hints?.crm_id,hints?.cus_code,hints?.verified_email,outboundDisplayName(hints?.display_name)])
       if (prior) return {m:prior,b,deduplicated:true}
       const files = data.attachments.map(f=>({uploadId:randomUUID(),type:f.kind,originalUrl:f.url,mediaState:'ready',
         mimeType:f.mime_type,sizeBytes:f.size_bytes,fileName:f.file_name,width:f.width,height:f.height}))

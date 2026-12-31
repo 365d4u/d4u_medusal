@@ -33,7 +33,7 @@ test('Medusa direct send, scoped playback, mirror job and target window',async t
   const data = {idempotency_key:'test:1',medusa_customer_id:'alice',automation_origin:'order_progress_notice',text:'Ready',
     cards:[{type:'order',title:'Your order',description:'Finished',actions:[action]},
       {title:'Shipping',subtitle:'Next step'}],attachments:[video,image],
-    metadata:{stage:'finished'},customer_hints:{crm_id:'55',verified_email:'hint@example.test'}}
+    metadata:{stage:'finished'},customer_hints:{crm_id:'55',cus_code:'CUS003010',display_name:' Alice Chen ',verified_email:'hint@example.test'}}
   const post = (payload=data,key=secret,at=String(Math.floor(Date.now()/1000)))=>{
     const body = JSON.stringify(payload)
     return app.inject({url:'/internal/medusa/outbound-messages',method:'POST',payload:body,
@@ -62,7 +62,9 @@ test('Medusa direct send, scoped playback, mirror job and target window',async t
   const binding = async()=>(await sql("SELECT * FROM chat_customer_bindings WHERE medusa_customer_id='alice'"))[0]
   const row = async()=>(await sql('SELECT * FROM chat_messages WHERE id=$1',[id]))[0]
   const b = await binding()
-  assert.deepEqual([b.session_iat,b.allow_crm_history,b.verified_email,b.flow_crm_id,b.live_chat_crm_id],['0',false,null,null,null])
+  assert.deepEqual([b.session_iat,b.allow_crm_history,b.verified_email,b.flow_crm_id,b.live_chat_crm_id],['0',false,'hint@example.test','55',null])
+  assert.deepEqual([b.cus_code,b.display_name],['CUS003010','Alice Chen'])
+  assert.equal((await post({...data,customer_hints:{display_name:'New name'}})).json().deduplicated,true)
   assert.equal((await sql('SELECT * FROM chat_customer_bindings')).length,1)
   assert.equal((await row()).message_source,'medusa_outbound')
   assert.deepEqual(sent.map(e=>e.type),['message.upserted','unread.updated'])
@@ -108,7 +110,7 @@ test('Medusa direct send, scoped playback, mirror job and target window',async t
     assert.deepEqual(event,{
       schema_version:1,event_type:'operator.message.mirrored',external_event_id:headers['Idempotency-Key'],
       account_id:'live_chat_testing',external_conversation_id:info.conversation_id,external_message_id:info.external_message_id,
-      medusa_customer_id:'alice',crm_id:'55',cus_code:null,customer_profile:{display_name:'Customer',verified_email:'hint@example.test'},
+      medusa_customer_id:'alice',crm_id:'55',cus_code:'CUS003010',customer_profile:{display_name:'Alice Chen',verified_email:'hint@example.test'},
       automation_origin:'order_progress_notice',kind:'video',text:'Ready',occurred_at:stored.occurred_at.toISOString(),
       attachments:[
         {type:'video',mime_type:'video/mp4',url,file_name:'clip.mp4',size_bytes:16,expires_at:null},
@@ -213,6 +215,31 @@ test('Medusa direct send, scoped playback, mirror job and target window',async t
   const retry = JSON.parse(echoes[2].body)
   assert.equal(retry.crm_id,null)
   assert.equal(retry.cus_code,null)
+  await sql("UPDATE chat_customer_bindings SET merged_flow_crm_id='66',live_chat_crm_id='77' WHERE medusa_customer_id='alice'")
+  const logged = await binding()
+  assert.equal((await post({...data,customer_hints:{crm_id:'99',cus_code:'CUS99',display_name:'Other',verified_email:'other@example.test'}})).statusCode,200)
+  assert.deepEqual(await binding(),logged)
+  await sql("UPDATE chat_messages SET crm_mirror_status='pending' WHERE id=$1",[id])
+  await list.mirror_order_notice({messageId:id})
+  const merged = JSON.parse(echoes.at(-1).body)
+  assert.equal(merged.crm_id,'66')
+  assert.deepEqual(merged.customer_profile,{display_name:'Alice',verified_email:'alice@example.test'})
+  await sql("UPDATE chat_customer_bindings SET display_name='Customer',verified_email=null,cus_code=null,merged_flow_crm_id=null WHERE medusa_customer_id='alice'")
+  await sql("UPDATE chat_messages SET crm_mirror_status='pending' WHERE id=$1",[id])
+  await list.mirror_order_notice({messageId:id})
+  const fallback = JSON.parse(echoes.at(-1).body)
+  assert.equal(fallback.crm_id,'77')
+  assert.equal(fallback.cus_code,'CUS003010')
+  assert.deepEqual(fallback.customer_profile,{display_name:'Alice Chen',verified_email:'hint@example.test'})
+  const cold = {...data,idempotency_key:'cold',medusa_customer_id:'cold',customer_hints:{display_name:' Customer '}}
+  const coldId = (await post(cold)).json().message_id
+  assert.equal((await sql("SELECT display_name FROM chat_customer_bindings WHERE medusa_customer_id='cold'"))[0].display_name,null)
+  await list.mirror_order_notice({messageId:coldId})
+  assert.deepEqual(JSON.parse(echoes.at(-1).body).customer_profile,{verified_email:null})
+  assert.equal((await post({...cold,customer_hints:data.customer_hints})).json().deduplicated,true)
+  const [filled] = await sql("SELECT * FROM chat_customer_bindings WHERE medusa_customer_id='cold'")
+  assert.deepEqual([filled.flow_crm_id,filled.cus_code,filled.display_name,filled.verified_email,filled.session_iat,filled.allow_crm_history],
+    ['55','CUS003010','Alice Chen','hint@example.test','0',false])
   await sql('UPDATE chat_messages SET is_deleted=true WHERE id=$1',[id])
   assert.equal((await play()).statusCode,404)
   assert.equal((await preview('media',{key})).statusCode,404)

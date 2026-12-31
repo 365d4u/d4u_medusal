@@ -29,7 +29,7 @@ async function backend(site) {
   const f = await accountFixture(site,'test-only-medusa-secret')
   f.users[0].has_account = true
   f.deps.db = accountDatabase(site)
-  await site.query(`CREATE TABLE customer(id text,email text,has_account bool,deleted_at timestamptz,metadata jsonb);
+  await site.query(`CREATE TABLE customer(id text,email text,has_account bool,deleted_at timestamptz,metadata jsonb,first_name text,last_name text);
     INSERT INTO customer VALUES ('cus_account','pre@account.test',true);
     CREATE TABLE d4u_custom_order(customer_id text,deleted_at timestamptz,status text,medusa_order_id text);
     CREATE TABLE d4u_order(id text,customer_no text,deleted_at timestamptz,is_test bool,status text,
@@ -38,7 +38,7 @@ async function backend(site) {
     INSERT INTO "order" VALUES ('native','cus_account',null,false,'pending');
     INSERT INTO d4u_order VALUES ('order1',null,null,false,'active',null,'website_checkout','native');
     CREATE TABLE d4u_customer_profile(primary_medusa_customer_id text);
-    CREATE TABLE d4u_customer_identity(medusa_customer_id text,email_normalized text);
+    CREATE TABLE d4u_customer_identity(medusa_customer_id text,email_normalized text,status text,verified_at timestamptz);
     CREATE TABLE d4u_flow_customer_email(linked_customer_id text,email_normalized text);
     CREATE TABLE d4u_flow_order_staging(flow_email_normalized text,audit_bucket text);
     CREATE TABLE provider_identity(auth_identity_id text,deleted_at timestamptz,provider text,entity_id text);

@@ -2,7 +2,7 @@ import type { Task } from 'graphile-worker'
 import type { Pool, QueryResultRow } from 'pg'
 import { z } from 'zod'
 import type { Config } from '../config'
-import { crmOperatorMessageMirrored } from '../contracts'
+import { crmOperatorMessageMirrored, outboundDisplayName } from '../contracts'
 import { signature } from '../crm-bridge/signature'
 import { conversationId } from '../db/messages'
 
@@ -40,7 +40,7 @@ export function mirrorOrderNotice(pool:Pool,config:Config):Task {
         crm_id:fields.crm_id.safeParse(identity).data ?? null,
         cus_code:fields.cus_code.safeParse(m.cus_code ?? hints?.cus_code).data ?? null,
         customer_profile:{
-          display_name:profile.display_name.safeParse(m.display_name).data || 'Customer',
+          display_name:outboundDisplayName(m.display_name) ?? outboundDisplayName(hints?.display_name),
           verified_email:profile.verified_email.safeParse(m.verified_email ?? hints?.verified_email).data ?? null,
         },
         automation_origin:m.automation_origin,kind:attachments[0]?.type ?? 'text',text:m.text ?? null,

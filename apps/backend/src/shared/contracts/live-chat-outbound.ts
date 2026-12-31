@@ -47,7 +47,13 @@ const card = z.strictObject({
 const websiteCards = z.array(card.extend({
   type:z.string().max(80).optional(),description:z.string().max(500).optional(),
 }).refine(c=>c.subtitle==null || c.description===undefined || c.subtitle===c.description)).max(10)
+export function outboundDisplayName(value:unknown) {
+  const name = typeof value==='string' ? value.trim() : ''
+  return name && name.length<=200 && name!=='Customer' ? name : undefined
+}
+
 const hints = z.strictObject({
+  display_name:z.string().max(200).optional(),
   crm_id:inboundIdentity.crm_id.unwrap().optional(),cus_code:liveChatKey.max(64).optional(),verified_email:z.email().max(254).optional(),
 })
 // Extend the allowlist explicitly. Never forward arbitrary order snapshots.

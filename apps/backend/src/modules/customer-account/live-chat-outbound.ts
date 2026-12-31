@@ -2,7 +2,7 @@ import {loadBatchAnchor} from './stage-links'
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { Pool } from 'pg'
 import { z } from 'zod'
-import { chatNoticeToken, medusaOutboundRequest, medusaOutboundResponse, type MedusaOutboundRequest,
+import { outboundDisplayName, chatNoticeToken, medusaOutboundRequest, medusaOutboundResponse, type MedusaOutboundRequest,
   type ChatNoticeResponse } from '../../shared/contracts/live-chat-outbound'
 import { liveChatKey } from '../../shared/contracts/live-chat'
 import { enqueueWebsiteJob, websiteTransaction } from '../../worker/enqueue'
@@ -10,6 +10,8 @@ import type { Connection } from '../customization/store'
 import { resolveOrderRoot } from './customer-root'
 import { nativeProgressJoin } from './native-order-owner'
 import { snapshotMediaVisible } from './progress-notice-media'
+import { localChatDecision } from './chat-owner'
+import { accountDatabase } from './database'
 import { AccountError } from './errors'
 
 export const outboundTask = 'live_chat_outbound_dispatch'
@@ -123,6 +125,38 @@ export function chatEndpoint(path:'outbound-messages'|'notice-anchor',base=proce
   return url
 }
 
+// No login session exists for a delivery. Require durable mailbox proof in
+// addition to the same local owner decision used for Live Chat sessions.
+async function outboundHints(pool:Pool,id:string,explicit:MedusaOutboundRequest['customer_hints']) {
+  return accountDatabase(pool).run(work=>work.transaction(async tx=>{
+    await tx.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+    const {rows:[customer]} = await tx.query(`SELECT c.first_name,c.last_name,i.email_normalized,i.verified_at
+      FROM public.customer c LEFT JOIN public.d4u_customer_identity i
+        ON i.medusa_customer_id=c.id AND i.status='active' AND i.email_normalized=lower(btrim(c.email))
+      WHERE c.id=$1 AND c.deleted_at IS NULL AND c.has_account`,[id])
+    const email = customer?.email_normalized
+    const owner = email ? await localChatDecision(tx,{id,email}) : null
+    const profile = owner?.cus ? (await tx.query(
+      'SELECT display_name FROM public.d4u_customer_profile WHERE customer_no=$1',[owner.cus])).rows[0] : null
+    const display_name = outboundDisplayName(explicit?.display_name) ?? outboundDisplayName(profile?.display_name)
+      ?? outboundDisplayName([customer?.first_name,customer?.last_name].map(s=>s?.trim()).filter(Boolean).join(' '))
+    let verified_email = explicit?.verified_email
+    if (!verified_email && owner?.cus && customer.verified_at && z.email().max(254).safeParse(email).success && !email.includes('/')) {
+      const {rows:conflicts} = await tx.query(`SELECT 1 FROM public.d4u_customer_auth_identity
+        WHERE customer_id=$1 AND deleted_at IS NULL AND (email_verified IS NOT TRUE OR email_normalized IS DISTINCT FROM $2)
+        UNION ALL SELECT 1 FROM public.provider_identity p JOIN public.auth_identity a ON a.id=p.auth_identity_id
+        LEFT JOIN public.d4u_customer_credential_state s ON s.customer_id=$1
+        WHERE a.app_metadata->>'customer_id'=$1 AND a.deleted_at IS NULL AND p.deleted_at IS NULL
+          AND p.provider='customer-emailpass' AND (lower(btrim(p.entity_id)) IS DISTINCT FROM $2
+            OR s.password_verified_source IS DISTINCT FROM 'account_verified') LIMIT 1`,[id,email])
+      if (!conflicts.length) verified_email = email
+    }
+    const crm_id = explicit?.crm_id ?? owner?.local ?? undefined
+    const cus_code = explicit?.cus_code ?? liveChatKey.max(64).safeParse(owner?.cus).data
+    return crm_id || cus_code || verified_email || display_name ? {crm_id,cus_code,verified_email,display_name} : undefined
+  }))
+}
+
 export async function dispatchLiveChatOutbound(pool:Pool,payload:unknown,finalAttempt=false) {
   const {deliveryId:id} = z.strictObject({deliveryId:z.uuid()}).parse(payload)
   const {completeStage}:typeof import('./stage-mail')=require('./stage-mail')
@@ -155,6 +189,7 @@ export async function dispatchLiveChatOutbound(pool:Pool,payload:unknown,finalAt
         data.automation_origin!==row.automation_origin) throw Error()
     const secret = process.env.MEDUSA_INTERNAL_WEBHOOK_SECRET
     if (!secret || secret.trim().length<32) throw Error()
+    data.customer_hints = await outboundHints(pool,data.medusa_customer_id,data.customer_hints)
     const body = JSON.stringify(data)
     const at = String(Math.floor(Date.now()/1000))
     const response = await fetch(chatEndpoint('outbound-messages'),{method:'POST',redirect:'error',body,signal:AbortSignal.timeout(10000),

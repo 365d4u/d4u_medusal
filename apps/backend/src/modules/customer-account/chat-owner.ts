@@ -141,11 +141,17 @@ export async function chatOwner(db:AccountDatabase, actor:Actor, flow:(email:str
 }
 
 // Live Chat has no remote identity lookup. An uncertain local match grants no history.
+export async function localChatDecision(tx:Connection, actor:Actor) {
+  const result = await decision(tx,actor)
+  if (!result || result.cleared || (!result.local && result.mirrored)) return null
+  return result
+}
+
 export async function resolveLocalChatOwner(db:AccountDatabase, actor:Actor) {
   const result = await db.run(work=>work.transaction(async tx=>{
     await tx.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
-    return decision(tx,actor)
+    return localChatDecision(tx,actor)
   }))
-  if (!result || result.cleared || (!result.local && result.mirrored)) return null
+  if (!result) return null
   return {crm_id:result.local,cus_code:result.local ? result.cus : null}
 }

@@ -53,16 +53,19 @@ test('PG17 website outbox, dispatch and revocable notice links',async t=>{
   }
   await db.query(`CREATE TABLE d4u_order_progress_queue(order_id text,latest_chat_delivery_id text,status text,
       notified_at timestamptz,updated_at timestamptz);
-    CREATE TABLE customer(id text,email text,has_account bool,deleted_at timestamptz,metadata jsonb);
+    CREATE TABLE customer(id text,email text,has_account bool,deleted_at timestamptz,metadata jsonb,first_name text,last_name text);
     INSERT INTO customer VALUES ('alice','alice@example.test',true),('bob','bob@example.test',true);
     CREATE TABLE d4u_order(id text,customer_no text,deleted_at timestamptz,is_test bool,status text,
       detail_json jsonb,origin text,medusa_order_id text);
     CREATE TABLE "order"(id text,customer_id text,deleted_at timestamptz,is_draft_order bool,status text,metadata jsonb);
     INSERT INTO "order" VALUES ('ord','alice',null,false,'pending');
     INSERT INTO d4u_order VALUES ('order1',null,null,false,'active',null,'website_checkout','ord');
-    CREATE TABLE d4u_customer_profile(primary_medusa_customer_id text);
-    CREATE TABLE d4u_customer_identity(medusa_customer_id text,email_normalized text);
-    CREATE TABLE d4u_flow_customer_email(linked_customer_id text,email_normalized text);
+    CREATE TABLE d4u_customer_profile(primary_medusa_customer_id text,customer_no text,status text,version int,
+      merged_into_customer_no text,crm_id text,display_name text,audit_status text);
+    CREATE TABLE d4u_customer_credential_state(customer_id text,password_verified_source text);
+    CREATE TABLE d4u_flow_customer_staging(flow_cus_id text,crm_id text,audit_status text,merged_into_cus_id text);
+    CREATE TABLE d4u_customer_identity(medusa_customer_id text,email_normalized text,status text,verified_at timestamptz,id text,customer_no text);
+    CREATE TABLE d4u_flow_customer_email(linked_customer_id text,email_normalized text,email_status text,flow_cus_id text,crm_id text);
     CREATE TABLE d4u_flow_order_staging(flow_email_normalized text,audit_bucket text);
     CREATE TABLE d4u_customer_auth_identity(deleted_at timestamptz,email_normalized text,customer_id text,email_verified bool);
     CREATE TABLE provider_identity(auth_identity_id text,deleted_at timestamptz,provider text,entity_id text);
@@ -135,4 +138,23 @@ test('PG17 website outbox, dispatch and revocable notice links',async t=>{
   await execute(deleted.deliveryId)
   assert.equal((await getLiveChatDelivery(db,deleted.deliveryId)).status,'cancelled')
   assert.equal(requests.length,3)
+
+  await db.query(`INSERT INTO d4u_customer_profile VALUES ('bob','CUS003010','active',1,null,'55',' Bob Chen ','ok');
+    INSERT INTO d4u_customer_identity VALUES ('bob','bob@example.test','active',now(),'i','CUS003010')`)
+  const send = async (key,customer_hints)=>{
+    const {deliveryId} = await enqueue({idempotency_key:key,order_id:null,medusa_customer_id:'bob',customer_hints})
+    await execute(deliveryId)
+    const snapshot = (await db.query('SELECT payload_snapshot_json FROM d4u_live_chat_outbound_delivery WHERE id=$1',[deliveryId])).rows[0]
+    assert.deepEqual(snapshot.payload_snapshot_json.customer_hints,customer_hints)
+    return JSON.parse(requests.at(-1).body).customer_hints
+  }
+  status = 200
+  const ids = {crm_id:'55',cus_code:'CUS003010'}
+  assert.deepEqual(await send('verified'),{...ids,display_name:'Bob Chen',verified_email:'bob@example.test'})
+  await db.query("UPDATE d4u_customer_identity SET verified_at=null; UPDATE d4u_customer_profile SET display_name=' Customer '")
+  assert.deepEqual(await send('unverified'),ids)
+  await db.query("UPDATE customer SET first_name=' Bob ',last_name=' Lee '; UPDATE d4u_customer_identity SET verified_at=now(); INSERT INTO d4u_customer_auth_identity VALUES(null,'bob@example.test','bob',false)")
+  assert.deepEqual(await send('fallback',{crm_id:'77',display_name:'Customer'}),{...ids,crm_id:'77',display_name:'Bob Lee'})
+  await db.query("DELETE FROM d4u_customer_auth_identity; UPDATE d4u_customer_profile SET crm_id='0'")
+  assert.deepEqual(await send('invalid'),{display_name:'Bob Lee'})
 })

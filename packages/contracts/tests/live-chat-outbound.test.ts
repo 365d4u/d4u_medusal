@@ -9,6 +9,9 @@ const data = {medusa_customer_id:'cus_01',automation_origin:'order_progress_noti
 
 test('Medusa outbound limits, strictly controlled media and no arbitrary metadata',()=>{
   const parse = (extra:object)=>medusaOutboundRequest.safeParse({...data,...extra}).success
+  assert.ok(parse({text:'Hi',customer_hints:{crm_id:'55'}}))
+  assert.ok(parse({text:'Hi',customer_hints:{display_name:'Alice'}}))
+  assert.ok(!parse({text:'Hi',customer_hints:{display_name:'x'.repeat(201)}}))
   assert.ok(parse({attachments:Array(20).fill(file)}))
   assert.ok(parse({text:'a'.repeat(16000)}))
   for (const extra of [{},{text:' '},{text:'a'.repeat(16001)},{attachments:Array(21).fill(file)},

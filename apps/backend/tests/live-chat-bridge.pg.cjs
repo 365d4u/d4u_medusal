@@ -26,7 +26,8 @@ test('website and chat databases communicate over signed HTTP with a separate CR
   const migration = new Migration20261229220000(null,null)
   await migration.up()
   for (const sql of migration.getQueries()) await site.query(String(sql))
-  await site.query(`CREATE TABLE customer(id text,email text,has_account bool,deleted_at timestamptz);
+  await site.query(`CREATE TABLE customer(id text,email text,has_account bool,deleted_at timestamptz,first_name text,last_name text);
+    CREATE TABLE d4u_customer_identity(medusa_customer_id text,email_normalized text,status text,verified_at timestamptz);
     INSERT INTO customer VALUES ('customer_1','owner@example.test',true,null)`)
   const events = []
   const receivedHeaders = []
@@ -57,7 +58,8 @@ test('website and chat databases communicate over signed HTTP with a separate CR
   const link = await resolveChatNotice(site,notice.path.split('/').at(-1),'customer_1')
   assert.equal(link.message_id,record.chat_message_id)
   assert.equal((await chat.query('SELECT id FROM chat_messages')).rows[0].id,link.message_id)
-  // Lost acknowledgment after chat commit. Graphile replays only the delivery ID.
+  // Lost acknowledgment after chat commit. Re-resolve hints without duplicating the message.
+  await site.query("UPDATE customer SET first_name='Alice',last_name='Chen'")
   await site.query("UPDATE d4u_live_chat_outbound_delivery SET status='sending' WHERE id=$1",[deliveryId])
   await site.query("SELECT graphile_worker.add_job('live_chat_outbound_dispatch',$1::json)",[{deliveryId}])
   await dispatch()
@@ -72,6 +74,7 @@ test('website and chat databases communicate over signed HTTP with a separate CR
   assert.equal(receivedHeaders[0]['idempotency-key'],events[0].external_event_id)
   assert.equal(events[0].external_message_id,record.chat_external_message_id)
   assert.equal('message' in events[0],false)
+  assert.deepEqual(events[0].customer_profile,{display_name:'Alice Chen',verified_email:null})
   assert.equal(events[0].kind,'text')
   assert.deepEqual(events[0].attachments,[])
   assert.equal('cards' in events[0],false)
