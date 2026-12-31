@@ -62,7 +62,7 @@ async function requireUploadSlot(db:Connection,id:string,bucket:OrderStageMediaB
 }
 
 async function audit(db:Connection,id:string,actor:Actor,suffix:''|'/versions'|'/versions/visibility'|'/presign'|'/:mediaId',
-  details:{stage_bucket:string,version_no:number,media_id?:string,is_visible?:boolean,upload_binding?:string,updated_count?:number,total_count?:number},deleting=false) {
+  details:{stage_bucket:string,version_no:number,media_id?:string,deleted_digest?:string,is_visible?:boolean,upload_binding?:string,updated_count?:number,total_count?:number},deleting=false) {
   const method = deleting?'DELETE':suffix==='/:mediaId'||suffix==='/versions/visibility'?'PATCH':'POST'
   const route = '/admin/unified-orders/:id/stage-media'+suffix
   await db.query(`INSERT INTO public.d4u_staff_audit_log
@@ -189,7 +189,9 @@ export async function deleteOrderStageMedia(work:AccountWork,id:string,mediaId:s
     const {rows:[media]} = await db.query<Media>(`DELETE FROM public.d4u_order_stage_media
       WHERE order_id=$1 AND id=$2 AND gallery_kind=$3 RETURNING ${mediaColumns}`,[id,mediaId,group.bucket])
     if (!media) throw new AccountError(404,'STAGE_MEDIA_NOT_FOUND')
-    await audit(db,id,actor,'/:mediaId',{stage_bucket:group.bucket,version_no:media.version_no,media_id:mediaId},true)
+    // Keep the digest even when a later revision rebinds the source receipt.
+    const deleted_digest = /\/([a-f0-9]{64})\.[a-z0-9]+$/i.exec(media.media_url)?.[1].toLowerCase()
+    await audit(db,id,actor,'/:mediaId',{stage_bucket:group.bucket,version_no:media.version_no,media_id:mediaId,deleted_digest},true)
     return {media}
   })
 }

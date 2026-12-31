@@ -4,9 +4,8 @@ import { z } from 'zod'
 import { enqueueWebsiteJob, websiteTransaction } from '../../worker/enqueue'
 import { PRIORITY_LOW } from '../../worker/priorities'
 import { log } from '../../worker/runtime'
-import { MediaHttpError, RecycleBinError, enabled, pds, prefix, processor, recent, setting } from './client'
+import { MediaHttpError, RecycleBinError, enabled, fileSchema, locateSource, pds, prefix, processor, recent, setting } from './client'
 import { activeReceipt, commitStage, guard, internalFile, skipInternalFile } from './commit'
-import { deletedRevision, pastRevisionWindow } from './versioning'
 import { loadStages } from '../../modules/customer-account/pds-order-media-plan'
 
 export function pdsCron():CronItem[] {
@@ -55,9 +54,10 @@ async function scan(db:Pool) {
           const moved = prev && (prev.order_no!==order || prev.stage_bucket!==stage || prev.media_kind!==kind)
           if (!moved && prev?.last_error==='pds_recycle_bin' && prev.pds_sha1===file.content_hash &&
             prev.pds_revision_id===(file.revision_id ?? null) && +prev.source_updated_at===Date.parse(file.updated_at)) return false
-          // Re-evaluate legacy cross-order blocks only when the source is seen again.
-          const retryShared = prev?.status==='needs_review' && prev.last_error==='shared_content'
-          if (!moved && !retryShared && prev?.pds_sha1===file.content_hash && !['skipped_ineligible','skipped_protected'].includes(prev.status)) return false
+          // Re-evaluate legacy review blocks only when the source is seen again.
+          const retryReview = prev?.status==='needs_review' && [null,'shared_content','receipt_changed',
+            'needs_review_capacity','needs_review_version','needs_review_rework','needs_review_hidden_stage'].includes(prev.last_error)
+          if (!moved && !retryReview && prev?.pds_sha1===file.content_hash && !['skipped_ineligible','skipped_protected'].includes(prev.status)) return false
           // A converted duplicate remains terminal until the source changes.
           if (!moved && prev?.pds_sha1===file.content_hash && prev.r2_sha256 &&
             ['skipped_protected_admin_stage','same_order_duplicate'].includes(prev.last_error) &&
@@ -65,15 +65,10 @@ async function scan(db:Pool) {
           // Shared backfill receipts can be committed without a unique stage_media_id.
           // Keep them frozen even after the first scan changes committed to needs_review.
           const published = prev && (prev.stage_media_id!=null || prev.status==='committed' || prev.committed_url!=null)
-          const state = moved && published ? undefined : (await loadStages(tx,[order]))(order,stage)
-          const missing = prev?.stage_media_id && !state?.media.some(m=>m.id===prev.stage_media_id)
-          const revision = missing && prev.committed_url && prev.committed_stamp && prev.pds_sha1!==file.content_hash &&
-            pastRevisionWindow(Date.parse(file.updated_at),prev.source_updated_at?.getTime())
-          let {status,reason} = review ? {status:'needs_review',reason:'needs_review_rework'}
-            : missing && !revision
-              ? {status:'needs_review',reason:'receipt_changed'}
-              : guard(state,new Date(file.updated_at)) ?? {status:'pending',reason:null}
-          if (moved && (published || status!=='pending')) {
+          const crossOrder = moved && prev.order_no!==order
+          const state = crossOrder && published ? undefined : (await loadStages(tx,[order]))(order,stage)
+          let {status,reason} = guard(state) ?? {status:'pending',reason:null}
+          if (moved && ((crossOrder && published) || status!=='pending')) {
             await tx.query("UPDATE d4u_pds_media_file SET status='needs_review',last_error='source_moved',updated_at=now() WHERE generation=$1",[prev.generation])
             await queueCommit(tx,prev)
             return false
@@ -95,14 +90,15 @@ async function scan(db:Pool) {
              source_created_at,source_updated_at,media_kind,status,last_error)
             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
             ON CONFLICT(drive_id,pds_file_id) DO UPDATE SET
+              stage_media_id=CASE WHEN d4u_pds_media_file.stage_bucket=$4 THEN d4u_pds_media_file.stage_media_id END,
               order_no=excluded.order_no,stage_bucket=excluded.stage_bucket,media_kind=excluded.media_kind,
               pds_revision_id=excluded.pds_revision_id,pds_sha1=excluded.pds_sha1,original_name=excluded.original_name,
               version_hint=excluded.version_hint,source_created_at=excluded.source_created_at,source_updated_at=excluded.source_updated_at,
               status=excluded.status,generation=excluded.generation,updated_at=now(),last_error=excluded.last_error,
               retries=0,processor_job_id=null,processor_slot=null,r2_key=null,r2_sha256=null,bytes=null,width=null,height=null,duration_ms=null
             WHERE d4u_pds_media_file.generation=$14
-            RETURNING generation`,[drive,file.file_id,order,stage,file.revision_id,file.content_hash,file.name,hint,
-              file.created_at,file.updated_at,kind,status,status==='pending' && revision ? deletedRevision : reason,prev?.generation])
+            RETURNING generation`,[drive,file.file_id,order,stage,file.revision_id,file.content_hash,file.name,review?'rework':hint,
+              file.created_at,file.updated_at,kind,status,reason,prev?.generation])
           if (!row) throw Error('Concurrent PDS insert')
           if (status!=='pending') {
             if (prev && ['pending','processing'].includes(prev.status)) await queueCommit(tx,prev)
@@ -177,8 +173,10 @@ async function advance(db:Pool, f:Ref, poll:boolean, remaining:number) {
     if (info.content_hash?.toLowerCase()!==row.pds_sha1) throw new MediaValidationError('pds_sha1_mismatch')
     if (info.name!==row.original_name) throw new MediaValidationError('pds_name_mismatch')
     if (row.pds_revision_id && info.revision_id!==row.pds_revision_id) throw new MediaValidationError('pds_revision_mismatch')
+    return info
   }
   let reply
+  let rework = false
   if (!poll) {
     // The named dispatch queue serializes submissions. Stop counting at the third live job.
     const live = await db.query(`SELECT 1 FROM d4u_pds_media_file WHERE status='processing'
@@ -200,7 +198,19 @@ async function advance(db:Pool, f:Ref, poll:boolean, remaining:number) {
   } else {
     reply = await processor('/jobs/'+row.processor_slot+'/'+row.processor_job_id)
     if (!reply.ok || reply.job_id!==row.processor_job_id || reply.slot!==row.processor_slot) throw Error()
-    if (reply.status==='completed') await source()
+    if (reply.status==='completed') {
+      // A manual requeue can bypass scanning. Check the live path before publishing.
+      const info = await source()
+      const target = !info.trashed && await locateSource(f.drive,fileSchema.parse(info))
+      if (!target || target.order!==row.order_no || target.stage!==row.stage_bucket || target.kind!==row.media_kind) {
+        return websiteTransaction(db,async tx=>{
+          const changed = await tx.query(`UPDATE d4u_pds_media_file SET status='needs_review',last_error='source_moved',
+            processor_slot=NULL,processor_job_id=NULL,updated_at=now() WHERE `+identity+" AND status='processing'",args)
+          if (changed.rowCount) await queueCommit(tx,row)
+        })
+      }
+      rework = target.review
+    }
   }
   await websiteTransaction(db,async tx=>{
     if (!(await tx.query('SELECT 1 FROM d4u_pds_media_file WHERE '+identity+' AND status=$4 FOR UPDATE',[...args,expected])).rowCount) return
@@ -213,7 +223,7 @@ async function advance(db:Pool, f:Ref, poll:boolean, remaining:number) {
     if (reply.status!=='completed') {
       const code = reply.status==='running'?'poll_timeout':reply.code==='invalid_media'?'invalid_media':'processing_failed'
       if (code==='processing_failed' && row.retries<2) {
-        await tx.query("UPDATE d4u_pds_media_file SET status='pending',retries=retries+1,last_error=$4,updated_at=now() WHERE "+identity,[...args,row.last_error===deletedRevision ? deletedRevision : code])
+        await tx.query("UPDATE d4u_pds_media_file SET status='pending',retries=retries+1,last_error=$4,updated_at=now() WHERE "+identity,[...args,code])
         return queueFile(tx,{...f,count:0})
       }
       await tx.query("UPDATE d4u_pds_media_file SET status='failed',last_error=$4,updated_at=now() WHERE "+identity,[...args,code])
@@ -223,8 +233,9 @@ async function advance(db:Pool, f:Ref, poll:boolean, remaining:number) {
     const ext = row.media_kind==='image'?'webp':'mp4'
     if (a.r2_key!==[prefix(),row.stage_bucket,a.sha256.slice(0,2),a.sha256+'.'+ext].join('/')) throw Error()
     await tx.query(`UPDATE d4u_pds_media_file SET status='processed',r2_key=$4,r2_sha256=$5,bytes=$6,
-      width=$7,height=$8,duration_ms=$9,updated_at=now(),last_error=$10 WHERE `+identity,
-      [...args,a.r2_key,a.sha256,a.bytes,a.width,a.height,a.duration_ms,row.last_error===deletedRevision ? deletedRevision : null])
+      width=$7,height=$8,duration_ms=$9,updated_at=now(),last_error=NULL,
+      version_hint=CASE WHEN $10 THEN 'rework' ELSE version_hint END WHERE `+identity,
+      [...args,a.r2_key,a.sha256,a.bytes,a.width,a.height,a.duration_ms,rework])
     await queueCommit(tx,row)
   })
 }

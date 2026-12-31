@@ -33,7 +33,7 @@ type Order = {id:string,order_no:string,fulfillment_mode:'standard'|'bespoke'}
 type Media = {id:string,order_id:string|null,order_no:string,source_system:string,source_report_id:string,
   media_url:string,media_type:string,version_no:number,stage_version_id:string|null,is_visible:boolean,
   sort_order:number,captured_at:Date|null,created_at:Date,updated_at:string,gallery_kind:Stage}
-type Version = {id:string,order_id:string,stage_bucket:Stage,version_no:number,updated_at:string}
+type Version = {revision_note?:string|null,id:string,order_id:string,stage_bucket:Stage,version_no:number,updated_at:string}
 export type StageState = {order:Order,stage:Stage,media:Media[],versions:Version[]}
 type Planned = PdsObject & {source_report_id:string,source_updated_at:string|null,source_created_at?:string,
   source_revision_hash:string}
@@ -78,7 +78,7 @@ export async function loadStages(db:Connection,numbers:string[]) {
     source_report_id,media_url,media_type,version_no,stage_version_id,is_visible,sort_order,captured_at,created_at,
     extract(epoch FROM updated_at)::text updated_at,gallery_kind FROM public.d4u_order_stage_media
     WHERE order_id=ANY($1::text[]) OR upper(btrim(order_no))=ANY($2::text[]) ORDER BY id`,[ids,numbers])
-  const {rows:versions} = await db.query<Version>(`SELECT id,order_id,stage_bucket,version_no,
+  const {rows:versions} = await db.query<Version>(`SELECT id,order_id,stage_bucket,version_no,revision_note,
     extract(epoch FROM updated_at)::text updated_at FROM public.d4u_order_stage_version
     WHERE order_id=ANY($1::text[]) ORDER BY version_no,id`,[ids])
   return (number:string,stage:Stage):StageState|undefined=>{
@@ -100,12 +100,10 @@ export function protection({media}:StageState) {
   if (media.some(otherSource)) return 'skipped_existing_other_source'
 }
 
-// The worker checks the admin cutoff per source and freezes protected versions.
+// Workers freeze individual versions.
 // Keep the signed manifest API's whole-stage guard unchanged.
 export function workerProtection(state:StageState) {
-  const admin = state.media.some(m=>m.source_system==='website_admin')
   if (state.media.some(m=>m.source_system!=='website_admin' && otherSource(m))) return 'skipped_existing_other_source'
-  if (!admin && state.media.some(m=>!m.is_visible && m.source_system===mirroredMediaSource)) return 'needs_review_hidden_stage'
 }
 
 function ordinal(label:string) {
@@ -175,11 +173,12 @@ export function decide(state:StageState|undefined,group:Candidate[],actor_id:str
   const counts = new Map<number,number>()
   for (const m of media) {
     const r2_key = m.media_url.slice(orderStageMediaOrigin.length+1)
-    if (!orderStageMediaCommitRequest.safeParse({stage_bucket:stage,version_no:m.version_no,
+    if (!workerVersions && !orderStageMediaCommitRequest.safeParse({stage_bucket:stage,version_no:m.version_no,
       media_type:m.media_type,media_url:m.media_url,r2_key,is_visible:true}).success)
       return {...result,status:'needs_review_existing_legacy_media'}
     // Canonical keys end in /<sha256>.<ext>. Deduplicate across all versions and extensions.
-    existing.add(r2_key.slice(r2_key.lastIndexOf('/')+1,r2_key.lastIndexOf('.')))
+    const digest = /\/([a-f0-9]{64})\.[a-z0-9]+$/i.exec(m.media_url)?.[1]
+    if (digest) existing.add(digest.toLowerCase())
     counts.set(m.version_no,(counts.get(m.version_no)??0)+1)
   }
   if (workerVersions && !replace_ids.length) {
@@ -195,8 +194,8 @@ export function decide(state:StageState|undefined,group:Candidate[],actor_id:str
     ? group.map(row=>({...row,source_created_at:row.source_updated_at ?? row.source_created_at}))
     : group)
   // Check timestamps on the full batch, including an initial draft already online.
-  let ambiguous = conflictingRanks(groups) ||
-    versions.some(v=>!state.media.some(m=>m.version_no===v.version_no) && v.version_no!==1) ||
+  let ambiguous = !workerVersions && (conflictingRanks(groups) ||
+    versions.some(v=>!state.media.some(m=>m.version_no===v.version_no) && v.version_no!==1)) ||
     state.media.some(m=>m.stage_version_id && !versions.some(v=>v.id===m.stage_version_id && v.version_no===m.version_no))
   for (const {rank,rows} of groups) {
     // Only a net addition consumes a version. Unmarked backfills stay on the latest version.

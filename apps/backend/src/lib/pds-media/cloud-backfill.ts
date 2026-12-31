@@ -1,8 +1,7 @@
-import { createHash } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { Pool, PoolClient } from 'pg'
 import { z } from 'zod'
-import { decide, loadStages, protection, snapshot } from '../../modules/customer-account/pds-order-media-plan'
+import { loadStages, workerProtection, snapshot } from '../../modules/customer-account/pds-order-media-plan'
 import { orderStageMediaKey, orderStageMediaMaxBytes, type OrderStageMediaBucket } from '../../shared/contracts'
 import { websiteTransaction } from '../../worker/enqueue'
 import { classify, mediaType, orderNumber, skipFinishedFolder } from './classifier'
@@ -13,7 +12,7 @@ import { pdsMime } from '../pds-order-media-storage'
 type Kind = 'stages'|'finished'
 type Source = {
   drive:string, order:string, stage:OrderStageMediaBucket, kind:'image'|'video',
-  file:z.infer<typeof fileSchema>, hint:string|null, review:boolean
+  file:z.infer<typeof fileSchema>, hint:string|null
 }
 type Options = {months:string[], kinds:Kind[], concurrency:number, limitOrders?:number, recover?:string, apply:boolean}
 // The CLI must call this export before recovery so an older build cannot silently run a whole month.
@@ -96,18 +95,18 @@ async function scan(month:string,kind:Kind,selected:Set<string>,limit:number,pau
           if (row.type!=='folder') continue
           const no = orderNumber(name)
           if (!no) {
-            if (finished && depth===0) next.push({id:file_id,dirs:[]})
+            if (finished && depth===0) next.push({id:file_id,dirs:[],review:/返|重做|补发|rework/i.test(name)})
             continue
           }
           if (finished && !/^CD\d{2,4}[A-Z]{3}\d{3,6}$/.test(no)) continue
           if (recover && !recover.startsWith(no+':')) continue
           if (!selected.has(no) && selected.size>=limit) continue
           selected.add(no)
-          next.push({id:file_id,order:no,dirs:[],review:finished && /返|重做|补发|rework/i.test(name)})
+          next.push({id:file_id,order:no,dirs:[],review:review || finished && /返|重做|补发|rework/i.test(name)})
           continue
         }
         if (row.type==='folder') {
-          if (!skipFinishedFolder(name)) next.push({id:file_id,order,dirs:[...dirs,name],review})
+          if (!skipFinishedFolder(name)) next.push({id:file_id,order,dirs:[...dirs,name],review:review || (finished && /返|重做|补发|rework/i.test(name))})
           continue
         }
         const media = mediaType(name)
@@ -118,7 +117,7 @@ async function scan(month:string,kind:Kind,selected:Set<string>,limit:number,pau
         const file = fileSchema.parse(row)
         if (files.has(file_id)) throw Error('Repeated source')
         if (recover && order+':'+result.stage!==recover) continue
-        files.set(file_id,{drive,order,file,kind:media,review:!!review,hint:result.version_hint,
+        files.set(file_id,{drive,order,file,kind:media,hint:review?'rework':result.version_hint,
           stage:(finished?'finished':result.stage) as OrderStageMediaBucket})
       }
     })
@@ -173,12 +172,6 @@ export function isStandardRecoveryReceipt(row:Pick<Receipt,'drive_id'|'status'|'
     row.stage_media_id===null && row.committed_url===null
 }
 
-// A failed live overwrite can clear the output while retaining its published link.
-function retainedDigest(row:Receipt) {
-  if (row.r2_sha256 && /^[a-f0-9]{64}$/.test(row.r2_sha256)) return row.r2_sha256
-  return row.committed_url?.match(/\/([a-f0-9]{64})\.(?:webp|mp4)$/)?.[1]
-}
-
 function groupBy<T>(items:T[],key:(item:T)=>string) {
   const groups = new Map<string,T[]>()
   for (const item of items) {
@@ -206,11 +199,10 @@ async function inspect(db:Pool|PoolClient,files:Source[],lock=false,recover?:str
     const state = lookup(order,stage)
     const skip = (reason:string)=>({reason,pending:[] as Source[],stamp:''})
     if (!state || (recover && (state.order.fulfillment_mode!=='standard' || key(group[0])!==recover))) return skip('ineligible_order')
-    const guard = protection(state)
+    const guard = workerProtection(state)
     if (guard==='skipped_existing_other_source' && stage==='finished' &&
       state.media.some(m=>m.source_system==='legacy_shipping_media')) return skip('skipped_existing_legacy_media')
     if (guard) return skip(guard)
-    if (group.some(f=>f.review)) return skip('needs_review_rework')
     const prior = stages.get(key(group[0])) ?? []
     if (prior.some(r=>['pending','processing','processed'].includes(r.status))) return skip('live_in_progress')
     const active = prior.filter(r=>activeReceipt(state,r))
@@ -220,13 +212,11 @@ async function inspect(db:Pool|PoolClient,files:Source[],lock=false,recover?:str
       const row = identities.get(f.drive+':'+f.file.file_id)
       if (!row && covered.has(f.file.content_hash)) continue
       if (row) {
-        if (row.order_no!==order || row.stage_bucket!==stage || row.media_kind!==f.kind ||
-          (row.source_updated_at && row.source_updated_at>new Date(f.file.updated_at))) return skip('needs_review_version')
+        if (row.order_no!==order || (row.source_updated_at && row.source_updated_at>new Date(f.file.updated_at))) continue
         // Do not resurrect a deleted item just because its unchanged source still exists.
-        if (row.status==='committed' && row.pds_sha1===f.file.content_hash) continue
+        if (row.stage_bucket===stage && row.pds_sha1===f.file.content_hash && (row.status==='committed' ||
+          row.last_error==='same_order_duplicate' || (row.r2_sha256 && row.last_error==='skipped_protected_admin_stage'))) continue
         if (!row.stage_media_id && !row.committed_url && covered.has(f.file.content_hash)) continue
-        if (row.stage_media_id && !state.media.some(m=>m.id===row.stage_media_id && m.media_url===row.committed_url &&
-          m.updated_at===row.committed_stamp && m.source_system==='pds_order_media')) return skip('needs_review_version')
       }
       pending.push(f)
       covered.add(f.file.content_hash)
@@ -238,34 +228,7 @@ async function inspect(db:Pool|PoolClient,files:Source[],lock=false,recover?:str
       if (blocked.size!==pending.length || pending.some(f=>blocked.get(f.file.file_id)!==f.file.content_hash))
         return skip('recovery_mismatch')
     }
-    // Before conversion the output digest is unknown. Count distinct additions conservatively,
-    // projecting linked overwrites as retained. commitVerified repeats decide with actual digests.
-    const changed = new Set(pending.map(f=>f.drive+':'+f.file.file_id))
-    const retained = active.filter(r=>!changed.has(r.drive_id+':'+r.pds_file_id))
-    const candidates = [
-      ...retained.map(r=>({order_no:order,stage,media_type:r.media_kind,source_file_id:r.pds_file_id,
-        source_revision_id:null,content_sha256:retainedDigest(r),byte_size:Number(r.bytes),version_hint:r.version_hint,
-        source_created_at:r.source_created_at?.toISOString(),source_updated_at:r.source_updated_at?.toISOString()})),
-      ...pending.map(({file,drive,kind,hint})=>{
-        const old = identities.get(drive+':'+file.file_id)
-        return {order_no:order,stage,media_type:kind,source_file_id:file.file_id,source_revision_id:file.revision_id??null,
-          content_sha256:old?.stage_media_id ? retainedDigest(old) : createHash('sha256').update(file.file_id).digest('hex'),
-          byte_size:old?.stage_media_id ? Number(old.bytes) : 1,version_hint:hint,
-          source_created_at:file.created_at,source_updated_at:file.updated_at}
-      })
-    ]
-    // Use a sibling's size for duplicate content, or a preflight-only placeholder.
-    const sizes = new Map(candidates.filter(c=>c.byte_size>0).map(c=>[c.content_sha256,c.byte_size]))
-    const projected:Parameters<typeof decide>[1] = []
-    for (const candidate of candidates) {
-      const {content_sha256} = candidate
-      if (!content_sha256) return skip('needs_review_version')
-      projected.push({...candidate,content_sha256,byte_size:candidate.byte_size || sizes.get(content_sha256) || 1})
-    }
-    const decision = decide(state,projected,'pds_worker')
-    if (!decision.plan && decision.status!=='already_committed') return skip(decision.status)
-    if (decision.plan?.replace_ids.length && prior.some(r=>['failed','needs_review'].includes(r.status) &&
-      !changed.has(r.drive_id+':'+r.pds_file_id))) return skip('needs_review_incomplete')
+    // Only the verified output reveals net additions. Allocate under the order lock.
     return {reason:'ready',pending,stamp:JSON.stringify([state.order.id,snapshot(state),prior.map(r=>[r.generation,r.status])])}
   }
 }
@@ -288,13 +251,14 @@ async function publish(db:Pool,group:Source[],stamp:string,outputs:Map<Source,Ou
          source_created_at,source_updated_at,media_kind,status,r2_key,r2_sha256,bytes,width,height,duration_ms)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'processed',$12,$13,$14,$15,$16,$17)
         ON CONFLICT(drive_id,pds_file_id) DO UPDATE SET
-          pds_revision_id=excluded.pds_revision_id,pds_sha1=excluded.pds_sha1,original_name=excluded.original_name,
+          stage_media_id=CASE WHEN d4u_pds_media_file.stage_bucket=$4 THEN d4u_pds_media_file.stage_media_id END,
+          stage_bucket=excluded.stage_bucket,media_kind=excluded.media_kind,pds_revision_id=excluded.pds_revision_id,pds_sha1=excluded.pds_sha1,original_name=excluded.original_name,
           version_hint=excluded.version_hint,source_created_at=excluded.source_created_at,
           source_updated_at=excluded.source_updated_at,status='processed',generation=excluded.generation,
           updated_at=now(),last_error=null,retries=0,processor_job_id=null,processor_slot=null,
           r2_key=excluded.r2_key,r2_sha256=excluded.r2_sha256,bytes=excluded.bytes,
           width=excluded.width,height=excluded.height,duration_ms=excluded.duration_ms
-        WHERE d4u_pds_media_file.order_no=$3 AND d4u_pds_media_file.stage_bucket=$4
+        WHERE d4u_pds_media_file.order_no=$3
           AND d4u_pds_media_file.status NOT IN ('pending','processing','processed')
         RETURNING generation`,[drive,file.file_id,order,stage,file.revision_id,file.content_hash,file.name,hint,
           file.created_at,file.updated_at,kind,a.r2_key,a.sha256,a.bytes,a.width,a.height,a.duration_ms])
@@ -304,7 +268,9 @@ async function publish(db:Pool,group:Source[],stamp:string,outputs:Map<Source,Ou
     await commitVerified(tx,{order_no:order,stage_bucket:stage},verified,'backfill')
     const saved = await tx.query(`SELECT generation FROM d4u_pds_media_file
       WHERE order_no=$1 AND stage_bucket=$2 AND generation=ANY($3::uuid[])
-      AND ((status='committed' AND committed_url IS NOT NULL AND committed_stamp IS NOT NULL)
+      AND ((status='needs_review' AND last_error IN ('needs_review_ownership','invalid_candidate'))
+        OR (status='skipped_protected' AND last_error='skipped_protected_admin_stage')
+        OR (status='committed' AND committed_url IS NOT NULL AND committed_stamp IS NOT NULL)
         OR (status='skipped_ineligible' AND last_error='same_order_duplicate'))`,[order,stage,[...verified]])
     if (saved.rowCount!==verified.size) throw Error('Incomplete stage')
     return 'committed'

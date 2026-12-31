@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { classify } from '../src/lib/pds-media/classifier'
-import { allocateVersions, pastRevisionWindow, protectedByAdmin, stageDigests } from '../src/lib/pds-media/versioning'
+import { allocateVersions, pastRevisionWindow, stageDigests } from '../src/lib/pds-media/versioning'
 import { decide, type StageState } from '../src/modules/customer-account/pds-order-media-plan'
 
 const no = 'CD26DEC1586'
@@ -16,6 +16,7 @@ const state = (...rows:StageState['media']):StageState=>({
   order:{id:no,order_no:no,fulfillment_mode:'bespoke'},stage:'sketch',versions:[],media:rows,
 })
 const file = (id:string,seconds:number,stage_media_id:string|null=null,version_hint:string|null=null)=>({
+  media_kind:'image',committed_url:stage_media_id?media(stage_media_id,1).media_url:null,committed_stamp:String(start/1000),
   status:'processed',r2_sha256:id,source_updated_at:date(seconds),stage_media_id,version_hint,
 })
 
@@ -49,15 +50,12 @@ test('relative folders and filename labels are recognized only below the order',
   assert.equal(classify(no,'改稿/工艺单.jpg').decision,'blocked')
 })
 
-test('admin anchor includes hidden rows and freezes the entire mixed version',()=>{
+test('hidden admin rows freeze the entire mixed version and preserve the new batch',()=>{
   const s=state(media('a',1,'website_admin',false),media('b',1))
-  assert.equal(protectedByAdmin(s,null),true)
-  assert.equal(protectedByAdmin(s,date(3600)),true)
-  assert.equal(protectedByAdmin(s,date(3600.001)),false)
   assert.ok(stageDigests(s).has('a'.repeat(64)))
   s.media[1].captured_at=date(3601)
   const plan=allocateVersions(s,[],[file('x',3602,'b'),file('y',3603),file('z',7204)])
-  assert.deepEqual([...plan!.versions.values()],[2,2,3])
+  assert.deepEqual([...plan!.versions.values()],[2,2,2])
   assert.equal(plan!.replacements.size,0)
 })
 
@@ -66,11 +64,11 @@ test('late linked overwrites group, exact boundary stays in place, higher rank a
   const plan=allocateVersions(s,[],[file('y',3602,'b'),file('x',3601,'a'),file('z',3600,'c'),file('d',3603,null,'改2')])
   assert.deepEqual([...plan!.versions],[['x',2],['y',2],['d',3]])
   assert.deepEqual([...plan!.replacements],['c'])
-  assert.equal(allocateVersions(s,[],[file('x',-1,'a')]),undefined)
-  assert.equal(allocateVersions(s,[],[file('x',1,null,'ambiguous')]),undefined)
+  assert.equal(allocateVersions(s,[],[file('x',-1,'a')]).versions.get('x'),2)
+  assert.equal(allocateVersions(s,[],[file('x',1,null,'ambiguous')]).versions.get('x'),1)
 })
 
-test('deleted receipts use the same strict hour and never refill an empty or partial V1',()=>{
+test('deleted receipts never refill an empty or partial version',()=>{
   assert.equal(pastRevisionWindow(+date(3600),start),false)
   assert.equal(pastRevisionWindow(+date(3600.001),start),true)
   assert.equal(pastRevisionWindow(+date(3601),NaN),false)
@@ -84,7 +82,7 @@ test('deleted receipts use the same strict hour and never refill an empty or par
     assert.equal(plan!.replacements.size,0)
   }
   s.media.push({...media('b',2),captured_at:date(3601)})
-  assert.equal(allocateVersions(s,[],[pair[1]])!.versions.get('y'),2)
+  assert.equal(allocateVersions(s,[],[pair[1]])!.versions.get('y'),3)
 })
 
 test('factory estimates override stage and draft hints while CAD weights and product names remain eligible', () => {
@@ -129,4 +127,14 @@ test('identical sketch bytes share a storage key but have distinct order receipt
   const a=plan(no), b=plan('CD25SEP0157')
   assert.equal(a.r2_key,b.r2_key)
   assert.notEqual(a.source_report_id,b.source_report_id)
+})
+
+test('rank outranks inverted source times and deterministic splitting ignores input order',()=>{
+  const batch=[file('final',1,null,'终稿'),file('second',2000,null,'改1'),file('first',4000)]
+  assert.deepEqual([...allocateVersions(state(),[],batch).versions],[['first',1],['second',2],['final',3]])
+  const siblings=Array.from({length:20},(_,i)=>file(String(i).padStart(2,'0'),1))
+  const s={...state(media('a',1)),stage:'finished' as const}
+  const plan=allocateVersions(s,[],siblings)
+  assert.deepEqual([...plan.versions.values()],[...Array(15).fill(2),...Array(5).fill(3)])
+  assert.deepEqual(allocateVersions(s,[],siblings.reverse()).versions,plan.versions)
 })

@@ -61,6 +61,35 @@ type RecentFile = {
   hint:string|null
 }
 
+export async function locateSource(drive:string,file:RecentFile['file'],
+  cache=new Map<string,{name:string;parent_file_id:string}>()):Promise<RecentFile|undefined> {
+  const kind = mediaType(file.name)
+  if (!kind || /[/\\]/.test(file.name)) return
+  const dirs:string[] = []
+  let parent = file.parent_file_id
+  while (parent!=='root') {
+    if (dirs.length>=32) throw Error('Invalid path')
+    if (!cache.has(parent)) cache.set(parent,await pds(drive,'get',{file_id:parent}))
+    const dir = cache.get(parent)!
+    dirs.unshift(dir.name)
+    parent = id.parse(dir.parent_file_id)
+  }
+  const finished = drive==='1040'
+  if (finished && dirs[0]!=='B每日出货-Daily finished products') return
+  const i = dirs.findIndex(name=>!!orderNumber(name))
+  if (i<0) return
+  const order = orderNumber(dirs[i])!
+  if (finished && !/^CD\d{2,4}[A-Z]{3}\d{3,6}$/.test(order)) return
+  const path = dirs.slice(i+1)
+  const result = classify(order,[...path,file.name].join('/'))
+  if (['blocked','archived_subdir'].includes(result.decision)) return
+  if (finished && (!/\.(jpe?g|png|webp|heic|mp4|mov)$/i.test(file.name) || path.some(skipFinishedFolder))) return
+  if (!finished && (result.decision!=='include' || result.stage==='finished')) return
+  const stage = (finished?'finished':result.stage) as OrderStageMediaBucket
+  const review = finished && /返|重做|补发|rework/i.test(dirs.join('/'))
+  return {file,kind,stage,order,review,hint:result.version_hint}
+}
+
 export async function recent(drive:string, since:Date, enqueue:(item:RecentFile)=>Promise<boolean>) {
   const limit = setting('MAX_FILES_PER_SCAN',500,2500)
   const cache = new Map<string,{name:string;parent_file_id:string}>()
@@ -83,31 +112,8 @@ export async function recent(drive:string, since:Date, enqueue:(item:RecentFile)
       if (!parsed.success || seen.has(parsed.data.file_id) || (raw.drive_id && raw.drive_id!==drive)) continue
       const file = parsed.data
       seen.add(file.file_id)
-      const kind = mediaType(file.name)
-      if (!kind || /[/\\]/.test(file.name)) continue
-      const dirs:string[] = []
-      let parent = file.parent_file_id
-      while (parent!=='root') {
-        if (dirs.length>=32) throw Error('Invalid path')
-        if (!cache.has(parent)) cache.set(parent,await pds(drive,'get',{file_id:parent}))
-        const dir = cache.get(parent)!
-        dirs.unshift(dir.name)
-        parent = id.parse(dir.parent_file_id)
-      }
-      const finished = drive==='1040'
-      if (finished && dirs[0]!=='B每日出货-Daily finished products') continue
-      const i = dirs.findIndex(name=>!!orderNumber(name))
-      if (i<0) continue
-      const order = orderNumber(dirs[i])!
-      if (finished && !/^CD\d{2,4}[A-Z]{3}\d{3,6}$/.test(order)) continue
-      const path = dirs.slice(i+1)
-      const result = classify(order,[...path,file.name].join('/'))
-      if (['blocked','archived_subdir'].includes(result.decision)) continue
-      if (finished && (!/\.(jpe?g|png|webp|heic|mp4|mov)$/i.test(file.name) || path.some(skipFinishedFolder))) continue
-      if (!finished && (result.decision!=='include' || result.stage==='finished')) continue
-      const stage = (finished?'finished':result.stage) as OrderStageMediaBucket
-      const review = finished && /返|重做|补发|rework/i.test(dirs.slice(i).join('/'))
-      const item:RecentFile = {file,kind,stage,order,review,hint:result.version_hint}
+      const item = await locateSource(drive,file,cache)
+      if (!item) continue
       if (!await enqueue(item)) continue
       files.push(item)
       if (files.length===limit) {

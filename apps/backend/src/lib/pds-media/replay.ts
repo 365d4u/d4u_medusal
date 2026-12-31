@@ -4,7 +4,7 @@ import { loadStages } from '../../modules/customer-account/pds-order-media-plan'
 import { websiteTransaction } from '../../worker/enqueue'
 import { guard, internalFile, skipInternalFile } from './commit'
 import { queueFile } from './tasks'
-import { adminLatestAt, stageDigests } from './versioning'
+import { stageDigests } from './versioning'
 
 const skipped = "status='skipped_protected' AND last_error='skipped_protected_admin_stage'"
 
@@ -26,7 +26,7 @@ export async function replay(db:Pool,order:string|null,apply:boolean) {
           continue
         }
         const state = lookup(order_no,f.stage_bucket)
-        if (!state || adminLatestAt(state)===-Infinity || guard(state,f.source_updated_at) ||
+        if (!state || !state.media.some(m=>m.source_system==='website_admin') || guard(state) ||
           stageDigests(state).has(f.r2_sha256)) continue
         eligible++
         if (!apply) continue

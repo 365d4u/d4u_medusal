@@ -186,11 +186,11 @@ test('isolated PG17 PDS Graphile pipeline',async t=>{
     await sql("UPDATE d4u_order_stage_media SET media_url='https://img.3654u.top/manual.jpg' WHERE id=$1",[old.id])
     for (const f of files.filter(f=>f.parent_file_id===main)) f.content_hash=digest('again'+f.file_id,'sha1')
     await cycle()
-    assert.equal((await media(main))[0].media_url,'https://img.3654u.top/manual.jpg')
+    assert.equal((await media(main)).find(m=>m.id===old.id).media_url,'https://img.3654u.top/manual.jpg')
     assert.deepEqual((await sql("SELECT status FROM d4u_pds_media_file WHERE order_no LIKE 'TE%' ORDER BY order_no")).map(r=>r.status),
-      ['skipped_protected','needs_review','skipped_protected','committed'])
-    assert.deepEqual((await media('TE1')).map(r=>r.source_system),['website_admin'])
-    assert.deepEqual((await media('TE2')).map(r=>r.is_visible),[false])
+      ['committed','committed','skipped_protected','committed'])
+    assert.deepEqual((await media('TE1')).filter(m=>m.version_no===1).map(r=>r.source_system),['website_admin'])
+    assert.deepEqual((await media('TE2')).map(r=>r.is_visible).sort(),[false,true])
     assert.equal((await media('TE3'))[0].source_system,'legacy_shipping_media')
     assert.equal((await media('TE4'))[0].source_system,'pds_order_media')
   })
@@ -206,10 +206,10 @@ test('isolated PG17 PDS Graphile pipeline',async t=>{
       add(n,'file-'+n,'出货',undefined,'1040')
     }
     await cycle()
-    assert.equal((await media('TE4')).length,2)
+    assert.equal((await media('TE4')).length,3)
     assert.equal((await media('CD26DEC1001'))[0].gallery_kind,'finished')
-    assert.equal((await media('CD26DEC1002')).length,0)
-    assert.equal((await sql("SELECT * FROM d4u_pds_media_file WHERE pds_file_id IN ('early','file-CD26DEC1002') AND status='needs_review'")).length,2)
+    assert.equal((await media('CD26DEC1002')).length,1)
+    assert.equal((await sql("SELECT * FROM d4u_pds_media_file WHERE pds_file_id IN ('early','file-CD26DEC1002') AND status='committed'")).length,2)
     assert.equal((await sql('SELECT * FROM d4u_order_progress_queue')).length,0)
   })
   await t.test('unchanged skipped standard receipts are reconsidered once when seen again',async()=>{
@@ -235,9 +235,9 @@ test('isolated PG17 PDS Graphile pipeline',async t=>{
     add('TE5','good')
     add('TE5','bad')
     await cycle()
-    assert.deepEqual((await media('TE5')).map(r=>r.source_system),['croper'])
+    assert.deepEqual((await media('TE5')).map(r=>r.source_system).sort(),['croper','pds_order_media'])
     assert.deepEqual((await sql("SELECT status FROM d4u_pds_media_file WHERE order_no='TE5' ORDER BY pds_file_id")).map(r=>r.status),
-      ['failed','needs_review'])
+      ['failed','committed'])
   })
   await t.test('manual hide, delete or admin addition after scan prevents overwrite',async()=>{
     for (const n of ['TE6','TE7','TE8']) {
@@ -254,9 +254,9 @@ test('isolated PG17 PDS Graphile pipeline',async t=>{
       VALUES ('admin','TE8','TE8','website_admin','admin','sketch','image','https://img.3654u.top/test.jpg',now(),true)`)
     const before=await media('TE8')
     await cycle()
-    assert.equal((await media('TE6'))[0].is_visible,false)
-    assert.equal((await media('TE7')).length,0)
-    assert.deepEqual(await media('TE8'),before)
+    assert.equal((await media('TE6')).find(m=>m.version_no===1).is_visible,false)
+    assert.deepEqual((await media('TE7')).map(m=>m.version_no),[2])
+    assert.deepEqual((await media('TE8')).filter(m=>m.version_no===1),before)
     assert.equal((await sql('SELECT * FROM d4u_order_progress_queue')).length,0)
   })
   await t.test('poll cap stops stalled work after 35 attempts',async()=>{
@@ -381,7 +381,7 @@ test('isolated PG17 PDS Graphile pipeline',async t=>{
     assert.deepEqual(await sql('SELECT * FROM d4u_order_progress_queue'),[])
   })
   files.splice(moveStart)
-  await t.test('deleted receipts at or below one hour and hidden late edits stay blocked',async()=>{
+  await t.test('deleted receipts at or below one hour and hidden late edits advance together',async()=>{
     const no='TE1633'
     await order(no)
     for (const id of ['early-edit','exact-edit','hidden-edit']) add(no,id)
@@ -397,10 +397,11 @@ test('isolated PG17 PDS Graphile pipeline',async t=>{
     await cycle()
     for (const id of ['early-edit','exact-edit','hidden-edit']) {
       const r=await receipt(id)
-      assert.deepEqual([r.status,r.last_error],['needs_review','receipt_changed'])
-      if (id!=='hidden-edit') assert.equal(downloads.filter(d=>d===id).length,1)
+      assert.deepEqual([r.status,r.last_error],['committed',null])
+      assert.equal(downloads.filter(d=>d===id).length,2)
     }
-    assert.deepEqual(await media(no),before)
+    assert.deepEqual((await media(no)).filter(m=>m.version_no===1),before)
+    assert.equal((await media(no)).filter(m=>m.version_no===2).length,3)
   })
   files.splice(moveStart)
   await t.test('CD26DEC1586 replay is read-only then idempotent, preserves hidden admin V1 and groups four views',async()=>{
@@ -414,6 +415,7 @@ test('isolated PG17 PDS Graphile pipeline',async t=>{
         '2026-12-26 18:28+08','2026-12-26 18:29+08' FROM generate_series(1,4) i`,[no,hash.slice(0,2)+'/'+hash])
     const before=await media(no)
     add(no,'boundary','初稿','2026-12-26T19:29:00+08:00')
+    files.at(-1).outputAlias='hidden'
     await cycle()
     assert.equal((await receipt('boundary')).last_error,'skipped_protected_admin_stage')
     assert.deepEqual(await media(no),before)
@@ -591,13 +593,13 @@ test('isolated PG17 PDS Graphile pipeline',async t=>{
     await order('TE14')
     add('TE14','protected-move')
     await runTask('scan_recent')
-    const before=await media('TE1')
-    files.find(f=>f.file_id==='protected-move').parent_file_id='TE1'
+    const before=await media('TE3')
+    files.find(f=>f.file_id==='protected-move').parent_file_id='TE3'
     await cycle()
     const r=await receipt('protected-move')
     assert.equal(r.order_no,'TE14')
     assert.equal(r.last_error,'source_moved')
-    assert.deepEqual(await media('TE1'),before)
+    assert.deepEqual(await media('TE3'),before)
     assert.deepEqual(await media('TE14'),[])
   })
   await t.test('a shared committed receipt without a unique media link stays frozen',async()=>{
@@ -611,6 +613,19 @@ test('isolated PG17 PDS Graphile pipeline',async t=>{
     assert.equal(r.last_error,'source_moved')
     assert.deepEqual(await Promise.all([originalOrder,correctedOrder].map(media)),before)
   })
+  await t.test('a published source changing stage within its order retains the earlier gallery',async()=>{
+    const no='TE1710'
+    await order(no)
+    add(no,'restaged')
+    await cycle()
+    const before=await media(no)
+    files.at(-1).name='3D确认_01.jpg'
+    await cycle()
+    const row=await receipt('restaged')
+    assert.deepEqual([row.status,row.stage_bucket],['committed','cad'])
+    assert.deepEqual((await media(no)).filter(m=>m.gallery_kind==='sketch'),before)
+    files.pop()
+  })
   await t.test('rebound files still obey the target version capacity',async()=>{
     await order('TE15')
     await order('TE16')
@@ -619,10 +634,10 @@ test('isolated PG17 PDS Graphile pipeline',async t=>{
     for (const f of files.filter(f=>f.parent_file_id==='TE15')) f.parent_file_id='TE16'
     await cycle()
     assert.deepEqual(await media('TE15'),[])
-    assert.deepEqual(await media('TE16'),[])
+    assert.equal((await media('TE16')).filter(m=>m.version_no===1).length,9)
     const rows=await sql("SELECT status,last_error FROM d4u_pds_media_file WHERE order_no='TE16'")
     assert.equal(rows.length,10)
-    assert.ok(rows.every(r=>r.status==='needs_review' && r.last_error==='needs_review_capacity'))
+    assert.ok(rows.every(r=>r.status==='committed' && !r.last_error))
   })
   files.splice(moveStart)
   await t.test('recycle bin is terminal and releases the stage, other 403s still retry',async()=>{
@@ -686,9 +701,15 @@ test('isolated PG17 PDS Graphile pipeline',async t=>{
   })
   await t.test('CD25SEP0157 retains manual sketch V1 and imports three shared references into V2',async()=>{
     const no='CD25SEP0157', at='2026-12-26T02:00:01Z'
-    await order(no,'website_admin')
-    await sql(`UPDATE d4u_order_stage_media SET created_at='2026-12-26 01:00Z',
-      updated_at='2026-12-26 01:00Z' WHERE order_id=$1`,[no])
+    await order(no)
+    add(no,'reuse2','初稿','2026-12-26T02:00:00Z')
+    files.at(-1).content_hash=digest('prior-draft','sha1')
+    await cycle()
+    files.pop()
+    await sql("DELETE FROM d4u_order_stage_media WHERE order_id=$1 AND source_system='pds_order_media'",[no])
+    await sql(`INSERT INTO d4u_order_stage_media(id,order_id,order_no,source_system,source_report_id,
+      gallery_kind,media_type,media_url,snapshot_at,is_visible) VALUES($1,$1,$1,'website_admin',$1,
+      'sketch','image','https://img.3654u.top/manual.jpg',now(),true)`,[no])
     const [manual]=await media(no)
     await order('TE157')
     for (let i=0;i<3;i++) add('TE157','ref'+i)
@@ -719,7 +740,96 @@ test('isolated PG17 PDS Graphile pipeline',async t=>{
     assert.deepEqual(await media(no),rows)
     files.splice(-6)
   })
-  await t.test('orphaned linked and shared receipts do not inflate 4 + 4, real 8 + 4 still fails',async()=>{
+  await t.test('deleted admin content cannot be revived by another source, including after its receipt changes',async()=>{
+    const no='TE1692', sha=digest('removed')
+    await order(no,'website_admin')
+    await sql("UPDATE d4u_order_stage_media SET media_url=$2 WHERE id=$1",[no,
+      'https://img.3654u.top/c365/order-media/sketch/'+sha.slice(0,2)+'/'+sha+'.webp'])
+    const {deleteOrderStageMedia}=require('../.medusa/server/src/modules/customer-account/order-stage-media-actions')
+    const {websiteTransaction}=require('../.medusa/server/src/worker/enqueue')
+    await deleteOrderStageMedia({transaction:fn=>websiteTransaction(db,fn)},no,no,{actor_id:'staff'})
+    add(no,'removed-copy')
+    files.at(-1).outputAlias='removed'
+    await cycle()
+    assert.deepEqual(await media(no),[])
+    assert.equal((await receipt('removed-copy')).last_error,'same_order_duplicate')
+    files.pop()
+  })
+  await t.test('CD26DEC1693 deleted PDS views only advance on real changes, including legacy reviews',async()=>{
+    const no='CD26DEC1693'
+    await order(no)
+    for (let i=0;i<4;i++) add(no,'design'+i)
+    await cycle()
+    const batch=files.slice(-4)
+    assert.equal((await media(no)).length,4)
+    await sql('DELETE FROM d4u_order_stage_media WHERE order_id=$1',[no])
+    await sql(`INSERT INTO d4u_order_stage_media(id,order_id,order_no,source_system,source_report_id,
+      gallery_kind,media_type,media_url,snapshot_at,is_visible)
+      SELECT 'manual1693'||i,$1,$1,'website_admin','manual1693'||i,'sketch','image',
+        'https://img.3654u.top/manual'||i||'.jpg',now(),true FROM generate_series(1,4) i`,[no])
+    const before=await media(no)
+    await sql("UPDATE d4u_pds_media_file SET status='needs_review',last_error='receipt_changed' WHERE order_no=$1",[no])
+    await cycle()
+    assert.deepEqual(await media(no),before)
+    for (const [i,f] of batch.entries()) {
+      Object.assign(f,{revision_id:'r2',content_hash:digest('edited'+i,'sha1'),
+        updated_at:i<2?'2026-12-26T02:05:00Z':'2026-12-26T04:05:00Z'})
+      await sql(`UPDATE d4u_pds_media_file SET status='needs_review',last_error=$2,pds_sha1=$3,
+        source_updated_at=$4 WHERE pds_file_id=$1`,[f.file_id,['receipt_changed',null,'needs_review_capacity',
+        'needs_review_version'][i],f.content_hash,f.updated_at])
+    }
+    await cycle()
+    const after=await media(no)
+    assert.deepEqual(after.filter(m=>m.version_no===1),before)
+    assert.equal(after.filter(m=>m.version_no===2).length,4)
+    for (const f of batch) assert.equal((await receipt(f.file_id)).status,'committed')
+    files.splice(-4)
+  })
+  await t.test('visibility stamp change advances, corrupt foreign link only quarantines its own source',async()=>{
+    await order('TE1694')
+    add('TE1694','toggle')
+    await cycle()
+    await sql("UPDATE d4u_order_stage_media SET is_visible=false WHERE order_id='TE1694'")
+    await sql("UPDATE d4u_order_stage_media SET is_visible=true,updated_at=clock_timestamp() WHERE order_id='TE1694'")
+    const before=await media('TE1694')
+    files.at(-1).content_hash=digest('toggled','sha1')
+    add('TE1694','corrupt')
+    add('TE1694','healthy')
+    await runTask('scan_recent')
+    await sql("UPDATE d4u_pds_media_file SET stage_media_id='TE1' WHERE pds_file_id='corrupt'")
+    await cycle()
+    const rows=await media('TE1694')
+    assert.deepEqual(rows.filter(m=>m.version_no===1),before)
+    assert.equal(rows.filter(m=>m.version_no===2).length,2)
+    assert.equal((await receipt('corrupt')).last_error,'needs_review_ownership')
+    assert.equal((await receipt('healthy')).status,'committed')
+    files.splice(-3)
+  })
+  await t.test('net additions move intact or split by stage limit, then rework stays separate',async()=>{
+    for (const [no,start,count,limit] of [['TE1701',6,4,9],['TE1702',1,12,9],['CD26DEC1703',1,18,15]]) {
+      await order(no)
+      const finished=limit===15
+      if (finished) dirs.set(no,{name:no,parent_file_id:'daily'})
+      for (let i=0;i<start+count;i++) {
+        if (i===start) await cycle()
+        add(no,no+'view'+i,finished?'出货':'初稿',undefined,finished?'1040':'1070')
+      }
+      await cycle()
+      const rows=await media(no)
+      assert.deepEqual([1,2,3].map(v=>rows.filter(m=>m.version_no===v).length),
+        [start,Math.min(limit,count),Math.max(0,count-limit)])
+      if (finished) {
+        dirs.set('redo',{name:'返工 rework',parent_file_id:no})
+        add('redo','redo-view','出货',undefined,'1040')
+        await cycle()
+        assert.equal((await receipt('redo-view')).version_hint,'rework')
+        assert.equal((await sql('SELECT revision_note FROM d4u_order_stage_version WHERE order_id=$1 AND version_no=4',[no]))[0].revision_note,'PDS 返工')
+        files.pop()
+      }
+      files.splice(-start-count)
+    }
+  })
+  await t.test('orphaned linked and shared receipts do not inflate 4 + 4, real 8 + 4 opens V2',async()=>{
     await order('TE20')
     for (let i=0;i<6;i++) add('TE20','capacity'+i)
     await cycle()
@@ -732,11 +842,11 @@ test('isolated PG17 PDS Graphile pipeline',async t=>{
     assert.equal((await media('TE20')).length,8)
     for (let i=10;i<14;i++) add('TE20','capacity'+i)
     await cycle()
-    assert.equal((await media('TE20')).length,8)
-    for (let i=10;i<14;i++) assert.equal((await receipt('capacity'+i)).last_error,'needs_review_capacity')
+    assert.equal((await media('TE20')).filter(m=>m.version_no===2).length,4)
+    for (let i=10;i<14;i++) assert.equal((await receipt('capacity'+i)).status,'committed')
   })
   files.splice(moveStart)
-  await t.test('finished accepts 9 images plus 2 videos, fills to 15 and rejects the 16th',async()=>{
+  await t.test('finished accepts 9 images plus 2 videos, fills to 15 and advances for the 16th',async()=>{
     const no='CD26DEC1129'
     await order(no)
     dirs.set(no,{name:no,parent_file_id:'daily'})
@@ -746,12 +856,11 @@ test('isolated PG17 PDS Graphile pipeline',async t=>{
       if (i!==10 && i!==14 && i!==15) continue
       await cycle()
       const rows=await media(no)
-      assert.equal(rows.length,Math.min(i+1,15))
-      assert.ok(rows.every(r=>r.gallery_kind==='finished' && r.version_no===1))
+      assert.equal(rows.length,i+1)
+      assert.equal(rows.filter(r=>r.gallery_kind==='finished' && r.version_no===1).length,Math.min(i+1,15))
       assert.equal(rows.filter(r=>r.media_type==='video').length,2)
       const saved=await receipt('finished'+i)
-      if (i===15) assert.deepEqual([saved.status,saved.last_error],['needs_review','needs_review_capacity'])
-      else assert.equal(saved.status,'committed')
+      assert.equal(saved.status,'committed')
     }
   })
   files.splice(moveStart)

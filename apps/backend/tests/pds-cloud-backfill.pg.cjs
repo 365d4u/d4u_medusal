@@ -49,6 +49,7 @@ test('cloud backfill against isolated PG17 and JSON-only fake endpoints',async t
   }
   // Orders 4 and 5 share the same source and converted object.
   tree[no(4)][0].content_hash=tree[no(5)][0].content_hash
+  tree[no(10)][0].name='video.mp4'
   await old(1,'legacy_shipping_media')
   await old(2,'website_admin')
   await old(3,'croper',false)
@@ -97,8 +98,8 @@ test('cloud backfill against isolated PG17 and JSON-only fake endpoints',async t
     const job_id=url.pathname.split('/').pop(),{id,stage}=jobs.get(job_id)
     const base={ok:true,slot:15,job_id}
     if (id==='second' && fail) return Response.json({...base,status:'failed',code:secret})
-    if (id==='id6') await old(6,'website_admin')
-    if (id==='id12') await sql('UPDATE d4u_order_stage_media SET is_visible=false WHERE id=$1',[no(12)])
+    if (id==='id6' && fail) await old(6,'website_admin')
+    if (id==='id12' && fail) await sql('UPDATE d4u_order_stage_media SET is_visible=false WHERE id=$1',[no(12)])
     const sha256=digest(Object.values(tree).flat().find(f=>f.file_id===(id==='copy'?'id4':id)).content_hash)
     return Response.json({...base,status:'completed',result:{sha256,bytes:100,width:10,height:10,duration_ms:0,
       r2_key:'c365/order-media/'+stage+'/'+sha256.slice(0,2)+'/'+sha256+(stage==='finished'?'.mp4':'.webp')}})
@@ -109,10 +110,9 @@ test('cloud backfill against isolated PG17 and JSON-only fake endpoints',async t
   const receipts = ()=>sql('SELECT * FROM d4u_pds_media_file')
   await t.test('dry run filters every protected group before obtaining URLs',async()=>{
     await run(false)
-    assert.equal(logs[0].pending,5)
+    assert.equal(logs[0].pending,25)
     assert.deepEqual(logs[0].skipped,{ineligible_order:2,skipped_existing_other_source:1,
-      skipped_existing_legacy_media:1,skipped_protected_admin_stage:1,needs_review_hidden_stage:1,
-      needs_review_capacity:16,needs_review_version:2})
+      skipped_existing_legacy_media:1})
     assert.equal(downloads.length+jobs.size,0)
     assert.deepEqual(await receipts(),[])
   })
@@ -124,16 +124,15 @@ test('cloud backfill against isolated PG17 and JSON-only fake endpoints',async t
     assert.equal((await media(5))[0].source_system,'pds_order_media')
     assert.equal((await media(6))[0].source_system,'website_admin')
     assert.equal((await media(12))[0].is_visible,false)
-    assert.deepEqual((await receipts()).map(r=>r.pds_file_id),['id5'])
-    assert.deepEqual(logs.at(-1).stages,{incomplete_stage:1,committed:1,
-      skipped_protected_admin_stage:1,needs_review_hidden_stage:1})
+    assert.equal((await receipts()).length,21)
+    assert.deepEqual(logs.at(-1).stages,{incomplete_stage:1,committed:5,stage_changed:2})
   })
   await t.test('complete replacement and idempotent re-run',async()=>{
     fail=false
     tree.year[0].name='09月SEP'
     downloads.length=0
     assert.equal(await run(true),0)
-    assert.deepEqual(downloads.sort(),['id4','second'])
+    assert.deepEqual(downloads.sort(),['id12','id4','id6','second'])
     const rows=await media(4)
     assert.equal(rows.length,2)
     const [other]=await media(5)
@@ -141,8 +140,8 @@ test('cloud backfill against isolated PG17 and JSON-only fake endpoints',async t
     assert.ok(rows.every(r=>r.source_system==='pds_order_media'))
     assert.ok((await receipts()).every(r=>r.status==='committed' && r.stage_media_id && r.r2_key && r.processor_slot===null))
     await run(true)
-    assert.equal(logs.at(-2).skipped.already_committed,3)
-    assert.equal(downloads.length,2)
+    assert.equal(logs.at(-2).skipped.already_committed,25)
+    assert.equal(downloads.length,4)
   })
   await t.test('linked overwrite stays in place and a later draft advances the version',async()=>{
     const [before]=await media(5)
@@ -173,11 +172,11 @@ test('cloud backfill against isolated PG17 and JSON-only fake endpoints',async t
     assert.deepEqual(downloads,['id5'])
     const saved=(await receipts()).find(r=>r.pds_file_id==='id5')
     assert.equal(saved.status,'committed')
-    assert.equal(saved.stage_media_id,before.stage_media_id)
+    assert.notEqual(saved.stage_media_id,before.stage_media_id)
     assert.equal(saved.r2_sha256,digest(file.content_hash))
     assert.equal(Number(saved.bytes),100)
     assert.notEqual(saved.committed_url,before.committed_url)
-    assert.equal((await media(5)).length,2)
+    assert.equal((await media(5)).length,3)
   })
   await t.test('two distinct files with the same output share one visible item',async()=>{
     add(4,'copy','初稿_03.jpg')
@@ -227,8 +226,7 @@ test('cloud backfill against isolated PG17 and JSON-only fake endpoints',async t
     assert.equal((await media(14)).length,8)
     for (let i=10;i<14;i++) add(14,'batch'+i)
     await run(false)
-    assert.equal(logs.at(-1).pending,0)
-    assert.equal(logs.at(-1).skipped.needs_review_capacity,30)
+    assert.equal(logs.at(-1).pending,4)
   })
   assert.deepEqual(await sql('SELECT * FROM d4u_order_progress_queue'),[])
   await t.test('targeted recovery accepts historical NULL and stage_guard reasons, then becomes a no-op',async()=>{
@@ -271,7 +269,7 @@ test('cloud backfill against isolated PG17 and JSON-only fake endpoints',async t
     assert.equal(logs.at(-2).skipped.already_committed,2)
     assert.deepEqual(await sql('SELECT * FROM d4u_order_progress_queue'),[])
   })
-  await t.test('finished backfill commits 11 and 15 files and skips 16 finished or 10 sketch files',async()=>{
+  await t.test('finished backfill commits 11 and 15 files and splits 16 finished or 10 sketch files',async()=>{
     tree.day=[]
     tree.stages=[]
     for (const [n,count] of [[16,11],[17,15],[18,16],[19,10]]) {
@@ -284,10 +282,10 @@ test('cloud backfill against isolated PG17 and JSON-only fake endpoints',async t
     }
     downloads.length=0
     assert.equal(await run(false),0)
-    assert.deepEqual(logs.at(-1).skipped,{needs_review_capacity:26})
-    assert.equal(logs.at(-1).pending,26)
+    assert.deepEqual(logs.at(-1).skipped,{})
+    assert.equal(logs.at(-1).pending,52)
     assert.equal(await run(true),0)
-    assert.equal(downloads.length,26)
+    assert.equal(downloads.length,52)
     for (const [n,count] of [[16,11],[17,15]]) {
       const rows=await media(n)
       assert.equal(rows.length,count)
@@ -296,8 +294,11 @@ test('cloud backfill against isolated PG17 and JSON-only fake endpoints',async t
       assert.equal(saved.length,count)
       assert.ok(saved.every(r=>r.status==='committed' && r.stage_media_id))
     }
-    assert.deepEqual(await media(18),[])
-    assert.deepEqual(await media(19),[])
+    for (const [n,limit] of [[18,15],[19,9]]) {
+      const rows=await media(n)
+      assert.equal(rows.filter(m=>m.version_no===1).length,limit)
+      assert.equal(rows.filter(m=>m.version_no===2).length,1)
+    }
   })
   await t.test('locked backfill commit rejects a verified historical cost estimate',async()=>{
     const {commitVerified}=require('../.medusa/server/src/lib/pds-media/commit')
