@@ -1,4 +1,4 @@
-import { STATUS_CODES } from 'node:http'
+import { STATUS_CODES, type ServerResponse } from 'node:http'
 import type { FastifyReply, FastifyRequest } from 'fastify'
 import type { StaffGrant } from '../../lib/staff-access'
 
@@ -23,6 +23,7 @@ export interface ExpressBridgeRequest {
   readonly cookies: Record<string, string>
   readonly route: { path: string }
   body: unknown
+  rawBody?: Buffer
   session?: Record<string, unknown>
   auth_context?: {
     actor_id?: string
@@ -33,23 +34,33 @@ export interface ExpressBridgeRequest {
   }
   staff_grant?: StaffGrant | null
   get(name: string): string | undefined
+  is(...types: string[]): string | false | null
 }
 
 export interface ExpressBridgeResponse {
   statusCode: number
+  readonly headersSent: boolean
+  readonly destroyed: boolean
   readonly writableFinished: boolean
   readonly responded: boolean
   setHeader(name: string, value: string | number | readonly string[]): ExpressBridgeResponse
   getHeader(name: string): ReturnType<FastifyReply['getHeader']>
+  append(name: string, value: string | readonly string[]): ExpressBridgeResponse
+  type(contentType: string): ExpressBridgeResponse
   status(code: number): ExpressBridgeResponse
   json(payload: unknown): ExpressBridgeResponse
   send(payload?: unknown): ExpressBridgeResponse
   sendStatus(code: number): ExpressBridgeResponse
+  redirect(url: string): ExpressBridgeResponse
+  redirect(status: number, url: string): ExpressBridgeResponse
   cookie(name: string, value: string, options?: ExpressCookieOptions): ExpressBridgeResponse
   clearCookie(name: string, options?: ExpressCookieOptions): ExpressBridgeResponse
   once(event: 'finish' | 'close', listener: () => void): ExpressBridgeResponse
   off(event: 'finish' | 'close', listener: () => void): ExpressBridgeResponse
   removeListener(event: 'finish' | 'close', listener: () => void): ExpressBridgeResponse
+  destroy(): ExpressBridgeResponse
+  rawStreamTarget(): ServerResponse
+  hijackForRawStream(): ServerResponse
 }
 
 const requestBridgeMap = new WeakMap<FastifyRequest, ExpressBridgeRequest>()
@@ -96,15 +107,76 @@ function serializeCookie(name: string, value: string, options: ExpressCookieOpti
   return parts.join('; ')
 }
 
-function appendSetCookie(reply: FastifyReply, cookieHeader: string) {
+/**
+ * Appends one or more Set-Cookie header values onto a FastifyReply without
+ * overwriting previously added cookies and without Fastify 5's duplicate
+ * array-append quirk. Always preserves all Set-Cookie values as an ordered array.
+ */
+export function appendSetCookie(
+  reply: FastifyReply,
+  cookieHeader: string | readonly string[],
+): string[] {
   const existing = reply.getHeader('set-cookie')
-  if (!existing) {
-    reply.header('set-cookie', cookieHeader)
-  } else if (Array.isArray(existing)) {
-    reply.header('set-cookie', [...existing, cookieHeader])
-  } else {
-    reply.header('set-cookie', [String(existing), cookieHeader])
+  const current = !existing
+    ? []
+    : Array.isArray(existing)
+      ? existing.map(String)
+      : [String(existing)]
+  const additions = (Array.isArray(cookieHeader) ? cookieHeader : [cookieHeader]).map(String)
+  const combined = [...current, ...additions]
+  reply.removeHeader('set-cookie')
+  reply.header('set-cookie', combined)
+  return combined
+}
+
+function resolveMimeType(input: string): string {
+  const normalized = input.trim().toLowerCase()
+  if (normalized === 'html' || normalized === '.html') return 'text/html; charset=utf-8'
+  if (normalized === 'json' || normalized === '.json') return 'application/json; charset=utf-8'
+  if (normalized === 'text' || normalized === 'txt' || normalized === '.txt') {
+    return 'text/plain; charset=utf-8'
   }
+  return input
+}
+
+function matchesMediaType(actualMime: string, expected: string): boolean {
+  const target = expected.trim().toLowerCase()
+  if (!target) return false
+  if (target === '*/*') return true
+  if (target === 'json') {
+    return actualMime === 'application/json' || actualMime.endsWith('+json')
+  }
+  if (target === 'html') return actualMime === 'text/html'
+  if (target === 'text') return actualMime === 'text/plain'
+  if (target === 'urlencoded') return actualMime === 'application/x-www-form-urlencoded'
+  if (target.endsWith('/*')) {
+    return actualMime.startsWith(target.slice(0, -1))
+  }
+  if (target.startsWith('+')) {
+    return actualMime.endsWith(target)
+  }
+  return actualMime === target
+}
+
+function matchRequestContentType(
+  headers: FastifyRequest['headers'],
+  types: readonly string[],
+): string | false | null {
+  const hasBody =
+    headers['transfer-encoding'] !== undefined ||
+    (headers['content-length'] !== undefined && headers['content-length'] !== '')
+  if (!hasBody) return null
+
+  const rawType = headers['content-type']
+  const headerValue = Array.isArray(rawType) ? rawType[0] : rawType
+  if (!headerValue) return false
+  const actualMime = headerValue.split(';')[0].trim().toLowerCase()
+  if (!actualMime) return false
+
+  for (const candidate of types) {
+    if (matchesMediaType(actualMime, candidate)) return candidate
+  }
+  return false
 }
 
 export function getExpressRequest(request: FastifyRequest): ExpressBridgeRequest {
@@ -113,7 +185,6 @@ export function getExpressRequest(request: FastifyRequest): ExpressBridgeRequest
 
   const originalUrl = request.raw.url ?? request.url
   const cookies = parseCookieHeader(request.headers.cookie)
-  const routePath = request.routeOptions?.url ?? originalUrl.split('?')[0]
 
   const bridged: ExpressBridgeRequest = {
     get method() {
@@ -138,8 +209,16 @@ export function getExpressRequest(request: FastifyRequest): ExpressBridgeRequest
       return (request.params ?? {}) as Record<string, unknown>
     },
     cookies,
-    route: { path: routePath },
+    get route() {
+      return { path: request.routeOptions?.url ?? originalUrl.split('?')[0] }
+    },
     body: request.body,
+    get rawBody() {
+      return request.rawBody
+    },
+    set rawBody(value: Buffer | undefined) {
+      request.rawBody = value
+    },
     get(name: string): string | undefined {
       const lower = name.toLowerCase()
       const value = lower === 'referer' || lower === 'referrer'
@@ -147,6 +226,9 @@ export function getExpressRequest(request: FastifyRequest): ExpressBridgeRequest
         : request.headers[lower]
       if (Array.isArray(value)) return value.join(', ')
       return typeof value === 'string' ? value : undefined
+    },
+    is(...types: string[]): string | false | null {
+      return matchRequestContentType(request.headers, types)
     },
   }
 
@@ -157,6 +239,7 @@ export function getExpressRequest(request: FastifyRequest): ExpressBridgeRequest
 export function createExpressResponse(reply: FastifyReply): ExpressBridgeResponse {
   let pendingStatus = 200
   let responded = false
+  let hijacked = false
 
   const res: ExpressBridgeResponse = {
     get statusCode() {
@@ -166,18 +249,48 @@ export function createExpressResponse(reply: FastifyReply): ExpressBridgeRespons
       pendingStatus = code
       reply.code(code)
     },
+    get headersSent() {
+      return reply.raw.headersSent || reply.sent
+    },
+    get destroyed() {
+      return reply.raw.destroyed
+    },
     get writableFinished() {
       return reply.raw.writableFinished
     },
     get responded() {
-      return responded || reply.sent
+      return responded || hijacked || reply.sent
     },
     setHeader(name: string, value: string | number | readonly string[]) {
-      reply.header(name, Array.isArray(value) ? [...value] : value as string | number)
+      if (name.toLowerCase() === 'set-cookie') {
+        const normalized = Array.isArray(value) ? value.map(String) : String(value)
+        appendSetCookie(reply, normalized)
+        return res
+      }
+      reply.header(name, Array.isArray(value) ? [...value] : (value as string | number))
       return res
     },
     getHeader(name: string) {
       return reply.getHeader(name)
+    },
+    append(name: string, value: string | readonly string[]) {
+      if (name.toLowerCase() === 'set-cookie') {
+        appendSetCookie(reply, value)
+        return res
+      }
+      const existing = reply.getHeader(name)
+      const current = existing === undefined
+        ? []
+        : Array.isArray(existing)
+          ? existing.map(String)
+          : [String(existing)]
+      const additions = (Array.isArray(value) ? value : [value]).map(String)
+      reply.header(name, [...current, ...additions])
+      return res
+    },
+    type(contentType: string) {
+      reply.type(resolveMimeType(contentType))
+      return res
     },
     status(code: number) {
       pendingStatus = code
@@ -185,24 +298,34 @@ export function createExpressResponse(reply: FastifyReply): ExpressBridgeRespons
       return res
     },
     json(payload: unknown) {
-      if (!responded && !reply.sent) {
+      if (!responded && !hijacked && !reply.sent) {
         responded = true
         reply.code(pendingStatus).send(payload)
       }
       return res
     },
     send(payload?: unknown) {
-      if (!responded && !reply.sent) {
+      if (!responded && !hijacked && !reply.sent) {
         responded = true
         reply.code(pendingStatus).send(payload)
       }
       return res
     },
     sendStatus(code: number) {
-      if (!responded && !reply.sent) {
+      if (!responded && !hijacked && !reply.sent) {
         responded = true
         pendingStatus = code
         reply.code(code).type('text/plain; charset=utf-8').send(STATUS_CODES[code] ?? String(code))
+      }
+      return res
+    },
+    redirect(statusOrUrl: number | string, maybeUrl?: string) {
+      if (!responded && !hijacked && !reply.sent) {
+        responded = true
+        const code = typeof statusOrUrl === 'number' ? statusOrUrl : 302
+        const target = typeof statusOrUrl === 'number' ? (maybeUrl ?? '/') : statusOrUrl
+        pendingStatus = code
+        reply.code(code).header('location', target).send()
       }
       return res
     },
@@ -230,9 +353,41 @@ export function createExpressResponse(reply: FastifyReply): ExpressBridgeRespons
       reply.raw.removeListener(event, listener)
       return res
     },
+    destroy() {
+      reply.raw.destroy()
+      return res
+    },
+    rawStreamTarget() {
+      return reply.raw
+    },
+    hijackForRawStream() {
+      if (!hijacked) {
+        hijacked = true
+        responded = true
+        const headers = reply.getHeaders()
+        for (const [key, val] of Object.entries(headers)) {
+          if (val !== undefined && !reply.raw.hasHeader(key)) {
+            reply.raw.setHeader(key, val as string | number | readonly string[])
+          }
+        }
+        reply.hijack()
+      }
+      return reply.raw
+    },
   }
 
   return res
+}
+
+export async function runExpressHandler(
+  handler: (req: any, res: any) => unknown,
+  request: FastifyRequest,
+  reply: FastifyReply,
+): Promise<void> {
+  const expressReq = getExpressRequest(request)
+  const expressRes = createExpressResponse(reply)
+  expressReq.body = request.body
+  await handler(expressReq, expressRes)
 }
 
 export async function runExpressMiddleware(

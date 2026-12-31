@@ -406,6 +406,7 @@ async function createStep2APgFixture(t: TestContext) {
 }
 
 test('static architecture boundary guards: 0 @medusajs/* in server/*, store/admin isolation, and one-way woo-mobile boundary', () => {
+  const serverFiles = collectTsFiles(join(SRC_ROOT, 'server'))
   const coreFiles = collectTsFiles(join(SRC_ROOT, 'server', 'core'))
   const storeFiles = collectTsFiles(join(SRC_ROOT, 'server', 'store'))
   const adminFiles = collectTsFiles(join(SRC_ROOT, 'server', 'admin'))
@@ -414,7 +415,7 @@ test('static architecture boundary guards: 0 @medusajs/* in server/*, store/admi
   assert.ok(storeFiles.length >= 1, 'Expected store server modules')
   assert.ok(adminFiles.length >= 1, 'Expected admin server modules')
 
-  for (const file of [...coreFiles, ...storeFiles, ...adminFiles]) {
+  for (const file of serverFiles) {
     const content = readFileSync(file, 'utf8')
     const rel = relative(SRC_ROOT, file)
     const specifiers = extractImportSpecifiers(content)
@@ -426,9 +427,9 @@ test('static architecture boundary guards: 0 @medusajs/* in server/*, store/admi
         `Forbidden @medusajs/* import "${spec}" in ${rel}`,
       )
       assert.equal(
-        spec.includes('compat/woo-mobile'),
+        spec.includes('compat/woo-mobile') || spec.includes('plugins/woo-compat'),
         false,
-        `Forbidden compat/woo-mobile import "${spec}" in ${rel}`,
+        `Forbidden woo-compat import "${spec}" in ${rel}`,
       )
     }
     const codeWithoutComments = content
@@ -469,13 +470,13 @@ test('static architecture boundary guards: 0 @medusajs/* in server/*, store/admi
   for (const dir of ['server', 'modules', 'lib']) {
     for (const file of collectTsFiles(join(SRC_ROOT, dir))) {
       const rel = relative(SRC_ROOT, file)
-      if (/woo-mobile/i.test(rel)) continue
+      if (/woo-mobile|woocommerce/i.test(rel)) continue
       const content = readFileSync(file, 'utf8')
       for (const spec of extractImportSpecifiers(content)) {
         assert.equal(
-          spec.includes('compat/woo-mobile'),
+          spec.includes('compat/woo-mobile') || spec.includes('plugins/woo-compat'),
           false,
-          `Core module ${rel} must not reverse-import compat/woo-mobile ("${spec}")`,
+          `Core module ${rel} must not reverse-import Woo compat plugin ("${spec}")`,
         )
       }
     }

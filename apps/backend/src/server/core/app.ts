@@ -5,7 +5,10 @@ import { crmIntegrationAccess } from '../../lib/crm-integration-auth'
 import { registerShutdownHook, trackInFlightRequest } from '../../lib/graceful-shutdown'
 import { staffAudit } from '../../lib/staff-audit'
 import { registerAdminRoutes, type AdminRoutesOptions } from '../admin'
+import { registerAuthRoutes, type AuthRoutesOptions } from '../auth'
+import { registerInternalRoutes, type InternalRoutesOptions } from '../internal'
 import { registerStoreRoutes, type StoreRoutesOptions } from '../store'
+import { registerWebhookRoutes, type WebhookRoutesOptions } from '../webhooks'
 import { applyCorsHeaders, corsScopeForPath, type CorsConfig } from './cors'
 import {
   createExpressResponse,
@@ -15,14 +18,45 @@ import {
 import { extractPathname } from './routes-manifest'
 import { registerSystemRoutes, type SystemRoutesOptions } from './system-routes'
 
+declare module 'fastify' {
+  interface FastifyRequest {
+    rawBody?: Buffer
+  }
+}
+
 export interface FastifyAppOptions {
   pool?: () => Pool
   cors?: CorsConfig
   system?: SystemRoutesOptions
+  auth?: AuthRoutesOptions
+  internal?: InternalRoutesOptions
+  webhooks?: WebhookRoutesOptions
   store?: StoreRoutesOptions
   admin?: AdminRoutesOptions
   registerShutdown?: boolean
   onHandled?: (info: { method: string; url: string; route: string }) => void
+}
+
+const RAW_BODY_PRESERVE_PREFIXES = [
+  '/api/internal/iam/session-revoked',
+  '/webhooks/comms/',
+] as const
+
+const RAW_BUFFER_BODY_PATHS = new Set(['/api/internal/iam/session-revoked'])
+
+function normalizePath(pathname: string): string {
+  return pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname
+}
+
+export function shouldPreserveRawBody(pathname: string): boolean {
+  const normalized = normalizePath(pathname).toLowerCase()
+  return RAW_BODY_PRESERVE_PREFIXES.some(prefix =>
+    prefix.endsWith('/') ? normalized.startsWith(prefix) : normalized === prefix,
+  )
+}
+
+export function isRawBufferBodyPath(pathname: string): boolean {
+  return RAW_BUFFER_BODY_PATHS.has(normalizePath(pathname).toLowerCase())
 }
 
 function mapStatusToMedusaType(statusCode: number): string {
@@ -53,13 +87,33 @@ export function buildFastifyApp(options: FastifyAppOptions = {}): FastifyInstanc
   // Inject the single shared pg.Pool accessor without opening any additional pool.
   app.decorate('pgPool', options.pool ?? (() => sharedPool()))
 
-  // Match Express body-parser semantics: empty JSON payload resolves to `{}` instead of 400.
+  // Parse application/json from raw Buffer so HMAC/Ed25519 routes retain exact wire bytes
+  // while keeping Express body-parser semantics (empty JSON payload resolves to `{}`).
   app.removeContentTypeParser('application/json')
   app.addContentTypeParser(
     'application/json',
-    { parseAs: 'string' },
-    (_request, body, done) => {
-      const text = typeof body === 'string' ? body : body.toString('utf8')
+    { parseAs: 'buffer' },
+    (request, body, done) => {
+      const buf = Buffer.isBuffer(body) ? body : Buffer.from(body)
+      const pathname = extractPathname(request.raw.url ?? request.url)
+
+      if (shouldPreserveRawBody(pathname)) {
+        request.rawBody = buf
+      }
+
+      if (isRawBufferBodyPath(pathname)) {
+        const encoding = request.headers['content-encoding']
+        if (encoding && String(encoding).toLowerCase() !== 'identity') {
+          const err = new Error('Content encoding unsupported') as Error & { statusCode?: number }
+          err.statusCode = 415
+          done(err, undefined)
+          return
+        }
+        done(null, buf)
+        return
+      }
+
+      const text = buf.toString('utf8')
       if (!text.trim()) {
         done(null, {})
         return
@@ -87,11 +141,11 @@ export function buildFastifyApp(options: FastifyAppOptions = {}): FastifyInstanc
     const expressReq = getExpressRequest(request)
     const expressRes = createExpressResponse(reply)
 
-    // 3. Staff audit capture + /admin/staff/audit-logs header bans.
+    // 3. Staff audit capture + /admin/staff/audit-logs header bans + CLI version gate.
     const afterAudit = await runExpressMiddleware(staffAudit, expressReq, expressRes)
     if (!afterAudit || reply.sent) return reply
 
-    // 4. CRM integration boundary guard (blocks X-D4U-Integration-Key from Fastify routes).
+    // 4. CRM integration boundary guard (blocks X-D4U-Integration-Key from all Fastify routes).
     const afterCrm = await runExpressMiddleware(crmIntegrationAccess, expressReq, expressRes)
     if (!afterCrm || reply.sent) return reply
 
@@ -146,9 +200,18 @@ export function buildFastifyApp(options: FastifyAppOptions = {}): FastifyInstanc
     })
   })
 
-  // Mount isolated domain plugins: System, Store, Admin.
+  // Mount isolated domain plugins: System, Auth, Internal, Webhooks, Store, Admin.
   void app.register(async instance => {
     await registerSystemRoutes(instance, options.system)
+  })
+  void app.register(async instance => {
+    await registerAuthRoutes(instance, options.auth)
+  })
+  void app.register(async instance => {
+    await registerInternalRoutes(instance, options.internal)
+  })
+  void app.register(async instance => {
+    await registerWebhookRoutes(instance, options.webhooks)
   })
   void app.register(async instance => {
     await registerStoreRoutes(instance, options.store)

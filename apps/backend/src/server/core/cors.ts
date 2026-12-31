@@ -1,10 +1,11 @@
 import type { FastifyReply, FastifyRequest } from 'fastify'
 
-export type CorsScope = 'store' | 'admin'
+export type CorsScope = 'store' | 'admin' | 'auth'
 
 export interface CorsConfig {
   storeCors?: string
   adminCors?: string
+  authCors?: string
 }
 
 type OriginMatcher = string | RegExp
@@ -62,12 +63,13 @@ export function appendVaryHeader(reply: FastifyReply, field: string): void {
 export function corsScopeForPath(pathname: string): CorsScope | undefined {
   if (pathname === '/store' || pathname.startsWith('/store/')) return 'store'
   if (pathname === '/admin' || pathname.startsWith('/admin/')) return 'admin'
+  if (pathname === '/auth' || pathname.startsWith('/auth/')) return 'auth'
   return undefined
 }
 
 /**
  * Mirrors Medusa ApiLoader's `cors({ origin: parseCorsOrigins(...), credentials: true, preflightContinue: false })`
- * behavior for `/store/*` and `/admin/*` routes without adding an extra plugin dependency.
+ * behavior for `/store/*`, `/admin/*`, and `/auth/*` routes without adding an extra plugin dependency.
  * Returns `true` if a preflight OPTIONS response was sent and processing should stop.
  */
 export function applyCorsHeaders(
@@ -78,7 +80,9 @@ export function applyCorsHeaders(
 ): boolean {
   const rawCors = scope === 'store'
     ? (config?.storeCors ?? process.env.STORE_CORS)
-    : (config?.adminCors ?? process.env.ADMIN_CORS)
+    : scope === 'admin'
+      ? (config?.adminCors ?? process.env.ADMIN_CORS)
+      : (config?.authCors ?? process.env.AUTH_CORS)
   const matchers = parseCorsOrigins(rawCors)
   const originHeader = request.headers.origin
   const origin = Array.isArray(originHeader) ? originHeader[0] : originHeader

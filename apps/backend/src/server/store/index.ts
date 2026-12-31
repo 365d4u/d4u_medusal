@@ -1,14 +1,17 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
+import { z } from 'zod'
 import { sharedPool } from '../../db/pool'
 import { accountIp } from '../../lib/account-rate-limit'
 import { ContactChannelsError, readPublicContactChannels } from '../../lib/contact-channels'
 import { guestFavoriteLimits } from '../../lib/guest-favorites-http'
+import { limitProgress } from '../../lib/order-progress-http'
 import { limitSmsConsentRequest } from '../../lib/sms-consent-http'
 import { catalogContext } from '../../lib/storefront-catalog-detail'
 import { channelRows, storeConfig } from '../../lib/tracking/channels'
 import { publishedRules } from '../../lib/tracking/rules'
 import { accountDatabase } from '../../modules/customer-account/database'
 import { AccountError } from '../../modules/customer-account/errors'
+import { resolveProgressLink } from '../../modules/customer-account/order-progress'
 import type { Connection } from '../../modules/customization/store'
 import { legacyContentService } from '../../modules/legacy-content'
 import {
@@ -35,6 +38,11 @@ import {
 } from '../../shared/contracts'
 import { StoryPlacementSchema } from '../../shared/contracts/stories'
 import {
+  createExpressResponse,
+  getExpressRequest,
+  runExpressMiddleware,
+} from '../core/express-bridge'
+import {
   PUBLISHABLE_KEY_HEADER,
   createPublishableKeyValidator,
   type PublishableKeyContext,
@@ -52,10 +60,13 @@ export interface StoreRoutesOptions {
   db?: () => PublishableKeyQueryRunner
   smsConsentRateLimiter?: (req: Parameters<typeof accountIp>[0]) => Promise<void>
   guestFavoritesRateLimiter?: ReturnType<typeof guestFavoriteLimits>
+  progressRateLimiter?: typeof limitProgress
 }
 
 const RESTRICTED_STORE_FIELDS_PATTERN =
   /d4u_(?:custom|crm|customer)_|custom_orders?\b|crm_(?:contact_id|conversation_id|agent_id|channel)\b/i
+
+const trackResolveSchema = z.object({ token: z.string().regex(/^pt_[A-Za-z0-9_-]{43}$/) }).strict()
 
 const defaultGuestFavoriteLimit = guestFavoriteLimits()
 
@@ -81,6 +92,12 @@ function guestFavoritesTransaction<T>(run: (tx: Connection) => Promise<T>): Prom
   return accountDatabase(sharedPool()).run(work => work.transaction(run))
 }
 
+function isCompressed(encoding: string | string[] | undefined): boolean {
+  if (!encoding) return false
+  const val = (Array.isArray(encoding) ? encoding[0] : encoding).trim().toLowerCase()
+  return val.length > 0 && val !== 'identity'
+}
+
 export async function registerStoreRoutes(
   app: FastifyInstance,
   options: StoreRoutesOptions = {},
@@ -89,6 +106,7 @@ export async function registerStoreRoutes(
     options.publishableKeyValidator ?? createPublishableKeyValidator({ db: options.db })
   const checkSmsConsentRateLimit = options.smsConsentRateLimiter ?? limitSmsConsentRequest
   const checkGuestFavoritesLimit = options.guestFavoritesRateLimiter ?? defaultGuestFavoriteLimit
+  const checkProgressLimit = options.progressRateLimiter ?? limitProgress
 
   // Store domain boundary: publishable API key + protected custom-order fields check.
   app.addHook('onRequest', async (request, reply) => {
@@ -302,5 +320,62 @@ export async function registerStoreRoutes(
     favApp.get('/store/guest-favorites', handleGuestFavorite('list'))
     favApp.post('/store/guest-favorites', { bodyLimit: 2 * 1024 }, handleGuestFavorite('update'))
     favApp.post('/store/guest-favorites/session', { bodyLimit: 2 * 1024 }, handleGuestFavorite('issue'))
+  })
+
+  // 8. POST /store/track/resolve (Step 2B-1 pure PG: 2 KiB JSON, inflate: false, redacted parser errors, limitProgress)
+  // Note: POST /store/track/confirm stays in Express (issueFlowCard uses Modules.PRODUCT + Query graph),
+  // and /store/review-media-upload/* + /store/review-video-upload stay in Express (Medusa customer auth + accounts(req.scope)).
+  await app.register(async trackApp => {
+    trackApp.addContentTypeParser('*', { parseAs: 'buffer' }, (_request, _body, done) => {
+      done(null, undefined)
+    })
+
+    trackApp.setErrorHandler((error, _request, reply) => {
+      reply.header('cache-control', 'private, no-store')
+      reply.header('referrer-policy', 'no-referrer')
+      const statusCode = (error as { statusCode?: number; status?: number }).statusCode
+        ?? (error as { status?: number }).status
+      return reply.code(statusCode === 413 ? 413 : 400).send({ code: 'INVALID_BODY' })
+    })
+
+    trackApp.post(
+      '/store/track/resolve',
+      {
+        bodyLimit: 2 * 1024,
+        preParsing: async (request, reply) => {
+          reply.header('cache-control', 'private, no-store')
+          reply.header('referrer-policy', 'no-referrer')
+          if (isCompressed(request.headers['content-encoding'])) {
+            return reply.code(400).send({ code: 'INVALID_BODY' })
+          }
+        },
+        preHandler: async (request, reply) => {
+          const expressReq = getExpressRequest(request)
+          const expressRes = createExpressResponse(reply)
+          expressReq.body = request.body
+          const shouldContinue = await runExpressMiddleware(checkProgressLimit, expressReq, expressRes)
+          if (!shouldContinue || reply.sent) return reply
+        },
+      },
+      async (request, reply) => {
+        reply.header('cache-control', 'private, no-store')
+        reply.header('referrer-policy', 'no-referrer')
+        const expressReq = getExpressRequest(request)
+        const parsed = trackResolveSchema.safeParse(request.body)
+        if (
+          !expressReq.is('application/json') ||
+          Object.keys(expressReq.query).length ||
+          !parsed.success
+        ) {
+          return reply.code(400).send({ code: 'INVALID_REQUEST' })
+        }
+        try {
+          const result = await resolveProgressLink(sharedPool(), parsed.data.token)
+          return reply.code(result.status === 'not_found' ? 404 : 200).send(result)
+        } catch {
+          return reply.code(503).send({ code: 'PROGRESS_UNAVAILABLE' })
+        }
+      },
+    )
   })
 }

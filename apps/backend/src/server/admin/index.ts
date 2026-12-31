@@ -1,11 +1,11 @@
 import type { FastifyInstance, FastifyReply } from 'fastify'
 import { z } from 'zod'
+import { runPgTransaction } from '../../db/pg-reader'
 import { sharedPool } from '../../db/pool'
 import { createShortLink, listShortLinks, revokeShortLink } from '../../lib/short-links'
 import { allowsStaffRequest, currentStaffGrant, type StaffGrant } from '../../lib/staff-access'
 import {
   CustomizationError,
-  type Connection,
   type CustomizationRuntime,
 } from '../../modules/customization/store'
 import { smsConsentService } from '../../modules/sms-consent'
@@ -23,6 +23,12 @@ import {
   runExpressMiddleware,
   type ExpressBridgeRequest,
 } from '../core/express-bridge'
+import { extractPathname } from '../core/routes-manifest'
+import { registerAdminCommsRoutes } from './comms'
+import { registerAdminCustomerRoutes } from './customers'
+import { registerAdminOrderProgressRoutes } from './order-progress'
+import { registerAdminR2UploadRoutes } from './r2-uploads'
+import { registerAdminStaffAccessRoutes } from './staff-access'
 
 export interface AdminRoutesOptions {
   resolveStaffGrant?: (userId: string) => Promise<StaffGrant | null>
@@ -43,21 +49,6 @@ const auditQuerySchema = z
     offset: z.coerce.number().int().min(0).max(2147483647).default(0),
   })
   .strict()
-
-async function runPgTransaction<T>(work: (tx: Connection) => Promise<T>): Promise<T> {
-  const client = await sharedPool().connect()
-  try {
-    await client.query('BEGIN')
-    const result = await work(client)
-    await client.query('COMMIT')
-    return result
-  } catch (error) {
-    await client.query('ROLLBACK').catch(() => {})
-    throw error
-  } finally {
-    client.release()
-  }
-}
 
 function sendShortLinkError(reply: FastifyReply, error: unknown) {
   if (error instanceof ContractValidationError) {
@@ -101,11 +92,33 @@ export async function registerAdminRoutes(
   app.addHook('onRequest', async (request, reply) => {
     if (request.method === 'OPTIONS') return
 
+    const pathname = extractPathname(request.raw.url ?? request.url)
+    const normalizedPath = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname
+
+    // Mirror middlewares.ts privateAccountHeaders on customer-profiles and r2-media-upload
+    // before auth checks so even 401/403 responses stay private/no-store.
+    if (
+      /^\/admin\/(?:customer-profiles|r2-media-upload)(?:\/|$)/i.test(normalizedPath)
+    ) {
+      reply.header('cache-control', 'private, no-store, max-age=0')
+      reply.header('pragma', 'no-cache')
+    }
+
     const expressReq = getExpressRequest(request)
     const expressRes = createExpressResponse(reply)
 
     const shouldContinue = await runExpressMiddleware(runIamAuth, expressReq, expressRes)
     if (!shouldContinue || reply.sent) return reply
+
+    // Mirror adminIntegrationAccess strict IAM-only rules for customer-profiles & preview-codes.
+    if (/^\/admin\/customer-profiles(?:\/|$)/i.test(normalizedPath) && !staffIam(expressReq)) {
+      return reply.code(401).send({ code: 'IAM_LOGIN_REQUIRED' })
+    }
+    if (normalizedPath === '/admin/customer-tools/preview-codes' && !staffIam(expressReq)) {
+      reply.header('cache-control', 'private, no-store')
+      reply.header('referrer-policy', 'no-referrer')
+      return reply.code(403).send({ code: 'READ_ONLY_PREVIEW_FORBIDDEN' })
+    }
 
     const ctx = expressReq.auth_context
     if (!ctx?.actor_id || ctx.actor_type !== 'user') {
@@ -132,6 +145,8 @@ export async function registerAdminRoutes(
       })
     }
   })
+
+  // --- Step 2A Admin Pilot Routes ---
 
   // 1. GET /admin/sms-consent-submissions
   app.get('/admin/sms-consent-submissions', async (request, reply) => {
@@ -271,4 +286,11 @@ export async function registerAdminRoutes(
       }
     },
   )
+
+  // --- Step 2B-1 Pure PG Admin Core Domains ---
+  await registerAdminStaffAccessRoutes(app)
+  await registerAdminCommsRoutes(app)
+  await registerAdminCustomerRoutes(app)
+  await registerAdminOrderProgressRoutes(app)
+  await registerAdminR2UploadRoutes(app)
 }

@@ -9,6 +9,7 @@ import { chatStep, traceChat } from '../adapters/chat-diagnostics'
 import { streamChatMedia } from '../adapters/chat-media'
 import { parseChatMediaRange } from '../shared/contracts/chat-media-range'
 import { flowStudioOrderDetail, flowStudioOrders } from '../adapters/flow-studio-orders'
+import { createPgSnapshotReader } from '../db/pg-reader'
 import { customizationRuntime } from '../adapters/medusa-customization-acl'
 import { accountOrderQuery } from '../adapters/order-center-query'
 import { AccountError } from '../modules/customer-account/errors'
@@ -334,8 +335,21 @@ export function previewChat(resource: 'history' | 'media') {
         if (!!owner !== !!next || owner?.crm_id !== next?.crm_id || owner?.cus_code !== next?.cus_code) expired()
       }
       if (request.resource === 'media') {
-        return await streamChatMedia({type:'preview',url:upstream.endpoint},req.headers.range,res,
-          (_,init)=>upstream.get(init ?? {}),recheck)
+        const rawBridge = res as unknown as {
+          rawStreamTarget?: () => import('node:http').ServerResponse
+          hijackForRawStream?: () => import('node:http').ServerResponse
+        }
+        const targetRes = rawBridge.rawStreamTarget ? rawBridge.rawStreamTarget() : res
+        return await streamChatMedia(
+          { type: 'preview', url: upstream.endpoint },
+          req.headers.range,
+          targetRes,
+          (_, init) => upstream.get(init ?? {}),
+          async () => {
+            await recheck()
+            rawBridge.hijackForRawStream?.()
+          },
+        )
       }
       const page = await upstream.history()
       chatStep('recheck_account')
@@ -383,7 +397,7 @@ export function previewOrders(resource: 'center' | 'custom' | 'studio' | 'unifie
       if (resource === 'custom' && !kinds.includes('custom')) forbidden()
       if (mode === 'detail' && Object.keys(req.query).length) invalid()
       const id = mode === 'detail' ? parseOrderId(req.params.id) : undefined
-      const { reader } = customizationRuntime(req.scope)
+      const reader = req.scope ? customizationRuntime(req.scope).reader : createPgSnapshotReader(pool())
       const result = await reader.snapshot(async db => {
         if (resource === 'center') {
           const query = parseOrderQuery(req.query)
