@@ -1,0 +1,25 @@
+[Unit]
+Description=365D4U Medusa backend on port %i
+After=network.target d4u-medusa-redis.service
+
+[Service]
+Type=simple
+User=d4umedusa
+Group=d4umedusa
+WorkingDirectory=/data/d4u_medusal/slots/backend-%i/apps/backend/.medusa/server
+Environment=PATH=/data/d4u_medusal/shared/runtime/node-v22.22.2-linux-x64/bin:/usr/bin:/bin
+Environment=HOME=/data/d4u_medusal
+EnvironmentFile=/data/d4u_medusal/slots/backend-%i/apps/backend/.env
+EnvironmentFile=/etc/order-paid-relay/medusa-client.env
+EnvironmentFile=/etc/d4u-account-chat.env
+EnvironmentFile=/etc/d4u-daily.env
+ExecStart=/data/d4u_medusal/shared/runtime/node-v22.22.2-linux-x64/bin/node --max-semi-space-size=48 /data/d4u_medusal/slots/backend-%i/apps/backend/.medusa/server/start-cli.cjs start --host 127.0.0.1 --port %i
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

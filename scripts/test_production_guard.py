@@ -99,19 +99,20 @@ class Guard(unittest.TestCase):
                 patch.object(production_inventory, "release", return_value={"active": fake_release.name, "services": {}}), \
                 patch.object(production_inventory.subprocess, "run") as run_mock:
             link.resolve.return_value = fake_release
-            run_mock.return_value = Mock(stdout="active\nactive\nactive\ninactive\n")
+            run_mock.return_value = Mock(stdout="active\nactive\nactive\ninactive\ninactive\ninactive\n")
             result = production_inventory.inspect()
             cmd = run_mock.call_args.args[0]
             self.assertEqual(cmd, [
                 "systemctl", "is-active",
                 "d4u-medusa-backend", "d4u-medusa-admin",
                 "d4u-medusa-web@3001", "d4u-medusa-web@3011",
+                "d4u-medusa-backend@9057", "d4u-medusa-backend@9058",
             ])
             self.assertNotIn("d4u-medusa-storefront", cmd)
             self.assertEqual(result["web_slot"], 3001)
-            run_mock.return_value = Mock(stdout="active\nactive\ninactive\nactive\n")
+            run_mock.return_value = Mock(stdout="active\nactive\ninactive\nactive\ninactive\ninactive\n")
             self.assertEqual(production_inventory.inspect()["web_slot"], 3011)
-            run_mock.return_value = Mock(stdout="active\ninactive\nactive\ninactive\n")
+            run_mock.return_value = Mock(stdout="active\ninactive\nactive\ninactive\ninactive\ninactive\n")
             with self.assertRaises(SystemExit):
                 production_inventory.inspect()
 

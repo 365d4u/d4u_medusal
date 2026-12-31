@@ -119,12 +119,19 @@ def release(path):
 
 def inspect(candidate=None):
     before = LINK.resolve(strict=True)
-    units = ["d4u-medusa-" + name for name in ["backend", "admin", "web@3001", "web@3011"]]
+    units = ["d4u-medusa-" + name for name in [
+        "backend", "admin", "web@3001", "web@3011", "backend@9057", "backend@9058"]]
     states = subprocess.run(["systemctl", "is-active", *units], capture_output=True, text=True,
                             timeout=8).stdout.splitlines()
-    require(states[:2] == ["active"] * 2 and sorted(states[2:]) == ["active", "inactive"],
-            "Verify the running services and active web slot")
+    require(len(states) == len(units) and states[1] == "active" and
+            sorted(states[2:4]) == ["active", "inactive"],
+            "Verify admin and active web slot")
+    # Keep the full set in the deployment snapshot, including a temporary overlap.
+    ports = [port for port, state in zip((9055, 9057, 9058), (states[0], *states[4:]))
+             if state == "active"]
+    require(ports, "No active backend service")
     current = release(before)
+    current["backend_ports"] = ports
     current["web_slot"] = 3001 if states[2] == "active" else 3011
     if candidate:
         require(TAG.fullmatch(candidate) and candidate != before.name, "Invalid candidate")

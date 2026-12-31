@@ -6,7 +6,7 @@
 
 - **`www.365d4u.com` 收口**：`location = /health`、`location ^~ /payit/`（含 `/payit/<id>/<key>/thank-you`）、`location ^~ /checkout/order-pay/`、`location ^~ /payment/return` 全部由 `d4u_medusa_web`（`apps/web`）承接；清理残留的 `= /api/collection`、`^~ /assets/`、`^~ /invoices/`、`^~ /api/staff/`、`= /api/staff/login`、`^~ /api/invoices/`（其中 `^~ /api/invoices/` 以静默 `404` 拒绝，避免密钥写入日志）。
 - **`madmin.365d4u.com` 收口**：彻底退役 `/app/invoices`、`/app/invoices/`、`/invoices`、`^~ /invoices/`（不保留 `302` 跳转，直接返回 `404`；新收款账单工作台入口为 `/app/payment-bills`，由 `location ^~ /app/` 正常承接）；移除原指向 `:8100` 的 `^~ /assets/`、`^~ /api/staff/`、`= /api/staff/login`、`^~ /api/invoices/`、`^~ /api/staff/feishu/`；保留 `/app*`、`/app/preview/landing/`、`/app/preview/category/`、`/app/api/auth/login` 及 365D IAM `/auth/staff/iam/*` 链路不变。
-- **部署守卫收口**：`scripts/production_inventory.py` 仅校验 `d4u-medusa-backend`、`d4u-medusa-admin`、`d4u-medusa-web@3001`/`@3011`；`scripts/production_guard.py` 仅追踪 `("backend", "web", "admin")`。
+- **部署守卫收口**：`scripts/production_inventory.py` 校验 backend（单实例或至少一个活动槽）、`d4u-medusa-admin`、`d4u-medusa-web@3001`/`@3011`；`scripts/production_guard.py` 仅追踪 `("backend", "web", "admin")`。
 
 ### Step 1A 生产切换与 1 秒回滚步骤
 
@@ -15,6 +15,137 @@
 3. **公网验收**：抽检 `https://www.365d4u.com/health`（200 JSON `{"storefront":"ok","backend":"ok"}`）、`GET /payit/<id>/<key>`、`GET /payit/<id>/<key>/thank-you`、`GET /checkout/order-pay/<id>/?pay_for_order=true&key=...`、`GET/POST /payment/return/`（303）、`https://madmin.365d4u.com/app/payment-bills`（正常访问）以及 `https://madmin.365d4u.com/invoices/new/`、`/app/invoices`（404），并核验 CRM/Woo Mobile 路径正常。
 4. **停服释放内存**：确认无误后执行 `systemctl disable --now d4u-medusa-storefront`，检查 `free -m` / `/proc/meminfo` `MemAvailable` 增量（预计释放 ~64 MiB）并运行 Actions `targets=verify` 确认部署守卫绿灯。
 5. **1 秒回滚**：如发现任何异常，执行 `systemctl enable --now d4u-medusa-storefront`，还原备份的 `www`/`madmin` Nginx 配置并执行 `nginx -t && systemctl reload nginx` 即可立即恢复。
+
+## Item 1114 Phase B · Backend 双槽蓝绿首次切换（一次性约 5 秒交接）、`d4u-actions-deploy` 升级与 1 秒回滚手册
+
+由 Server & Deploy Lead 在 165 执行。首次交接保留当前版本，只有监听者变化。外部 vhost、BFF、Worker 和业务调用继续访问 `127.0.0.1:9055`。Nginx 接管后只代理一个槽，日常发布在 9057、9058 之间交替。外层仍负责覆盖可信转发头和限制上传，内层保留原值，沿用 madmin、woo 的最大值 90m（www 为 12m）。SSE 关闭响应缓冲，读空闲超时 300 秒。跨越排空和进程退出的长连接需要客户端重连。
+
+### 1. 预备和预热
+
+先合入双态 inventory，用 Actions verify 留下旧实例基线。冻结发布、GC 和其他 Nginx reload。确认 Phase A 的 SIGTERM 排空已随当前版本上线，两个进程短时共存不会重复处理任务，数据库连接数有余量。首次交接在低峰进行，5 秒是目标，实际受旧进程释放端口影响（TimeoutStopSec=30）。在已审核的仓库根目录用 root Bash 执行，以下代码块共用同一个 shell。
+
+```bash
+set -euo pipefail
+base=/data/d4u_medusal
+release=$(readlink -f /var/www/d4u_medusa)
+slots=$base/slots
+bin=/usr/local/sbin
+conf=/etc/nginx/conf.d
+save=$base/shared/backups/backend-$(date +%Y%m%d-%H%M%S)
+install -d -m 0700 "$save"
+cp -a "$bin/d4u-actions-deploy" "$save/"
+systemctl cat d4u-medusa-backend.service >"$save/legacy.unit"
+nginx -T >"$save/nginx.before" 2>&1
+systemctl is-active --quiet d4u-medusa-backend.service
+test -f "$release/apps/backend/.env"
+test -f "$release/apps/backend/.medusa/server/start-cli.cjs"
+awk '/^MemAvailable:/ {ok=($2>=614400)} END {exit !ok}' /proc/meminfo
+listeners=$(ss -H -ltn 'sport = :9057 or sport = :9058')
+test -z "$listeners"
+test ! -e "$conf/d4u-medusa-backend-upstream.conf"
+test ! -e "$conf/d4u-medusa-backend-loopback.conf"
+install -m 0644 deploy/systemd/d4u-medusa-backend@.service /etc/systemd/system/
+install -m 0755 deploy/scripts/d4u-backend-switch.sh "$bin/d4u-backend-switch"
+systemctl daemon-reload
+mkdir -p "$slots"
+ln -sT "$release" "$slots/backend-9057"
+systemctl start d4u-medusa-backend@9057.service
+timeout 45 bash -c '
+  n=0
+  while (( n < 2 )); do
+    if [[ $(curl --noproxy "*" -fsS -m3 -o /dev/null -w "%{http_code}" http://127.0.0.1:9057/ready) == 200 ]]; then
+      ((++n))
+    else n=0; fi
+    sleep 0.5
+  done'
+```
+
+确认 `ss -ltnp` 仅见回环监听，核对四份 EnvironmentFile 可读，不打印内容。预热失败保留旧服务，停掉 9057，查 `journalctl -u d4u-medusa-backend@9057`。此时不要运行日常切槽脚本。
+
+### 2. 接管 9055
+
+先准备下一节的部署程序副本，暂不放行 Actions。仅首次安装默认 upstream，日后重复覆盖会误切回 9057。先做语法检查，确认通过再停旧进程。
+
+```bash
+install -m 0644 deploy/nginx/d4u-medusa-backend-{upstream,loopback}.conf "$conf/"
+nginx -t
+systemctl enable d4u-medusa-backend@9057.service
+systemctl stop d4u-medusa-backend.service
+systemctl reload nginx
+curl --noproxy '*' -fsS --retry 3 --retry-connrefused -m3 -D - -o /dev/null http://127.0.0.1:9055/health
+```
+
+确认 200 且 `X-D4U-Backend: 127.0.0.1:9057`，再执行 `systemctl disable d4u-medusa-backend.service`。检查公网健康、IAM、SSE、上传，使用测试账单验证 Woo Mobile 登录、订单查询、CRM 的 `auto_create_order` 幂等重放与 `get_order_status`、`/payit/`，避免真实扣款或额外创单。首次交接若失败，执行下列恢复步骤。若尚未安装配置，只移动已安装的文件。等旧 Nginx worker 释放监听后再启动原服务。
+
+```bash
+mv "$conf"/d4u-medusa-backend-{upstream,loopback}.conf "$save/"
+nginx -t && systemctl reload nginx
+timeout 10 bash -c 'while ss -H -ltn "sport = :9055" | grep -q .; do sleep 0.2; done'
+systemctl enable --now d4u-medusa-backend.service
+curl --noproxy '*' -fsS --retry 10 --retry-connrefused -m3 http://127.0.0.1:9055/health
+systemctl disable --now d4u-medusa-backend@9057.service
+install -m 0755 "$save/d4u-actions-deploy" "$bin/d4u-actions-deploy"
+```
+
+### 3. 升级 /usr/local/sbin/d4u-actions-deploy
+
+服务器脚本未入仓。以下为 Bash 函数内替换片段，先核对线上解释器、局部变量和错误回退路径。保留原有参数白名单、锁、摘要校验、权限、Web/Admin 操作和输出。先用 `cp -a "$bin/d4u-actions-deploy" "$bin/d4u-actions-deploy.next"` 制作副本。在函数外加入以下公共函数，兼容交接前状态。
+
+```bash
+backend_port() {
+    local response port
+    if systemctl is-active --quiet d4u-medusa-backend.service; then
+        echo 9055
+        return 0
+    fi
+    response=$(curl --noproxy '*' -fsS -m3 -D - -o /dev/null -w '%{http_code}' http://127.0.0.1:9055/health) || return 1
+    [[ $(tail -n1 <<< "$response") == 200 ]] || return 1
+    port=$(tr -d '\r' <<< "$response" | sed -nE 's/^X-D4U-Backend: 127\.0\.0\.1:(9057|9058)$/\1/ip')
+    [[ $port == 9057 || $port == 9058 ]] || return 1
+    systemctl is-active --quiet "d4u-medusa-backend@$port.service" || return 1
+    echo "$port"
+}
+```
+
+**cmd_status** 中替换旧 backend 的单 unit 查询，保留原 `ACTIVE=/data/d4u_medusal/releases/...` 行。**cmd_preflight** 中也用以下片段替换旧 backend 强制 active 判断，保留 `ACTIVE_BASENAME`、三项 `LOCK_SHA_*`、内存与磁盘输出。若原函数从通用服务循环检查 backend，须同步从该循环移出 backend，避免重复检查。
+
+```bash
+local serving
+serving=$(backend_port) || { echo 'SVC_BACKEND=inactive'; return 1; }
+printf 'SVC_BACKEND=active\nBACKEND_PORT=%s\n' "$serving"
+```
+
+**cmd_activate** 中移除旧 backend restart（包括通用 restart 列表）。在已校验 release 和 targets、尚未更新 current 时保存旧 release，在原 backend 激活位置执行以下逻辑。此处 `release` 是已校验的 basename，`targets` 是逗号分隔字符串，`drain_seconds` 由原参数解析器限制在 0–60。若现场已有绝对路径，直接使用该路径。切槽脚本只管理 backend 槽链接，current 仍由原部署程序统一原子更新。
+
+```bash
+local previous_release backend_switched=0 backend_dir
+previous_release=$(readlink -f /var/www/d4u_medusa) || return 1
+backend_dir="/data/d4u_medusal/releases/$release"
+case ",$targets," in
+    *,backend,*)
+        /usr/local/sbin/d4u-backend-switch "$backend_dir" \
+            --drain-seconds "${drain_seconds:-15}" || return 1
+        backend_switched=1
+        ;;
+esac
+```
+
+将原错误处理器的 backend restart 替换为以下片段。若原函数已更新 current 或其他服务，切槽失败也必须进入原有整体恢复分支（将上面的 `return 1` 接入现场的失败处理器）。单次切槽自身失败无需二次切换。后续步骤失败时须先回切已成功的新槽，再恢复其他服务及 current，禁止继续 GC 或推进 69。
+
+```bash
+if (( backend_switched )); then
+    /usr/local/sbin/d4u-backend-switch "$previous_release" --drain-seconds 0 || return 1
+    backend_switched=0
+fi
+```
+
+`cmd_gc` 已扫描 slots 和 /proc，无需修改。完成交接后执行 `bash -n "$bin/d4u-actions-deploy.next" && mv -Tf "$bin/d4u-actions-deploy.next" "$bin/d4u-actions-deploy"`。分别运行 status、preflight、Actions verify，核对当前 release、服务摘要和端口。先演练两次受控切换及重启后的单槽自启，再恢复日常发布。生产 CI 不执行迁移。
+
+### 4. 1 秒回滚窗口与故障处理
+
+- 排空期间旧槽仍热。看到 stderr 的 `DRAIN_PID` 后，用 `ps -p "$pid" -o args=` 核实该 PID 正在执行本次 d4u-backend-switch，确认旧槽仍 active 且 /ready 为 200，立即 `kill -TERM "$pid"`。脚本会中断等待，原子还原 upstream、校验并 reload，确认 9055 命中旧槽后停新槽。约 1 秒指热回切发起到流量恢复的目标，不含停进程耗时。不要用 KILL，不要并发手改配置。排空为 0 时没有人工回切窗口。
+- 已停旧槽时需重新预热。通过原部署程序整体回退，backend 步骤等价于 `/usr/local/sbin/d4u-backend-switch "$(readlink -f /data/d4u_medusal/slots/backend-9057)" --slot 9057 --drain-seconds 0`（示例当前 9058）。核对 current、实际服务版本和 69，避免只改 upstream。首次恢复单实例也需要冷启动，无法保证 1 秒。
+- 默认 `D4U_BACKEND_MIN_AVAIL_MIB=600`、`D4U_BACKEND_HEALTH_TIMEOUT=45`、`DRAIN_SECONDS=15`。若回滚无法确认，脚本保留可能仍在接流量的进程。暂停发布，用 `nginx -T`、9055 探针头、两槽 /ready、`systemctl is-enabled` 和日志核对，恢复到仅实际接流量的健康槽 active 且 enabled。重跑 verify 后才可恢复发布。
 
 ## 2026-12-30 生产域名退役
 
@@ -90,7 +221,7 @@ map "$request_method:$uri" $d4u_console_page {
 
 | 服务 | systemd 名称 | 本机监听 |
 |---|---|---|
-| Medusa 后台/API | d4u-medusa-backend | 127.0.0.1:9055 |
+| Medusa 后台/API | d4u-medusa-backend 或 backend@9057 / @9058 | 127.0.0.1:9055 |
 | Storefront | d4u-medusa-storefront | 127.0.0.1:8100 |
 | 专用 Redis | d4u-medusa-redis | 127.0.0.1:6389 |
 
