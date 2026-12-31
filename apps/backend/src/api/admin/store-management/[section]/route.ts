@@ -8,7 +8,7 @@ import {isSemiFullPaymentOnly} from '../../../../lib/catalog-pricing'
 import {normalizeHomepage} from '../../../../lib/homepage-banners'
 import {readHomepageSettings} from '../../../../lib/homepage-settings'
 import {ContactChannelsError,readAdminContactChannels,saveContactChannels,saveHomepageSettings,websiteVersion} from '../../../../lib/contact-channels'
-import {bad,contentRecord,editContent,managementDb,paymentSettings,validatePaymentSettings,validateReview,validateCommentThreads,reviewImport,reviewOptions,validateReviewOptions,validateWebsiteContent,WEBSITE_CONTENT} from '../../../../lib/store-management'
+import {bad,contentRecord,editContent,managementDb,paymentSettings,resolveReviewProductContext,validatePaymentSettings,validateReview,validateCommentThreads,reviewImport,reviewOptions,validateReviewOptions,validateWebsiteContent,WEBSITE_CONTENT} from '../../../../lib/store-management'
 import {probeMediaDimensions} from '../../../../lib/media-dimensions'
 import {productMediaPatch} from '../../../../lib/product-media-dimensions'
 import {adminProductVideo,assertDistinctProductVideos} from '../../../../lib/admin-product-video'
@@ -54,10 +54,16 @@ export async function GET(req:MedusaRequest,res:MedusaResponse){
   reviews.sort((a:any,b:any)=>String(b.review_date).localeCompare(String(a.review_date)))
   const limit=Math.min(100,Math.max(1,Number(req.query.limit)||25)),offset=Math.max(0,Number(req.query.offset)||0),count=reviews.length
   const page=req.query.export==='true'?reviews:reviews.slice(offset,offset+limit)
-  const privateRows=await managementDb().query(`SELECT payload FROM d4u_content_record WHERE key=ANY($1::text[]) AND deleted_at IS NULL`,[page.map((r:any)=>'review-private:'+section+':'+r.id)])
+  const [privateRows, productContext] = await Promise.all([
+   managementDb().query(`SELECT payload FROM d4u_content_record WHERE key=ANY($1::text[]) AND deleted_at IS NULL`,[page.map((r:any)=>'review-private:'+section+':'+r.id)]),
+   resolveReviewProductContext(page.map((r:any)=>r.product_id)),
+  ])
   const emails=new Map(privateRows.rows.map(r=>[String(r.payload.review_id),r.payload.email]))
   const kind=section==='product-reviews'?'product-comments':'store-reviews'
-  return res.json({kind,reviews:page.map((r:any)=>({...r,review_kind:kind,status:r.status||'approved',email:emails.get(String(r.id))||''})),count,revision:data.revision||0,limit,offset})
+  return res.json({kind,reviews:page.map((r:any)=>{
+   const productInfo=r.product_id?productContext.get(String(r.product_id).trim()):undefined
+   return {...r,review_kind:kind,status:r.status||'approved',email:emails.get(String(r.id))||'',...(productInfo||{})}
+  }),count,revision:data.revision||0,limit,offset})
  }
  if(section==='product-attributes'){
   const p=await req.scope.resolve(Modules.PRODUCT).retrieveProduct(String(req.query.id),{select:['id','title','metadata']})

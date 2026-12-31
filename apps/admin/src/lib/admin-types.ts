@@ -1036,6 +1036,9 @@ export interface StoreReviewRecord {
   status: ReviewStatus
   review_kind?: 'store-reviews' | 'product-comments'
   product_id?: string
+  product_title?: string | null
+  product_thumbnail?: string | null
+  product_handle?: string | null
   parent_id?: string
   review_date: string
   media?: StoreReviewMedia[]

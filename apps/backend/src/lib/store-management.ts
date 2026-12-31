@@ -99,6 +99,64 @@ function publicReview({reviewer_email,email,customer_id,ip_address,source_id,sou
   return REVIEW_SOURCE_PLATFORMS.includes(source_platform) ? { ...review, source_platform } : review
 }
 
+export interface ReviewProductSummary {
+  product_title: string | null
+  product_thumbnail: string | null
+  product_handle: string | null
+}
+
+function normalizeOptionalText(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+export async function resolveReviewProductContext(
+  productIds: readonly unknown[],
+  client: { query: (sql: string, params?: any[]) => Promise<{ rows: any[] }> } = managementDb()
+): Promise<Map<string, ReviewProductSummary>> {
+  const uniqueIds = [
+    ...new Set(
+      productIds
+        .map(id => (id == null ? '' : String(id).trim()))
+        .filter(Boolean)
+    ),
+  ]
+  const map = new Map<string, ReviewProductSummary>()
+  if (uniqueIds.length === 0) return map
+
+  const { rows } = await client.query(
+    `SELECT id, title, handle, thumbnail, metadata
+     FROM product
+     WHERE deleted_at IS NULL
+       AND (
+         id = ANY($1::text[])
+         OR metadata->>'legacy_id' = ANY($1::text[])
+         OR metadata->'legacy'->>'id' = ANY($1::text[])
+       )`,
+    [uniqueIds]
+  )
+
+  for (const row of rows) {
+    const legacy = row.metadata && typeof row.metadata === 'object' ? row.metadata.legacy : null
+    const summary: ReviewProductSummary = {
+      product_title: normalizeOptionalText(row.title),
+      product_thumbnail:
+        normalizeOptionalText(row.thumbnail) ??
+        normalizeOptionalText(legacy?.image) ??
+        normalizeOptionalText(legacy?.thumbnail) ??
+        null,
+      product_handle: normalizeOptionalText(row.handle),
+    }
+    for (const alias of [row.id, row.metadata?.legacy_id, legacy?.id]) {
+      const key = alias == null ? '' : String(alias).trim()
+      if (key) map.set(key, summary)
+    }
+  }
+
+  return map
+}
+
 export async function publicReviews(kind:'reviews'|'product-reviews'='reviews') {
   const data = await contentRecord(kind)
   return (data?.reviews || []).filter((r:any)=>r.status==='approved').map(publicReview)

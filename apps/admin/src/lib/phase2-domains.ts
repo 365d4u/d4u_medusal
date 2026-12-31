@@ -21,7 +21,9 @@ import {
 
 export const MAX_ESTIMATED_PRICE_NOTE_LENGTH = 240
 export const MAX_ORDER_CENTS = MAX_AMOUNT_CENTS
-export const OFFICIAL_CONCIERGE_NAME = '365D4U Concierge'
+export const OFFICIAL_SUPPORT_NAME = '365D4U Support'
+/** @deprecated Use OFFICIAL_SUPPORT_NAME instead. */
+export const OFFICIAL_CONCIERGE_NAME = OFFICIAL_SUPPORT_NAME
 export const MAX_R2_VIDEO_BYTES = 50 * 1024 * 1024 // 50 MiB matching apps/backend/src/lib/r2-video-upload.ts
 export const MAX_RAW_BROWSER_VIDEO_BYTES = 500 * 1024 * 1024 // 500 MiB raw input safety ceiling before browser optimization
 export const MIN_R2_VIDEO_BYTES = 12

@@ -5,7 +5,7 @@ import {PGlite} from '@electric-sql/pglite'
 import {mergeMetadata} from '@medusajs/framework/utils'
 import {SAME_PRODUCT_VIDEO_ERROR,validateNativeProductVideos} from '../src/lib/admin-product-video'
 import {database} from '../src/modules/payment-shared/security'
-import {PAYMENT_METHODS,validatePaymentSettings,assertMethodEnabled,publicReviews,validateReview,reviewImport,validateCommentThreads,validateWebsiteContent,validAdminMediaUrl} from '../src/lib/store-management'
+import {PAYMENT_METHODS,validatePaymentSettings,assertMethodEnabled,publicReviews,resolveReviewProductContext,validateReview,reviewImport,validateCommentThreads,validateWebsiteContent,validAdminMediaUrl} from '../src/lib/store-management'
 import {GET as getManagement,POST as saveManagement} from '../src/api/admin/store-management/[section]/route'
 import {isSemiFullPaymentOnly} from '../src/lib/catalog-pricing'
 import {assertCatalogSession} from '../src/lib/catalog-checkout'
@@ -494,3 +494,75 @@ for(const metadata of [null,{legacy:[]},{legacy:''}]){
   }
  })
 }
+
+test('GET admin product-reviews enriches product_title, product_thumbnail, and product_handle via batch pg.Pool query (Medusa id + legacy_id + graceful fallback)', async t => {
+ const url = 'postgres://product-reviews-context-fixture'
+ const prevDb = process.env.DATABASE_URL
+ process.env.DATABASE_URL = url
+ const pg = new PGlite()
+ t.after(() => {
+  if (prevDb === undefined) delete process.env.DATABASE_URL
+  else process.env.DATABASE_URL = prevDb
+  return pg.close()
+ })
+ await pg.exec(`
+  CREATE TABLE product(id text PRIMARY KEY,title text,handle text,thumbnail text,metadata jsonb,updated_at timestamptz,deleted_at timestamptz);
+  CREATE TABLE d4u_content_record(id text PRIMARY KEY,key text,payload jsonb,created_at timestamptz,updated_at timestamptz,deleted_at timestamptz);
+ `)
+ await pg.query(
+  `INSERT INTO product(id,title,handle,thumbnail,metadata) VALUES
+   ('prod_01','Custom Nameplate Moissanite Pendant','custom-nameplate-moissanite-pendant','https://img.365d4u.com/pendant-195024.jpg','{"legacy_id":"195024"}'::jsonb),
+   ('prod_02','Iced Out Cuban Link Chain','iced-out-cuban-link-chain',NULL,'{"legacy":{"id":"208881","image":"https://img.365d4u.com/cuban-208881.jpg"}}'::jsonb),
+   ('prod_deleted','Deleted Product','deleted-product','https://img.365d4u.com/deleted.jpg','{"legacy_id":"999999"}'::jsonb)`
+ )
+ await pg.query(`UPDATE product SET deleted_at = now() WHERE id = 'prod_deleted'`)
+ await pg.query(
+  `INSERT INTO d4u_content_record(id,key,payload) VALUES
+   ('c1','product-reviews',$1::jsonb)`,
+  [
+   JSON.stringify({
+    revision: 7,
+    reviews: [
+     { id: 'q1', product_id: '195024', reviewer_name: 'Marcus', content: 'Can yall make it say BKG', status: 'pending', review_date: '2026-12-30T10:00:00.000Z' },
+     { id: 'q2', product_id: '208881', reviewer_name: 'Devin', content: 'Does it come in 20 inch?', status: 'approved', review_date: '2026-12-29T10:00:00.000Z' },
+     { id: 'q3', product_id: 'prod_01', reviewer_name: 'Taylor', content: 'Is this real 925 silver?', status: 'approved', review_date: '2026-12-28T10:00:00.000Z' },
+     { id: 'q4', product_id: '999999', reviewer_name: 'Jordan', content: 'Missing or deleted product fallback', status: 'approved', review_date: '2026-12-27T10:00:00.000Z' },
+    ],
+   }),
+  ]
+ )
+
+ let queryCount = 0
+ t.mock.method(database(url), 'query', async (sql: string, params?: any[]) => {
+  queryCount += 1
+  return pg.query(sql, params)
+ })
+
+ const directMap = await resolveReviewProductContext(['195024', '208881', 'prod_01', '999999', ''], pg as any)
+ assert.equal(directMap.get('195024')?.product_title, 'Custom Nameplate Moissanite Pendant')
+ assert.equal(directMap.get('195024')?.product_handle, 'custom-nameplate-moissanite-pendant')
+ assert.equal(directMap.get('195024')?.product_thumbnail, 'https://img.365d4u.com/pendant-195024.jpg')
+ assert.equal(directMap.get('208881')?.product_thumbnail, 'https://img.365d4u.com/cuban-208881.jpg')
+ assert.equal(directMap.get('prod_01')?.product_handle, 'custom-nameplate-moissanite-pendant')
+ assert.equal(directMap.has('999999'), false)
+
+ queryCount = 0
+ const res = { setHeader() {}, json: (v: any) => v } as any
+ const payload = (await getManagement({ params: { section: 'product-reviews' }, query: {} } as any, res)) as any
+
+ // 1 query for contentRecord + 1 query for private emails + 1 batch query for products = 3 total (no N+1)
+ assert.equal(queryCount, 3)
+ assert.equal(payload.reviews.length, 4)
+
+ const byId = new Map<string, any>(payload.reviews.map((r: any) => [r.id, r]))
+ assert.equal(byId.get('q1').product_title, 'Custom Nameplate Moissanite Pendant')
+ assert.equal(byId.get('q1').product_thumbnail, 'https://img.365d4u.com/pendant-195024.jpg')
+ assert.equal(byId.get('q1').product_handle, 'custom-nameplate-moissanite-pendant')
+ assert.equal(byId.get('q2').product_title, 'Iced Out Cuban Link Chain')
+ assert.equal(byId.get('q2').product_thumbnail, 'https://img.365d4u.com/cuban-208881.jpg')
+ assert.equal(byId.get('q2').product_handle, 'iced-out-cuban-link-chain')
+ assert.equal(byId.get('q3').product_title, 'Custom Nameplate Moissanite Pendant')
+ assert.equal(byId.get('q4').product_title, undefined)
+ assert.equal(byId.get('q4').product_thumbnail, undefined)
+ assert.equal(byId.get('q4').product_handle, undefined)
+})

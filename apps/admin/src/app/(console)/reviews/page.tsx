@@ -6,11 +6,14 @@ import {
   AlertTriangle,
   CheckCircle2,
   CornerDownRight,
+  ExternalLink,
   EyeOff,
   Inbox,
   Loader2,
   Lock,
   MessageSquare,
+  Package,
+  Pencil,
   Play,
   RefreshCw,
   Search,
@@ -37,7 +40,7 @@ import {
   buildPendingModerationQueue,
   buildProductCommentThreads,
   isTrustedOfficialDiscussionAuthor,
-  OFFICIAL_CONCIERGE_NAME,
+  OFFICIAL_SUPPORT_NAME,
 } from '@/lib/phase2-domains'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -183,9 +186,95 @@ function MediaAttachments({ media }: { media?: StoreReviewMedia[] }) {
   )
 }
 
+function ProductContextStrip({
+  review,
+  storefrontOrigin,
+  t,
+}: {
+  review: StoreReviewRecord
+  storefrontOrigin: string
+  t: (zh: string, en: string) => string
+}) {
+  const productId = review.product_id?.trim()
+  if (!productId) return null
+
+  const title = review.product_title?.trim() || ''
+  const thumbnail = review.product_thumbnail?.trim() || ''
+  const handle = review.product_handle?.trim() || ''
+  const productUrl = handle ? `${storefrontOrigin}/product/${encodeURIComponent(handle)}` : null
+  const displayTitle = title || t(`商品 #${productId}`, `Product #${productId}`)
+
+  const thumbnailBox = thumbnail ? (
+    <img
+      src={thumbnail}
+      alt={displayTitle}
+      loading="lazy"
+      className="h-12 w-12 shrink-0 rounded-lg border border-stone-200 bg-white object-cover"
+    />
+  ) : (
+    <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg border border-stone-200 bg-stone-100 text-stone-400">
+      <Package className="h-5 w-5" />
+    </div>
+  )
+
+  return (
+    <div
+      className="flex items-center gap-3 rounded-lg border border-stone-200 bg-[#faf9f7] px-3 py-2.5"
+      data-testid={`product-context-${review.id}`}
+    >
+      {productUrl ? (
+        <a
+          href={productUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="shrink-0 transition-opacity hover:opacity-85"
+          title={displayTitle}
+          data-testid={`product-thumb-link-${review.id}`}
+        >
+          {thumbnailBox}
+        </a>
+      ) : (
+        thumbnailBox
+      )}
+
+      <div className="min-w-0 flex-1 space-y-1">
+        <div className="flex flex-wrap items-center gap-2">
+          {productUrl ? (
+            <a
+              href={productUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="group inline-flex min-w-0 items-center gap-1.5 text-sm font-semibold text-[#0b0b0b] hover:underline underline-offset-4"
+              data-testid={`product-title-link-${review.id}`}
+            >
+              <span className="truncate">{displayTitle}</span>
+              <ExternalLink className="h-3.5 w-3.5 shrink-0 text-stone-400 transition-colors group-hover:text-[#0b0b0b]" />
+            </a>
+          ) : (
+            <span className="truncate text-sm font-semibold text-[#0b0b0b]">{displayTitle}</span>
+          )}
+          <span className="shrink-0 rounded border border-stone-200 bg-white px-1.5 py-0.5 font-mono text-[11px] text-stone-500">
+            #{productId}
+          </span>
+        </div>
+        {productUrl && (
+          <div className="truncate text-[11px] text-stone-500">
+            {t('点击商品图或标题打开官网商品页', 'Click thumbnail or title to open storefront product page')}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
 export default function ReviewsModerationPage() {
   const { locale, t } = useAdminI18n()
   const { session, permissions } = useStaffSession()
+  const storefrontOrigin = React.useMemo(
+    () =>
+      (process.env.NEXT_PUBLIC_STOREFRONT_URL || 'https://www.365d4u.com').replace(/\/+$/, ''),
+    []
+  )
 
   const canStoreReviews =
     permissions.isSuperAdmin || Boolean(session?.grant?.pages?.includes('reviews'))
@@ -251,8 +340,9 @@ export default function ReviewsModerationPage() {
     snapshotRevision: number
   } | null>(null)
 
-  // Inline Store Reply state
+  // Inline Store Reply & Edit state (collapsed by default for clean scanning)
   const [replyOpenId, setReplyOpenId] = React.useState<string | null>(null)
+  const [editingId, setEditingId] = React.useState<string | null>(null)
   const [replyDrafts, setReplyDrafts] = React.useState<Record<string, string>>({})
   const [submittingReplyIds, setSubmittingReplyIds] = React.useState<Set<string>>(new Set())
 
@@ -269,7 +359,6 @@ export default function ReviewsModerationPage() {
   }>({ status: canProductReviews ? 'loading' : 'loaded', data: null, error: null })
 
   const [settingsDialogOpen, setSettingsDialogOpen] = React.useState(false)
-  const [importing, setImporting] = React.useState(false)
   const [settingsSection, setSettingsSection] = React.useState<ReviewSection>('reviews')
   const canWritePolicy = settingsSection === 'reviews' ? canWriteStore : canWriteProduct
   const [settingsRevision, setSettingsRevision] = React.useState(0)
@@ -605,57 +694,59 @@ export default function ReviewsModerationPage() {
     return next
   }
 
-  const importReviews = (section: ReviewSection, snapshot: ReviewViewSnapshot) => (
-    <label className="flex flex-wrap items-center gap-2 text-sm">
-      {t('导入评价文件（JSON）', 'Import reviews (JSON)')}
-      <Input type="file" className="max-w-xs" accept=".json,application/json"
-        disabled={importing || snapshot.status !== 'loaded' || snapshot.stale}
-        onChange={async event => {
-          const file = event.target.files?.[0]
-          event.target.value = ''
-          if (!file || importing || snapshot.stale) return
-          setImporting(true)
-          try {
-            const data = JSON.parse(await file.text())
-            const reviews = Array.isArray(data) ? data : data?.reviews
-            if (!Array.isArray(reviews) || !reviews.length || reviews.length > 5000) {
-              throw new Error(t('请选择包含 1 至 5000 条评价的文件', 'Select 1 to 5,000 reviews.'))
-            }
-            if (!window.confirm(t(`将导入或更新 ${reviews.length} 条评价，是否继续？`, `Import or update ${reviews.length} reviews?`))) return
-            await enqueueSectionWrite(section, async () => {
-              const result = await adminApi.saveStoreReview(section, {
-                action: 'import', reviews, kind: data.kind, revision: snapshot.revision,
-              })
-              recordObservedRevision(section, result.revision, 'tab')
-              await refreshSectionViews(section)
-            })
-            toast.success(t('已导入评价', 'Reviews imported'))
-          } catch (error) {
-            toast.error(error instanceof Error ? error.message : t('导入失败', 'Import failed'))
-          } finally {
-            setImporting(false)
-          }
-        }} />
-    </label>
-  )
-
-  const editComment = (item: StoreReviewRecord, locked: boolean) => canWriteProduct && (
-    <details key={prodTabSnap.revision} className="pt-1 text-sm">
-      <summary className="cursor-pointer font-medium">{t('编辑内容', 'Edit comment')}</summary>
-      <form className="mt-2 space-y-2" onSubmit={event => {
-        event.preventDefault()
-        const data = new FormData(event.currentTarget)
-        void handleModerate('product-reviews', item, item.status, prodTabSnap.revision, prodTabSnap.stale, {
-          title: String(data.get('title') ?? '').trim(),
-          content: String(data.get('content') ?? '').trim(),
-        })
-      }}>
-        <Input name="title" defaultValue={item.title} maxLength={200} aria-label={t('标题', 'Title')} />
-        <Textarea name="content" defaultValue={item.content} required maxLength={5000} aria-label={t('正文', 'Comment')} />
-        <Button type="submit" size="sm" disabled={locked}>{t('保存', 'Save')}</Button>
+  const renderProductCommentEditor = (item: StoreReviewRecord, locked: boolean) => {
+    const editKey = `product-reviews:${item.id}`
+    if (!canWriteProduct || editingId !== editKey) return null
+    return (
+      <form
+        key={`${item.id}-${prodTabSnap.revision}`}
+        className="mt-3 space-y-2.5 rounded-lg border border-stone-200 bg-[#faf9f7] p-3.5"
+        data-testid={`edit-comment-form-${item.id}`}
+        onSubmit={event => {
+          event.preventDefault()
+          const data = new FormData(event.currentTarget)
+          void handleModerate('product-reviews', item, item.status, prodTabSnap.revision, prodTabSnap.stale, {
+            title: String(data.get('title') ?? '').trim(),
+            content: String(data.get('content') ?? '').trim(),
+          }).then(() => {
+            setEditingId(prev => (prev === editKey ? null : prev))
+          })
+        }}
+      >
+        <div className="text-xs font-medium text-[#0b0b0b]">{t('编辑内容', 'Edit comment')}</div>
+        <Input
+          name="title"
+          defaultValue={item.title}
+          maxLength={200}
+          placeholder={t('标题（选填）', 'Title (optional)')}
+          className="bg-white"
+          aria-label={t('标题', 'Title')}
+        />
+        <Textarea
+          name="content"
+          defaultValue={item.content}
+          required
+          rows={3}
+          maxLength={5000}
+          className="bg-white"
+          aria-label={t('正文', 'Comment')}
+        />
+        <div className="flex items-center justify-end gap-2">
+          <Button type="button" size="sm" variant="outline" onClick={() => setEditingId(null)}>
+            {t('取消', 'Cancel')}
+          </Button>
+          <Button
+            type="submit"
+            size="sm"
+            disabled={locked}
+            className="bg-[#0b0b0b] text-white hover:bg-[#0b0b0b]/90"
+          >
+            {t('保存修改', 'Save Changes')}
+          </Button>
+        </div>
       </form>
-    </details>
-  )
+    )
+  }
 
   // P0-4 + P1-7: Bound strictly to the row's immutable `snapshotRevision` and live stale state!
   const handleModerate = async (
@@ -836,7 +927,7 @@ export default function ReviewsModerationPage() {
 
         const res = await adminApi.saveStoreReview('product-reviews', {
           review: {
-            reviewer_name: OFFICIAL_CONCIERGE_NAME,
+            reviewer_name: OFFICIAL_SUPPORT_NAME,
             content,
             title: '',
             rating: null,
@@ -1479,8 +1570,19 @@ export default function ReviewsModerationPage() {
                 const isStale = isProduct ? pendingProdSnap.stale : pendingStoreSnap.stale
 
                 return (
-                  <Card key={key} data-testid={`pending-item-${review.id}`}>
-                    <CardContent className="p-4">
+                  <Card
+                    key={key}
+                    data-testid={`pending-item-${review.id}`}
+                    className="border-stone-200 bg-white shadow-none"
+                  >
+                    <CardContent className="p-4 space-y-3">
+                      {isProduct && review.product_id && (
+                        <ProductContextStrip
+                          review={review}
+                          storefrontOrigin={storefrontOrigin}
+                          t={t}
+                        />
+                      )}
                       <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
                         <div className="min-w-0 flex-1 space-y-2">
                           <div className="flex flex-wrap items-center gap-2">
@@ -1496,28 +1598,23 @@ export default function ReviewsModerationPage() {
                               </Badge>
                             )}
                             {review.rating ? <StarRating rating={review.rating} /> : null}
-                            <span className="text-xs font-semibold text-foreground">
+                            <span className="text-xs font-semibold text-[#0b0b0b]">
                               {review.reviewer_name}
                             </span>
                             {review.email && (
-                              <span className="font-mono text-[11px] text-muted-foreground">
+                              <span className="font-mono text-[11px] text-stone-500">
                                 ({review.email})
                               </span>
                             )}
-                            {isProduct && review.product_id && (
-                              <Badge variant="outline" className="font-mono text-[10px]">
-                                {t('商品', 'Product')}: {review.product_id}
-                              </Badge>
-                            )}
-                            <span className="text-[11px] tabular-nums text-muted-foreground ml-auto">
+                            <span className="text-[11px] tabular-nums text-stone-500 ml-auto">
                               {formatDateTime(review.review_date, locale)}
                             </span>
                           </div>
 
                           {review.title && (
-                            <div className="text-sm font-semibold text-foreground">{review.title}</div>
+                            <div className="text-sm font-semibold text-[#0b0b0b]">{review.title}</div>
                           )}
-                          <p className="text-sm text-foreground/85 whitespace-pre-wrap break-words leading-relaxed">
+                          <p className="text-sm text-[#0b0b0b]/85 whitespace-pre-wrap break-words leading-relaxed">
                             {review.content}
                           </p>
                           <MediaAttachments media={review.media} />
@@ -1531,6 +1628,7 @@ export default function ReviewsModerationPage() {
                               disabled={locked || isStale}
                               onClick={() => void handleModerate(source, review, 'approved', snapshotRev, isStale)}
                               data-testid={`pending-approve-${review.id}`}
+                              className="bg-[#0b0b0b] text-white hover:bg-[#0b0b0b]/90"
                             >
                               {locked ? (
                                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1680,7 +1778,6 @@ export default function ReviewsModerationPage() {
             </CardContent>
           </Card>
 
-          {canWriteStore && importReviews('reviews', storeTabSnap)}
           {storeTabSnap.status === 'error' ? (
             <Alert variant="destructive" data-testid="store-reviews-error">
               <AlertTriangle className="h-4 w-4" />
@@ -1708,129 +1805,207 @@ export default function ReviewsModerationPage() {
               {storeTabSnap.items.map(r => {
                 const lockKey = `reviews:${r.id}`
                 const locked = mutatingKeys.has(lockKey)
+                const isEditingStore = editingId === lockKey
                 return (
-                  <Card key={r.id} data-testid={`store-review-${r.id}`}>
-                    <CardContent className="p-4 flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
-                      <div className="min-w-0 flex-1 space-y-1.5">
-                        <div className="flex flex-wrap items-center gap-2">
-                          {r.rating ? <StarRating rating={r.rating} /> : null}
-                          <Badge variant={statusBadgeVariant(r.status)}>
-                            {translateReviewStatus(r.status, locale)}
-                          </Badge>
-                          <span className="text-xs font-semibold text-foreground">
-                            {r.reviewer_name}
-                          </span>
-                          {r.email && (
-                            <span className="font-mono text-[11px] text-muted-foreground">
-                              ({r.email})
+                  <Card
+                    key={r.id}
+                    data-testid={`store-review-${r.id}`}
+                    className="border-stone-200 bg-white shadow-none"
+                  >
+                    <CardContent className="p-4 space-y-3">
+                      <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
+                        <div className="min-w-0 flex-1 space-y-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            {r.rating ? <StarRating rating={r.rating} /> : null}
+                            <Badge variant={statusBadgeVariant(r.status)}>
+                              {translateReviewStatus(r.status, locale)}
+                            </Badge>
+                            <span className="text-xs font-semibold text-[#0b0b0b]">
+                              {r.reviewer_name}
                             </span>
+                            {r.email && (
+                              <span className="font-mono text-[11px] text-stone-500">
+                                ({r.email})
+                              </span>
+                            )}
+                            <span className="text-[11px] tabular-nums text-stone-500 ml-auto">
+                              {formatDateTime(r.review_date, locale)}
+                            </span>
+                          </div>
+                          {r.title && (
+                            <div className="text-sm font-semibold text-[#0b0b0b]">{r.title}</div>
                           )}
-                          <span className="text-[11px] tabular-nums text-muted-foreground ml-auto">
-                            {formatDateTime(r.review_date, locale)}
-                          </span>
+                          <p className="text-sm text-[#0b0b0b]/85 whitespace-pre-wrap break-words leading-relaxed">
+                            {r.content}
+                          </p>
+                          <MediaAttachments media={r.media} />
+                          {r.store_reply && (
+                            <div className="rounded-lg border border-stone-200 bg-[#faf9f7] px-3.5 py-2.5 text-sm">
+                              <div className="mb-1 flex items-center gap-1.5">
+                                <span className="inline-flex items-center rounded bg-[#0b0b0b] px-1.5 py-0.5 text-[10px] font-medium text-white">
+                                  {OFFICIAL_SUPPORT_NAME}
+                                </span>
+                                <span className="text-[11px] text-stone-500">
+                                  {t('官方回复', 'Official Reply')}
+                                </span>
+                              </div>
+                              <p className="whitespace-pre-wrap break-words text-[#0b0b0b]/85 leading-relaxed">
+                                {r.store_reply}
+                              </p>
+                            </div>
+                          )}
                         </div>
-                        {r.title && (
-                          <div className="text-sm font-semibold text-foreground">{r.title}</div>
-                        )}
-                        <p className="text-sm text-foreground/85 whitespace-pre-wrap break-words leading-relaxed">
-                          {r.content}
-                        </p>
-                        <MediaAttachments media={r.media} />
-                        {r.store_reply && <p className="whitespace-pre-wrap break-words border-l-2 pl-3 text-sm">
-                          {t('店铺回复', 'Store reply')} · {r.store_reply}
-                        </p>}
+
                         {canWriteStore && (
-                          <details key={storeTabSnap.revision} className="pt-1 text-sm">
-                            <summary className="cursor-pointer font-medium">{t('编辑评价与回复', 'Edit review and reply')}</summary>
-                            <form className="mt-2 space-y-2" onSubmit={event => {
-                              event.preventDefault()
-                              const data = new FormData(event.currentTarget)
-                              void handleModerate('reviews', r, r.status, storeTabSnap.revision, storeTabSnap.stale, {
-                                title: String(data.get('title') ?? '').trim(),
-                                content: String(data.get('content') ?? '').trim(),
-                                store_reply: String(data.get('store_reply') ?? '').trim(),
-                              })
-                            }}>
-                              <Input name="title" defaultValue={r.title} maxLength={200} aria-label={t('标题', 'Title')} />
-                              <Textarea name="content" defaultValue={r.content} required maxLength={5000} aria-label={t('评价正文', 'Review')} />
-                              <Textarea name="store_reply" defaultValue={r.store_reply} maxLength={5000}
-                                aria-label={t('店铺回复', 'Store reply')} placeholder={t('输入店铺回复', 'Write a reply')} />
-                              <Button type="submit" size="sm" disabled={locked || storeTabSnap.stale}>
-                                {t('保存评价与回复', 'Save review and reply')}
+                          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant={isEditingStore ? 'secondary' : 'outline'}
+                              disabled={locked || storeTabSnap.stale}
+                              onClick={() => setEditingId(isEditingStore ? null : lockKey)}
+                              data-testid={`store-edit-${r.id}`}
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                              {t('编辑 / 回复', 'Edit / Reply')}
+                            </Button>
+                            {r.status !== 'approved' && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                disabled={locked || storeTabSnap.stale}
+                                onClick={() =>
+                                  void handleModerate(
+                                    'reviews',
+                                    r,
+                                    'approved',
+                                    storeTabSnap.revision,
+                                    storeTabSnap.stale
+                                  )
+                                }
+                                data-testid={`store-approve-${r.id}`}
+                                className="bg-[#0b0b0b] text-white hover:bg-[#0b0b0b]/90"
+                              >
+                                {locked ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <CheckCircle2 className="h-3.5 w-3.5" />
+                                )}
+                                {t('通过', 'Approve')}
                               </Button>
-                            </form>
-                          </details>
+                            )}
+                            {r.status !== 'spam' && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={locked || storeTabSnap.stale}
+                                onClick={() =>
+                                  void handleModerate(
+                                    'reviews',
+                                    r,
+                                    'spam',
+                                    storeTabSnap.revision,
+                                    storeTabSnap.stale
+                                  )
+                                }
+                                data-testid={`store-hide-${r.id}`}
+                              >
+                                <EyeOff className="h-3.5 w-3.5" />
+                                {t('隐藏', 'Hide')}
+                              </Button>
+                            )}
+                            {r.status !== 'trash' && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="destructive"
+                                disabled={locked || storeTabSnap.stale}
+                                onClick={() => {
+                                  if (storeTabSnap.stale) return
+                                  setDeleteTarget({
+                                    section: 'reviews',
+                                    review: r,
+                                    snapshotRevision: storeTabSnap.revision,
+                                  })
+                                }}
+                                data-testid={`store-delete-${r.id}`}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                {t('删除', 'Delete')}
+                              </Button>
+                            )}
+                          </div>
                         )}
                       </div>
 
-                      {canWriteStore && (
-                        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                          {r.status !== 'approved' && (
+                      {canWriteStore && isEditingStore && (
+                        <form
+                          key={`${r.id}-${storeTabSnap.revision}`}
+                          className="space-y-2.5 rounded-lg border border-stone-200 bg-[#faf9f7] p-3.5"
+                          onSubmit={event => {
+                            event.preventDefault()
+                            const data = new FormData(event.currentTarget)
+                            void handleModerate('reviews', r, r.status, storeTabSnap.revision, storeTabSnap.stale, {
+                              title: String(data.get('title') ?? '').trim(),
+                              content: String(data.get('content') ?? '').trim(),
+                              store_reply: String(data.get('store_reply') ?? '').trim(),
+                            }).then(() => {
+                              setEditingId(prev => (prev === lockKey ? null : prev))
+                            })
+                          }}
+                        >
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="inline-flex items-center rounded bg-[#0b0b0b] px-2 py-0.5 text-[11px] font-medium text-white">
+                              {OFFICIAL_SUPPORT_NAME}
+                            </span>
+                            <span className="text-xs text-stone-600">
+                              {t('编辑评价内容或公开回复', 'Edit review or publish official reply')}
+                            </span>
+                          </div>
+                          <Input
+                            name="title"
+                            defaultValue={r.title}
+                            maxLength={200}
+                            placeholder={t('评价标题（选填）', 'Review title (optional)')}
+                            className="bg-white"
+                            aria-label={t('标题', 'Title')}
+                          />
+                          <Textarea
+                            name="content"
+                            defaultValue={r.content}
+                            required
+                            rows={3}
+                            maxLength={5000}
+                            className="bg-white"
+                            aria-label={t('评价正文', 'Review')}
+                          />
+                          <Textarea
+                            name="store_reply"
+                            defaultValue={r.store_reply}
+                            rows={2}
+                            maxLength={5000}
+                            className="bg-white"
+                            aria-label={t('官方回复', 'Official reply')}
+                            placeholder={t(
+                              `以 ${OFFICIAL_SUPPORT_NAME} 名义公开回复...`,
+                              `Reply publicly as ${OFFICIAL_SUPPORT_NAME}...`
+                            )}
+                          />
+                          <div className="flex items-center justify-end gap-2">
+                            <Button type="button" size="sm" variant="outline" onClick={() => setEditingId(null)}>
+                              {t('取消', 'Cancel')}
+                            </Button>
                             <Button
-                              type="button"
+                              type="submit"
                               size="sm"
                               disabled={locked || storeTabSnap.stale}
-                              onClick={() =>
-                                void handleModerate(
-                                  'reviews',
-                                  r,
-                                  'approved',
-                                  storeTabSnap.revision,
-                                  storeTabSnap.stale
-                                )
-                              }
-                              data-testid={`store-approve-${r.id}`}
+                              className="bg-[#0b0b0b] text-white hover:bg-[#0b0b0b]/90"
                             >
-                              {locked ? (
-                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                              ) : (
-                                <CheckCircle2 className="h-3.5 w-3.5" />
-                              )}
-                              {t('通过', 'Approve')}
+                              {t('保存评价与回复', 'Save review and reply')}
                             </Button>
-                          )}
-                          {r.status !== 'spam' && (
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              disabled={locked || storeTabSnap.stale}
-                              onClick={() =>
-                                void handleModerate(
-                                  'reviews',
-                                  r,
-                                  'spam',
-                                  storeTabSnap.revision,
-                                  storeTabSnap.stale
-                                )
-                              }
-                              data-testid={`store-hide-${r.id}`}
-                            >
-                              <EyeOff className="h-3.5 w-3.5" />
-                              {t('隐藏', 'Hide')}
-                            </Button>
-                          )}
-                          {r.status !== 'trash' && (
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="destructive"
-                              disabled={locked || storeTabSnap.stale}
-                              onClick={() => {
-                                if (storeTabSnap.stale) return
-                                setDeleteTarget({
-                                  section: 'reviews',
-                                  review: r,
-                                  snapshotRevision: storeTabSnap.revision,
-                                })
-                              }}
-                              data-testid={`store-delete-${r.id}`}
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                              {t('删除', 'Delete')}
-                            </Button>
-                          )}
-                        </div>
+                          </div>
+                        </form>
                       )}
                     </CardContent>
                   </Card>
@@ -1939,7 +2114,6 @@ export default function ReviewsModerationPage() {
             </CardContent>
           </Card>
 
-          {canWriteProduct && importReviews('product-reviews', prodTabSnap)}
           {prodTabSnap.status === 'error' ? (
             <Alert variant="destructive" data-testid="product-qa-error">
               <AlertTriangle className="h-4 w-4" />
@@ -1972,12 +2146,25 @@ export default function ReviewsModerationPage() {
                 const rootTrustedOfficial = isTrustedOfficialDiscussionAuthor(root)
 
                 return (
-                  <Card key={root.id} data-testid={`product-thread-${root.id}`}>
-                    <CardContent className="p-4 space-y-3">
+                  <Card
+                    key={root.id}
+                    data-testid={`product-thread-${root.id}`}
+                    className="border-stone-200 bg-white shadow-none"
+                  >
+                    <CardContent className="p-4 space-y-3.5">
+                      {/* Product context card at top so staff immediately recognize the exact item */}
+                      {root.product_id && (
+                        <ProductContextStrip
+                          review={root}
+                          storefrontOrigin={storefrontOrigin}
+                          t={t}
+                        />
+                      )}
+
                       {/* P2-2: Explicit parent reference banner when cross-page reply's parent is not on this page */}
                       {missingParentId && (
                         <div
-                          className="flex items-center gap-1.5 rounded-md border border-dashed border-border bg-muted/50 px-2.5 py-1.5 text-[11px] text-muted-foreground"
+                          className="flex items-center gap-1.5 rounded-md border border-dashed border-stone-200 bg-[#faf9f7] px-2.5 py-1.5 text-[11px] text-stone-500"
                           data-testid={`cross-page-parent-ref-${root.id}`}
                         >
                           <CornerDownRight className="h-3 w-3 shrink-0" />
@@ -1992,7 +2179,7 @@ export default function ReviewsModerationPage() {
 
                       {/* Root Comment / Question */}
                       <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
-                        <div className="min-w-0 flex-1 space-y-1.5">
+                        <div className="min-w-0 flex-1 space-y-2">
                           <div className="flex flex-wrap items-center gap-2">
                             <Badge variant={statusBadgeVariant(root.status)}>
                               {translateReviewStatus(root.status, locale)}
@@ -2006,27 +2193,22 @@ export default function ReviewsModerationPage() {
                                 {t('官方认证', 'Official')}
                               </Badge>
                             )}
-                            {root.product_id && (
-                              <Badge variant="outline" className="font-mono text-[10px]">
-                                {t('商品', 'Product')}: {root.product_id}
-                              </Badge>
-                            )}
                             {root.rating ? <StarRating rating={root.rating} /> : null}
-                            <span className="text-xs font-semibold text-foreground">
+                            <span className="text-xs font-semibold text-[#0b0b0b]">
                               {root.reviewer_name}
                             </span>
-                            <span className="text-[11px] tabular-nums text-muted-foreground ml-auto">
+                            <span className="text-[11px] tabular-nums text-stone-500 ml-auto">
                               {formatDateTime(root.review_date, locale)}
                             </span>
                           </div>
                           {root.title && (
-                            <div className="text-sm font-semibold text-foreground">{root.title}</div>
+                            <div className="text-sm font-semibold text-[#0b0b0b]">{root.title}</div>
                           )}
-                          <p className="text-sm text-foreground/85 whitespace-pre-wrap break-words leading-relaxed">
+                          <p className="text-sm text-[#0b0b0b]/90 whitespace-pre-wrap break-words leading-relaxed">
                             {root.content}
                           </p>
                           <MediaAttachments media={root.media} />
-                          {editComment(root, rootLocked)}
+                          {renderProductCommentEditor(root, rootLocked)}
                         </div>
 
                         {canWriteProduct && (
@@ -2034,17 +2216,35 @@ export default function ReviewsModerationPage() {
                             <Button
                               type="button"
                               size="sm"
-                              variant="secondary"
                               onClick={() => setReplyOpenId(isReplying ? null : root.id)}
                               data-testid={`open-reply-btn-${root.id}`}
+                              className={
+                                isReplying
+                                  ? 'bg-stone-200 text-[#0b0b0b] hover:bg-stone-200'
+                                  : 'bg-[#0b0b0b] text-white hover:bg-[#0b0b0b]/90'
+                              }
                             >
                               <MessageSquare className="h-3.5 w-3.5" />
                               {t('店铺回复', 'Store Reply')}
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant={editingId === rootLockKey ? 'secondary' : 'outline'}
+                              disabled={rootLocked}
+                              onClick={() =>
+                                setEditingId(editingId === rootLockKey ? null : rootLockKey)
+                              }
+                              data-testid={`qa-edit-${root.id}`}
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                              {t('编辑', 'Edit')}
                             </Button>
                             {root.status !== 'approved' && (
                               <Button
                                 type="button"
                                 size="sm"
+                                variant="outline"
                                 disabled={rootLocked}
                                 onClick={() =>
                                   void handleModerate(
@@ -2111,7 +2311,7 @@ export default function ReviewsModerationPage() {
 
                       {/* Nested Replies (P1-8 strict official badge + P2-2 reply Hide action) */}
                       {replies.length > 0 && (
-                        <div className="ml-4 border-l-2 border-border pl-4 space-y-2.5">
+                        <div className="ml-4 border-l-2 border-stone-200 pl-4 space-y-2.5">
                           {replies.map(reply => {
                             const repLockKey = `product-reviews:${reply.id}`
                             const repLocked = mutatingKeys.has(repLockKey) || prodTabSnap.stale
@@ -2122,14 +2322,14 @@ export default function ReviewsModerationPage() {
                                 data-testid={`product-reply-${reply.id}`}
                                 className={
                                   trustedOfficial
-                                    ? 'rounded-lg border border-border bg-muted/50 p-3 space-y-1.5'
-                                    : 'rounded-lg border border-border bg-card p-3 space-y-1.5'
+                                    ? 'rounded-lg border border-stone-200 bg-[#faf9f7] p-3 space-y-1.5'
+                                    : 'rounded-lg border border-stone-200 bg-white p-3 space-y-1.5'
                                 }
                               >
                                 <div className="flex flex-wrap items-center justify-between gap-2">
                                   <div className="flex flex-wrap items-center gap-1.5">
-                                    <CornerDownRight className="h-3.5 w-3.5 text-muted-foreground" />
-                                    <span className="text-xs font-semibold text-foreground">
+                                    <CornerDownRight className="h-3.5 w-3.5 text-stone-400" />
+                                    <span className="text-xs font-semibold text-[#0b0b0b]">
                                       {reply.reviewer_name}
                                     </span>
                                     {trustedOfficial && (
@@ -2147,13 +2347,26 @@ export default function ReviewsModerationPage() {
                                     >
                                       {translateReviewStatus(reply.status, locale)}
                                     </Badge>
-                                    <span className="text-[11px] tabular-nums text-muted-foreground">
+                                    <span className="text-[11px] tabular-nums text-stone-500">
                                       {formatDateTime(reply.review_date, locale)}
                                     </span>
                                   </div>
 
                                   {canWriteProduct && (
                                     <div className="flex items-center gap-1">
+                                      <Button
+                                        type="button"
+                                        size="sm"
+                                        variant={editingId === repLockKey ? 'secondary' : 'ghost'}
+                                        className="h-7 px-2 text-xs"
+                                        disabled={repLocked}
+                                        onClick={() =>
+                                          setEditingId(editingId === repLockKey ? null : repLockKey)
+                                        }
+                                        data-testid={`qa-reply-edit-${reply.id}`}
+                                      >
+                                        {t('编辑', 'Edit')}
+                                      </Button>
                                       {reply.status !== 'approved' && (
                                         <Button
                                           type="button"
@@ -2216,42 +2429,40 @@ export default function ReviewsModerationPage() {
                                     </div>
                                   )}
                                 </div>
-                                <p className="text-xs text-foreground/85 whitespace-pre-wrap break-words leading-relaxed pl-5">
+                                <p className="text-xs text-[#0b0b0b]/85 whitespace-pre-wrap break-words leading-relaxed pl-5">
                                   {reply.content}
                                 </p>
-                                {editComment(reply, repLocked)}
+                                {renderProductCommentEditor(reply, repLocked)}
                               </div>
                             )
                           })}
                         </div>
                       )}
 
-                      {/* Store Quick Reply Form (P1-8 honest wording) */}
+                      {/* Store Quick Reply Form */}
                       {isReplying && canWriteProduct && (
                         <div
-                          className="ml-4 rounded-lg border border-border bg-muted/50 p-3.5 space-y-2.5"
+                          className="rounded-lg border border-stone-200 bg-[#faf9f7] p-4 space-y-3"
                           data-testid={`concierge-reply-form-${root.id}`}
                         >
                           <div className="flex flex-wrap items-center gap-2">
-                            <Badge variant="outline" className="text-[10px]">
-                              {OFFICIAL_CONCIERGE_NAME}
-                            </Badge>
-                            <span className="text-xs text-muted-foreground">
-                              {t(
-                                '立即公开（官方认证标需后端核验员工身份）',
-                                'Publishes immediately (Official badge requires a verified staff identity)'
-                              )}
+                            <span className="inline-flex items-center rounded bg-[#0b0b0b] px-2 py-0.5 text-[11px] font-medium text-white">
+                              {OFFICIAL_SUPPORT_NAME}
+                            </span>
+                            <span className="text-xs text-stone-600">
+                              {t('立即公开回复', 'Publishes reply immediately')}
                             </span>
                           </div>
                           <Textarea
-                            rows={2}
+                            rows={3}
                             value={replyDrafts[root.id] ?? ''}
                             onChange={e =>
                               setReplyDrafts(prev => ({ ...prev, [root.id]: e.target.value }))
                             }
+                            className="bg-white"
                             placeholder={t(
-                              '输入店铺回复（例如材质、工期、定制尺寸说明）...',
-                              'Enter store reply (e.g. metal options, lead time, sizing)...'
+                              `以 ${OFFICIAL_SUPPORT_NAME} 名义输入回复（如材质、刻字定制、工期说明）...`,
+                              `Reply as ${OFFICIAL_SUPPORT_NAME} (e.g. metal options, custom lettering, lead time)...`
                             )}
                             data-testid={`concierge-reply-input-${root.id}`}
                           />
@@ -2270,6 +2481,7 @@ export default function ReviewsModerationPage() {
                               disabled={submittingReply}
                               onClick={() => void handleStoreReply(root, prodTabSnap.revision)}
                               data-testid={`concierge-reply-submit-${root.id}`}
+                              className="bg-[#0b0b0b] text-white hover:bg-[#0b0b0b]/90"
                             >
                               {submittingReply ? (
                                 <Loader2 className="h-3.5 w-3.5 animate-spin" />

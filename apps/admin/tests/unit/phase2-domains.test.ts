@@ -34,6 +34,7 @@ import {
   normalizeComparableVideoUrl,
   normalizeProductAttributes,
   OFFICIAL_CONCIERGE_NAME,
+  OFFICIAL_SUPPORT_NAME,
   productHintsCustomQuote,
   projectCategoryTree,
   resolveEditableVariantBaseUsdPrice,
@@ -641,10 +642,12 @@ test('Category tree projection handles hierarchy, rank sorting, visibility badge
   assert.equal(classifyCategoryVisibility({ is_active: true, is_internal: false }), 'public_active')
 })
 
-test('P1-8 & P2-2 & P2-3: Strict official author check, cross-page reply parent ref, and complete status translations', () => {
+test('P1-8 & P2-2 & P2-3: Strict official author check, unified 365D4U Support name, cross-page reply parent ref, and complete status translations', () => {
+  assert.equal(OFFICIAL_SUPPORT_NAME, '365D4U Support')
+  assert.equal(OFFICIAL_CONCIERGE_NAME, '365D4U Support')
   // P1-8: Strictly align with apps/web/src/lib/catalog-api.ts isTrustedOfficialDiscussionAuthor
   assert.equal(
-    isTrustedOfficialDiscussionAuthor({ id: 'reply_101', reviewer_name: OFFICIAL_CONCIERGE_NAME }),
+    isTrustedOfficialDiscussionAuthor({ id: 'reply_101', reviewer_name: OFFICIAL_SUPPORT_NAME }),
     false
   )
   assert.equal(
