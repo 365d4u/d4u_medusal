@@ -1,7 +1,7 @@
 import { publishedRules } from './rules'
 import { randomUUID } from 'node:crypto'
 import type { MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
-import type TrackingService from '../../modules/tracking/service'
+import { trackingService } from '../../modules/tracking/service'
 import { TRACKING_CHANNELS, TRACKING_DELIVERY_MODES, TRACKING_ENGINES, parseTrackingPublicConfig,
   trackingInteger, trackingObject, trackingOption, TrackingInputError, type AdminTrackingChannel,
   type StandardTrackingEvent, type TrackingChannelKey } from '../../shared/contracts'
@@ -17,7 +17,7 @@ import { sealTracking, TrackingKeyError } from './envelope'
 import { directAdapter, deliveryChannels } from './runtime'
 
 export async function storeTrackingConfig(req:MedusaRequest,res:MedusaResponse) {
-  const db = req.scope.resolve<TrackingService>('tracking').db
+  const db = trackingService(req.scope).db
   const [rows,rules] = await Promise.all([channelRows(db),publishedRules(db)])
   const config = {...storeConfig(rows),...rules}
   res.setHeader('Cache-Control','public, max-age=60, stale-while-revalidate=300')

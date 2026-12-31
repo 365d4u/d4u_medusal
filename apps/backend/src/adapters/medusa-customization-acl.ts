@@ -83,21 +83,24 @@ export async function resolveOrEnsureCustomer(customers: ICustomerModuleService,
   return { id: customer.id, email: customer.email }
 }
 
-function medusaAcl(scope: MedusaContainer, orders: IOrderModuleService, pool: Pool): MedusaCustomizationAcl {
-  const products = scope.resolve<IProductModuleService>(Modules.PRODUCT)
-  const customers = scope.resolve<ICustomerModuleService>(Modules.CUSTOMER)
+function medusaAcl(scope: MedusaContainer, getOrders: () => IOrderModuleService, pool: Pool): MedusaCustomizationAcl {
+  let productsService: IProductModuleService | undefined
+  let customersService: ICustomerModuleService | undefined
+  const products = () => (productsService ??= scope.resolve<IProductModuleService>(Modules.PRODUCT))
+  const customers = () => (customersService ??= scope.resolve<ICustomerModuleService>(Modules.CUSTOMER))
   return {
     async shippingSource(id) {
-      const [order] = await orders.listOrders({ id }, { select: ['id','display_id','customer_id','email','metadata'], take: 1 })
+      const [order] = await getOrders().listOrders({ id }, { select: ['id','display_id','customer_id','email','metadata'], take: 1 })
       if (!order || order.metadata?.custom_order_id) return
       return { order_no: String(order.display_id), customer_id: order.customer_id, email: order.email }
     },
     async resolvePhysicalAnchorSku(input) {
       for (const [field, value] of Object.entries(input)) if (value !== undefined) assertNonEmptyString(value, field)
       const sku = input.sku ?? (!input.variant_id && !input.product_id ? GENERIC : undefined)
-      const find = () => products.listProductVariants({ ...(sku ? { sku } : {}), ...(input.variant_id ? { id: input.variant_id } : {}),
+      const productModule = products()
+      const find = () => productModule.listProductVariants({ ...(sku ? { sku } : {}), ...(input.variant_id ? { id: input.variant_id } : {}),
         ...(input.product_id ? { product_id: input.product_id } : {}) }, { relations: ['product'], take: 2 })
-      if (sku===GENERIC) await ensureGenericCustomProduct(products)
+      if (sku===GENERIC) await ensureGenericCustomProduct(productModule)
       const variants = await find()
       if (variants.length > 1) invalid('Select a specific physical variant')
       const variant = variants[0]
@@ -122,12 +125,13 @@ function medusaAcl(scope: MedusaContainer, orders: IOrderModuleService, pool: Po
         is_billable_digital_good: product.is_giftcard === true || facts.some(m => m?.is_billable_digital_good === true),
         is_generic_fallback: variant.sku === GENERIC })
     },
-    resolveOrEnsureCustomer: input => resolveOrEnsureCustomer(customers, input),
+    resolveOrEnsureCustomer: input => resolveOrEnsureCustomer(customers(), input),
     async cancelMedusaOrder(id) {
       // Ledger cancellation is already committed. Serialize simultaneous delivery/retry of the native cancellation.
       await pgTransaction(pool, 'BEGIN', async db => {
         const { rows } = await db.query("SELECT id,customer_id FROM d4u_custom_order WHERE medusa_order_id=$1 AND status='cancelled' AND deleted_at IS NULL ORDER BY id FOR UPDATE", [id])
         if (!rows.length) conflict('Native cancellation requires a cancelled custom order')
+        const orders = getOrders()
         const native = await orders.retrieveOrder(id, { select: ['id', 'metadata', 'status','customer_id'] })
         if (rows.length!==1 || native.customer_id!==rows[0].customer_id || native.metadata?.custom_order_id!==rows[0].id)
           conflict('Native cancellation requires an unambiguous customer and order')
@@ -246,9 +250,10 @@ export function customizationRuntime(scope: MedusaContainer): CustomizationRunti
   const injected = scope.resolve<CustomizationRuntime>('customizationRuntime', { allowUnregistered: true })
   if (injected) return injected
   const pool = database(process.env.DATABASE_URL!)
-  const orders = scope.resolve<IOrderModuleService>(Modules.ORDER)
-  const acl = medusaAcl(scope, orders, pool)
-  const signingKey = scope.resolve('configModule').projectConfig.http.jwtSecret
+  let ordersService: IOrderModuleService | undefined
+  const getOrders = () => (ordersService ??= scope.resolve<IOrderModuleService>(Modules.ORDER))
+  const acl = medusaAcl(scope, getOrders, pool)
+  const signingKey = scope.resolve('configModule', { allowUnregistered: true })?.projectConfig?.http?.jwtSecret
   const eventSink = scope.resolve<CustomDomainEventSink>('customDomainEventSink', { allowUnregistered: true }) ?? customOutbox
   const gateway = scope.resolve<import('./custom-payment-gateway').CustomPaymentGatewayAdapter | CaptureVerifier>('customPaymentGateway', { allowUnregistered: true })
   const runtime: CustomizationRuntime = {
@@ -263,7 +268,7 @@ export function customizationRuntime(scope: MedusaContainer): CustomizationRunti
         const changed=new Set<string>()
         const result=await run({ query: db.query.bind(db), eventSink, afterCommit: work=>observers.push(work), observeOrder:id=>changed.add(id),
           checkOrder:(order,action,amount,intent)=>checkCustomOrder(db,order,action,amount,intent),
-          promoteDraftToMedusaOrder: (order,shipping) => promoteDraftToMedusaOrder(acl, orders, order, db, shipping) })
+          promoteDraftToMedusaOrder: (order,shipping) => promoteDraftToMedusaOrder(acl, getOrders(), order, db, shipping) })
         for (const id of [...changed].sort()) await recordOrderEvents(db,id)
         return result
       })

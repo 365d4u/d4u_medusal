@@ -6,6 +6,7 @@ import { Modules } from '@medusajs/framework/utils'
 import { customizationRuntime } from '../../src/adapters/medusa-customization-acl'
 import { dispatcher } from '../../src/lib/tracking/dispatcher'
 import { database } from '../../src/modules/payment-shared/security'
+import { runD4uMigrations } from '../../src/lib/d4u-migrations'
 import { createCustomDraft } from '../../src/workflows/customization/orders'
 import { createCombinedPaymentCard } from '../../src/workflows/customization/cards'
 import { protocolFixture } from '../../tests/custom-gateway-fixture'
@@ -24,6 +25,7 @@ medusaIntegrationTestRunner({
     it('serializes embedded opt-in, signed XML webhook, in-page confirmation and 3DS return on one Medusa order', async () => {
       const scope = getContainer()
       const db = database(dbConfig.clientUrl)
+      await runD4uMigrations(db)
       await db.query(`CREATE TABLE IF NOT EXISTS d4u_invoice_audit(id bigserial PRIMARY KEY, invoice_number text, actor_name_snapshot text,
         provenance text, actor text, source text, operation text, before_value jsonb, after_value jsonb, occurred_at timestamptz DEFAULT now())`)
       // Stub only the external provider. Keep real signed queries, HTTP routes, ledger, native order and tracking.

@@ -9,7 +9,7 @@ import type { ExecArgs } from "@medusajs/framework/types"
 import { Modules, ContainerRegistrationKeys } from "@medusajs/framework/utils"
 import { accountDatabase } from "../modules/customer-account/database"
 import { database } from "../modules/payment-shared/security"
-import { LEGACY_CONTENT } from "../modules/legacy-content"
+import { legacyContentService } from "../modules/legacy-content"
 
 // Historical customer files may contain password_hash. Never import that
 // credential into Medusa. Existing WordPress identities remain archival only.
@@ -18,7 +18,7 @@ export default async function importHistory({container}:ExecArgs){
   if(!process.env.WORDPRESS_HISTORY_DIR)throw new Error("WORDPRESS_HISTORY_DIR required")
   const read=(file:string)=>JSON.parse(fs.readFileSync(path.join(process.env.WORDPRESS_HISTORY_DIR!,file+".json"),"utf8"))
   const customers=container.resolve(Modules.CUSTOMER)
-  const logger=container.resolve(ContainerRegistrationKeys.LOGGER),content:any=container.resolve(LEGACY_CONTENT)
+  const logger=container.resolve(ContainerRegistrationKeys.LOGGER),content=legacyContentService(container)
   const meta:Record<string,any>={}
   for(const m of read("customer_meta"))(meta[m.user_id]||={})[m.key]=m.value
   const mapping:Record<string,string>={}

@@ -9,7 +9,7 @@ import {
   linkSalesChannelsToApiKeyWorkflow, updateStoresWorkflow,
   createProductCategoriesWorkflow,
 } from "@medusajs/medusa/core-flows"
-import { LEGACY_CONTENT } from "../modules/legacy-content"
+import { legacyContentService } from "../modules/legacy-content"
 
 export default async function importWordPress({ container }: ExecArgs) {
   requireLegacyImport('import-wordpress')
@@ -23,7 +23,7 @@ export default async function importWordPress({ container }: ExecArgs) {
   const storeModule = container.resolve(Modules.STORE)
   const apiKeyModule = container.resolve(Modules.API_KEY)
   const fulfillment = container.resolve(Modules.FULFILLMENT)
-  const content: any = container.resolve(LEGACY_CONTENT)
+  const content = legacyContentService(container)
   let [channel] = await channelModule.listSalesChannels({ name: "365D4U Storefront" })
   if (!channel) [channel] = (await createSalesChannelsWorkflow(container).run({ input: { salesChannelsData: [{ name: "365D4U Storefront" }] } })).result
   const [store] = await storeModule.listStores()

@@ -1,5 +1,5 @@
 import type { MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
-import type TrackingService from '../../modules/tracking/service'
+import { trackingService } from '../../modules/tracking/service'
 import { parseInquirySummaryResponse, inquiryPath, parseInquirySummaryQuery, parseSiteBehaviorIngestRequest } from '../../shared/contracts/inquiry-tracking'
 import { admin } from './admin-http'
 import { insertBehavior, settings } from './behavior'
@@ -30,7 +30,7 @@ export async function storeBehavior(req:MedusaRequest,res:MedusaResponse) {
   if (events.some(e=>e.environment!==process.env.BUSINESS_ENVIRONMENT))
     return res.status(403).json({code:'FORBIDDEN'})
   try {
-    await insertBehavior(req.scope.resolve<TrackingService>('tracking').db,events,settings())
+    await insertBehavior(trackingService(req.scope).db,events,settings())
     return res.status(202).json({accepted:events.length})
   } catch { return res.status(503).json({code:'BEHAVIOR_UNAVAILABLE'}) }
 }

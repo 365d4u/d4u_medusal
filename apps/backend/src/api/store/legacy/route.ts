@@ -1,6 +1,6 @@
 import type { MedusaRequest, MedusaResponse } from "@medusajs/framework/http"
 import { Modules } from "@medusajs/framework/utils"
-import { LEGACY_CONTENT } from "../../../modules/legacy-content"
+import { legacyContentService } from "../../../modules/legacy-content"
 
 import {legacyCategories} from '../../../lib/legacy-categories'
 import {readLegacyHomepage} from '../../../lib/contact-channels'
@@ -24,7 +24,7 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
     res.setHeader('Cache-Control', 'no-store')
     return res.json(await readLegacyHomepage())
   }
-  const content: any = req.scope.resolve(LEGACY_CONTENT)
+  const content = legacyContentService(req.scope)
   const getContent = async (key: string) => (await content.listContentRecords({ key }))[0]?.payload
   if (["all_tags", "store", "feishu_daily_shipments", "waterfall_ads", "global_policies"].includes(action)) {
     return res.json(await getContent(action) || {})

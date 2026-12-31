@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import type { MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
 import { CrmInquiryWebhookSchema, TrackingInputError } from '../../../../shared/contracts'
-import type TrackingService from '../../../../modules/tracking/service'
+import { trackingService } from '../../../../modules/tracking/service'
 import { enqueueCrmInquiry } from '../../../../lib/tracking/crm-inquiry'
 
 export async function POST(req: MedusaRequest, res: MedusaResponse) {
@@ -22,7 +22,7 @@ export async function POST(req: MedusaRequest, res: MedusaResponse) {
   const parsed = CrmInquiryWebhookSchema.safeParse(body)
   if (!parsed.success || parsed.data.eventId!==req.get('X-D4U-Event-Id')) return res.status(400).json({ok:false})
   try {
-    const result = await enqueueCrmInquiry(req.scope.resolve<TrackingService>('tracking').db,parsed.data)
+    const result = await enqueueCrmInquiry(trackingService(req.scope).db,parsed.data)
     return res.status(200).json(result)
   } catch (error) {
     return res.status(error instanceof TrackingInputError ? 400 : 503).json({ok:false})

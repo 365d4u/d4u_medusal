@@ -7,7 +7,7 @@ import {
   CategoryEntityPatchSchema, CategoryHandleSchema, CategoryMediaSlotSchema, CategoryPageConfigV1,
   categoryPageJsonSchema, CARD_STYLE_PRESETS, defaultCategoryPage,
 } from '../../shared/contracts/category-page'
-import CategoryPageService, { CategoryError, draftId, draftInput, type Draft, type Entity } from '../../modules/category-page/service'
+import { CategoryError, categoryPageService, draftId, draftInput, type Draft, type Entity } from '../../modules/category-page/service'
 import { categoryCache } from '../landing-preview-redis'
 import { directImageUpload } from '../r2-media-upload'
 import { handleR2VideoUpload } from '../r2-video-upload'
@@ -28,7 +28,7 @@ const complete = media.extend({upload_ticket:z.string().max(2100)}).strict()
 
 async function upload(action: 'prepare'|'complete', req: MedusaRequest, res: MedusaResponse, actor: string) {
   const { category,slot,kind,...data } = action === 'prepare' ? prepare.parse(req.body) : complete.parse(req.body)
-  const page = await req.scope.resolve<CategoryPageService>('categoryPage').page(category)
+  const page = await categoryPageService(req.scope).page(category)
   categoryAudit(req,{target_id:page.category.id,target_handle:category})
   if (page.category.handle !== category || slot.includes('video') !== (kind === 'video'))
     throw new CategoryError(400,'INVALID_CATEGORY_SLOT')
@@ -69,7 +69,7 @@ export function categoryRoute(action: Action) {
         presets:CARD_STYLE_PRESETS, default_config:defaultCategoryPage(), media_slots:CategoryMediaSlotSchema.options,
       })
       if (action === 'prepare' || action === 'complete') return await upload(action,req,res,actor.user_id)
-      const service = scope.resolve<CategoryPageService>('categoryPage')
+      const service = categoryPageService(scope)
       const key = action === 'revoke' && req.params.handle === '_draft'
         ? (await service.getDraftById(draftId.parse(req.params.draftId))).category_id : lookup.parse(req.params.handle)
       const page = await service.page(key)
@@ -142,7 +142,7 @@ export function categoryRoute(action: Action) {
 
 export async function storeCategoryPage(req: MedusaStoreRequest,res: MedusaResponse) {
   try {
-    const page = await req.scope.resolve<CategoryPageService>('categoryPage').page(lookup.parse(req.params.id),true)
+    const page = await categoryPageService(req.scope).page(lookup.parse(req.params.id),true)
     if (!page.config) return res.json({live_version:null,config:null})
     const config = CategoryPageConfigV1.parse(page.config)
     const featured_carousels = await resolveCarousels(req.scope,page.category,config,req.publishable_key_context?.sales_channel_ids ?? [])

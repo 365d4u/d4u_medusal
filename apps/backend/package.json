@@ -21,6 +21,7 @@
     "prebuild": "npm run sync:shared",
     "pretest:payments": "npm run sync:shared",
     "build": "medusa build",
+    "db:migrate:d4u": "node scripts/run-d4u-migrations.mjs",
     "seed": "medusa exec ./src/scripts/seed.ts",
     "start": "medusa start",
     "dev": "medusa develop",

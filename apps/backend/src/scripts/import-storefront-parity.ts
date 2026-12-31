@@ -3,13 +3,13 @@ import fs from 'node:fs'
 import type {ExecArgs} from '@medusajs/framework/types'
 import {Modules} from '@medusajs/framework/utils'
 import {activeSale,isDeposit,variantPrice} from '../lib/catalog-pricing'
-import {LEGACY_CONTENT} from '../modules/legacy-content'
+import { legacyContentService } from '../modules/legacy-content'
 
 // Explicit catalog-only migration. No orders, reviews, payments, or outbound jobs.
 export default async function migrate({container}:ExecArgs){
   requireLegacyImport('import-storefront-parity')
  const input=JSON.parse(fs.readFileSync(process.env.STOREFRONT_PARITY_FILE!,'utf8'))
- const product:any=container.resolve(Modules.PRODUCT),pricing:any=container.resolve(Modules.PRICING),query:any=container.resolve('query'),content:any=container.resolve(LEGACY_CONTENT)
+ const product:any=container.resolve(Modules.PRODUCT),pricing:any=container.resolve(Modules.PRICING),query:any=container.resolve('query'),content=legacyContentService(container)
  const {data:products}=await query.graph({entity:'product',fields:['id','metadata','variants.id','variants.title','variants.metadata','variants.price_set.id','variants.price_set.prices.*'],pagination:{take:2000}})
  let count=0,lists=0
  for(const p of products){

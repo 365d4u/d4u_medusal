@@ -65,7 +65,9 @@ jobs:
         run: yarn build
 
       - name: Run migrations
-        run: npx medusa db:migrate
+        run: |
+          npx medusa db:migrate
+          node scripts/run-d4u-migrations.mjs
 
       - name: Run seed
         run: yarn seed
@@ -131,7 +133,9 @@ jobs:
         run: npm run build
 
       - name: Run migrations
-        run: npx medusa db:migrate
+        run: |
+          npx medusa db:migrate
+          node scripts/run-d4u-migrations.mjs
 
       - name: Run seed
         run: npm run seed
@@ -204,7 +208,9 @@ jobs:
         run: pnpm run build
 
       - name: Run migrations
-        run: npx medusa db:migrate
+        run: |
+          npx medusa db:migrate
+          node scripts/run-d4u-migrations.mjs
 
       - name: Run seed
         run: pnpm run seed

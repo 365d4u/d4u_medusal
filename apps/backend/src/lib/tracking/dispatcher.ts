@@ -3,7 +3,7 @@ import type { MedusaContainer } from '@medusajs/framework/types'
 import type { TrackingOutboxEvent, TrackingOutboxStatus } from '../../shared/contracts'
 import { adapterChannel, runtimeAdapters } from './runtime'
 import { channelRows } from './channels'
-import TrackingService, { deliveryPayload, type TrackingClient, type TrackingDatabase } from '../../modules/tracking/service'
+import { deliveryPayload, trackingService, type TrackingClient, type TrackingDatabase } from '../../modules/tracking/service'
 import { businessEnvironment } from '../../modules/payment-shared/environment'
 import { capturedSessions, receiptContact } from '../../modules/payment-shared/payment-contact'
 import { submittedCardContact } from '../../modules/customization/card-contact'
@@ -262,7 +262,7 @@ export interface TrackingReaders {
 }
 
 export function dispatcher(scope: MedusaContainer) {
-  const db = scope.resolve<TrackingService>('tracking').db
+  const db = trackingService(scope).db
   const addressFields = ['first_name','last_name','city','province','postal_code','country_code']
   return trackingDispatcher(db,{
     invoice(id) {

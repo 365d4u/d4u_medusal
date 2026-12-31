@@ -117,8 +117,23 @@ export async function runtimePreflight(env: NodeJS.ProcessEnv=process.env, db?: 
   if (!healthy) throw new Error('invoice-audit')
 }
 
-// Medusa awaits module loaders before accepting requests. Application start
-// callbacks may swallow errors, so the production gate belongs in a loader.
-export async function checkProductionRuntime() {
-  if (productionRuntime(process.env)) await runtimePreflight()
+// Production runtime safety gate, invoked from instrumentation.ts during
+// startup (after custom Medusa module shells were retired) and testable directly.
+export async function checkProductionRuntime(env: NodeJS.ProcessEnv = process.env, db?: Connection) {
+  if (productionRuntime(env)) await runtimePreflight(env, db)
+}
+
+export function startProductionRuntimePreflight(
+  env: NodeJS.ProcessEnv = process.env,
+  options: { db?: Connection; onFailure?: (error: unknown) => void } = {},
+): Promise<void> | undefined {
+  if (!productionRuntime(env)) return undefined
+  const issues = runtimeIssues(env)
+  if (issues.length) throw new Error(issues.join(', '))
+  const onFailure = options.onFailure ?? ((error: unknown) => {
+    const message = error instanceof Error ? error.message : String(error)
+    console.error(`[runtime-preflight] Production startup check failed: ${message}`)
+    process.exit(1)
+  })
+  return runtimePreflight(env, options.db).catch(onFailure)
 }

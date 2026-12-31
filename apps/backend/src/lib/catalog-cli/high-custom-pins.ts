@@ -1,8 +1,7 @@
 import type { MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
 import { z } from 'zod'
 import { pinScope } from '../../shared/contracts/high-custom-pins'
-import type HighCustomPinsService from '../../modules/high-custom-pins/service'
-import type { Change } from '../../modules/high-custom-pins/service'
+import { highCustomPinsService, type Change } from '../../modules/high-custom-pins/service'
 import { PinsError } from '../../modules/high-custom-pins/validation'
 import { pinAudit } from '../pin-audit'
 import { markAuditCommitted } from '../staff-audit'
@@ -14,7 +13,7 @@ export function pinsRoute(action:Change|'list'|'get'|'validate'|'diff'|'history'
     const start = performance.now()
     const actor = cliActor(req)
     if (!actor) return res.status(401).json({message:'CLI authentication required'})
-    const service = req.scope.resolve<HighCustomPinsService>('highCustomPins')
+    const service = highCustomPinsService(req.scope)
     if (action === 'list') return res.json(await service.list())
     const scope = pinScope(req.params.scope)
     if (!scope) return res.status(400).json({code:'INVALID_PIN_SCOPE'})

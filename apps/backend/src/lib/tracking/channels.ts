@@ -1,13 +1,21 @@
-import type TrackingChannelConfig from '../../modules/tracking/models/tracking-channel-config'
 import type { TrackingDatabase } from '../../modules/tracking/service'
 import { parseTrackingPublicConfig, TRACKING_CHANNELS, TRACKING_MODES, trackingObject, TrackingInputError,
-  type StoreTrackingPublicConfig, type TrackingChannelKey, type TrackingPublicChannels } from '../../shared/contracts'
+  type StoreTrackingPublicConfig, type TrackingChannelKey, type TrackingDeliveryEngine, type TrackingDeliveryMode,
+  type TrackingPublicChannels } from '../../shared/contracts'
 import { openTracking } from './envelope'
 import { productionGates } from './adapter'
 
 type Key = TrackingChannelKey
-export type ChannelRow = Pick<TrackingChannelConfig,'channel'|'public_config_json'|'delivery_engine'|'mode'|
-  'test_event_code'|'version'|'updated_at'> & {secret_config_enc?:string|null}
+export type ChannelRow = {
+  channel: TrackingChannelKey
+  public_config_json: unknown
+  delivery_engine: TrackingDeliveryEngine
+  mode: TrackingDeliveryMode
+  test_event_code: string | null
+  version: number
+  updated_at: Date
+  secret_config_enc?: string | null
+}
 export type ChannelRows = Partial<Record<Key,ChannelRow>>
 
 export async function channelRows(db:TrackingDatabase, secrets = false):Promise<ChannelRows> {

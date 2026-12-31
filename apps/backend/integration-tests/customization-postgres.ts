@@ -290,9 +290,9 @@ export default async function verifyCustomization({ container }: ExecArgs) {
       assert.equal(await tx.promoteDraftToMedusaOrder(a), nativeA.id)
     })
     const nativeOrders = container.resolve<IOrderModuleService>(Modules.ORDER)
-    const query = container.resolve('query')
-    const linked = await query.graph({ entity: 'order', fields: ['id', 'custom_order.id'], filters: { id: nativeA.id } })
-    assert.equal(linked.data[0].custom_order?.id, a.id)
+    const linkedOrder = await nativeOrders.retrieveOrder(nativeA.id, { select: ['id', 'metadata'] })
+    assert.equal(linkedOrder.metadata?.custom_order_id, a.id)
+    assert.equal((await sql.query('SELECT medusa_order_id FROM d4u_custom_order WHERE id=$1', [a.id])).rows[0].medusa_order_id, nativeA.id)
     const version = (await sql.query('SELECT version FROM d4u_custom_order WHERE id=$1', [a.id])).rows[0].version
     const cancel = (runtime: CustomizationRuntime) => cancelCustomOrder(runtime, { actor, id: a.id,
       body: { reason: 'Test cancellation', expected_version: version } })

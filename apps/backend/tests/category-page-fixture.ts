@@ -4,7 +4,7 @@ import type { ExecArgs } from '@medusajs/framework/types'
 import { Modules } from '@medusajs/framework/utils'
 import { CategoryPageConfigV1, defaultCategoryPage, CATEGORY_PREVIEW_HEADERS } from '../src/shared/contracts/category-page'
 import { Migration20261223054800 } from '../src/modules/category-page/migrations/Migration20261223054800'
-import CategoryPageService from '../src/modules/category-page/service'
+import CategoryPageService, { categoryPageService } from '../src/modules/category-page/service'
 import { cliBearer } from '../src/modules/staff-iam/cli'
 import { iamConfig } from '../src/modules/staff-iam/config'
 import { authenticateStaffIam } from '../src/modules/staff-iam/http'
@@ -35,7 +35,7 @@ export default async function exercise({container:scope}: ExecArgs) {
     IAM_REDIRECT_URI:'https://backend.test/auth/staff/iam/callback',STOREFRONT_URL:'https://localhost',
   })
   delete process.env.STOREFRONT_REVALIDATE_URL
-  const service = scope.resolve<CategoryPageService>('categoryPage')
+  const service = categoryPageService(scope)
   const db = service.db
   const config = iamConfig()
   const sid = randomToken()

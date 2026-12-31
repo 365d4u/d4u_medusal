@@ -2,7 +2,8 @@ import type { MedusaContainer } from '@medusajs/framework/types'
 import type { LandingPageDraftInput, LandingValidationResult, LandingResolvedBlock, LandingDraftMetadata,
   LandingPreviewSnapshotResponse, CatalogProductSummary } from '../../shared/contracts'
 import { LANDING_SNAPSHOT_TTL_SECONDS, LANDING_WATERFALL_MAX_PAGE, validateLandingDraftStructure } from '../../shared/contracts'
-import LandingService, { active, LandingError, type Draft } from '../../modules/landing/service'
+import type LandingService from '../../modules/landing/service'
+import { active, LandingError, landingService, type Draft } from '../../modules/landing/service'
 import { sha256 } from '../../modules/payment-shared/security'
 import { catalogList, identifier, integer, invalid, landingContext, sortOrder, storefrontConfig,
   storefrontUrl, type LandingContext } from './landing-catalog'
@@ -148,7 +149,7 @@ export async function landingSnapshot(scope: MedusaContainer, draft: Draft, quer
   const ctx = await landingContext(scope)
   if (channels && !channels.includes(ctx.channel)) throw new LandingError(403,'LANDING_CHANNEL_FORBIDDEN')
   const key = sha256(JSON.stringify([draft.site_key,ctx.channel,ctx.region,ctx.currency,draft.draft_json.blocks,query]))
-  return snapshots.get(scope.resolve<LandingService>('landing'),draft,key,async () => {
+  return snapshots.get(landingService(scope),draft,key,async () => {
     const [blocks,config] = await Promise.all([resolveBlocks(ctx,draft.draft_json,query),storefrontConfig(ctx)])
     return { blocks,config }
   },force)

@@ -3,6 +3,7 @@ import { sign } from 'jsonwebtoken'
 import { Modules } from '@medusajs/framework/utils'
 import { medusaIntegrationTestRunner } from '@medusajs/test-utils'
 import { database } from '../../src/modules/payment-shared/security'
+import { runD4uMigrations } from '../../src/lib/d4u-migrations'
 import { Migration20261220150000 } from '../../src/modules/sms-consent/migrations/Migration20261220150000'
 import { Migration20261220210000 } from '../../src/modules/sms-consent/migrations/Migration20261220210000'
 import {
@@ -40,6 +41,7 @@ medusaIntegrationTestRunner({
     it('migrates, records guest choices, throttles even decoys and restricts searches to staff', async () => {
       const scope = getContainer()
       const db = database(dbConfig.clientUrl)
+      await runD4uMigrations(db)
       const migrate = async (direction: 'up' | 'down') => {
         const classes = direction === 'up'
           ? [Migration20261220150000, Migration20261220210000]

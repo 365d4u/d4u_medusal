@@ -46,18 +46,6 @@ module.exports = defineConfig({
   },
   modules: [
     { resolve: '@medusajs/medusa/file', options: { providers: [mediaFileProvider()] } },
-    { resolve: "./src/modules/staff-iam" },
-    { resolve: "./src/modules/legacy-content" },
-    { resolve: "./src/modules/sms-consent" },
-    { resolve: "./src/modules/customization" },
-    { resolve: "./src/modules/tracking" },
-    { resolve: "./src/modules/landing" },
-    { resolve: "./src/modules/category-page" },
-    { resolve: "./src/modules/stories" },
-    { resolve: "./src/modules/high-custom-pins" },
-    { resolve: "./src/modules/customer-account" },
-    { resolve: "./src/modules/storefront-checkout" },
-    { resolve: "./src/modules/unified-payment" },
     { resolve: "@medusajs/medusa/auth", options: { providers: [
       { resolve: "@medusajs/medusa/auth-emailpass", id: "emailpass" },
       { resolve: "./src/modules/customer-emailpass", id: "customer-emailpass" },

@@ -1,51 +1,48 @@
-import { MedusaService } from '@medusajs/framework/utils'
 import { database } from '../payment-shared/security'
 import { getProductSpecByProductId, listProductSpecsByProductIds, upsertProductSpec, type ProductSpecInput } from './product-specs'
-import D4uShippingFeeBill from './models/shipping-fee-bill'
-import CustomProductSpec from './models/custom-product-spec'
-import D4uCustomThresholdPolicy from './models/threshold-policy'
-import D4uCustomOrder from './models/order'
-import D4uCustomPaymentCard from './models/payment-card'
-import D4uCustomPaymentTranche from './models/payment-tranche'
-import D4uCustomArtifact from './models/artifact'
-import D4uCustomQuoteRevision from './models/quote-revision'
-import D4uCustomStageOverride from './models/stage-override'
+import type { Connection } from './store'
 
-import D4uCustomPaymentIntent from './models/payment-intent'
-import D4uCustomRefund from './models/refund'
-import D4uCustomOutboxEvent from './models/outbox-event'
+export const CUSTOMIZATION_MODULE = 'customization'
 
-import D4uCrmContactLink from './models/crm-contact-link'
+type ScopeLike = {
+  resolve<T = any>(key: string, options?: { allowUnregistered?: boolean }): T | undefined
+}
 
-export default class CustomizationService extends MedusaService({
-  D4uShippingFeeBill,
-  CustomProductSpec,
-  D4uCrmContactLink,
-  D4uCustomPaymentIntent,
-  D4uCustomRefund,
-  D4uCustomOutboxEvent,
-  D4uCustomThresholdPolicy,
-  D4uCustomOrder,
-  D4uCustomPaymentCard,
-  D4uCustomPaymentTranche,
-  D4uCustomArtifact,
-  D4uCustomQuoteRevision,
-  D4uCustomStageOverride,
-}) {
+export default class CustomizationService {
+  private readonly injectedDb?: Connection
+
+  constructor(dbOrEmpty?: Connection | Record<string, never>) {
+    if (dbOrEmpty && typeof (dbOrEmpty as Connection).query === 'function') {
+      this.injectedDb = dbOrEmpty as Connection
+    }
+  }
+
+  private get db(): Connection {
+    return this.injectedDb ?? database(process.env.DATABASE_URL!)
+  }
+
   getProductSpecByProductId(productId: string) {
-    return getProductSpecByProductId(database(process.env.DATABASE_URL!), productId)
+    return getProductSpecByProductId(this.db, productId)
   }
 
   listProductSpecsByProductIds(productIds: string[]) {
-    return listProductSpecsByProductIds(database(process.env.DATABASE_URL!), productIds)
+    return listProductSpecsByProductIds(this.db, productIds)
   }
 
   upsertProductSpec(input: ProductSpecInput) {
-    return upsertProductSpec(database(process.env.DATABASE_URL!), input)
+    return upsertProductSpec(this.db, input)
   }
 
   // Preserve a quote entered by staff between the migration scan and the write.
   migrateStandardProductSpec(input: ProductSpecInput) {
-    return upsertProductSpec(database(process.env.DATABASE_URL!), input, 'standard-only')
+    return upsertProductSpec(this.db, input, 'standard-only')
   }
+}
+
+let defaultService: CustomizationService | undefined
+
+export function customizationService(scope?: ScopeLike): CustomizationService {
+  const injected = scope?.resolve<CustomizationService>(CUSTOMIZATION_MODULE, { allowUnregistered: true })
+  if (injected) return injected
+  return (defaultService ??= new CustomizationService())
 }

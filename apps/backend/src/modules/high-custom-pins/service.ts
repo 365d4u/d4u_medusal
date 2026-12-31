@@ -154,3 +154,15 @@ export default class HighCustomPinsService {
     })
   }
 }
+
+type ScopeLike = {
+  resolve<T = any>(key: string, options?: { allowUnregistered?: boolean }): T | undefined
+}
+
+let defaultService: HighCustomPinsService | undefined
+
+export function highCustomPinsService(scope?: ScopeLike): HighCustomPinsService {
+  const injected = scope?.resolve<HighCustomPinsService>('highCustomPins', { allowUnregistered: true })
+  if (injected) return injected
+  return (defaultService ??= new HighCustomPinsService())
+}

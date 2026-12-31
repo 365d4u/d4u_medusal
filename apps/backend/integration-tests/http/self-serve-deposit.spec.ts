@@ -12,6 +12,7 @@ import { accountService } from '../../src/modules/customer-account/account'
 import { accountDatabase } from '../../src/modules/customer-account/database'
 import { newSession, revokeCustomer } from '../../src/modules/customer-account/sessions'
 import { database } from '../../src/modules/payment-shared/security'
+import { runD4uMigrations } from '../../src/lib/d4u-migrations'
 import { DEFAULT_GENERIC_CUSTOM_JEWELRY_SKU, type SelfServeDepositResponse } from '../../src/shared/contracts'
 import { protocolFixture } from '../../tests/custom-gateway-fixture'
 
@@ -33,6 +34,7 @@ medusaIntegrationTestRunner({
     it('authenticates a concurrent deposit checkout and settles exactly one physical Medusa order through the public card', async () => {
       const scope = getContainer()
       const db = database(dbConfig.clientUrl)
+      await runD4uMigrations(db)
       // The order projection also reads the invoice audit sink installed by operations.
       await db.query(`CREATE TABLE IF NOT EXISTS d4u_invoice_audit(id bigserial PRIMARY KEY, invoice_number text, actor_name_snapshot text,
         provenance text, actor text, source text, operation text, before_value jsonb, after_value jsonb, occurred_at timestamptz DEFAULT now())`)

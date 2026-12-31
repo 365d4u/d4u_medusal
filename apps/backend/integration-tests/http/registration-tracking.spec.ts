@@ -9,6 +9,7 @@ import { dispatcher } from '../../src/lib/tracking/dispatcher'
 import type { AccountDependencies } from '../../src/modules/customer-account/account'
 import { accountDatabase } from '../../src/modules/customer-account/database'
 import { database } from '../../src/modules/payment-shared/security'
+import { runD4uMigrations } from '../../src/lib/d4u-migrations'
 import { attribution } from '../../src/modules/tracking/service'
 
 jest.setTimeout(60000)
@@ -22,6 +23,7 @@ medusaIntegrationTestRunner({
     it('inherits the pre-login session exactly once for OTP and Google and isolates shared devices',async ()=>{
       const scope = getContainer()
       const db = database(dbConfig.clientUrl)
+      await runD4uMigrations(db)
       const key = await scope.resolve(Modules.API_KEY).createApiKeys({title:'Registration',type:'publishable',created_by:'test'})
       const options = {headers:{'x-publishable-api-key':key.token}}
       let otp = ''

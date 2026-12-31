@@ -4,7 +4,7 @@ import { trackingPageUrl } from '../../shared/contracts'
 import { trackingClient } from './client'
 import type { AuthenticatedMedusaRequest, MedusaRequest, MedusaResponse, MedusaStoreRequest } from '@medusajs/framework/http'
 import { isPaymentLinkSubmission, parseStoreTrackingAttribution, parseStoreTrackingEvent, TrackingInputError } from '../../shared/contracts'
-import TrackingService, { attribution, sessionSource, snapshot, storeLastTouch, type TrackingDatabase, type TrackingTarget } from '../../modules/tracking/service'
+import { attribution, sessionSource, snapshot, storeLastTouch, trackingService, type TrackingDatabase, type TrackingTarget } from '../../modules/tracking/service'
 import { accountIp, requestLimiter } from '../account-rate-limit'
 import { AccountError } from '../../modules/customer-account/errors'
 
@@ -73,7 +73,7 @@ export const storeAttribution = store(async (req,res,actor)=>{
   } else {
     target = {entity_type:'session',entity_id:input.anonymous_id!,customer_id:actor}
   }
-  const service = req.scope.resolve<TrackingService>('tracking')
+  const service = trackingService(req.scope)
   const session = target.entity_type!=='session' && input.anonymous_id
     ? await sessionSource(service.db,input.anonymous_id,actor) : undefined
   const saved = snapshot(session)
@@ -113,7 +113,7 @@ async function resolveViewedCard(db: TrackingDatabase, metadata: Record<string,s
 export const storeEvent = store(async (req,res,actor)=>{
   const origin = storefrontOrigin(process.env.ANALYTICS_STOREFRONT_ORIGIN)?.origin ?? 'https://www.365d4u.com'
   if (req.body && typeof req.body==='object' && 'rule_id' in req.body) {
-    const receipt = await recordRuleEvent(req.scope.resolve<TrackingService>('tracking').db,req.body,origin)
+    const receipt = await recordRuleEvent(trackingService(req.scope).db,req.body,origin)
     return res.status(202).json(receipt)
   }
   const event = parseStoreTrackingEvent(req.body)
@@ -124,7 +124,7 @@ export const storeEvent = store(async (req,res,actor)=>{
     .split(',').map(name=>name.trim())
   let queued = false
   if (allowed.includes(event.event_name)) {
-    const service = req.scope.resolve<TrackingService>('tracking')
+    const service = trackingService(req.scope)
     const isolated = event.event_name==='payment_card_viewed' || event.metadata.page_type?.startsWith('payment_card')
     if (isolated) {
       actor = undefined

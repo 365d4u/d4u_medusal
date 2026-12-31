@@ -221,11 +221,22 @@ export function publicEvent({lease_token,...row}: TrackingOutboxEvent & { lease_
   }}}
 }
 
+type ScopeLike = {
+  resolve<T = any>(key: string, options?: { allowUnregistered?: boolean }): T | undefined
+}
+
 export default class TrackingService {
-  __joinerConfig() { return { serviceName:'tracking', primaryKeys:['id'], linkableKeys:{} } }
   get db(): TrackingDatabase { return database(process.env.DATABASE_URL!) }
   merge(target: TrackingTarget, input: AttributionSnapshot, lock = false) {
     return mergeAttribution(this.db,target,input,lock)
   }
   enqueue(target: TrackingTarget, event: TrackingPayload) { return enqueue(this.db,target,event) }
+}
+
+let defaultService: TrackingService | undefined
+
+export function trackingService(scope?: ScopeLike): TrackingService {
+  const injected = scope?.resolve<TrackingService>('tracking', { allowUnregistered: true })
+  if (injected) return injected
+  return (defaultService ??= new TrackingService())
 }

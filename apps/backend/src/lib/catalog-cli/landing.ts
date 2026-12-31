@@ -1,6 +1,5 @@
 import type { MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
-import type LandingService from '../../modules/landing/service'
-import { active } from '../../modules/landing/service'
+import { active, landingService } from '../../modules/landing/service'
 import { LANDING_COMPONENTS, LANDING_DRAFT_SCHEMA, LANDING_SCHEMA_VERSION, type LandingPreviewRequest } from '../../shared/contracts'
 import { landingFailure } from '../landing-preview'
 import { landingCache } from '../landing-preview-redis'
@@ -44,12 +43,12 @@ export function landingRoute(action: Action) {
           const result = await validateLanding(scope,input.draft)
           if (!result.valid) return res.status(400).json(result)
           storefrontUrl()
-          const draft = await scope.resolve<LandingService>('landing').createOrUpdateDraft(input,actor)
+          const draft = await landingService(scope).createOrUpdateDraft(input,actor)
           return res.json({ ...metadata(draft),warnings:result.warnings })
         }
       }
       const id = identifier(req.params.id)
-      const service = scope.resolve<LandingService>('landing')
+      const service = landingService(scope)
       if (action==='revoke') {
         const draft = await service.revokeDraft(id,actor)
         await landingCache.revoke(id)

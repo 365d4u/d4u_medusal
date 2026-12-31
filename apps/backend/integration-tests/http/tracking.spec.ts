@@ -6,6 +6,7 @@ import { capturePaymentWorkflow, createOrderPaymentCollectionWorkflow, createOrd
   refundPaymentWorkflow } from '@medusajs/medusa/core-flows'
 import { SERVER_TRACKING_EVENTS } from '../../src/shared/contracts'
 import { database } from '../../src/modules/payment-shared/security'
+import { runD4uMigrations } from '../../src/lib/d4u-migrations'
 import { freezePaymentContact, receiptContact } from '../../src/modules/payment-shared/payment-contact'
 import { dispatcher } from '../../src/lib/tracking/dispatcher'
 import { invoiceOrderSnapshot } from '../../src/lib/invoices'
@@ -25,6 +26,7 @@ medusaIntegrationTestRunner({
     it('guards the HTTP routes and projects real Medusa captures and refunds into the migrated tracking tables',async ()=>{
       const scope = getContainer()
       const db = database(dbConfig.clientUrl)
+      await runD4uMigrations(db)
       const key = await scope.resolve(Modules.API_KEY).createApiKeys({title:'Tracking',type:'publishable',created_by:'test'})
       const options = {headers:{'x-publishable-api-key':key.token},validateStatus:()=>true}
       const body = {event_id:'web_click',event_name:'lead',source:'web'}

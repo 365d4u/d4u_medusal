@@ -3,11 +3,11 @@ import { randomUUID } from 'node:crypto'
 import { accountDatabase } from '../../../../../modules/customer-account/database'
 import { updateWishlist } from '../../../../../modules/legacy-content/product-favorites'
 import { database } from '../../../../../modules/payment-shared/security'
-import { LEGACY_CONTENT } from '../../../../../modules/legacy-content'
+import { legacyContentService } from '../../../../../modules/legacy-content'
 import { AccountInputError, accountInput } from '../../../../../shared/contracts'
 
 async function wishlist(req: AuthenticatedMedusaRequest) {
-  const content = req.scope.resolve(LEGACY_CONTENT)
+  const content = legacyContentService(req.scope)
   const [row] = await content.listContentRecords({key:`wishlist:${req.auth_context.actor_id}`})
   return (row?.payload?.ids ?? []) as string[]
 }
@@ -23,7 +23,7 @@ export async function POST(req: AuthenticatedMedusaRequest,res: MedusaResponse) 
       const ids = await wishlist(req)
       if (!ids.length) return res.status(400).json({message:'Your wishlist is empty'})
       const token = randomUUID(), expires_at = Date.now()+7*86400000
-      await req.scope.resolve(LEGACY_CONTENT).createContentRecords({key:`share:${token}`,payload:{ids,expires_at}})
+      await legacyContentService(req.scope).createContentRecords({key:`share:${token}`,payload:{ids,expires_at}})
       return res.json({token,expires_at})
     }
     const input = accountInput.wishlist(req.body)

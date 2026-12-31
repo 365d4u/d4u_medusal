@@ -1,7 +1,6 @@
 import type { MedusaStoreRequest, MedusaResponse } from '@medusajs/framework/http'
 import { accountIp } from '../../../lib/account-rate-limit'
-import { SMS_CONSENT_MODULE } from '../../../modules/sms-consent'
-import type SmsConsentService from '../../../modules/sms-consent/service'
+import { smsConsentService } from '../../../modules/sms-consent'
 import {
   SMS_CONSENT_COPY_VERSION, SMS_CONSENT_SUCCESS_WITH_SMS, SMS_CONSENT_SUCCESS_WITHOUT_SMS,
   validateSmsConsentSubmission, type SmsConsentSubmissionResponse,
@@ -14,7 +13,7 @@ export async function POST(req: MedusaStoreRequest, res: MedusaResponse) {
   let id: string | null = null
   if (!result.honeypot) {
     try {
-      const service = req.scope.resolve<SmsConsentService>(SMS_CONSENT_MODULE)
+      const service = smsConsentService(req.scope)
       id = await service.record(result.value, accountIp(req), req.headers['user-agent'])
     } catch {
       // ORM errors can contain the complete statement and personal information.

@@ -1,14 +1,14 @@
 import type { MedusaContainer } from '@medusajs/framework/types'
 import type { CatalogProductCard, CatalogProductsQuery } from '../../shared/contracts'
 import type { CategoryPageConfigV1 } from '../../shared/contracts/category-page'
-import CategoryPageService, { CategoryError, type Draft, type Entity } from '../../modules/category-page/service'
+import { CategoryError, categoryPageService, type Draft, type Entity } from '../../modules/category-page/service'
 import { storefrontCatalog } from '../storefront-catalog'
 import { storefrontChannel } from './reads'
 
 export async function resolveCarousels(scope: MedusaContainer, category: Entity, config: CategoryPageConfigV1,
   channels: string[], strict = false) {
   const rails = config.sections.filter(section => section.type === 'featured_carousel')
-  const db = scope.resolve<CategoryPageService>('categoryPage').db
+  const db = categoryPageService(scope).db
   const results: Record<string, CatalogProductCard[]> = Object.create(null)
   if (!rails.length) return results
   if (!channels.length) throw new CategoryError(403,'SALES_CHANNEL_REQUIRED')
@@ -58,7 +58,7 @@ export async function resolveCarousels(scope: MedusaContainer, category: Entity,
 }
 
 export async function checkReferences(scope: MedusaContainer, category: Entity, config: CategoryPageConfigV1) {
-  const db = scope.resolve<CategoryPageService>('categoryPage').db
+  const db = categoryPageService(scope).db
   for (const section of config.sections) {
     if (section.type === 'sub_category_pills' && section.pinned_handles?.length) {
       const { rows } = await db.query(`SELECT handle FROM product_category WHERE parent_category_id=$1
@@ -71,7 +71,7 @@ export async function checkReferences(scope: MedusaContainer, category: Entity, 
 }
 
 export async function categoryPreviewData(scope: MedusaContainer, draft: Draft, channels: string[]) {
-  const page = await scope.resolve<CategoryPageService>('categoryPage').page(draft.category_id)
+  const page = await categoryPageService(scope).page(draft.category_id)
   const { draft_json: config,entity_patch_json: entity_patch,...metadata } = draft
   const category = { ...page.category,...entity_patch }
   return { draft:metadata,category,config,entity_patch,live_version:page.live_version,

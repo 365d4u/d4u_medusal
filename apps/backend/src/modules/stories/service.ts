@@ -179,3 +179,15 @@ export default class StoriesService {
     })
   }
 }
+
+type ScopeLike = {
+  resolve<T = any>(key: string, options?: { allowUnregistered?: boolean }): T | undefined
+}
+
+let defaultService: StoriesService | undefined
+
+export function storiesService(scope?: ScopeLike): StoriesService {
+  const injected = scope?.resolve<StoriesService>('stories', { allowUnregistered: true })
+  if (injected) return injected
+  return (defaultService ??= new StoriesService())
+}

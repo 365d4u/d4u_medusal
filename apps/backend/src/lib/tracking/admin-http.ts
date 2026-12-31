@@ -8,7 +8,7 @@ import { TRACKING_CHANNELS, TRACKING_ADAPTERS, TRACKING_ENTITIES, TRACKING_EVENT
   trackingAdIdentifier, trackingId, trackingInteger, trackingObject, trackingOption, trackingText, type AdminTrackingOverviewResponse, type TrackingAdapterCard,
   type TrackingAttributionRecord, type TrackingOutboxEvent, type TrackingDeliveryLog } from '../../shared/contracts'
 import { allowsStaffRequest, currentStaffGrant, type StaffGrant } from '../staff-access'
-import TrackingService, { publicEvent, publicTouch, type TrackingDatabase } from '../../modules/tracking/service'
+import { publicEvent, publicTouch, trackingService, type TrackingDatabase } from '../../modules/tracking/service'
 import { destinations, dispatcher } from './dispatcher'
 
 type Request = AuthenticatedMedusaRequest & {staff_grant?:StaffGrant}
@@ -25,7 +25,7 @@ export function admin(run: (req: Request,res: MedusaResponse,db: TrackingDatabas
       : req.staff_grant ?? await currentStaffGrant(auth.actor_id)
     const path = cli ? req.originalUrl.replace('/admin/catalog-cli/tracking/','/admin/tracking/') : req.originalUrl
     if (!allowsStaffRequest(grant,req.method,path)) return res.status(403).json({code:'FORBIDDEN'})
-    try { return await run(req,res,req.scope.resolve<TrackingService>('tracking').db) }
+    try { return await run(req,res,trackingService(req.scope).db) }
     catch (error) {
       if (error instanceof TrackingKeyError) return res.status(503).json({code:'TRACKING_KEY_UNAVAILABLE'})
       if (!(error instanceof TrackingInputError)) throw error

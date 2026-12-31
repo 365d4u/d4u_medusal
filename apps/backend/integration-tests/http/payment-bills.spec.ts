@@ -5,6 +5,7 @@ import { sign } from 'jsonwebtoken'
 import { medusaIntegrationTestRunner } from '@medusajs/test-utils'
 import { Modules } from '@medusajs/framework/utils'
 import { database } from '../../src/modules/payment-shared/security'
+import { runD4uMigrations } from '../../src/lib/d4u-migrations'
 import { readOrderCenter } from '../../src/modules/customization/order-center'
 import { parseOrderQuery, type PaymentBillsListResponse } from '../../src/shared/contracts'
 
@@ -25,6 +26,7 @@ medusaIntegrationTestRunner({
 
     it('reconciles both staff scopes, replays, migration, refunds and mixed PDFs against the Medusa schema',async ()=>{
       const db = database(dbConfig.clientUrl), scope = getContainer()
+      await runD4uMigrations(db)
       // Required even for the empty-list query, before the billing fixtures are inserted.
       await db.query(`CREATE TABLE IF NOT EXISTS d4u_invoice_audit(id bigserial PRIMARY KEY, invoice_number text, actor_name_snapshot text,
         provenance text, actor text, source text, operation text, before_value jsonb, after_value jsonb, occurred_at timestamptz DEFAULT now())`)

@@ -1,7 +1,6 @@
 import type { MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
 import { z } from 'zod'
-import type HighCustomPinsService from '../../modules/high-custom-pins/service'
-import type { Change } from '../../modules/high-custom-pins/service'
+import { highCustomPinsService, type Change } from '../../modules/high-custom-pins/service'
 import { PinsError } from '../../modules/high-custom-pins/validation'
 import { marketingHubRequests as input, marketingHubResponses as output } from '../../shared/contracts/marketing-hub'
 import { markAuditCommitted } from '../staff-audit'
@@ -37,7 +36,7 @@ export function marketingHubRoute(action:HubAction|'capabilities') {
     try {
       if (action==='capabilities') return send(output.capabilities,capabilities(actor))
       authorize(actor,action,req.body)
-      const service = req.scope.resolve<HighCustomPinsService>('highCustomPins')
+      const service = highCustomPinsService(req.scope)
       if (action==='list') {
         const {scopes} = await service.list()
         return send(output.list,{scopes:scopes.map(({version,...state})=>({...state,live_version:version}))})

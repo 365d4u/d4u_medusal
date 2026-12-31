@@ -2,7 +2,7 @@ import { noteAuditActor } from '../modules/staff-iam/audit-actor'
 import type { AuthenticatedMedusaRequest, MedusaRequest, MedusaResponse, MedusaStoreRequest } from '@medusajs/framework/http'
 import type { RequestHandler } from 'express'
 import { equal, sha256 } from '../modules/payment-shared/security'
-import LandingService, { active, LandingError } from '../modules/landing/service'
+import { active, LandingError, landingService } from '../modules/landing/service'
 import { iamConfig } from '../modules/staff-iam/config'
 import { staffIam } from '../modules/staff-iam/http'
 import { previewSessionActive, randomToken } from '../modules/staff-iam/sessions'
@@ -12,15 +12,15 @@ import { allowsStaffRequest, currentStaffGrant } from './staff-access'
 import { categoryCache, landingCache, type PreviewScope } from './landing-preview-redis'
 import { landingSnapshot, waterfallQuery } from './catalog-cli/landing-snapshot'
 import { identifier, invalid } from './catalog-cli/landing-catalog'
-import CategoryPageService, { CategoryError } from '../modules/category-page/service'
+import { CategoryError, categoryPageService } from '../modules/category-page/service'
 import { CATEGORY_PREVIEW_HEADERS } from '../shared/contracts/category-page'
 import { categoryPreviewData } from './catalog-cli/category-catalog'
 
 const handoff = (scope: PreviewScope) => '/admin/'+scope+'-preview/handoff'
 const cache = (scope: PreviewScope) => scope === 'landing' ? landingCache : categoryCache
 async function getDraft(req: MedusaRequest, scope: PreviewScope, id: string) {
-  return scope === 'landing' ? active(await req.scope.resolve<LandingService>('landing').getDraftById(id))
-    : req.scope.resolve<CategoryPageService>('categoryPage').getDraftById(id)
+  return scope === 'landing' ? active(await landingService(req.scope).getDraftById(id))
+    : categoryPageService(req.scope).getDraftById(id)
 }
 const tokenPattern = /^[\w-]{43}$/
 interface Ticket {
@@ -128,7 +128,7 @@ export async function readLanding(req: MedusaStoreRequest, res: MedusaResponse) 
     const id = identifier(req.params.id)
     const token = req.get(LANDING_PREVIEW_HEADERS.session)
     if (!token || !tokenPattern.test(token)) expired()
-    const service = req.scope.resolve<LandingService>('landing')
+    const service = landingService(req.scope)
     // A revoked draft is gone even after all its device keys have been deleted.
     const draft = active(await service.getDraftById(id))
     const ticket = await verify(req,await landingCache.read(token),id)
@@ -163,7 +163,7 @@ export async function readCategory(req: MedusaStoreRequest,res: MedusaResponse) 
     const id = identifier(req.params.id)
     const token = req.get(CATEGORY_PREVIEW_HEADERS.session)
     if (!token || !tokenPattern.test(token)) expired()
-    const service = req.scope.resolve<CategoryPageService>('categoryPage')
+    const service = categoryPageService(req.scope)
     const draft = await service.getDraftById(id)
     const ticket = await verify(req,await categoryCache.read(token),id,'category')
     const data = await categoryPreviewData(req.scope,draft,req.publishable_key_context?.sales_channel_ids ?? [])

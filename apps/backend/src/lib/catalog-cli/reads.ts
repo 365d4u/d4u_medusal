@@ -1,6 +1,6 @@
 import type { MedusaContainer } from '@medusajs/framework/types'
 import { ContainerRegistrationKeys, Modules } from '@medusajs/framework/utils'
-import type CustomizationService from '../../modules/customization/service'
+import { customizationService } from '../../modules/customization/service'
 import {
   CATALOG_CLI_CHANNEL, storefrontProductVideoUrl, type CatalogCliStatusItem, type CatalogCliTaxonomyResponse, type CustomProductPricingSpec,
 } from '../../shared/contracts'
@@ -83,7 +83,7 @@ export async function loadProducts(scope: MedusaContainer, filters: { handle: st
   return data as unknown as CatalogProduct[]
 }
 
-export const customization = (scope: MedusaContainer) => scope.resolve<CustomizationService>('customization')
+export const customization = (scope: MedusaContainer) => customizationService(scope)
 
 export interface Snapshot {
   product: CatalogProduct

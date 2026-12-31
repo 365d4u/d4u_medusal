@@ -121,3 +121,15 @@ export default class LandingService {
     return rows.length ? row(rows[0]) : this.getDraftById(id)
   }
 }
+
+type ScopeLike = {
+  resolve<T = any>(key: string, options?: { allowUnregistered?: boolean }): T | undefined
+}
+
+let defaultService: LandingService | undefined
+
+export function landingService(scope?: ScopeLike): LandingService {
+  const injected = scope?.resolve<LandingService>('landing', { allowUnregistered: true })
+  if (injected) return injected
+  return (defaultService ??= new LandingService())
+}

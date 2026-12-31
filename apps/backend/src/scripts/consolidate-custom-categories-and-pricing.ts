@@ -3,8 +3,7 @@ import { isDeepStrictEqual, parseArgs } from 'node:util'
 import type { ExecArgs, IPricingModuleService, IProductModuleService } from '@medusajs/framework/types'
 import { Modules } from '@medusajs/framework/utils'
 import { highCustomTree } from '../lib/storefront-categories'
-import { CUSTOMIZATION_MODULE } from '../modules/customization'
-import type CustomizationService from '../modules/customization/service'
+import CustomizationService from '../modules/customization/service'
 import type { Connection } from '../modules/customization/store'
 import { database, sha256 } from '../modules/payment-shared/security'
 import { MAX_ORDER_CENTS, type CustomProductPricingSpec } from '../shared/contracts'
@@ -369,10 +368,11 @@ export async function consolidateCustomCategories({db,productService,pricing,cus
 export default async function consolidate({container,args}: ExecArgs) {
   const separator = process.argv.indexOf('--')
   const options = consolidationOptions(separator < 0 ? args : process.argv.slice(separator+1))
+  const db = database(process.env.DATABASE_URL!)
   const report = await consolidateCustomCategories({
-    db:database(process.env.DATABASE_URL!), apply:options.apply,
+    db, apply:options.apply,
     productService:container.resolve(Modules.PRODUCT), pricing:container.resolve(Modules.PRICING),
-    customization:container.resolve<CustomizationService>(CUSTOMIZATION_MODULE),
+    customization:new CustomizationService(db),
   })
   const json = JSON.stringify(report,null,2)
   if (options.reportJson) await writeFile(options.reportJson,json+'\n',{mode:0o600})

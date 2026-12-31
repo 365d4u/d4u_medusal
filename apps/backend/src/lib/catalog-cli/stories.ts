@@ -4,7 +4,7 @@ import {
   StoryPlacementSchema, StoriesMediaPrepareRequestSchema, StoriesMediaCompleteRequestSchema,
   StoriesValidateRequestSchema, type StoryPlacement,
 } from '../../shared/contracts/stories'
-import StoriesService, { StoriesError, type Audit, type Change } from '../../modules/stories/service'
+import { StoriesError, storiesService, type Audit, type Change } from '../../modules/stories/service'
 import { markAuditCommitted, contentAudit } from '../staff-audit'
 import { UploadError } from '../r2-direct-upload'
 import { storyUpload } from '../r2-story-upload'
@@ -16,7 +16,7 @@ type Action = Change|'list'|'get'|'validate'|'history'|'diff'|'prepare'|'complet
 export async function storeStories(req:MedusaRequest,res:MedusaResponse) {
   const placement = StoryPlacementSchema.safeParse(req.params.placement)
   if (!placement.success) return res.status(404).json({code:'UNKNOWN_PLACEMENT'})
-  return res.json(await req.scope.resolve<StoriesService>('stories').store(placement.data))
+  return res.json(await storiesService(req.scope).store(placement.data))
 }
 
 async function invalidate(placement:StoryPlacement) {
@@ -29,7 +29,7 @@ export function storiesRoute(action:Action) {
     const start = performance.now()
     const actor = cliActor(req)
     if (!actor) return res.status(401).json({ message:'CLI authentication required' })
-    const service = req.scope.resolve<StoriesService>('stories')
+    const service = storiesService(req.scope)
     const audit:Audit = async (db,{ placement,version,revision,count,summary },previous_version) => {
       const row = contentAudit(req,start,{placement,version,revision,count,summary,previous_version})
       await db.query(`INSERT INTO public.d4u_staff_audit_log

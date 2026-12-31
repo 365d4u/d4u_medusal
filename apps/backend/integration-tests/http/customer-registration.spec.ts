@@ -7,7 +7,8 @@ import { medusaIntegrationTestRunner } from '@medusajs/test-utils'
 import { medusaAccount } from '../../src/adapters/medusa-account'
 import { accountService, type AccountDependencies } from '../../src/modules/customer-account/account'
 import { accountDatabase } from '../../src/modules/customer-account/database'
-import { LEGACY_CONTENT } from '../../src/modules/legacy-content'
+import { legacyContentService } from '../../src/modules/legacy-content'
+import { runD4uMigrations } from '../../src/lib/d4u-migrations'
 import { database } from '../../src/modules/payment-shared/security'
 
 jest.setTimeout(90000)
@@ -22,6 +23,7 @@ medusaIntegrationTestRunner({
     it('keeps native registration closed while verified accounts, self-service and admin customers work',async () => {
       const scope = getContainer()
       const db = database(dbConfig.clientUrl)
+      await runD4uMigrations(db)
       const customers = scope.resolve(Modules.CUSTOMER)
       const key = await scope.resolve(Modules.API_KEY).createApiKeys({title:'Accounts',type:'publishable',created_by:'test'})
       const channel = await scope.resolve(Modules.SALES_CHANNEL).createSalesChannels({name:'Wishlist'})
@@ -98,7 +100,7 @@ medusaIntegrationTestRunner({
       expect((await api.post('/store/customers/me',{first_name:'Alice'},me)).data.customer.first_name).toBe('Alice')
       await api.post('/store/customers/me/addresses',{address_1:'Main St',city:'London',country_code:'gb'},me)
       expect((await api.get('/store/customers/me/addresses',me)).data.count).toBe(1)
-      await scope.resolve(LEGACY_CONTENT).createContentRecords({key:'wishlist:'+member.id,payload:{ids:['prod_saved']}})
+      await legacyContentService(scope).createContentRecords({key:'wishlist:'+member.id,payload:{ids:['prod_saved']}})
       expect((await api.get('/store/customers/me/wishlist',me)).data.ids).toEqual(['prod_saved'])
       expect((await api.post('/store/customers/me/wishlist',{action:'share'},me)).data.token).toBeTruthy()
       const profile = await scope.resolve(Modules.FULFILLMENT).createShippingProfiles({name:'Wishlist',type:'default'})

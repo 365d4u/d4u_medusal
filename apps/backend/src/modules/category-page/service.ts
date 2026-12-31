@@ -225,3 +225,15 @@ export default class CategoryPageService {
     })
   }
 }
+
+type ScopeLike = {
+  resolve<T = any>(key: string, options?: { allowUnregistered?: boolean }): T | undefined
+}
+
+let defaultService: CategoryPageService | undefined
+
+export function categoryPageService(scope?: ScopeLike): CategoryPageService {
+  const injected = scope?.resolve<CategoryPageService>('categoryPage', { allowUnregistered: true })
+  if (injected) return injected
+  return (defaultService ??= new CategoryPageService())
+}

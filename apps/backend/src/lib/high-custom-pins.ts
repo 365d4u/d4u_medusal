@@ -2,7 +2,7 @@ import type { MedusaContainer } from '@medusajs/framework/types'
 import type { StoreHighCustomPinsResponse } from '../shared/contracts'
 import { highCustomProductCards } from './storefront-catalog'
 import { mergePins, projectPins, publicCard, type ProjectedPin, type ValidPin } from './high-custom-pins-projection'
-import type HighCustomPinsService from '../modules/high-custom-pins/service'
+import { highCustomPinsService } from '../modules/high-custom-pins/service'
 import { mediaHosts } from '../modules/high-custom-pins/validation'
 import { pinScope, type PinScope } from '../shared/contracts/high-custom-pins'
 
@@ -47,7 +47,7 @@ export function createHighCustomPinsReader(env:NodeJS.ProcessEnv) {
     const sources:PinScope[] = aggregate ? ['all',...storePinSubcategories] : [key]
     let buckets:ProjectedPin[][]
     try {
-      const service = scope.resolve<HighCustomPinsService>('highCustomPins')
+      const service = highCustomPinsService(scope)
       const live = aggregate ? await service.storeAllScopes(hosts) : new Map([[key,await service.store(key,hosts)]])
       buckets = sources.map(source=>projectPins(live.get(source) ?? [],category,hosts))
     } catch { return {...result,degraded:true} }
