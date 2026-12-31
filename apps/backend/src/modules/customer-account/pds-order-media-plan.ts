@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { z } from 'zod'
-import { MAX_STAGE_MEDIA_PER_VERSION, ORDER_STAGE_MEDIA_BUCKETS, orderStageMediaKey, orderStageMediaMaxBytes, orderStageMediaOrigin,
+import { ORDER_STAGE_MEDIA_BUCKETS, orderStageMediaKey, orderStageMediaMaxBytes, orderStageMediaOrigin,
   orderStageMediaCommitRequest, stageMediaLimit, type OrderStageMediaBucket as Stage } from '../../shared/contracts'
 import { pdsMime, type PdsObject } from '../../lib/pds-order-media-storage'
 import type { Connection } from '../customization/store'
@@ -225,7 +225,7 @@ export function decide(state:StageState|undefined,group:Candidate[],actor_id:str
   }
   if (!items.length) return {...result,status:'already_committed'}
   if (ambiguous) return {...result,status:'needs_review_version'}
-  const limit = workerVersions ? MAX_STAGE_MEDIA_PER_VERSION : stageMediaLimit(stage)
+  const limit = stageMediaLimit(stage)
   const affected = workerVersions ? items.map(item=>item.version_no) : [...counts.keys()]
   if (affected.some(v=>(counts.get(v) ?? 0)>limit)) return {...result,status:'needs_review_capacity'}
   const plan:Plan = {version:1,exp:Math.floor(Date.now()/1000)+1800,actor_id,order_id,order_no,stage,

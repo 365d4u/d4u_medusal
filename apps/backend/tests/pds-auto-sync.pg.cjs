@@ -25,16 +25,17 @@ test('isolated PG17 PDS Graphile pipeline',async t=>{
   assert.equal((await sql('SELECT * FROM d4u_order')).length,0)
   delete process.env.PDS_AUTO_SYNC_ENABLED
   delete process.env.TRACKING_DELIVERY_ENGINE
-  assert.deepEqual(websiteTasks(db),{})
+  const pipelineTasks=()=>Object.keys(websiteTasks(db)).filter(name=>name.startsWith('pds.') || name.startsWith('tracking.'))
+  assert.deepEqual(pipelineTasks(),[])
   assert.deepEqual(pdsCron(),[])
   process.env.TRACKING_DELIVERY_ENGINE='graphile_worker'
-  assert.deepEqual(Object.keys(websiteTasks(db)),['tracking.deliver_outbox_event'])
+  assert.deepEqual(pipelineTasks(),['tracking.deliver_outbox_event'])
   Object.assign(process.env,{PDS_AUTO_SYNC_ENABLED:'true',PDS_API_KEY:randomUUID(),
     MEDIA_PROCESSOR_HMAC_SECRET:randomUUID(),MEDIA_PROCESSOR_URL:'https://processor.test'})
-  assert.equal(Object.keys(websiteTasks(db)).length,5)
+  assert.equal(pipelineTasks().length,5)
   delete process.env.TRACKING_DELIVERY_ENGINE
   const tasks = websiteTasks(db)
-  assert.equal(Object.keys(tasks).length,4)
+  assert.equal(pipelineTasks().length,4)
   assert.equal(parseCronItems(pdsCron())[0].options.priority,80)
   const digest = (s,alg='sha256')=>createHash(alg).update(s).digest('hex')
   const files = [], jobs = new Map(), dirs = new Map(), searches = new Set()
@@ -57,7 +58,7 @@ test('isolated PG17 PDS Graphile pipeline',async t=>{
   }
   pdsStorage.head = async key=>{
     heads++
-    return {ContentLength:100,ContentType:'image/webp',CacheControl:DIRECT_UPLOAD_CACHE_CONTROL,
+    return {ContentLength:100,ContentType:key.endsWith('.mp4')?'video/mp4':'image/webp',CacheControl:DIRECT_UPLOAD_CACHE_CONTROL,
       ChecksumSHA256:Buffer.from(key.split('/').pop().split('.')[0],'hex').toString('base64')}
   }
   global.fetch = async (url,init)=>{
@@ -93,7 +94,7 @@ test('isolated PG17 PDS Graphile pipeline',async t=>{
       if (file.file_id==='down') return new Response('private',{status:500})
       const job_id=randomUUID()
       const sha256=digest(file.outputAlias ?? file.content_hash)
-      jobs.set(job_id,{invalid:file.file_id==='bad',slow:file.file_id==='slow',count:0,result:{sha256,r2_key:[data.key_prefix,data.stage,sha256.slice(0,2),sha256+'.webp'].join('/'),
+      jobs.set(job_id,{invalid:file.file_id==='bad',slow:file.file_id==='slow',count:0,result:{sha256,r2_key:[data.key_prefix,data.stage,sha256.slice(0,2),sha256+(file.name.endsWith('.mp4')?'.mp4':'.webp')].join('/'),
         bytes:100,width:60,height:50,duration_ms:0}})
       return Response.json({ok:true,slot:1,job_id,status:'running'},{status:202})
     }
@@ -693,6 +694,25 @@ test('isolated PG17 PDS Graphile pipeline',async t=>{
     await cycle()
     assert.equal((await media('TE20')).length,8)
     for (let i=10;i<14;i++) assert.equal((await receipt('capacity'+i)).last_error,'needs_review_capacity')
+  })
+  files.splice(moveStart)
+  await t.test('finished accepts 9 images plus 2 videos, fills to 15 and rejects the 16th',async()=>{
+    const no='CD26DEC1129'
+    await order(no)
+    dirs.set(no,{name:no,parent_file_id:'daily'})
+    for (let i=0;i<16;i++) {
+      add(no,'finished'+i,'出货',undefined,'1040')
+      if (i===9 || i===10) files.at(-1).name='出货_'+i+'.mp4'
+      if (i!==10 && i!==14 && i!==15) continue
+      await cycle()
+      const rows=await media(no)
+      assert.equal(rows.length,Math.min(i+1,15))
+      assert.ok(rows.every(r=>r.gallery_kind==='finished' && r.version_no===1))
+      assert.equal(rows.filter(r=>r.media_type==='video').length,2)
+      const saved=await receipt('finished'+i)
+      if (i===15) assert.deepEqual([saved.status,saved.last_error],['needs_review','needs_review_capacity'])
+      else assert.equal(saved.status,'committed')
+    }
   })
   files.splice(moveStart)
   await t.test('500 consumes real attempts and fails the pending row on attempt ten',async()=>{

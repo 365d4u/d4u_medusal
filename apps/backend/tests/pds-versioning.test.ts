@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { classify } from '../src/lib/pds-media/classifier'
 import { allocateVersions, pastRevisionWindow, protectedByAdmin, stageDigests } from '../src/lib/pds-media/versioning'
-import type { StageState } from '../src/modules/customer-account/pds-order-media-plan'
+import { decide, type StageState } from '../src/modules/customer-account/pds-order-media-plan'
 
 const no = 'CD26DEC1586'
 const start = Date.parse('2026-12-26T18:29:00+08:00')
@@ -17,6 +17,23 @@ const state = (...rows:StageState['media']):StageState=>({
 })
 const file = (id:string,seconds:number,stage_media_id:string|null=null,version_hint:string|null=null)=>({
   status:'processed',r2_sha256:id,source_updated_at:date(seconds),stage_media_id,version_hint,
+})
+
+test('worker capacity follows the stage limit within each version',()=>{
+  for (const stage of ['finished','sketch','cad','wax','casting'] as const) {
+    const limit=stage==='finished'?15:9
+    const items=Array.from({length:limit+1},(_,i)=>({
+      order_no:no,stage,media_type:i<9?'image' as const:'video' as const,
+      content_sha256:i.toString(16).padStart(64,'0'),byte_size:100,source_file_id:String(i),source_revision_id:'r1',
+    }))
+    const versions=new Map(items.map(row=>[row.content_sha256,1]))
+    const plan=(count:number)=>decide({...state(),stage},items.slice(0,count),'pds_worker',versions)
+    if (stage==='finished') assert.equal(plan(11).plan?.items.length,11)
+    assert.equal(plan(limit).plan?.items.length,limit,stage)
+    assert.equal(plan(limit+1).status,'needs_review_capacity',stage)
+    versions.set(items[limit].content_sha256,2)
+    assert.equal(plan(limit+1).status,'ready',stage)
+  }
 })
 
 test('relative folders and filename labels are recognized only below the order',()=>{

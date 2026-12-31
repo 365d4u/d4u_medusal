@@ -267,6 +267,34 @@ test('cloud backfill against isolated PG17 and JSON-only fake endpoints',async t
     assert.equal(logs.at(-2).skipped.already_committed,2)
     assert.deepEqual(await sql('SELECT * FROM d4u_order_progress_queue'),[])
   })
+  await t.test('finished backfill commits 11 and 15 files and skips 16 finished or 10 sketch files',async()=>{
+    tree.day=[]
+    tree.stages=[]
+    for (const [n,count] of [[16,11],[17,15],[18,16],[19,10]]) {
+      const finished=n!==19
+      await sql(`INSERT INTO d4u_order(id,order_no,title,origin,fulfillment_mode)
+        VALUES ($1,$1,'private','website_admin','bespoke')`,[no(n)])
+      tree[finished?'day':'stages'].push(folder(no(n),no(n)))
+      tree[no(n)]=[]
+      for (let i=0;i<count;i++) add(n,'limit-'+n+'-'+i,finished?'video.mp4':'初稿_01.jpg')
+    }
+    downloads.length=0
+    assert.equal(await run(false),0)
+    assert.deepEqual(logs.at(-1).skipped,{needs_review_capacity:26})
+    assert.equal(logs.at(-1).pending,26)
+    assert.equal(await run(true),0)
+    assert.equal(downloads.length,26)
+    for (const [n,count] of [[16,11],[17,15]]) {
+      const rows=await media(n)
+      assert.equal(rows.length,count)
+      assert.ok(rows.every(r=>r.gallery_kind==='finished' && r.version_no===1))
+      const saved=(await receipts()).filter(r=>r.order_no===no(n))
+      assert.equal(saved.length,count)
+      assert.ok(saved.every(r=>r.status==='committed' && r.stage_media_id))
+    }
+    assert.deepEqual(await media(18),[])
+    assert.deepEqual(await media(19),[])
+  })
   await t.test('locked backfill commit rejects a verified historical cost estimate',async()=>{
     const {commitVerified}=require('../.medusa/server/src/lib/pds-media/commit')
     const [row]=await sql(`INSERT INTO d4u_pds_media_file(drive_id,pds_file_id,order_no,stage_bucket,
