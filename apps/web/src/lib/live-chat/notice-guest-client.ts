@@ -856,7 +856,6 @@ export type NoticeTranscriptScrollTrigger =
 
 export interface NoticeGuestAnchorState {
   anchorIds: string[]
-  anchorIdSet: ReadonlySet<string>
   isBatch: boolean
 }
 
@@ -887,7 +886,6 @@ export function resolveNoticeGuestAnchorState(
   }
   return {
     anchorIds,
-    anchorIdSet: new Set(anchorIds),
     isBatch: anchorIds.length >= 2,
   }
 }

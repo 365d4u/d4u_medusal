@@ -797,7 +797,7 @@ test('NoticeLiveChatDrawer batch multi-anchor support preserves all 2–5 cards 
   assert.equal(resolveNoticeTranscriptScrollAction('live_reply'), 'bottom')
   assert.equal(resolveNoticeTranscriptScrollAction('load_older'), 'preserve')
 
-  // Drawer source verifies batch scope, top pinning, and isolation from full-history endpoints
+  // Drawer source verifies batch scope, top pinning, minimalist bubble (no Order Update badges or white sub-cards), and isolation from full-history endpoints
   const drawerSource = readFileSync(
     path.join(process.cwd(), 'src/components/live-chat/NoticeLiveChatDrawer.tsx'),
     'utf8'
@@ -806,7 +806,10 @@ test('NoticeLiveChatDrawer batch multi-anchor support preserves all 2–5 cards 
   assert.match(drawerSource, /resolveNoticeTranscriptScrollAction/)
   assert.match(drawerSource, /resolveNoticeDrawerHeaderSubtitle/)
   assert.match(drawerSource, /data-notice-scope=\{isBatchNotice \? 'batch' : 'single'\}/)
-  assert.match(drawerSource, /notice-batch-anchor-badge-/)
+  assert.doesNotMatch(drawerSource, /notice-batch-anchor-badge-/)
+  assert.doesNotMatch(drawerSource, /notice-anchor-badge/)
+  assert.doesNotMatch(drawerSource, /Order Update · \$\{anchorIndex/)
+  assert.doesNotMatch(drawerSource, /msg\.cards\?\.map/)
   assert.doesNotMatch(drawerSource, /\/v1\/chat\/messages/)
   assert.doesNotMatch(drawerSource, /backdrop-blur/)
 })

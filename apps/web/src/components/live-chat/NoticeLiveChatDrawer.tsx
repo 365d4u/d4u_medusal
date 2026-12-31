@@ -1485,20 +1485,6 @@ function NoticeGuestChatSessionBody({
                           <span className="text-[11px] font-medium text-[#4e4942]">
                             365D4U Support
                           </span>
-                          {isAnchor ? (
-                            <span
-                              data-testid={
-                                anchorState.isBatch
-                                  ? `notice-batch-anchor-badge-${anchorIndex + 1}`
-                                  : 'notice-anchor-badge'
-                              }
-                              className="rounded-full border border-[#dfd9cf] bg-[#faf9f6] px-2 py-0.5 text-[9.5px] font-medium uppercase tracking-[0.1em] text-[#7c756b]"
-                            >
-                              {anchorState.isBatch
-                                ? `Order Update · ${anchorIndex + 1}/${anchorState.anchorIds.length}`
-                                : 'Order Update'}
-                            </span>
-                          ) : null}
                         </div>
                       ) : null}
 
@@ -1511,32 +1497,6 @@ function NoticeGuestChatSessionBody({
                               : 'rounded-[14px] rounded-bl-[4px] border border-[#ebe6de] bg-[#faf9f6] text-[#0b0b0b]'
                         } ${msg.localStatus === 'sending' ? 'opacity-80' : ''}`}
                       >
-                        {msg.cards?.map((card, idx) => (
-                          <div
-                            key={`${msg.id}-card-${idx}`}
-                            className={`rounded-[10px] border px-3 py-2 text-left ${
-                              mine
-                                ? 'border-white/15 bg-white/10 text-white'
-                                : 'border-[#ebe6de] bg-white text-[#0b0b0b]'
-                            }`}
-                          >
-                            {card.title ? (
-                              <p className="m-0 text-[12.5px] font-medium leading-snug">
-                                {card.title}
-                              </p>
-                            ) : null}
-                            {card.description ? (
-                              <p
-                                className={`m-0 mt-0.5 text-[11.5px] leading-relaxed ${
-                                  mine ? 'text-white/80' : 'text-[#5c564e]'
-                                }`}
-                              >
-                                {card.description}
-                              </p>
-                            ) : null}
-                          </div>
-                        ))}
-
                         {msg.attachments.length > 0 ? (
                           <NoticeGuestMediaGallery
                             attachments={msg.attachments}
