@@ -219,6 +219,99 @@ export async function fetchLpShowcaseProducts(
   }
 }
 
+export interface LpTopAnnouncement {
+  text: string
+  href: string | null
+}
+
+const DEFAULT_LP_TOP_ANNOUNCEMENTS: readonly LpTopAnnouncement[] = [
+  {
+    text: 'Bespoke High-Custom Fine Jewelry · 48h 3D CAD · Insured Worldwide Delivery',
+    href: '/product-category/high-custom',
+  },
+] as const
+
+function normalizeAnnouncementHref(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return trimmed
+  try {
+    const parsed = new URL(trimmed)
+    if (
+      parsed.protocol === 'https:' &&
+      (parsed.hostname === 'www.365d4u.com' || parsed.hostname === '365d4u.com')
+    ) {
+      return `${parsed.pathname}${parsed.search}${parsed.hash}` || '/'
+    }
+  } catch {
+    // Ignore malformed href
+  }
+  return null
+}
+
+export async function fetchLpTopAnnouncements(): Promise<readonly LpTopAnnouncement[]> {
+  const envText = import.meta.env.PUBLIC_TOP_ANNOUNCEMENT_TEXT?.trim()
+  if (envText) {
+    return [
+      {
+        text: envText,
+        href: normalizeAnnouncementHref(import.meta.env.PUBLIC_TOP_ANNOUNCEMENT_HREF) ?? '/product-category/high-custom',
+      },
+    ]
+  }
+
+  const backendUrl = import.meta.env.PUBLIC_MEDUSA_BACKEND_URL?.trim().replace(/\/+$/, '')
+  const publishableKey = import.meta.env.PUBLIC_MEDUSA_PUBLISHABLE_KEY?.trim()
+
+  if (!backendUrl) {
+    return DEFAULT_LP_TOP_ANNOUNCEMENTS
+  }
+
+  try {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 2000)
+    const res = await fetch(`${backendUrl}/store/legacy?action=top_ads`, {
+      headers: {
+        Accept: 'application/json',
+        ...(publishableKey ? { 'x-publishable-api-key': publishableKey } : {}),
+      },
+      signal: controller.signal,
+    })
+    clearTimeout(timer)
+    if (!res.ok) return DEFAULT_LP_TOP_ANNOUNCEMENTS
+
+    const payload = (await res.json()) as {
+      data?: { top_ads?: Array<{ text?: unknown; title?: unknown; href?: unknown; url?: unknown; link?: unknown }> }
+      top_ads?: Array<{ text?: unknown; title?: unknown; href?: unknown; url?: unknown; link?: unknown }>
+    }
+    const rawList = Array.isArray(payload?.data?.top_ads)
+      ? payload.data.top_ads
+      : Array.isArray(payload?.top_ads)
+        ? payload.top_ads
+        : []
+
+    const parsed: LpTopAnnouncement[] = []
+    for (const item of rawList) {
+      const text =
+        typeof item?.text === 'string'
+          ? item.text.trim()
+          : typeof item?.title === 'string'
+            ? item.title.trim()
+            : ''
+      if (!text) continue
+      parsed.push({
+        text,
+        href: normalizeAnnouncementHref(item?.href ?? item?.url ?? item?.link),
+      })
+    }
+
+    return parsed.length > 0 ? parsed : DEFAULT_LP_TOP_ANNOUNCEMENTS
+  } catch {
+    return DEFAULT_LP_TOP_ANNOUNCEMENTS
+  }
+}
+
 export async function fetchLpVerifiedReviews(): Promise<readonly LpVerifiedReview[]> {
   return FALLBACK_REVIEWS
 }

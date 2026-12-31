@@ -11,6 +11,13 @@ import {
   cleanLpContactUrlTrigger,
   shouldAutoOpenLpMessageUs,
 } from './contact-url-trigger'
+import {
+  SMS_PIN_COOKIE,
+  WA_PIN_COOKIE,
+  canQuerySameOriginStorefrontApi,
+  pickPoolNumber,
+  useLpContactChannels,
+} from './contact-channels'
 
 export interface LpMessageUsIslandProps {
   slug?: string
@@ -26,82 +33,7 @@ interface ResolvedChannelItem {
   trackId: string
 }
 
-const CONTACT_CHANNELS_ENDPOINT = '/shop/api/contact-channels'
 const ACCOUNT_SESSION_ENDPOINT = '/account/api/auth/session'
-const SMS_PIN_COOKIE = '_d4u_sms_pin'
-const WA_PIN_COOKIE = '_d4u_wa_pin'
-
-function readCookie(name: string): string | null {
-  if (typeof document === 'undefined' || !document.cookie) return null
-  for (const part of document.cookie.split(';')) {
-    const eq = part.indexOf('=')
-    if (eq <= 0) continue
-    if (part.slice(0, eq).trim() === name) {
-      try {
-        return decodeURIComponent(part.slice(eq + 1).trim())
-      } catch {
-        return part.slice(eq + 1).trim()
-      }
-    }
-  }
-  return null
-}
-
-function buildDefaultPublicSettings(): ContactChannelsPublicSettings {
-  const def = DEFAULT_CONTACT_CHANNELS_SETTINGS
-  return {
-    schema_version: 1,
-    crisp_enabled: false,
-    channels: {
-      sms: {
-        public_label: def.sms.public_label,
-        cookie_days: def.sms.pool.cookie_days,
-        numbers: def.sms.pool.numbers
-          .filter((n) => n.enabled)
-          .map(({ id, phone, display }) => ({ id, phone, display })),
-      },
-      whatsapp: {
-        public_label: def.whatsapp.public_label,
-        cookie_days: def.whatsapp.pool.cookie_days,
-        greeting: def.whatsapp.greeting,
-        numbers: def.whatsapp.pool.numbers
-          .filter((n) => n.enabled)
-          .map(({ id, phone, display }) => ({ id, phone, display })),
-      },
-      phone: {
-        public_label: def.phone.public_label,
-        phone: def.phone.phone,
-        display: def.phone.display,
-      },
-      email: {
-        public_label: def.email.public_label,
-        address: def.email.address,
-      },
-    },
-    surfaces: {
-      ...def.surfaces,
-      quick: [...def.surfaces.quick],
-      header: [...def.surfaces.header],
-      footer_social: [...def.surfaces.footer_social],
-      contact: [...def.surfaces.contact],
-      custom365d: [...def.surfaces.custom365d],
-    },
-    support: { ...def.support },
-  }
-}
-
-function pickPoolNumber<T extends { id: string; phone: string; display: string }>(
-  numbers: readonly T[] | undefined,
-  pinCookieName: string,
-): T | null {
-  if (!Array.isArray(numbers) || numbers.length === 0) return null
-  const pin = readCookie(pinCookieName)
-  if (pin) {
-    const matched = numbers.find((entry) => entry.id === pin)
-    if (matched) return matched
-  }
-  return numbers[0] ?? null
-}
 
 function resolveChannelItems(settings: ContactChannelsPublicSettings): ResolvedChannelItem[] {
   const quickOrder = settings.surfaces.quick?.length
@@ -251,35 +183,11 @@ function SupportOnlineDot() {
   )
 }
 
-function canQuerySameOriginStorefrontApi(): boolean {
-  if (typeof window === 'undefined') return false
-  const host = window.location.hostname.toLowerCase()
-  const params = new URLSearchParams(window.location.search)
-  if (params.get('preview') === '1' || params.get('__no_track') === '1') return false
-  if (
-    !host ||
-    host === 'localhost' ||
-    host === '127.0.0.1' ||
-    host === '0.0.0.0' ||
-    host === '::1' ||
-    host === '[::1]' ||
-    host.endsWith('.localhost') ||
-    host.endsWith('.local') ||
-    host.endsWith('.workers.dev') ||
-    host.endsWith('.pages.dev')
-  ) {
-    return false
-  }
-  return true
-}
-
 export default function LpMessageUsIsland({
   slug = 'lp',
   disableTracking = false,
 }: LpMessageUsIslandProps) {
-  const [settings, setSettings] = useState<ContactChannelsPublicSettings>(() =>
-    buildDefaultPublicSettings(),
-  )
+  const settings = useLpContactChannels()
   const [chatAccess, setChatAccess] = useState<'guest' | 'eligible' | 'order_required'>('guest')
   const [open, setOpen] = useState(false)
   const rootRef = useRef<HTMLElement | null>(null)
@@ -296,39 +204,6 @@ export default function LpMessageUsIsland({
     if (!canQuerySameOriginStorefrontApi()) {
       return
     }
-
-    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
-    const timeoutId = window.setTimeout(() => controller?.abort(), 4000)
-
-    void fetch(CONTACT_CHANNELS_ENDPOINT, {
-      method: 'GET',
-      cache: 'no-store',
-      credentials: 'same-origin',
-      headers: { Accept: 'application/json' },
-      signal: controller?.signal,
-    })
-      .then(async (res) => {
-        if (!res.ok) return null
-        return (await res.json()) as Partial<ContactChannelsPublicSettings>
-      })
-      .then((json) => {
-        if (cancelled || !json || json.schema_version !== 1 || !json.channels || !json.surfaces) {
-          return
-        }
-        setSettings((prev) => ({
-          schema_version: 1,
-          crisp_enabled: false,
-          channels: { ...prev.channels, ...json.channels },
-          surfaces: { ...prev.surfaces, ...json.surfaces },
-          support: json.support ? { ...prev.support, ...json.support } : prev.support,
-        }))
-      })
-      .catch(() => {
-        // Gracefully keep DEFAULT_CONTACT_CHANNELS_SETTINGS
-      })
-      .finally(() => {
-        window.clearTimeout(timeoutId)
-      })
 
     // Lightweight same-domain session probe: silently degrades to guest state on any error
     const authController = typeof AbortController !== 'undefined' ? new AbortController() : null
@@ -360,9 +235,7 @@ export default function LpMessageUsIsland({
 
     return () => {
       cancelled = true
-      controller?.abort()
       authController?.abort()
-      window.clearTimeout(timeoutId)
       window.clearTimeout(authTimeout)
     }
   }, [])
@@ -459,7 +332,9 @@ export default function LpMessageUsIsland({
       aria-label="365D4U direct contact concierge"
       data-testid="lp-message-us-widget"
       data-open={open ? 'true' : 'false'}
-      className="fixed right-3 sm:right-6 lg:right-8 bottom-4 sm:bottom-6 z-40 flex flex-col items-end gap-3"
+      className={`fixed right-3 md:right-6 lg:right-[32px] xl:right-[36px] bottom-[calc(env(safe-area-inset-bottom,0px)+12px)] md:bottom-6 lg:bottom-[clamp(120px,16vh,184px)] ${
+        open ? 'z-[44]' : 'z-[38]'
+      } flex flex-col items-end gap-3`}
     >
       {open ? (
         <div
@@ -468,7 +343,7 @@ export default function LpMessageUsIsland({
           aria-modal="false"
           aria-labelledby={titleId}
           data-testid="lp-message-us-panel"
-          className="flex flex-col overflow-hidden rounded-[20px] border border-[#E7E2DA] bg-white text-[#111111] shadow-[0_12px_36px_rgba(0,0,0,0.12)] w-[312px] sm:w-[324px] max-w-[calc(100vw-24px)] max-h-[calc(100dvh-108px)]"
+          className="flex flex-col overflow-hidden rounded-[20px] border border-[#E7E2DA] bg-white text-[#111111] shadow-[0_12px_36px_rgba(0,0,0,0.12)] w-[312px] sm:w-[320px] max-w-[calc(100vw-24px)] max-h-[calc(100dvh-env(safe-area-inset-bottom,0px)-84px)] md:max-h-[calc(100dvh-110px)] lg:max-h-[calc(100dvh-clamp(120px,16vh,184px)-98px)]"
         >
           {/* Header */}
           <div className="shrink-0 bg-white px-5 pt-4 pb-2.5">
@@ -640,7 +515,7 @@ export default function LpMessageUsIsland({
         aria-controls={open ? panelId : undefined}
         data-testid="lp-message-us-trigger"
         data-track-id="contact_widget_open"
-        className="relative inline-flex h-12 w-12 sm:h-[56px] lg:h-[60px] sm:w-auto sm:pl-[16px] sm:pr-[16px] lg:pl-[20px] lg:pr-[20px] items-center justify-center sm:gap-[11px] lg:gap-[13px] rounded-full border border-[#2d2d2d] bg-[#0b0b0b] text-white shadow-[0_14px_34px_rgba(11,11,11,0.34),0_4px_10px_rgba(11,11,11,0.18)] transition-[background-color,border-color,transform,box-shadow] duration-150 hover:bg-[#171717] hover:border-[#423f3a] hover:-translate-y-0.5 active:translate-y-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b] focus-visible:ring-offset-2 cursor-pointer"
+        className="relative inline-flex h-12 w-12 sm:h-[56px] lg:h-[62px] sm:w-auto sm:pl-[16px] sm:pr-[16px] lg:pl-[20px] lg:pr-[20px] items-center justify-center sm:gap-[11px] lg:gap-[13px] rounded-full border border-[#2d2d2d] bg-[#0b0b0b] text-white shadow-[0_14px_34px_rgba(11,11,11,0.34),0_4px_10px_rgba(11,11,11,0.18)] transition-[background-color,border-color,transform,box-shadow] duration-150 hover:bg-[#171717] hover:border-[#423f3a] hover:-translate-y-0.5 hover:shadow-[0_18px_40px_rgba(11,11,11,0.38),0_6px_14px_rgba(11,11,11,0.20)] active:translate-y-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b0b0b] focus-visible:ring-offset-2 cursor-pointer"
       >
         {/* Mobile circular icon badge */}
         <span
@@ -659,7 +534,7 @@ export default function LpMessageUsIsland({
 
         {/* Desktop pill content */}
         <MessageBubbleIcon
-          className="hidden sm:inline-block h-[26px] w-[26px] lg:h-[28px] lg:w-[28px] shrink-0 text-white"
+          className="hidden sm:inline-block h-[27px] w-[27px] lg:h-[29px] lg:w-[29px] shrink-0 text-white"
           strokeWidth={1.55}
         />
         <span className="hidden sm:flex flex-col items-start text-left leading-none">

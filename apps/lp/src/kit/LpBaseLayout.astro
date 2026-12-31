@@ -1,7 +1,10 @@
 ---
 import '../styles/global.css'
 import BrandLogo from './BrandLogo.astro'
+import LpHeaderIsland from './LpHeaderIsland'
+import LpFooterIsland from './LpFooterIsland'
 import LpMessageUsIsland from './LpMessageUsIsland'
+import { fetchLpTopAnnouncements } from './medusa'
 import type { LpHeaderMode } from '../../../../packages/contracts/src/lp-blocks'
 
 export interface Props {
@@ -42,13 +45,17 @@ const resolvedOgImage = ogImage.startsWith('http') ? ogImage : `${siteOrigin}${o
 const trackingConfigUrl = import.meta.env.PUBLIC_TRACKING_CONFIG_URL || '/api/store/tracking/config'
 const trackingEventsUrl = import.meta.env.PUBLIC_TRACKING_EVENTS_URL || '/api/tracking/events'
 const trackingAllowedHosts = import.meta.env.PUBLIC_TRACKING_ALLOWED_HOSTS || ''
-const brandOrigin = 'https://img.3654u.top/c365/brand'
 
-const standardNavItems = [
-  { label: 'Custom', href: '/product-category/high-custom' },
-  { label: 'Ready To Ship', href: '/product-category/ready-to-ship' },
-  { label: 'Woman', href: '/shop?tag=woman' },
-] as const
+const ALLOWED_BRAND_HOSTS = new Set(['img.3654u.top', 'img.365d4u.com'])
+const configuredBrandHost = (import.meta.env.PUBLIC_R2_PUBLIC_URL || '').trim().replace(/\/+$/, '')
+const mediaOrigin =
+  configuredBrandHost && [...ALLOWED_BRAND_HOSTS].some((host) => configuredBrandHost === `https://${host}`)
+    ? configuredBrandHost
+    : 'https://img.3654u.top'
+const brandOrigin = `${mediaOrigin}/c365/brand`
+const darkLogoSrc = `${brandOrigin}/logo-365d4u-dark.png`
+
+const announcements = headerMode === 'standard' ? await fetchLpTopAnnouncements() : []
 ---
 
 <!doctype html>
@@ -86,70 +93,25 @@ const standardNavItems = [
     data-d4u-tracking-allowed-hosts={trackingAllowedHosts}
     data-d4u-tracking-disabled={disableTracking ? 'true' : 'false'}
   >
-    <!-- Locked 365D4U Global Header (Solid White Surface + Warm-Stone Hairline) -->
-    <header
-      data-lp-header-mode={headerMode}
-      class="sticky top-0 z-30 w-full bg-[#FFFFFF] border-b border-[#E7E2DA]"
-    >
-      {headerMode === 'standard' ? (
-        <div class="mx-auto max-w-[1240px] px-4 sm:px-6 lg:px-8 h-16 lg:h-[72px] grid grid-cols-[auto_1fr_auto] items-center gap-3 sm:gap-6">
+    {/* Locked 365D4U Global Header: 1:1 Storefront SiteHeader (standard) or Minimal Ad Header (minimal) */}
+    {headerMode === 'standard' ? (
+      <LpHeaderIsland
+        client:load
+        announcements={announcements}
+        logoSrc={darkLogoSrc}
+      />
+    ) : (
+      <header
+        data-lp-header-mode="minimal"
+        class="sticky top-0 z-40 shrink-0 w-full bg-white border-b border-[#ece9e2]"
+      >
+        <div class="mx-auto max-w-[1340px] px-4 sm:px-5 lg:px-6 h-[56px] lg:h-[68px] flex items-center justify-between gap-4">
           <a
             href="/"
             aria-label="365D4U Home"
-            class="inline-flex items-center shrink-0 focus-visible:outline-1 focus-visible:outline-offset-4 focus-visible:outline-[#0B0B0B]"
+            class="inline-flex items-center shrink-0 focus-visible:outline-1 focus-visible:outline-offset-4 focus-visible:outline-[#111111]"
           >
-            <BrandLogo tone="dark" class="h-[32px] sm:h-[36px] lg:h-[40px]" />
-          </a>
-
-          <nav
-            aria-label="Primary"
-            class="flex items-center justify-center gap-4 sm:gap-7 lg:gap-9 text-[13px] sm:text-[14.5px] font-medium overflow-x-auto no-scrollbar"
-          >
-            {standardNavItems.map((item) => (
-              <a
-                href={item.href}
-                class="text-[#222222] hover:text-[#0B0B0B] transition-colors no-underline whitespace-nowrap py-1"
-              >
-                {item.label}
-              </a>
-            ))}
-          </nav>
-
-          <div class="flex items-center justify-end gap-1.5 sm:gap-2.5 shrink-0">
-            <a
-              href="/account"
-              aria-label="Account"
-              data-track-id="lp_header_account"
-              class="inline-flex items-center gap-1.5 rounded-full border border-[#E7E2DA] bg-[#FFFFFF] px-2.5 sm:px-3.5 py-2 text-[12.5px] font-medium text-[#111111] hover:border-[#0B0B0B] transition-colors no-underline"
-            >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="h-4 w-4 shrink-0">
-                <circle cx="12" cy="8" r="4" />
-                <path d="M5 20a7 7 0 0 1 14 0" />
-              </svg>
-              <span class="hidden sm:inline">Account</span>
-            </a>
-            <a
-              href="/cart"
-              aria-label="Shopping Bag"
-              data-track-id="lp_header_cart"
-              class="inline-flex items-center gap-1.5 rounded-full bg-[#0B0B0B] px-2.5 sm:px-3.5 py-2 text-[12.5px] font-medium text-white hover:bg-[#242424] transition-colors no-underline"
-            >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="h-4 w-4 shrink-0">
-                <path d="M6 8h12l1 12H5L6 8Z" />
-                <path d="M9 8V6a3 3 0 0 1 6 0v2" />
-              </svg>
-              <span class="hidden sm:inline">Cart</span>
-            </a>
-          </div>
-        </div>
-      ) : (
-        <div class="mx-auto max-w-[1240px] px-4 sm:px-6 lg:px-8 h-16 sm:h-[72px] flex items-center justify-between gap-4">
-          <a
-            href="/"
-            aria-label="365D4U Home"
-            class="inline-flex items-center shrink-0 focus-visible:outline-1 focus-visible:outline-offset-4 focus-visible:outline-[#0B0B0B]"
-          >
-            <BrandLogo tone="dark" class="h-[34px] sm:h-[38px] lg:h-[40px]" />
+            <BrandLogo tone="dark" class="h-[34px] lg:h-[38px] xl:h-[40px]" />
           </a>
 
           <p class="hidden md:flex items-center gap-2.5 m-0 text-[12px] font-medium uppercase tracking-[0.14em] text-[#555555]">
@@ -169,122 +131,19 @@ const standardNavItems = [
             {headerCtaLabel}
           </a>
         </div>
-      )}
-    </header>
+      </header>
+    )}
 
     <main class="flex-1 w-full">
       <slot />
     </main>
 
-    <!-- Locked 365D4U Global Footer (Aligned with Main Storefront Policies & Entity) -->
-    <footer role="contentinfo" class="w-full bg-[#0B0B0B] text-white border-t border-[#22201D]">
-      <div class="mx-auto max-w-[1240px] px-4 sm:px-6 lg:px-8 py-12 sm:py-14">
-        <div class="grid grid-cols-1 md:grid-cols-12 gap-8 pb-8 border-b border-white/10">
-          <div class="md:col-span-5 space-y-3.5">
-            <a href="/" aria-label="365D4U Home" class="inline-flex items-center">
-              <BrandLogo tone="light" class="h-[34px] sm:h-[38px]" />
-            </a>
-            <p class="m-0 text-[13px] leading-relaxed text-white/65 max-w-md">
-              Bespoke fine jewelry crafted to order — 48-hour 3D CAD prototyping, master hand-setting in hallmarked 14K/18K solid gold and 925 sterling silver, with insured worldwide delivery.
-            </p>
-            <p class="m-0 text-[13px]">
-              <a
-                href="mailto:support@365d4u.com"
-                data-d4u-cta="footer_email"
-                data-d4u-event="contact"
-                data-d4u-placement="footer_contact"
-                data-d4u-channel="email"
-                data-track-id="lp_footer_email"
-                class="text-[#E7D8B9] hover:text-white transition-colors no-underline"
-              >
-                support@365d4u.com
-              </a>
-            </p>
-          </div>
-
-          <div class="md:col-span-3 md:col-start-7 space-y-2.5 text-[13px]">
-            <p class="m-0 text-[11px] font-semibold uppercase tracking-[0.14em] text-[#C9A96E]">
-              Atelier
-            </p>
-            <ul class="m-0 p-0 list-none space-y-2">
-              <li>
-                <a href="/product-category/high-custom" class="text-white/75 hover:text-white transition-colors no-underline">
-                  Custom Studio
-                </a>
-              </li>
-              <li>
-                <a href="/product-category/ready-to-ship" class="text-white/75 hover:text-white transition-colors no-underline">
-                  Ready To Ship
-                </a>
-              </li>
-              <li>
-                <a href="/shop?tag=woman" class="text-white/75 hover:text-white transition-colors no-underline">
-                  Woman Collection
-                </a>
-              </li>
-              <li>
-                <a href="/customer-says" class="text-white/75 hover:text-white transition-colors no-underline">
-                  Customer Reviews
-                </a>
-              </li>
-            </ul>
-          </div>
-
-          <div class="md:col-span-3 space-y-2.5 text-[13px]">
-            <p class="m-0 text-[11px] font-semibold uppercase tracking-[0.14em] text-[#C9A96E]">
-              Service &amp; Policies
-            </p>
-            <ul class="m-0 p-0 list-none space-y-2">
-              <li>
-                <a href="/contact" class="text-white/75 hover:text-white transition-colors no-underline">
-                  Contact Concierge
-                </a>
-              </li>
-              <li>
-                <a href="/refund-returns" class="text-white/75 hover:text-white transition-colors no-underline">
-                  Refund &amp; Returns
-                </a>
-              </li>
-              <li>
-                <a href="/shipping-policy" class="text-white/75 hover:text-white transition-colors no-underline">
-                  Shipping Policy
-                </a>
-              </li>
-              <li>
-                <a href="/privacy-policy" class="text-white/75 hover:text-white transition-colors no-underline">
-                  Privacy Policy
-                </a>
-              </li>
-              <li>
-                <a href="/terms-of-service" class="text-white/75 hover:text-white transition-colors no-underline">
-                  Terms of Service
-                </a>
-              </li>
-            </ul>
-          </div>
-        </div>
-
-        <div class="pt-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 text-[12px] text-white/55">
-          <div class="space-y-1">
-            <p class="m-0 text-white/85 font-medium">
-              © 2026 365D4U · Custom365D · support@365d4u.com
-            </p>
-            <p class="m-0 text-white/50">
-              365d4u.com &amp; custom365d.com are operated by Masterpiece Innovation Design Co., Limited.
-            </p>
-          </div>
-          <div class="flex flex-wrap items-center gap-4">
-            <a href="/privacy-policy" class="text-white/65 hover:text-white transition-colors no-underline">
-              Privacy Policy
-            </a>
-            <span aria-hidden="true" class="text-white/30">·</span>
-            <a href="/terms-of-service" class="text-white/65 hover:text-white transition-colors no-underline">
-              Terms of Service
-            </a>
-          </div>
-        </div>
-      </div>
-    </footer>
+    {/* Locked 365D4U Global Footer (1:1 Storefront SiteFooter) */}
+    <LpFooterIsland
+      client:load
+      slug={cleanSlug || 'index'}
+      disableTracking={disableTracking}
+    />
 
     {showMessageUs && (
       <LpMessageUsIsland client:load slug={cleanSlug || 'index'} disableTracking={disableTracking} />
