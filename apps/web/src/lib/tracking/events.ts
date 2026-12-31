@@ -422,6 +422,19 @@ export function trackOpenContactWidget(action: ContactWidgetAction, placement: C
   })
 }
 
+// Window capture runs before the document privacy guard stops propagation and
+// calls location.assign. Ordinary React clicks share the same two-second dedup key.
+export function registerGuardedLinkClick(anchor: HTMLAnchorElement | null, trackClick: () => void) {
+  if (!anchor) return
+  const capture = (event: MouseEvent) => {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey ||
+        event.shiftKey || event.altKey || !event.composedPath().includes(anchor)) return
+    trackClick()
+  }
+  window.addEventListener('click', capture, true)
+  return () => window.removeEventListener('click', capture, true)
+}
+
 export function trackChatHistoryAuthClick(input: ChatHistoryAuthAction | ChatHistoryAuthProperties) {
   const properties = typeof input === 'string' ? CHAT_HISTORY_AUTH[input] : input
   return track({ event_name: 'chat_history_auth_click', properties })

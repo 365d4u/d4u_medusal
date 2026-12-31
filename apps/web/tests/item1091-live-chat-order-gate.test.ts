@@ -96,11 +96,13 @@ function loadContactChannelMenuPanel(trackChatHistoryAuthClick = (_click: unknow
     },
   }
 
+  const guarded: Array<() => void> = []
   const contacts: unknown[] = []
   const behaviors: unknown[] = []
   const mocks: Record<string, unknown> = {
     react: React,
     '@/lib/tracking': {
+      registerGuardedLinkClick: (_anchor: unknown, callback: () => void) => guarded.push(callback),
       trackChatHistoryAuthClick,
       trackContact: (input: unknown) => contacts.push(input),
       recordContactLinkBehavior: (input: unknown) => behaviors.push(input),
@@ -176,7 +178,7 @@ function loadContactChannelMenuPanel(trackChatHistoryAuthClick = (_click: unknow
       productHandle?: string
     }>
   }
-  const entries = new Map<string, { href?: string; onClick: () => void }>()
+  const entries = new Map<string, { href?: string; onClick: () => void; ref?: (anchor: unknown) => void }>()
   const captureReact = {
     ...React,
     createElement(type: React.ElementType, props: Record<string, unknown>, ...children: React.ReactNode[]) {
@@ -194,7 +196,7 @@ function loadContactChannelMenuPanel(trackChatHistoryAuthClick = (_click: unknow
   )
 
   return {
-    contacts, behaviors, entries,
+    contacts, behaviors, entries, guarded,
     ContactChannelMenuPanel: mod.ContactChannelMenuPanel,
     setState(flag: boolean, liveChatVal: typeof mockLiveChat) {
       mockFlag = flag
@@ -317,7 +319,7 @@ describe('Item 1091: Order-Gated Live Chat frontend contract & 3-state UI routin
 
   it('tracks each guest and eligible entry once without blocking navigation or chat on failure', () => {
     const clicks: unknown[] = []
-    const { ContactChannelMenuPanel, entries, setState } = loadContactChannelMenuPanel(click => {
+    const { ContactChannelMenuPanel, entries, guarded, setState } = loadContactChannelMenuPanel(click => {
       clicks.push(click)
       throw new Error('analytics unavailable')
     })
@@ -332,6 +334,11 @@ describe('Item 1091: Order-Gated Live Chat frontend contract & 3-state UI routin
       render()
       const guest = entries.get('test-signin-live-chat')
       assert.equal(guest?.href, '/account/login?next=%2Faccount%2Fmessages')
+      guest.ref?.({})
+      assert.equal(guarded.length, 1)
+      guarded.pop()!()
+      assert.deepEqual(clicks.splice(0), [{ placement, action: 'order_support_sign_in', method: 'login_page' }])
+      assert.equal(effects.length, 0)
       guest.onClick()
       assert.deepEqual(clicks.splice(0), [{ placement, action: 'order_support_sign_in', method: 'login_page' }])
       assert.deepEqual(effects.splice(0), ['navigate'])
@@ -390,19 +397,24 @@ describe('Item 1091: Order-Gated Live Chat frontend contract & 3-state UI routin
       compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
     })
     const clicks: unknown[] = []
+    const guarded = new Map<string, () => void>()
     const links = new Map<string, (event: { preventDefault(): void }) => void>()
     const mocks: Record<string, unknown> = {
       react: { ...React, useState: () => [true, () => {}] },
-      'next/link': { default: ({ href, onClick, children }: React.ComponentProps<'a'>) => {
+      'next/link': { default: ({ href, onClick, children, ref }: React.ComponentProps<'a'>) => {
+        if (typeof ref === 'function') ref({ href } as HTMLAnchorElement)
         if (href && onClick) links.set(href, onClick as () => void)
         return React.createElement('a', { href }, children)
       } },
       'lucide-react': { Package: 'svg', X: 'svg' },
       './OrderHelp.module.css': { default: {} },
-      '@/lib/tracking': { trackChatHistoryAuthClick(click: unknown) {
-        clicks.push(click)
-        throw new Error('analytics unavailable')
-      } },
+      '@/lib/tracking': {
+        registerGuardedLinkClick: (anchor: HTMLAnchorElement, callback: () => void) => guarded.set(anchor.href, callback),
+        trackChatHistoryAuthClick(click: unknown) {
+          clicks.push(click)
+          throw new Error('analytics unavailable')
+        },
+      },
     }
     const mod = {} as { OrderHelp: React.FC }
     new Function('require', 'exports', 'React', outputText)((id: string) => mocks[id] ?? {}, mod, React)
@@ -410,6 +422,7 @@ describe('Item 1091: Order-Gated Live Chat frontend contract & 3-state UI routin
     assert.match(html, /href="\/account\/chat-history">Chat history/)
     const click = links.get('/account/chat-history')
     assert.ok(click)
+    assert.equal(guarded.get('/account/chat-history'), click)
     let prevented = false
     click({ preventDefault() { prevented = true } })
     assert.equal(prevented, false)

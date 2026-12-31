@@ -50,7 +50,7 @@ import {
   type OtpCooldownState,
 } from '@/lib/otp-cooldown-state'
 import { StoreApiError } from '@/lib/store-api'
-import { trackChatHistoryAuthClick, trackOpenContactWidget } from '@/lib/tracking'
+import { registerGuardedLinkClick, trackChatHistoryAuthClick, trackOpenContactWidget } from '@/lib/tracking'
 
 type InlineAuthStep = 'email' | 'otp' | 'password'
 
@@ -470,6 +470,14 @@ export function MobileMessageGuestSheet({
     }
   }
 
+  function trackGoogleSignIn() {
+    try {
+      trackChatHistoryAuthClick('google')
+    } catch {
+      // Keep authentication available if analytics fails.
+    }
+  }
+
   return (
     <>
       {/* Solid semi-transparent scrim (strictly zero glassmorphism) */}
@@ -680,15 +688,12 @@ export function MobileMessageGuestSheet({
                     </button>
                     <span className="inline-flex items-center gap-1.5 shrink-0">
                       <Link
+                        ref={anchor => registerGuardedLinkClick(anchor, trackGoogleSignIn)}
                         href={MOBILE_TABBAR_GOOGLE_LOGIN_HREF}
                         prefetch={false}
                         data-testid="mobile-message-google-link"
                         onClick={() => {
-                          try {
-                            trackChatHistoryAuthClick('google')
-                          } catch {
-                            // Keep authentication available if analytics fails.
-                          }
+                          trackGoogleSignIn()
                           closeSheetCleanly(false)
                         }}
                         className="font-semibold text-[#0B0B0B] underline underline-offset-2 hover:opacity-75"

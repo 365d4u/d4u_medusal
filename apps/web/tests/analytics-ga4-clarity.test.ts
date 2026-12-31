@@ -60,6 +60,7 @@ import {
   hasSensitiveQueryParams,
   hasSensitiveReferrer,
   installPrivacyNavigationBoundaryGuard,
+  registerGuardedLinkClick,
   isClarityActiveInDocument,
   isSensitiveNavigationTarget,
   isSensitivePrivacyRoute,
@@ -91,7 +92,7 @@ import {
   trackBeginCheckout,
   trackLead,
   trackContact,
-  registerProductContext, trackChatHistoryAuthClick, trackOpenContactWidget,
+  CHAT_HISTORY_AUTH, registerProductContext, trackChatHistoryAuthClick, trackOpenContactWidget,
   trackNewsletterSignup,
   trackPageView,
   trackPaymentCardViewed,
@@ -461,6 +462,63 @@ describe('Direct GA4 + Microsoft Clarity Analytics (Zero Zernio Lock-In)', () =>
     ] as const),
     { placement: 'order_help_modal', action: 'chat_history_link', method: 'chat_history_page' },
   ] as const
+
+  for (const [href, click] of [
+    ['/account/chat-history', { placement: 'order_help_modal', action: 'chat_history_link', method: 'chat_history_page' }],
+    ['/account/login?next=%2Faccount%2Fmessages', {
+      placement: 'floating_contact_widget', action: 'order_support_sign_in', method: 'login_page',
+    }],
+    ['/account/login?next=%2Faccount%2Fchat-history', CHAT_HISTORY_AUTH.google],
+  ] as const) {
+    it(`queues ${click.action} synchronously before the privacy guard assigns ${href}`, t => {
+      const browser = createFakeBrowserEnv()
+      const { win, doc } = browser
+      const capture = new EventTarget()
+      Object.assign(win, {
+        d4uPixel: {},
+        addEventListener: capture.addEventListener.bind(capture),
+        removeEventListener: capture.removeEventListener.bind(capture),
+      })
+      const previous = Object.getOwnPropertyDescriptor(globalThis, 'window')
+      Object.defineProperty(globalThis, 'window', { configurable: true, value: win })
+      t.after(() => {
+        if (previous) Object.defineProperty(globalThis, 'window', previous)
+        else Reflect.deleteProperty(globalThis, 'window')
+      })
+      setTrackingAdaptersForTests([createGa4Adapter({ measurementId: 'G-TESTAUTH01' }, {
+        getWindow: () => win, getDocument: () => doc,
+      })])
+      trackOpenContactWidget('widget_open')
+      assert.equal(typeof win.gtag, 'function')
+      win.dataLayer!.length = 0
+      t.after(installPrivacyNavigationBoundaryGuard({ win, doc }))
+      const anchor = { getAttribute: (key: string) => key === 'href' ? href : null } as HTMLAnchorElement
+      const cleanup = registerGuardedLinkClick(anchor, () => trackChatHistoryAuthClick(click))
+      assert.ok(cleanup)
+      const atAssign: unknown[] = []
+      win.location.assign = url => {
+        win.setUrl(url)
+        atAssign.push(browser.readDataLayerCalls())
+      }
+      const stopped = t.mock.fn()
+      for (const source of ['/sms-consent', '/account/messages', '/']) {
+        win.setUrl(source)
+        const event = Object.assign(new Event('click'), {
+          button: 0, composedPath: () => [anchor], stopPropagation: stopped,
+        })
+        capture.dispatchEvent(event)
+        Object.defineProperty(event, 'target', { value: { closest: () => anchor } })
+        browser.clickListeners[0](event)
+        assert.equal(win.location.pathname, href.split('?')[0])
+      }
+      cleanup()
+      assert.equal(stopped.mock.callCount(), 3)
+      assert.deepEqual(atAssign, [[], [], [['event', 'chat_history_auth_click', {
+        ...click, page_path: '/', page_location: 'https://www.365d4u.com/',
+        page_title: '365D4U Store', page_referrer: '',
+      }]]])
+    })
+  }
 
   it('sends only exact chat click triples to GA4 and skips all other adapters before enablement', t => {
     const browser = createFakeBrowserEnv('https://www.365d4u.com/product/ring?email=buyer@example.test&token=private-key',

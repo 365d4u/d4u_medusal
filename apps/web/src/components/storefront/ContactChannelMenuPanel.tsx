@@ -16,7 +16,7 @@ import { Check, ChevronRight, Copy, Mail } from 'lucide-react'
 import { MessageBubbleIcon } from '@/components/live-chat/ChatIcons'
 import { useContactChannels } from '@/components/contact/ContactChannelsProvider'
 import { useOptionalLiveChat } from '@/components/live-chat/LiveChatProvider'
-import { recordContactLinkBehavior, trackContact, trackChatHistoryAuthClick, type OrderSupportPlacement } from '@/lib/tracking'
+import { recordContactLinkBehavior, trackContact, registerGuardedLinkClick, trackChatHistoryAuthClick, type OrderSupportPlacement } from '@/lib/tracking'
 import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
 import {
   PROTECTED_CONTACT_CONFIG,
@@ -329,6 +329,16 @@ export function ContactChannelMenuPanel({
     }
   }, [quickEntries.length])
 
+  function trackGuestSignIn() {
+    try {
+      trackChatHistoryAuthClick({
+        placement: trackingPlacement, action: 'order_support_sign_in', method: 'login_page',
+      })
+    } catch {
+      // Analytics must never block order support.
+    }
+  }
+
   return (
     <div
       ref={setMergedPanelRef}
@@ -579,17 +589,12 @@ export function ContactChannelMenuPanel({
         {showGuestLiveChatPrompt ? (
           <div className="mx-5 mt-1 border-t border-[#EFECE6] pt-3 pb-2">
             <Link
+              ref={anchor => registerGuardedLinkClick(anchor, trackGuestSignIn)}
               href={guestLoginHref}
               prefetch={false}
               tabIndex={tabIndex}
               onClick={() => {
-                try {
-                  trackChatHistoryAuthClick({
-                    placement: trackingPlacement, action: 'order_support_sign_in', method: 'login_page',
-                  })
-                } catch {
-                  // Analytics must never block order support.
-                }
+                trackGuestSignIn()
                 onNavigateLinkClick?.()
               }}
               data-testid={`${testIdPrefix}-signin-live-chat`}
