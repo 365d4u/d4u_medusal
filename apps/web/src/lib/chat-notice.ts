@@ -149,6 +149,44 @@ export function rememberNoticeHandoff(
 }
 
 /**
+ * Non-consuming peek checking whether a valid, unexpired notice handoff payload
+ * is currently waiting in `sessionStorage` so other auto-open surfaces (such as
+ * URL-triggered `Message Us`) can yield to the notice drawer before it mounts.
+ */
+export function hasPendingNoticeHandoff(
+  storage?: Pick<Storage, 'getItem'> | null,
+  nowMs: number = Date.now()
+): boolean {
+  const target =
+    storage !== undefined
+      ? storage
+      : typeof window !== 'undefined'
+        ? window.sessionStorage
+        : null
+  if (!target) return false
+  try {
+    const raw = target.getItem(NOTICE_HANDOFF_STORAGE_KEY)
+    if (!raw) return false
+    const parsed = JSON.parse(raw) as {
+      kind?: unknown
+      token?: unknown
+      expires?: unknown
+    }
+    if (typeof parsed?.expires !== 'number' || parsed.expires <= nowMs) {
+      return false
+    }
+    if (parsed.kind === 'invalid') return true
+    return (
+      parsed.kind === 'token' &&
+      typeof parsed.token === 'string' &&
+      chatNoticeToken.safeParse(parsed.token).success
+    )
+  } catch {
+    return false
+  }
+}
+
+/**
  * Reads and immediately removes the one-time notice handoff payload from `sessionStorage`.
  */
 export function consumeNoticeHandoff(

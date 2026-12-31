@@ -7,6 +7,10 @@ import {
   normalizeContactPhone,
   type ContactChannelsPublicSettings,
 } from '../../../../packages/contracts/src/contact-channels'
+import {
+  cleanLpContactUrlTrigger,
+  shouldAutoOpenLpMessageUs,
+} from './contact-url-trigger'
 
 export interface LpMessageUsIslandProps {
   slug?: string
@@ -280,6 +284,7 @@ export default function LpMessageUsIsland({
   const [open, setOpen] = useState(false)
   const rootRef = useRef<HTMLElement | null>(null)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
+  const handledUrlTriggerKeyRef = useRef<string | null>(null)
   const panelId = useId()
   const titleId = useId()
 
@@ -370,6 +375,40 @@ export default function LpMessageUsIsland({
       })
     }
   }, [])
+
+  // Auto-open Message Us when URL carries `?contact=1` (preferred) or `#open-contact`,
+  // skipping `open_contact_widget` tracking and cleaning only the trigger param silently.
+  useEffect(() => {
+    if (!settings.surfaces.floating_enabled || typeof window === 'undefined') {
+      return
+    }
+
+    const tryAutoOpenFromUrl = () => {
+      const loc = window.location
+      const currentKey = `${loc.pathname}${loc.search}${loc.hash}`
+      if (handledUrlTriggerKeyRef.current === currentKey) {
+        return
+      }
+      if (
+        !shouldAutoOpenLpMessageUs({
+          floatingEnabled: settings.surfaces.floating_enabled,
+          slug,
+          location: loc,
+        })
+      ) {
+        return
+      }
+      handledUrlTriggerKeyRef.current = currentKey
+      setOpen(true)
+      cleanLpContactUrlTrigger(window)
+    }
+
+    tryAutoOpenFromUrl()
+    window.addEventListener('hashchange', tryAutoOpenFromUrl)
+    return () => {
+      window.removeEventListener('hashchange', tryAutoOpenFromUrl)
+    }
+  }, [settings.surfaces.floating_enabled, slug])
 
   useEffect(() => {
     if (!open) return

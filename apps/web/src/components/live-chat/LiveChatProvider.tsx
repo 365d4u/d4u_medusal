@@ -19,6 +19,7 @@ import {
 } from '@/lib/floating-contact-bus'
 import {
   consumeNoticeHandoff,
+  hasPendingNoticeHandoff,
   type NoticeHandoffPayload,
 } from '@/lib/chat-notice'
 import {
@@ -130,6 +131,8 @@ export interface LiveChatContextValue {
   isAuthenticated: boolean
   unreadCount: number
   drawerOpen: boolean
+  noticeDrawerOpen: boolean
+  hasPendingNoticeHandoff: () => boolean
   pendingProductContext: LiveChatProductContext | null
   pendingFocusMessageId: string | null
   tokenManager: LiveChatTokenManager
@@ -1146,6 +1149,8 @@ function LiveChatProviderInner({ children }: { children: ReactNode }) {
         availability === 'forbidden',
       unreadCount,
       drawerOpen,
+      noticeDrawerOpen: Boolean(activeNoticeHandoff),
+      hasPendingNoticeHandoff: () => hasPendingNoticeHandoff(),
       pendingProductContext,
       pendingFocusMessageId,
       tokenManager,
@@ -1169,6 +1174,7 @@ function LiveChatProviderInner({ children }: { children: ReactNode }) {
       availability,
       unreadCount,
       drawerOpen,
+      activeNoticeHandoff,
       pendingProductContext,
       pendingFocusMessageId,
       tokenManager,

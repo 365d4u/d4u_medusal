@@ -40,6 +40,13 @@ import {
   type FloatingContactGuardState,
   type FloatingContactOpenDetail,
 } from '@/lib/floating-contact-bus'
+import {
+  CONTACT_URL_OPEN_SOURCE,
+  cleanContactUrlTrigger,
+  shouldAutoOpenFloatingContact,
+  shouldTrackFloatingContactOpen,
+} from '@/lib/contact-url-trigger'
+import { hasPendingNoticeHandoff } from '@/lib/chat-notice'
 import { trackOpenContactWidget } from '@/lib/tracking'
 import {
   shouldHideFloatingContactOnMobile,
@@ -333,11 +340,19 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
 
   // The external open bus also fires on refocus. Count only a committed panel mount.
   const wasOpen = useRef(false)
+  const suppressNextOpenTrackRef = useRef(false)
+  const handledUrlTriggerKeyRef = useRef<string | null>(null)
   useEffect(() => {
     const opening = open && !wasOpen.current
     wasOpen.current = open
     if (opening && layoutMode !== 'hidden' && panelRef.current) {
+      if (suppressNextOpenTrackRef.current) {
+        suppressNextOpenTrackRef.current = false
+        return
+      }
       trackOpenContactWidget('widget_open')
+    } else if (!open) {
+      suppressNextOpenTrackRef.current = false
     }
   }, [open, layoutMode])
 
@@ -403,6 +418,9 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
         !/^pt_/i.test(detail.orderNo.trim())
           ? detail.orderNo.trim()
           : null
+      suppressNextOpenTrackRef.current = !shouldTrackFloatingContactOpen(
+        detail?.source
+      )
       setReferenceOrderNo(safeOrderNo)
       returnFocusElRef.current = detail?.returnFocusEl ?? triggerRef.current
       notifyContactMenuOpened('floating_contact_widget')
@@ -414,6 +432,65 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
       window.removeEventListener(FLOATING_CONTACT_OPEN_EVENT, handleExternalOpen)
     }
   }, [isMobileViewport, layoutMode, liveChat, showDesktopAccountLiveChat])
+
+  // Auto-open Message Us when URL carries `?contact=1` (preferred) or `#open-contact`,
+  // then immediately remove only the trigger parameter via silent `history.replaceState`.
+  useEffect(() => {
+    if (!mounted || layoutMode === 'hidden' || typeof window === 'undefined') {
+      return
+    }
+
+    const tryAutoOpenFromUrl = () => {
+      const loc = window.location
+      const currentKey = `${loc.pathname}${loc.search}${loc.hash}`
+      if (handledUrlTriggerKeyRef.current === currentKey) {
+        return
+      }
+
+      const isNotFoundDocument =
+        typeof document !== 'undefined' &&
+        Boolean(
+          document.querySelector('meta[name="next-error"][content="not-found"]')
+        )
+      const liveChatDrawerOpen = Boolean(liveChat?.drawerOpen)
+      const noticeDrawerActiveOrPending =
+        Boolean(liveChat?.noticeDrawerOpen) ||
+        Boolean(liveChat?.hasPendingNoticeHandoff()) ||
+        hasPendingNoticeHandoff()
+
+      if (
+        !shouldAutoOpenFloatingContact({
+          mounted,
+          layoutMode,
+          routerPathname: pathname,
+          browserPathname: loc.pathname,
+          location: loc,
+          liveChatDrawerOpen,
+          noticeDrawerActiveOrPending,
+          isNotFoundDocument,
+        })
+      ) {
+        if (liveChatDrawerOpen || noticeDrawerActiveOrPending) {
+          handledUrlTriggerKeyRef.current = currentKey
+        }
+        return
+      }
+
+      const claimed = openFloatingContactWidget({
+        source: CONTACT_URL_OPEN_SOURCE,
+      })
+      if (claimed) {
+        handledUrlTriggerKeyRef.current = currentKey
+        cleanContactUrlTrigger(window)
+      }
+    }
+
+    tryAutoOpenFromUrl()
+    window.addEventListener('hashchange', tryAutoOpenFromUrl)
+    return () => {
+      window.removeEventListener('hashchange', tryAutoOpenFromUrl)
+    }
+  }, [layoutMode, liveChat, mounted, pathname])
 
   // Reset panel body scroll position to top and move focus to the first channel row inside the panel
   useEffect(() => {
@@ -897,6 +974,7 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
             returnFocusElRef.current = triggerRef.current
             closePanel(true)
           } else {
+            suppressNextOpenTrackRef.current = false
             externalOpenGuardRef.current = null
             returnFocusElRef.current = triggerRef.current
             notifyContactMenuOpened('floating_contact_widget')
