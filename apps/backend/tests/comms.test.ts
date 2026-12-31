@@ -112,18 +112,38 @@ test('Telnyx authenticates exact bytes, detects stop variants and terminal deliv
 })
 
 import {stageEmail} from '../src/lib/comms/stage-email'
-test('stage renderer restricts images, escapes copy and includes exactly one trusted CTA',()=>{
-  const item={message_text:'<img onerror="bad">',order_no:'CD1',stage_bucket:'sketch',version_no:2,
+test('stage renderer restricts images, escapes copy and uses brand CTA and layout classes',()=>{
+  const item={message_text:'<img onerror="bad">\nLine 2',order_no:'CD1',stage_bucket:'sketch',version_no:2,
     media_snapshot_json:[{kind:'image',url:'https://evil.example/test.jpg'},
       ...Array(6).fill({kind:'image',url:'https://img.3654u.top/c365/order-media/cad/image.webp'}),
       {kind:'video',url:'https://img.3654u.top/c365/order-media/cad/video.mp4'}]}
-  const url=(process.env.STOREFRONT_PUBLIC_ORIGIN||'https://www.365d4u.com')+'/track/pt_'+'x'.repeat(43)
-  const mail=stageEmail([item,{...item,order_no:'CD2'}],url)
+  const origin=process.env.STOREFRONT_PUBLIC_ORIGIN||'https://www.365d4u.com'
+  const trackUrl=origin+'/track/pt_'+'x'.repeat(43)
+  const mail=stageEmail([item,{...item,order_no:'CD2',stage_bucket:'cad',version_no:1}],trackUrl)
   assert.equal(mail.html.match(/<img /g)?.length,8)
-  assert.equal(mail.html.match(/<a /g)?.length,1)
-  assert.match(mail.html,/&lt;img/)
+  const hrefs=[...mail.html.matchAll(/<a [^>]*href="([^"]+)"/g)].map(m=>m[1])
+  assert.equal(hrefs.length,9)
+  assert.ok(hrefs.every(href=>href===trackUrl))
+  assert.equal(mail.html.match(/class="mail-button"/g)?.length,1)
+  assert.doesNotMatch(mail.html,/<hr\b/i)
+  assert.match(mail.html,/&lt;img onerror=&quot;bad&quot;&gt;<br>Line 2/)
+  assert.match(mail.html,/Sketch · V2/)
+  assert.match(mail.html,/CAD · V1/)
+  assert.match(mail.html,/View Order Progress/)
+  assert.match(mail.html,/Video ready to watch on your order page/)
   assert.doesNotMatch(mail.html,/evil.example/)
-  assert.match(mail.text,/Video available/)
+  assert.match(mail.text,/Video ready to watch on your order page/)
+  assert.match(mail.text,/View Order Progress/)
+
+  const chatUrl=origin+'/account/messages/notice/'+'y'.repeat(43)
+  const single=stageEmail([{...item,stage_bucket:'cad',media_snapshot_json:[{kind:'image',url:'https://img.3654u.top/c365/order-media/cad/single.webp'},{kind:'video',url:'https://img.3654u.top/c365/order-media/cad/v.mp4'}]}],chatUrl)
+  assert.equal(single.subject,'Your order update #CD1')
+  assert.match(single.html,/width="200" height="200"/)
+  assert.match(single.html,/Open Live Chat &amp; Reply/)
+  assert.match(single.html,/Video ready to watch in chat/)
+  assert.match(single.text,/Open Live Chat & Reply/)
+  assert.match(single.text,/Video ready to watch in chat/)
+
   assert.throws(()=>stageEmail([item],'https://evil.example/track/pt_'+'x'.repeat(43)))
   const t=defaultTemplate('email','order_progress_notice')
   assert.throws(()=>validateTemplate({...t,body_html:'<img src="https://evil.example">{{CONTENT}}'}))
