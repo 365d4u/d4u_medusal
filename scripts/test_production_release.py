@@ -182,14 +182,12 @@ class ProductionRelease(unittest.TestCase):
 
         madmin = (ROOT.parent / 'deploy/domains/madmin.365d4u.com.conf').read_text()
         self.assertNotIn('127.0.0.1:8100', madmin)
-        self.assertIn('location = /app/invoices { return 302 /app/payment-bills; }', madmin)
-        self.assertIn('location = /app/invoices/ { return 302 /app/payment-bills; }', madmin)
-        self.assertIn('location = /invoices { return 302 /app/payment-bills; }', madmin)
-        self.assertIn('location ^~ /invoices/ { return 302 /app/payment-bills; }', madmin)
         for kept in ('location ^~ /app/preview/landing/', 'location ^~ /app/preview/category/',
-                     'location = /app/api/auth/login', 'location ^~ /app/'):
+                     'location = /app/api/auth/login', 'location ^~ /app/',
+                     'location / { return 404; }'):
             self.assertIn(kept, madmin)
-        for removed in ('location ^~ /assets/', 'location ^~ /api/staff/',
+        for removed in ('location = /app/invoices', 'location = /invoices', 'location ^~ /invoices/',
+                        '/invoices/new', 'location ^~ /assets/', 'location ^~ /api/staff/',
                         'location = /api/staff/login', 'location ^~ /api/invoices/'):
             self.assertNotIn(removed, madmin)
 

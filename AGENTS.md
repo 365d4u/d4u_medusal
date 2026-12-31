@@ -8,6 +8,11 @@
 - 新增业务逻辑一律使用纯 TypeScript + `pg.Pool`，禁止导入任何 `@medusajs/*` 包。
 - 新增异步和定时任务一律交给 `worker 69`（Graphile Worker）。严禁新增 BullMQ、`node-cron` 或 Medusa 内置 Cron。
 
+## P0 受保护现役契约：Woo Mobile App & CRM Woo 兼容创单
+
+- `/wp-json/cus365d/v1/{auto_create_order,get_order_status}`、`compat/woo-mobile/*`、`deploy/domains/www-woo-mobile.inc` 与 `/payit/` 外部契约承担全站 **100% 现役人工账单创单**，短期绝不下架，严禁当作旧 Woo 残留误删、破坏或漏测。
+- 后续重构须将其收拢为**单向依赖的独立插件层**（核心业务模块严禁反向 import 插件层），配合双开关（`WOO_MOBILE_ENABLED` / `WOO_COMPAT_CREATE_ENABLED`）与独立 Nginx 片段（`deploy/domains/www-woo-mobile.inc`），确保未来业务切换完毕后可一键干净下线。
+
 ## 365D 统一技术栈（Golden Stack）
 
 - **语言与运行时**：TypeScript + Node.js 22 LTS。运维脚本沿用现有 Python。

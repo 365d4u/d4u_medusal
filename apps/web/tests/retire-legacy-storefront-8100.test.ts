@@ -204,16 +204,18 @@ describe('Step 1A: apps/web takeover of legacy :8100 routes', () => {
       assert.ok(orderPayRoute.includes('unifiedInvoiceEnabled()'))
     })
 
-    it('removes all :8100 upstreams from madmin.365d4u.com.conf and preserves /app/payment-bills redirects & preview bridges', () => {
+    it('removes all :8100 upstreams and retired /invoices redirects from madmin.365d4u.com.conf while preserving preview bridges', () => {
       const madmin = readFileSync(join(REPO_ROOT, 'deploy/domains/madmin.365d4u.com.conf'), 'utf8')
       assert.equal(madmin.includes('127.0.0.1:8100'), false)
-      assert.ok(madmin.includes('location = /app/invoices { return 302 /app/payment-bills; }'))
-      assert.ok(madmin.includes('location = /app/invoices/ { return 302 /app/payment-bills; }'))
-      assert.ok(madmin.includes('location = /invoices { return 302 /app/payment-bills; }'))
-      assert.ok(madmin.includes('location ^~ /invoices/ { return 302 /app/payment-bills; }'))
+      assert.equal(madmin.includes('location = /app/invoices'), false)
+      assert.equal(madmin.includes('location = /invoices'), false)
+      assert.equal(madmin.includes('location ^~ /invoices/'), false)
+      assert.equal(madmin.includes('/invoices/new'), false)
       assert.ok(madmin.includes('location ^~ /app/preview/landing/'))
       assert.ok(madmin.includes('location ^~ /app/preview/category/'))
       assert.ok(madmin.includes('location = /app/api/auth/login'))
+      assert.ok(madmin.includes('location ^~ /app/'))
+      assert.ok(madmin.includes('location / { return 404; }'))
     })
   })
 })
