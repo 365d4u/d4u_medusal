@@ -7,10 +7,14 @@ import { accountIp, requestLimiter } from './account-rate-limit'
 const limit = requestLimiter()
 const parse = express.json({ limit: '8kb' })
 
+export async function limitSmsConsentRequest(req: Parameters<typeof accountIp>[0]): Promise<void> {
+  await limit([['sms-consent:' + accountIp(req), 5, 10 * 60_000]])
+}
+
 // Run after publishable-key authentication, before parsing, validation or the honeypot.
 export async function readSmsConsent(req: MedusaRequest, res: MedusaResponse, next: MedusaNextFunction) {
   try {
-    await limit([['sms-consent:' + accountIp(req), 5, 10 * 60_000]])
+    await limitSmsConsentRequest(req)
   } catch (error) {
     if (!(error instanceof AccountError) || error.status !== 429) return next(error)
     res.setHeader('Retry-After', String(error.retryAfter))

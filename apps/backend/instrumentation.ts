@@ -4,6 +4,7 @@ import { authenticateStaffIam } from './src/modules/staff-iam/http'
 import { crmIntegrationAccess } from './src/lib/crm-integration-auth'
 import { installGracefulShutdown, trackInFlightRequest } from './src/lib/graceful-shutdown'
 import { startProductionRuntimePreflight } from './src/lib/runtime-preflight'
+import { installFastifyCoprocess } from './src/server/core/coprocess'
 
 // Medusa mounts root parsers, native Admin auth and Store publishable-key
 // checks before file middleware. Install the same CRM guard at the root
@@ -11,6 +12,7 @@ import { startProductionRuntimePreflight } from './src/lib/runtime-preflight'
 export function register() {
   installGracefulShutdown()
   startProductionRuntimePreflight()
+  installFastifyCoprocess({ once: true })
   const previous = ApiLoader.traceMiddleware
   ApiLoader.traceMiddleware = (handler, route) => {
     const wrapped = previous?.(handler, route) ?? handler

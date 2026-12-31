@@ -1,0 +1,306 @@
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
+import { sharedPool } from '../../db/pool'
+import { accountIp } from '../../lib/account-rate-limit'
+import { ContactChannelsError, readPublicContactChannels } from '../../lib/contact-channels'
+import { guestFavoriteLimits } from '../../lib/guest-favorites-http'
+import { limitSmsConsentRequest } from '../../lib/sms-consent-http'
+import { catalogContext } from '../../lib/storefront-catalog-detail'
+import { channelRows, storeConfig } from '../../lib/tracking/channels'
+import { publishedRules } from '../../lib/tracking/rules'
+import { accountDatabase } from '../../modules/customer-account/database'
+import { AccountError } from '../../modules/customer-account/errors'
+import type { Connection } from '../../modules/customization/store'
+import { legacyContentService } from '../../modules/legacy-content'
+import {
+  guestTokenHash,
+  issueGuestSession,
+  listGuestFavorites,
+  updateGuestFavorite,
+} from '../../modules/legacy-content/guest-favorites'
+import { smsConsentService } from '../../modules/sms-consent'
+import { storiesService } from '../../modules/stories/service'
+import {
+  AccountInputError,
+  SMS_CONSENT_COPY_VERSION,
+  SMS_CONSENT_ERRORS,
+  SMS_CONSENT_SUCCESS_WITHOUT_SMS,
+  SMS_CONSENT_SUCCESS_WITH_SMS,
+  accountInput,
+  guestFavoriteTokenHeader,
+  liveChatOrderRequired,
+  accountInvalidCredentials,
+  validateSmsConsentSubmission,
+  type AccountRateLimited,
+  type SmsConsentSubmissionResponse,
+} from '../../shared/contracts'
+import { StoryPlacementSchema } from '../../shared/contracts/stories'
+import {
+  PUBLISHABLE_KEY_HEADER,
+  createPublishableKeyValidator,
+  type PublishableKeyContext,
+  type PublishableKeyQueryRunner,
+} from '../core/publishable-key'
+
+declare module 'fastify' {
+  interface FastifyRequest {
+    publishableKeyContext?: PublishableKeyContext
+  }
+}
+
+export interface StoreRoutesOptions {
+  publishableKeyValidator?: ReturnType<typeof createPublishableKeyValidator>
+  db?: () => PublishableKeyQueryRunner
+  smsConsentRateLimiter?: (req: Parameters<typeof accountIp>[0]) => Promise<void>
+  guestFavoritesRateLimiter?: ReturnType<typeof guestFavoriteLimits>
+}
+
+const RESTRICTED_STORE_FIELDS_PATTERN =
+  /d4u_(?:custom|crm|customer)_|custom_orders?\b|crm_(?:contact_id|conversation_id|agent_id|channel)\b/i
+
+const defaultGuestFavoriteLimit = guestFavoriteLimits()
+
+function sendAccountError(reply: FastifyReply, error: AccountError) {
+  if (error.code === liveChatOrderRequired.code) {
+    return reply.code(403).send(liveChatOrderRequired)
+  }
+  if (error.code === accountInvalidCredentials.code) {
+    return reply.code(401).send(accountInvalidCredentials)
+  }
+  if (error.status === 429) {
+    const body: AccountRateLimited = {
+      code: 'RATE_LIMITED',
+      retry_after_seconds: error.retryAfter ?? 60,
+    }
+    reply.header('retry-after', String(body.retry_after_seconds))
+    return reply.code(429).send(body)
+  }
+  return reply.code(error.status).send({ code: error.code })
+}
+
+function guestFavoritesTransaction<T>(run: (tx: Connection) => Promise<T>): Promise<T> {
+  return accountDatabase(sharedPool()).run(work => work.transaction(run))
+}
+
+export async function registerStoreRoutes(
+  app: FastifyInstance,
+  options: StoreRoutesOptions = {},
+): Promise<void> {
+  const publishableKeyValidator =
+    options.publishableKeyValidator ?? createPublishableKeyValidator({ db: options.db })
+  const checkSmsConsentRateLimit = options.smsConsentRateLimiter ?? limitSmsConsentRequest
+  const checkGuestFavoritesLimit = options.guestFavoritesRateLimiter ?? defaultGuestFavoriteLimit
+
+  // Store domain boundary: publishable API key + protected custom-order fields check.
+  app.addHook('onRequest', async (request, reply) => {
+    if (request.method === 'OPTIONS') return
+
+    const check = await publishableKeyValidator.validate(request.headers[PUBLISHABLE_KEY_HEADER])
+    if (!check.ok) {
+      return reply.code(check.status).send(check.body)
+    }
+    request.publishableKeyContext = check.context
+
+    const query = (request.query ?? {}) as Record<string, unknown>
+    const fields = query.fields
+    if (
+      fields !== undefined &&
+      (typeof fields !== 'string' || RESTRICTED_STORE_FIELDS_PATTERN.test(fields))
+    ) {
+      return reply.code(400).send({ code: 'INVALID_FIELDS', message: 'Unsupported Store fields' })
+    }
+  })
+
+  // 1. GET /store/contact-channels
+  app.get('/store/contact-channels', async (_request, reply) => {
+    reply.header('cache-control', 'no-store')
+    try {
+      return reply.send(await readPublicContactChannels())
+    } catch (error) {
+      if (error instanceof ContactChannelsError) {
+        return reply.code(error.status).send({ code: error.code })
+      }
+      throw error
+    }
+  })
+
+  // 2. GET /store/shared-wishlist/:token
+  app.get<{ Params: { token: string } }>('/store/shared-wishlist/:token', async (request, reply) => {
+    const token = request.params.token
+    if (!/^[\da-f-]{36}$/i.test(token)) {
+      return reply.code(404).send({ message: 'Share link not found' })
+    }
+    const [row] = await legacyContentService().listContentRecords({ key: `share:${token}` })
+    if (!row || row.payload.expires_at < Date.now()) {
+      return reply.code(404).send({ message: 'This share link has expired' })
+    }
+    return reply.send({ ids: row.payload.ids })
+  })
+
+  // 3. GET /store/stories/:placement
+  app.get<{ Params: { placement: string } }>('/store/stories/:placement', async (request, reply) => {
+    const placement = StoryPlacementSchema.safeParse(request.params.placement)
+    if (!placement.success) {
+      return reply.code(404).send({ code: 'UNKNOWN_PLACEMENT' })
+    }
+    return reply.send(await storiesService().store(placement.data))
+  })
+
+  // 4. POST /store/sms-consent (scoped plugin for 8 KiB body limit & safe parser error redaction)
+  await app.register(async smsApp => {
+    smsApp.setErrorHandler((error, _request, reply) => {
+      reply.header('cache-control', 'no-store')
+      reply.header('referrer-policy', 'no-referrer')
+      const statusCode = (error as { statusCode?: number }).statusCode
+      if (statusCode === 413) {
+        return reply.code(413).send({
+          code: 'PAYLOAD_TOO_LARGE',
+          message: 'Request body exceeds 8 KiB limit.',
+        })
+      }
+      if (statusCode && statusCode >= 400 && statusCode < 500) {
+        return reply.code(400).send({
+          code: 'INVALID_BODY',
+          message: SMS_CONSENT_ERRORS.INVALID_BODY,
+        })
+      }
+      return reply.code(503).send({
+        code: 'SUBMISSION_UNAVAILABLE',
+        message: 'Unable to save your submission. Please try again.',
+      })
+    })
+
+    smsApp.post(
+      '/store/sms-consent',
+      {
+        bodyLimit: 8 * 1024,
+        preParsing: async (request, reply) => {
+          reply.header('cache-control', 'no-store')
+          reply.header('referrer-policy', 'no-referrer')
+          try {
+            await checkSmsConsentRateLimit(request.raw)
+          } catch (error) {
+            if (error instanceof AccountError && error.status === 429) {
+              reply.header('retry-after', String(error.retryAfter))
+              return reply.code(429).send({
+                code: 'RATE_LIMITED',
+                message: SMS_CONSENT_ERRORS.RATE_LIMITED,
+                retry_after_seconds: error.retryAfter,
+              })
+            }
+            throw error
+          }
+        },
+      },
+      async (request, reply) => {
+        reply.header('cache-control', 'no-store')
+        reply.header('referrer-policy', 'no-referrer')
+
+        const result = validateSmsConsentSubmission(request.body)
+        if (!result.ok) {
+          return reply.code(400).send({ code: result.code, message: result.message })
+        }
+
+        let id: string | null = null
+        if (!result.honeypot) {
+          try {
+            const ua = Array.isArray(request.headers['user-agent'])
+              ? request.headers['user-agent'][0]
+              : request.headers['user-agent']
+            id = await smsConsentService().record(result.value, accountIp(request.raw), ua)
+          } catch {
+            return reply.code(503).send({
+              code: 'SUBMISSION_UNAVAILABLE',
+              message: 'Unable to save your submission. Please try again.',
+            })
+          }
+        }
+
+        const sms_consent = result.honeypot ? result.sms_consent : result.value.sms_consent
+        const response: SmsConsentSubmissionResponse = {
+          ok: true,
+          id,
+          sms_consent,
+          consent_copy_version: SMS_CONSENT_COPY_VERSION,
+          message: sms_consent
+            ? SMS_CONSENT_SUCCESS_WITH_SMS
+            : SMS_CONSENT_SUCCESS_WITHOUT_SMS,
+        }
+        return reply.code(201).send(response)
+      },
+    )
+  })
+
+  // 5. GET /store/catalog/context (pure PG replacement for pricing-coupled store routes)
+  app.get('/store/catalog/context', async (request, reply) => {
+    const channels = request.publishableKeyContext?.sales_channel_ids
+    if (!channels?.length) {
+      return reply.code(403).send({ code: 'SALES_CHANNEL_REQUIRED' })
+    }
+    const context = await catalogContext(channels, { fresh: true })
+    return context
+      ? reply.send(context)
+      : reply.code(404).send({ code: 'CATALOG_CONTEXT_NOT_FOUND' })
+  })
+
+  // 6. GET /store/tracking/config (pure PG with public SWR Cache-Control)
+  app.get('/store/tracking/config', async (_request, reply) => {
+    const db = sharedPool()
+    const [rows, rules] = await Promise.all([channelRows(db), publishedRules(db)])
+    reply.header('cache-control', 'public, max-age=60, stale-while-revalidate=300')
+    return reply.send({ ...storeConfig(rows), ...rules })
+  })
+
+  // 7. GET/POST /store/guest-favorites & POST /store/guest-favorites/session (pure PG, 2 KiB limit)
+  await app.register(async favApp => {
+    const handleGuestFavorite = (operation: 'issue' | 'list' | 'update') => {
+      return async (request: FastifyRequest, reply: FastifyReply) => {
+        reply.header('cache-control', 'private, no-store')
+        reply.header('pragma', 'no-cache')
+        try {
+          const context = request.publishableKeyContext
+          if (!context?.key || !context.sales_channel_ids?.length) {
+            throw new AccountError(403, 'SALES_CHANNEL_REQUIRED')
+          }
+          if (request.headers.origin !== undefined) {
+            throw new AccountError(403, 'FORBIDDEN')
+          }
+          const ip = accountIp(request.raw)
+          if (operation === 'issue') {
+            await checkGuestFavoritesLimit(ip, operation)
+            accountInput.empty(request.body)
+            return reply.code(201).send(await guestFavoritesTransaction(issueGuestSession))
+          }
+          const hash = guestTokenHash(request.headers[guestFavoriteTokenHeader])
+          if (operation === 'update') {
+            const input = accountInput.guestFavorite(request.body)
+            await checkGuestFavoritesLimit(ip, operation, hash, input.product_id)
+            return reply.send(
+              await guestFavoritesTransaction(tx =>
+                updateGuestFavorite(tx, hash, context.sales_channel_ids, input),
+              ),
+            )
+          }
+          await checkGuestFavoritesLimit(ip, operation, hash)
+          return reply.send(await guestFavoritesTransaction(tx => listGuestFavorites(tx, hash)))
+        } catch (error) {
+          if (error instanceof AccountInputError) {
+            return reply.code(400).send({ code: 'INVALID_INPUT' })
+          }
+          if (error instanceof AccountError) {
+            return sendAccountError(reply, error)
+          }
+          return reply.code(503).send({ code: 'FAVORITES_UNAVAILABLE' })
+        }
+      }
+    }
+
+    favApp.addHook('onRequest', async (_request, reply) => {
+      reply.header('cache-control', 'private, no-store, max-age=0')
+      reply.header('pragma', 'no-cache')
+    })
+
+    favApp.get('/store/guest-favorites', handleGuestFavorite('list'))
+    favApp.post('/store/guest-favorites', { bodyLimit: 2 * 1024 }, handleGuestFavorite('update'))
+    favApp.post('/store/guest-favorites/session', { bodyLimit: 2 * 1024 }, handleGuestFavorite('issue'))
+  })
+}

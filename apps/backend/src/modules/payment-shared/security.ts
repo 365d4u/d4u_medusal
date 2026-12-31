@@ -1,40 +1,23 @@
 import { decimal } from './money-amount'
 import { seal as encrypt } from '../customer-account/cipher'
 import { isUnifiedInvoiceToken, type CheckoutAction } from '../../shared/contracts'
-import { registerShutdownHook } from '../../lib/graceful-shutdown'
 import { createHash, createHmac, timingSafeEqual } from "node:crypto"
-import { Pool } from "pg"
+import {
+  DEFAULT_RAW_POOL_MAX,
+  MAX_RAW_POOL_MAX,
+  rawPoolMax,
+  closePaymentPools,
+  closeSharedPools,
+  database,
+} from '../../db/pool'
 
-export const DEFAULT_RAW_POOL_MAX = 15
-export const MAX_RAW_POOL_MAX = 50
-export function rawPoolMax(env: NodeJS.ProcessEnv = process.env): number {
-  const raw = env.PG_RAW_POOL_MAX?.trim()
-  if (!raw || !/^\d+$/.test(raw)) return DEFAULT_RAW_POOL_MAX
-  const parsed = Number(raw)
-  if (!Number.isSafeInteger(parsed)) {
-    console.warn(`PG_RAW_POOL_MAX exceeds the safe integer range; using ${DEFAULT_RAW_POOL_MAX}`)
-    return DEFAULT_RAW_POOL_MAX
-  }
-  if (parsed <= 0) return DEFAULT_RAW_POOL_MAX
-  if (parsed > MAX_RAW_POOL_MAX) {
-    console.warn(`PG_RAW_POOL_MAX exceeds ${MAX_RAW_POOL_MAX}; limiting raw PostgreSQL pool size`)
-    return MAX_RAW_POOL_MAX
-  }
-  return parsed
-}
-
-const pools = new Map<string, Pool>()
-export async function closePaymentPools(): Promise<void> {
-  const entries = [...pools.values()]
-  pools.clear()
-  await Promise.allSettled(entries.map(pool => pool.end().catch(() => {})))
-}
-export function database(url: string): Pool {
-  if (!pools.has(url)) {
-    pools.set(url, new Pool({ connectionString: url, max: rawPoolMax() }))
-    registerShutdownHook('payment-shared-pg-pools', () => closePaymentPools(), { phase: 'resources' })
-  }
-  return pools.get(url)!
+export {
+  DEFAULT_RAW_POOL_MAX,
+  MAX_RAW_POOL_MAX,
+  rawPoolMax,
+  closePaymentPools,
+  closeSharedPools,
+  database,
 }
 export { decimal }
 export function equal(a: string, b: string): boolean {

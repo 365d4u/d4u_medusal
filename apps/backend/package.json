@@ -47,6 +47,7 @@
     "amqplib": "2.4.3",
     "bcryptjs": "^3.0.2",
     "fast-xml-parser": "5.3.6",
+    "fastify": "^5.12.10",
     "graphile-worker": "0.18.1",
     "ioredis": "6.1.1",
     "libphonenumber-js": "1.13.19",
