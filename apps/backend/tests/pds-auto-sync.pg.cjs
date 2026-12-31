@@ -335,6 +335,73 @@ test('isolated PG17 PDS Graphile pipeline',async t=>{
     files.splice(-2)
   })
   const moveStart=files.length
+  await t.test('CD26DEC1633 deleted PDS pair advances together and leaves admin V1 intact',async()=>{
+    const no='CD26DEC1633'
+    await order(no)
+    for (const id of ['deleted-front','deleted-side']) add(no,id,'初稿','2026-12-29T20:50:00+08:00')
+    const pair=files.slice(moveStart)
+    await cycle()
+    const old=await media(no)
+    assert.deepEqual(old.map(m=>[m.version_no,m.source_system]),Array(2).fill([1,'pds_order_media']))
+    await sql('DELETE FROM d4u_order_stage_media WHERE order_no=$1',[no])
+    const adminHash=digest('manual-version')
+    await sql(`INSERT INTO d4u_order_stage_media(id,order_id,order_no,source_system,source_report_id,
+      gallery_kind,media_type,media_url,snapshot_at,is_visible,created_at,updated_at)
+      VALUES ('manual-v1',$1,$1,'website_admin','manual-v1','sketch','image',$2,now(),true,
+        '2026-12-30 11:55+08','2026-12-30 11:55+08')`,
+      [no,'https://img.3654u.top/c365/order-media/sketch/'+adminHash.slice(0,2)+'/'+adminHash+'.jpg'])
+    const manual=await media(no)
+    for (const f of pair) {
+      const original=await receipt(f.file_id)
+      assert.ok(old.some(m=>m.id===original.stage_media_id))
+      Object.assign(f,{revision_id:'r2',updated_at:'2026-12-30T19:40:00+08:00',content_hash:digest(f.file_id+'r2','sha1')})
+    }
+    await runTask('scan_recent')
+    for (const f of pair) assert.equal((await receipt(f.file_id)).status,'pending')
+    await cycle()
+    const after=await media(no)
+    assert.deepEqual(after.filter(m=>m.version_no===1),manual)
+    assert.equal(after.length,3)
+    for (const f of pair) {
+      const r=await receipt(f.file_id)
+      const row=after.find(m=>m.id===r.stage_media_id)
+      assert.deepEqual([r.status,r.last_error,row.version_no,row.source_system,row.media_url],
+        ['committed',null,2,'pds_order_media',r.committed_url])
+      assert.ok(!old.some(m=>m.id===row.id))
+    }
+    // Even after deleting the new receipt, a conversion matching admin V1 cannot be inserted.
+    await sql('DELETE FROM d4u_order_stage_media WHERE id=$1',[(await receipt(pair[0].file_id)).stage_media_id])
+    const retained=await media(no)
+    Object.assign(pair[0],{revision_id:'r3',updated_at:'2026-12-30T21:00:00+08:00',
+      content_hash:digest('alt-source','sha1'),outputAlias:'manual-version'})
+    await cycle()
+    assert.deepEqual(await media(no),retained)
+    assert.equal((await receipt(pair[0].file_id)).last_error,'skipped_protected_admin_stage')
+    assert.deepEqual(await sql('SELECT * FROM d4u_order_progress_queue'),[])
+  })
+  files.splice(moveStart)
+  await t.test('deleted receipts at or below one hour and hidden late edits stay blocked',async()=>{
+    const no='TE1633'
+    await order(no)
+    for (const id of ['early-edit','exact-edit','hidden-edit']) add(no,id)
+    await cycle()
+    const hidden=(await receipt('hidden-edit')).stage_media_id
+    await sql('DELETE FROM d4u_order_stage_media WHERE order_no=$1 AND id<>$2',[no,hidden])
+    await sql('UPDATE d4u_order_stage_media SET is_visible=false WHERE id=$1',[hidden])
+    const before=await media(no)
+    for (const [i,f] of files.slice(moveStart).entries()) {
+      Object.assign(f,{revision_id:'r2',updated_at:['2026-12-26T02:59:59Z','2026-12-26T03:00:00Z','2026-12-26T03:00:01Z'][i],
+        content_hash:digest(f.file_id+'r2','sha1')})
+    }
+    await cycle()
+    for (const id of ['early-edit','exact-edit','hidden-edit']) {
+      const r=await receipt(id)
+      assert.deepEqual([r.status,r.last_error],['needs_review','receipt_changed'])
+      if (id!=='hidden-edit') assert.equal(downloads.filter(d=>d===id).length,1)
+    }
+    assert.deepEqual(await media(no),before)
+  })
+  files.splice(moveStart)
   await t.test('CD26DEC1586 replay is read-only then idempotent, preserves hidden admin V1 and groups four views',async()=>{
     const no='CD26DEC1586'
     await order(no)

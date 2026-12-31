@@ -6,6 +6,7 @@ import { PRIORITY_LOW } from '../../worker/priorities'
 import { log } from '../../worker/runtime'
 import { MediaHttpError, RecycleBinError, enabled, pds, prefix, processor, recent, setting } from './client'
 import { activeReceipt, commitStage, guard, internalFile, skipInternalFile } from './commit'
+import { deletedRevision, pastRevisionWindow } from './versioning'
 import { loadStages } from '../../modules/customer-account/pds-order-media-plan'
 
 export function pdsCron():CronItem[] {
@@ -63,8 +64,11 @@ async function scan(db:Pool) {
           // Keep them frozen even after the first scan changes committed to needs_review.
           const published = prev && (prev.stage_media_id!=null || prev.status==='committed' || prev.committed_url!=null)
           const state = moved && published ? undefined : (await loadStages(tx,[order]))(order,stage)
+          const missing = prev?.stage_media_id && !state?.media.some(m=>m.id===prev.stage_media_id)
+          const revision = missing && prev.committed_url && prev.committed_stamp && prev.pds_sha1!==file.content_hash &&
+            pastRevisionWindow(Date.parse(file.updated_at),prev.source_updated_at?.getTime())
           let {status,reason} = review ? {status:'needs_review',reason:'needs_review_rework'}
-            : prev?.stage_media_id && !state?.media.some(m=>m.id===prev.stage_media_id)
+            : missing && !revision
               ? {status:'needs_review',reason:'receipt_changed'}
               : guard(state,new Date(file.updated_at)) ?? {status:'pending',reason:null}
           if (moved && (published || status!=='pending')) {
@@ -101,7 +105,7 @@ async function scan(db:Pool) {
               retries=0,processor_job_id=null,processor_slot=null,r2_key=null,r2_sha256=null,bytes=null,width=null,height=null,duration_ms=null
             WHERE d4u_pds_media_file.generation=$14
             RETURNING generation`,[drive,file.file_id,order,stage,file.revision_id,file.content_hash,file.name,hint,
-              file.created_at,file.updated_at,kind,status,reason,prev?.generation])
+              file.created_at,file.updated_at,kind,status,status==='pending' && revision ? deletedRevision : reason,prev?.generation])
           if (!row) throw Error('Concurrent PDS insert')
           if (status!=='pending') {
             if (prev && ['pending','processing'].includes(prev.status)) await queueCommit(tx,prev)
@@ -212,7 +216,7 @@ async function advance(db:Pool, f:Ref, poll:boolean, remaining:number) {
     if (reply.status!=='completed') {
       const code = reply.status==='running'?'poll_timeout':reply.code==='invalid_media'?'invalid_media':'processing_failed'
       if (code==='processing_failed' && row.retries<2) {
-        await tx.query("UPDATE d4u_pds_media_file SET status='pending',retries=retries+1,last_error=$4,updated_at=now() WHERE "+identity,[...args,code])
+        await tx.query("UPDATE d4u_pds_media_file SET status='pending',retries=retries+1,last_error=$4,updated_at=now() WHERE "+identity,[...args,row.last_error===deletedRevision ? deletedRevision : code])
         return queueFile(tx,{...f,count:0})
       }
       await tx.query("UPDATE d4u_pds_media_file SET status='failed',last_error=$4,updated_at=now() WHERE "+identity,[...args,code])
@@ -222,8 +226,8 @@ async function advance(db:Pool, f:Ref, poll:boolean, remaining:number) {
     const ext = row.media_kind==='image'?'webp':'mp4'
     if (a.r2_key!==[prefix(),row.stage_bucket,a.sha256.slice(0,2),a.sha256+'.'+ext].join('/')) throw Error()
     await tx.query(`UPDATE d4u_pds_media_file SET status='processed',r2_key=$4,r2_sha256=$5,bytes=$6,
-      width=$7,height=$8,duration_ms=$9,updated_at=now(),last_error=null WHERE `+identity,
-      [...args,a.r2_key,a.sha256,a.bytes,a.width,a.height,a.duration_ms])
+      width=$7,height=$8,duration_ms=$9,updated_at=now(),last_error=$10 WHERE `+identity,
+      [...args,a.r2_key,a.sha256,a.bytes,a.width,a.height,a.duration_ms,row.last_error===deletedRevision ? deletedRevision : null])
     await queueCommit(tx,row)
   })
 }

@@ -1,6 +1,15 @@
 import { revisionRank, type StageState } from '../../modules/customer-account/pds-order-media-plan'
 
 const hour = 60 * 60 * 1000
+
+// A scan replaces source_updated_at. Carry its decision only on this generation
+// until commit, so a deletion during processing cannot bypass receipt checks.
+export const deletedRevision = 'deleted_receipt_revision'
+
+export function pastRevisionWindow(at:number, previous:number) {
+  return Number.isFinite(at) && Number.isFinite(previous) && at-previous>hour
+}
+
 type Media = StageState['media'][number]
 type Receipt = {
   stage_media_id:string|null, source_updated_at:Date|null, version_hint:string|null,
@@ -45,16 +54,19 @@ export function allocateVersions(state:StageState, prior:Receipt[], files:Receip
     const nextRank = revisionRank(f.version_hint)
     if (!Number.isFinite(at) || nextRank<0 || (old && at<captured(old))) return
     const higher = nextRank>rank
-    if (old && old.version_no>adminVersion && !frozen.has(old.version_no) && at-captured(old)<=hour && !higher) {
+    if (old && old.version_no>adminVersion && !frozen.has(old.version_no) && !pastRevisionWindow(at,captured(old)) && !higher) {
       replacements.add(old.id)
       continue
     }
     // A late sibling may arrive out of order. Never put a stale overwrite into
     // a newer unrelated batch, or reuse the version containing its own old row.
-    const timed = !!old || admin!==-Infinity || frozen.size>0 || nextRank>0
+    const deleted = !!f.stage_media_id && !old
+    const timed = !!f.stage_media_id || admin!==-Infinity || frozen.size>0 || nextRank>0
     if (timed && at<last-hour) return
-    if (!latest || (adminVersion>0 && last===-Infinity) || frozen.has(latest) || old?.version_no===latest || higher ||
-      (timed && last!==-Infinity && (at-last>hour || last<=admin+hour))) {
+    // V1 cannot be a later batch. A retained empty version also counts toward max+1.
+    const needsNext = deleted && (latest===1 || last===-Infinity)
+    if (!latest || needsNext || (adminVersion>0 && last===-Infinity) || frozen.has(latest) || old?.version_no===latest || higher ||
+      (timed && last!==-Infinity && (pastRevisionWindow(at,last) || last<=admin+hour))) {
       latest++
       last = -Infinity
       rank = 0

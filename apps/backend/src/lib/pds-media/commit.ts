@@ -3,7 +3,7 @@ import type { Pool, PoolClient } from 'pg'
 import { z } from 'zod'
 import { orderStageMediaMaxBytes, orderStageMediaOrigin, ORDER_STAGE_MEDIA_BUCKETS, orderStageMediaKey } from '../../shared/contracts'
 import { decide, loadStages, planRequest, workerProtection, type StageState } from '../../modules/customer-account/pds-order-media-plan'
-import { adminLatestAt, allocateVersions, protectedByAdmin, stageDigests } from './versioning'
+import { adminLatestAt, allocateVersions, deletedRevision, protectedByAdmin, stageDigests } from './versioning'
 import { verifyStageUpload } from '../order-stage-media-upload'
 import { pdsMime, pdsStorage } from '../pds-order-media-storage'
 import { classify } from './classifier'
@@ -154,11 +154,13 @@ export async function commitVerified(tx:PoolClient, ref:z.infer<typeof stageRef>
     const targets = new Map<string,string>()
     const allocation = allocateVersions(state,all,files)
     if (!allocation) return stop('needs_review_version')
-    // A new version still requires an intact link to the previous receipt.
+    // Only a late revision verified while scanning may lack its original row.
     for (const f of files) {
       const url = orderStageMediaOrigin+'/'+f.r2_key
       if (!f.stage_media_id) continue
       const old = state.media.find(m=>m.id===f.stage_media_id)
+      if (!old && mode==='live' && f.last_error===deletedRevision && f.committed_url && f.committed_stamp &&
+        f.committed_url!==url && allocation.versions.has(f.r2_sha256)) continue
       if (!old || old.order_id!==order || old.order_no!==order_no || old.source_system!=='pds_order_media' ||
         old.media_url!==f.committed_url || old.updated_at!==f.committed_stamp || old.media_type!==f.media_kind ||
         !old.is_visible || state.media.some(m=>m.id!==old.id && m.media_url===url) ||

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { classify } from '../src/lib/pds-media/classifier'
-import { allocateVersions, protectedByAdmin, stageDigests } from '../src/lib/pds-media/versioning'
+import { allocateVersions, pastRevisionWindow, protectedByAdmin, stageDigests } from '../src/lib/pds-media/versioning'
 import type { StageState } from '../src/modules/customer-account/pds-order-media-plan'
 
 const no = 'CD26DEC1586'
@@ -51,6 +51,23 @@ test('late linked overwrites group, exact boundary stays in place, higher rank a
   assert.deepEqual([...plan!.replacements],['c'])
   assert.equal(allocateVersions(s,[],[file('x',-1,'a')]),undefined)
   assert.equal(allocateVersions(s,[],[file('x',1,null,'ambiguous')]),undefined)
+})
+
+test('deleted receipts use the same strict hour and never refill an empty or partial V1',()=>{
+  assert.equal(pastRevisionWindow(+date(3600),start),false)
+  assert.equal(pastRevisionWindow(+date(3600.001),start),true)
+  assert.equal(pastRevisionWindow(+date(3601),NaN),false)
+  const s=state()
+  s.versions.push({id:'v1',order_id:no,stage_bucket:'sketch',version_no:1,updated_at:String(start/1000)})
+  const pair=[file('x',3601,'gone1'),file('y',3602,'gone2')]
+  for (const row of [null,media('a',1)]) {
+    if (row) s.media.push({...row,captured_at:date(3599)})
+    const plan=allocateVersions(s,[],pair)
+    assert.deepEqual([...plan!.versions.values()],[2,2])
+    assert.equal(plan!.replacements.size,0)
+  }
+  s.media.push({...media('b',2),captured_at:date(3601)})
+  assert.equal(allocateVersions(s,[],[pair[1]])!.versions.get('y'),2)
 })
 
 test('factory estimates override stage and draft hints while CAD weights and product names remain eligible', () => {
