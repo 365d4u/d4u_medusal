@@ -1,4 +1,4 @@
-import { describe, it, beforeEach } from 'node:test'
+import { describe, it, beforeEach, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -103,6 +103,7 @@ import {
   type CookieStoreAdapter,
   type DispatchedWebEvent,
 } from '../src/lib/tracking/index.ts'
+import { trackTempGuestSignInMetaContact } from '../src/lib/tracking/temp-guest-signin-meta.ts'
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url))
 const WEB_ROOT = resolve(__dirname, '..')
@@ -463,28 +464,49 @@ describe('Direct GA4 + Microsoft Clarity Analytics (Zero Zernio Lock-In)', () =>
     { placement: 'order_help_modal', action: 'chat_history_link', method: 'chat_history_page' },
   ] as const
 
+  function installGuestPixel(t: TestContext, browser: ReturnType<typeof createFakeBrowserEnv>) {
+    const pixelId = '123456789012345'
+    const original = process.env.NEXT_PUBLIC_META_PIXEL_ID
+    process.env.NEXT_PUBLIC_META_PIXEL_ID = pixelId
+    t.after(() => {
+      if (original === undefined) delete process.env.NEXT_PUBLIC_META_PIXEL_ID
+      else process.env.NEXT_PUBLIC_META_PIXEL_ID = original
+    })
+    const fbq = t.mock.fn((..._args: unknown[]) => {})
+    Object.assign(browser.win, { fbq, d4uPixel: pixelId })
+    for (const [key, value] of Object.entries({ window: browser.win, document: browser.doc })) {
+      const previous = Object.getOwnPropertyDescriptor(globalThis, key)
+      Object.defineProperty(globalThis, key, { configurable: true, value })
+      t.after(() => {
+        if (previous) Object.defineProperty(globalThis, key, previous)
+        else Reflect.deleteProperty(globalThis, key)
+      })
+    }
+    return fbq
+  }
+
   for (const [href, click] of [
     ['/account/chat-history', { placement: 'order_help_modal', action: 'chat_history_link', method: 'chat_history_page' }],
     ['/account/login?next=%2Faccount%2Fmessages', {
       placement: 'floating_contact_widget', action: 'order_support_sign_in', method: 'login_page',
     }],
+    ['/account/login?next=%2Faccount%2Fmessages', {
+      placement: 'pdp_custom_cta', action: 'order_support_sign_in', method: 'login_page',
+    }],
     ['/account/login?next=%2Faccount%2Fchat-history', CHAT_HISTORY_AUTH.google],
   ] as const) {
-    it(`queues ${click.action} synchronously before the privacy guard assigns ${href}`, t => {
+    it(`queues ${click.placement} ${click.action} synchronously before the privacy guard assigns ${href}`, t => {
       const browser = createFakeBrowserEnv()
       const { win, doc } = browser
       const capture = new EventTarget()
       Object.assign(win, {
-        d4uPixel: {},
         addEventListener: capture.addEventListener.bind(capture),
         removeEventListener: capture.removeEventListener.bind(capture),
       })
-      const previous = Object.getOwnPropertyDescriptor(globalThis, 'window')
-      Object.defineProperty(globalThis, 'window', { configurable: true, value: win })
-      t.after(() => {
-        if (previous) Object.defineProperty(globalThis, 'window', previous)
-        else Reflect.deleteProperty(globalThis, 'window')
-      })
+      const fbq = installGuestPixel(t, browser)
+      if (click.placement === 'pdp_custom_cta') {
+        fbq.mock.mockImplementation(() => { throw new Error('Pixel blocked during navigation') })
+      }
       setTrackingAdaptersForTests([createGa4Adapter({ measurementId: 'G-TESTAUTH01' }, {
         getWindow: () => win, getDocument: () => doc,
       })])
@@ -493,10 +515,17 @@ describe('Direct GA4 + Microsoft Clarity Analytics (Zero Zernio Lock-In)', () =>
       win.dataLayer!.length = 0
       t.after(installPrivacyNavigationBoundaryGuard({ win, doc }))
       const anchor = { getAttribute: (key: string) => key === 'href' ? href : null } as HTMLAnchorElement
-      const cleanup = registerGuardedLinkClick(anchor, () => trackChatHistoryAuthClick(click))
+      const cleanup = registerGuardedLinkClick(anchor, () => {
+        const emitted = trackChatHistoryAuthClick(click)
+        if (emitted && click.action === 'order_support_sign_in') {
+          trackTempGuestSignInMetaContact({ eventId: emitted.event_id, placement: click.placement })
+        }
+      })
       assert.ok(cleanup)
       const atAssign: unknown[] = []
       win.location.assign = url => {
+        const expected = win.location.pathname === '/' && click.action === 'order_support_sign_in' ? 1 : 0
+        assert.equal(fbq.mock.callCount(), expected, 'synchronous before location.assign')
         win.setUrl(url)
         atAssign.push(browser.readDataLayerCalls())
       }
@@ -519,6 +548,71 @@ describe('Direct GA4 + Microsoft Clarity Analytics (Zero Zernio Lock-In)', () =>
       }]]])
     })
   }
+
+  it('sends only the guest Contact and GA4 auth event across repeated capture and click callbacks', t => {
+    const browser = createFakeBrowserEnv()
+    const fbq = installGuestPixel(t, browser)
+    const http = t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 202 }))
+    const excluded = [createFirstPartyStoreAdapter(), createGtmRestrictedAdapter(), createClarityAdapter(), createMetaPixelAdapter()]
+    const spies = excluded.map(adapter => t.mock.method(adapter, 'track'))
+    setTrackingAdaptersForTests([
+      createGa4Adapter({ measurementId: 'G-TESTAUTH01' }, {
+        getWindow: () => browser.win, getDocument: () => browser.doc,
+      }), ...excluded,
+    ])
+    const capture = new EventTarget()
+    Object.assign(browser.win, {
+      addEventListener: capture.addEventListener.bind(capture),
+      removeEventListener: capture.removeEventListener.bind(capture),
+    })
+    for (const placement of chatPlacements) {
+      const anchor = {} as HTMLAnchorElement
+      const emittedIds: string[] = []
+      const onClick = () => {
+        const emitted = trackChatHistoryAuthClick({ placement, action: 'order_support_sign_in', method: 'login_page' })
+        if (!emitted) return
+        emittedIds.push(emitted.event_id)
+        trackTempGuestSignInMetaContact({ eventId: emitted.event_id, placement })
+      }
+      const cleanup = registerGuardedLinkClick(anchor, onClick)
+      for (let i = 0; i < 2; i++) {
+        capture.dispatchEvent(Object.assign(new Event('click'), { button: 0, composedPath: () => [anchor] }))
+        assert.equal(emittedIds.length, 1)
+        onClick()
+      }
+      cleanup?.()
+      assert.equal(emittedIds.length, 1)
+      assert.deepEqual(fbq.mock.calls.at(-1)?.arguments, ['track', 'Contact', {
+        channel: 'copy_contact', placement, content_name: `${placement}:guest_live_chat_signin`,
+        content_category: 'guest_live_chat_signin',
+      }, { eventID: emittedIds[0] }])
+    }
+    assert.equal(fbq.mock.callCount(), chatPlacements.length)
+    const events = browser.readDataLayerCalls().filter(c => c[0] === 'event')
+    assert.deepEqual(events.map(c => c[1]), chatPlacements.map(() => 'chat_history_auth_click'))
+    for (const spy of spies) assert.equal(spy.mock.callCount(), 0)
+    assert.equal(http.mock.callCount(), 0, 'no /api/tracking/events, /api/tracking/behavior or /tracking/meta-payment')
+  })
+
+  it('keeps GA4 independent of the TEMP switch and rejects invalid or unavailable Pixel calls', t => {
+    const browser = createFakeBrowserEnv()
+    const fbq = installGuestPixel(t, browser)
+    setTrackingAdaptersForTests([createGa4Adapter({ measurementId: 'G-TESTAUTH01' }, {
+      getWindow: () => browser.win, getDocument: () => browser.doc,
+    })])
+    const placement = 'floating_contact_widget'
+    const emitted = trackChatHistoryAuthClick({ placement, action: 'order_support_sign_in', method: 'login_page' })
+    assert.ok(emitted)
+    const input = { placement, eventId: emitted.event_id } as const
+    assert.equal(trackTempGuestSignInMetaContact({ ...input, enabled: false }), false)
+    assert.equal(trackTempGuestSignInMetaContact({ ...input, eventId: ' ' }), false)
+    assert.equal(trackTempGuestSignInMetaContact({ ...input, placement: 'order_help_modal' as never }), false)
+    assert.equal(fbq.mock.callCount(), 0)
+    fbq.mock.mockImplementation(() => { throw new Error('blocked') })
+    assert.equal(trackTempGuestSignInMetaContact(input), false)
+    assert.equal(fbq.mock.callCount(), 1)
+    assert.deepEqual(browser.readDataLayerCalls().filter(c => c[0] === 'event').map(c => c[1]), ['chat_history_auth_click'])
+  })
 
   it('sends only exact chat click triples to GA4 and skips all other adapters before enablement', t => {
     const browser = createFakeBrowserEnv('https://www.365d4u.com/product/ring?email=buyer@example.test&token=private-key',
@@ -617,18 +711,17 @@ describe('Direct GA4 + Microsoft Clarity Analytics (Zero Zernio Lock-In)', () =>
     const event = trackChatHistoryAuthClick('google')
     assert.ok(event)
     setTrackingAdaptersForTests([adapter])
-    const previous = Object.getOwnPropertyDescriptor(globalThis, 'window')
-    Object.defineProperty(globalThis, 'window', { configurable: true, value: browser.win })
-    t.after(() => {
-      if (previous) Object.defineProperty(globalThis, 'window', previous)
-      else Reflect.deleteProperty(globalThis, 'window')
-    })
+    const fbq = installGuestPixel(t, browser)
     for (const path of [
       '/sms-consent', '/sms-consent/opt-in', '/preview/landing/x', '/preview/orders/1',
       '/account/preview-orders/1', '/preview/category/rings', '/account/messages', '/track/CD123',
       '/pay/tok', '/payit/1/tok', '/checkout', '/auth/callback',
     ]) {
       browser.win.setUrl(path)
+      const placement = 'floating_contact_widget'
+      assert.equal(trackChatHistoryAuthClick({ placement, action: 'order_support_sign_in', method: 'login_page' }), null, path)
+      assert.equal(trackTempGuestSignInMetaContact({ placement, eventId: event.event_id }), false, path)
+      assert.equal(fbq.mock.callCount(), 0, path)
       assert.equal(trackChatHistoryAuthClick('google'), null, path)
       assert.equal(mapWebEventToGa4(event, { href: browser.win.location.href }), null, path)
       adapter.track(event)

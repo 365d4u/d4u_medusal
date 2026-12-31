@@ -47,7 +47,10 @@ function createMemoryStorage() {
   }
 }
 
-function loadContactChannelMenuPanel(trackChatHistoryAuthClick = (_click: unknown) => {}) {
+function loadContactChannelMenuPanel(
+  trackChatHistoryAuthClick = (_click: unknown) => {},
+  trackTempGuestSignInMetaContact = (_input: unknown) => {},
+) {
   const menuSrc = readSrc('components/storefront/ContactChannelMenuPanel.tsx')
   const { outputText } = ts.transpileModule(menuSrc, {
     compilerOptions: {
@@ -103,6 +106,7 @@ function loadContactChannelMenuPanel(trackChatHistoryAuthClick = (_click: unknow
   const behaviors: unknown[] = []
   const mocks: Record<string, unknown> = {
     react: React,
+    '@/lib/tracking/temp-guest-signin-meta': { trackTempGuestSignInMetaContact },
     '@/lib/tracking': {
       registerGuardedLinkClick: (_anchor: unknown, callback: () => void) => guarded.push(callback),
       trackChatHistoryAuthClick,
@@ -317,6 +321,45 @@ describe('Item 1091: Order-Gated Live Chat frontend contract & 3-state UI routin
     )
     assert.equal(readLiveChatAuthHint(storage), false)
     assert.equal(readLiveChatEligibilityHint(storage), null)
+  })
+
+  it('forwards only emitted guest event IDs and still navigates if the temporary helper throws', () => {
+    const sent: unknown[] = []
+    let emitted: { event_id: string } | null = null
+    const { ContactChannelMenuPanel, entries, guarded, contacts, behaviors, setState } =
+      loadContactChannelMenuPanel(() => emitted, input => {
+        sent.push(input)
+        throw new Error('Pixel blocked')
+      })
+    for (const placement of ['floating_contact_widget', 'mobile_chat_drawer', 'pdp_custom_cta', 'high_custom_story_player']) {
+      let navigations = 0
+      const render = () => renderToStaticMarkup(React.createElement(ContactChannelMenuPanel, {
+        id: 'panel', pageType: 'product', trackingPlacement: placement, testIdPrefix: 'test',
+        onNavigateLinkClick: () => { navigations++ },
+      }))
+      setState(true, null)
+      render()
+      const guest = entries.get('test-signin-live-chat')!
+      guest.ref!({})
+      const capture = guarded.pop()!
+      emitted = { event_id: 'capture-id' }
+      capture()
+      emitted = null
+      guest.onClick()
+      capture()
+      guest.onClick()
+      assert.deepEqual(sent.splice(0), [{ eventId: 'capture-id', placement }])
+      emitted = { event_id: 'fallback-id' }
+      guest.onClick()
+      assert.deepEqual(sent.splice(0), [{ eventId: 'fallback-id', placement }])
+      assert.equal(navigations, 3)
+      assert.deepEqual([contacts, behaviors], [[], []])
+      setState(true, { enabled: true, isAuthenticated: true, openLiveChat() {}, preloadLiveChat() {} })
+      render()
+      entries.get('test-channel-live-chat')!.onClick()
+      assert.deepEqual(sent, [])
+      contacts.length = behaviors.length = 0
+    }
   })
 
   it('tracks each guest and eligible entry once without blocking navigation or chat on failure', () => {

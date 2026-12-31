@@ -16,6 +16,7 @@ import { Check, ChevronRight, Copy, Mail } from 'lucide-react'
 import { MessageBubbleIcon } from '@/components/live-chat/ChatIcons'
 import { useContactChannels } from '@/components/contact/ContactChannelsProvider'
 import { useOptionalLiveChat } from '@/components/live-chat/LiveChatProvider'
+import { trackTempGuestSignInMetaContact } from '@/lib/tracking/temp-guest-signin-meta'
 import { recordContactLinkBehavior, trackContact, registerGuardedLinkClick, trackChatHistoryAuthClick, type OrderSupportPlacement } from '@/lib/tracking'
 import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
 import {
@@ -331,9 +332,16 @@ export function ContactChannelMenuPanel({
 
   function trackGuestSignIn() {
     try {
-      trackChatHistoryAuthClick({
+      const emitted = trackChatHistoryAuthClick({
         placement: trackingPlacement, action: 'order_support_sign_in', method: 'login_page',
       })
+      if (emitted) {
+        try {
+          trackTempGuestSignInMetaContact({ eventId: emitted.event_id, placement: trackingPlacement })
+        } catch {
+          // A blocked Pixel must never interrupt sign-in.
+        }
+      }
     } catch {
       // Analytics must never block order support.
     }
