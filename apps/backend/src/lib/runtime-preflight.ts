@@ -3,6 +3,7 @@ import { isIP } from 'node:net'
 import { Pool } from 'pg'
 import type { Connection } from '../modules/customization/store'
 import { accountSmtpKeys, accountSmtpSettings } from './paid-smtp'
+import { registerShutdownHook } from './graceful-shutdown'
 
 const required = [
   'BUSINESS_ENVIRONMENT','DATABASE_URL','REDIS_URL','JWT_SECRET','COOKIE_SECRET','CUSTOMER_AUTH_OTP_SECRET',
@@ -90,11 +91,17 @@ export async function invoiceAuditHealthy(db: Connection) {
 }
 
 let probe: Pool | undefined
+async function closeProbeDatabase() {
+  const current = probe
+  probe = undefined
+  if (current) await current.end().catch(() => {})
+}
 function probeDatabase(env: NodeJS.ProcessEnv) {
   if (!probe) {
     probe = new Pool({connectionString:env.DATABASE_URL,max:2,connectionTimeoutMillis:800,
       query_timeout:1000,statement_timeout:900,idleTimeoutMillis:5000,allowExitOnIdle:true})
     probe.on('error',()=>console.warn('Readiness database unavailable'))
+    registerShutdownHook('runtime-preflight-pg-pool', closeProbeDatabase, { phase: 'resources' })
   }
   return probe
 }

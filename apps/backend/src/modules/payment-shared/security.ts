@@ -1,6 +1,7 @@
 import { decimal } from './money-amount'
 import { seal as encrypt } from '../customer-account/cipher'
 import { isUnifiedInvoiceToken, type CheckoutAction } from '../../shared/contracts'
+import { registerShutdownHook } from '../../lib/graceful-shutdown'
 import { createHash, createHmac, timingSafeEqual } from "node:crypto"
 import { Pool } from "pg"
 
@@ -23,8 +24,16 @@ export function rawPoolMax(env: NodeJS.ProcessEnv = process.env): number {
 }
 
 const pools = new Map<string, Pool>()
+export async function closePaymentPools(): Promise<void> {
+  const entries = [...pools.values()]
+  pools.clear()
+  await Promise.allSettled(entries.map(pool => pool.end().catch(() => {})))
+}
 export function database(url: string): Pool {
-  if (!pools.has(url)) pools.set(url, new Pool({ connectionString: url, max: rawPoolMax() }))
+  if (!pools.has(url)) {
+    pools.set(url, new Pool({ connectionString: url, max: rawPoolMax() }))
+    registerShutdownHook('payment-shared-pg-pools', () => closePaymentPools(), { phase: 'resources' })
+  }
   return pools.get(url)!
 }
 export { decimal }

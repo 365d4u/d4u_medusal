@@ -6,6 +6,7 @@ import { AccountError } from '../modules/customer-account/errors'
 import type { Connection } from '../modules/customization/store'
 import { chatDbPhase, chatFailure, chatPoolError, chatStep } from './chat-diagnostics'
 import { loadChatArchive } from './chat-archive'
+import { registerShutdownHook } from '../lib/graceful-shutdown'
 
 export type ChatAccount = { id: string; email: string; family: string; secret: string; audience?: 'customer' | 'staff-preview' }
 export type ChatSources = {
@@ -19,6 +20,12 @@ export type ChatSources = {
 const pools = new Map<string,Pool>()
 const opening = new WeakMap<Pool,Promise<void>>()
 const unavailable = () => new AccountError(503, 'CHAT_UNAVAILABLE')
+
+export async function closeChatSourcePools(): Promise<void> {
+  const entries = [...pools.values()]
+  pools.clear()
+  await Promise.allSettled(entries.map(pool => pool.end().catch(() => {})))
+}
 
 // Only the authenticated mailbox is sent to the fixed Flow service endpoint.
 export async function flowCrmId(email: string, request: typeof fetch = fetch) {
@@ -77,6 +84,7 @@ function readSource(): Connection {
     })
     pool.on('error', error => chatPoolError('idle',error))
     pools.set(variable,pool)
+    registerShutdownHook('chat-sources-pg-pools', () => closeChatSourcePools(), { phase: 'resources' })
   }
   const reader = pool
   // Overlap a cold TLS handshake with the owner lookup. Do not hold a connection

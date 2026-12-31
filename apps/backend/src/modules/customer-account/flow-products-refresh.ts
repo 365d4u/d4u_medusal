@@ -4,8 +4,14 @@ import { businessEnvironment } from '../payment-shared/environment'
 import type { AccountDatabase } from './database'
 import { refreshEnabled, refreshInterval } from './flow-products-config'
 import { refreshFlowProducts } from './flow-products-write'
+import { closeRedisClient, registerShutdownHook } from '../../lib/graceful-shutdown'
 
 let redis: Redis | undefined
+async function closeFlowRefreshRedis() {
+  const current = redis
+  redis = undefined
+  await closeRedisClient(current)
+}
 async function reserve(key: string, ttl: number) {
   if (!process.env.REDIS_URL?.trim()) return true
   if (!redis) {
@@ -13,6 +19,7 @@ async function reserve(key: string, ttl: number) {
       maxRetriesPerRequest: 1, connectTimeout: 1000, commandTimeout: 1500, autoResendUnfulfilledCommands: false,
     })
     redis.on('error', () => { /* Failed SETs fall back to the local cooldown. */ })
+    registerShutdownHook('flow-products-refresh-redis', closeFlowRefreshRedis, { phase: 'resources' })
   }
   return (await redis.set(key, '1', 'PX', ttl, 'NX')) === 'OK'
 }

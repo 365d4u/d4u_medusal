@@ -6,6 +6,7 @@ import { renderAccountEmail } from '../lib/account-email-template'
 import { accountSmtpSettings } from '../lib/paid-smtp'
 import { AccountError } from '../modules/customer-account/errors'
 import type { OtpSender } from '../modules/customer-account/otp'
+import { registerShutdownHook } from '../lib/graceful-shutdown'
 
 type Settings = NonNullable<ReturnType<typeof accountSmtpSettings>>
 type Pool = { key: string; transport: ReturnType<typeof createPool>; active: number }
@@ -41,6 +42,12 @@ function retire(pool = cached) {
   cached = undefined
   // Closing a shared pool immediately would also fail unrelated queued mail.
   if (!pool.active) pool.transport.close()
+}
+
+export function closeAccountEmailTransporter() {
+  const current = cached
+  cached = undefined
+  if (current) current.transport.close()
 }
 
 export function resetAccountEmailTransporterForTests() {
@@ -94,7 +101,10 @@ export function accountMailer(): OtpSender {
         if(!message)return Promise.reject(unavailable())
         if (cached?.key !== key) retire()
         reused = !!cached
-        cached ??= { key, transport: createPool(settings), active: 0 }
+        if (!cached) {
+          cached = { key, transport: createPool(settings), active: 0 }
+          registerShutdownHook('account-email-smtp', () => closeAccountEmailTransporter(), { phase: 'resources' })
+        }
         pool = cached
         pool.active++
         if (signal.aborted || Date.now() >= deadline) throw unavailable()

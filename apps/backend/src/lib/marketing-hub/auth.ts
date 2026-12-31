@@ -9,6 +9,7 @@ import { readDirectory, effective } from '../../modules/staff-iam/access'
 import { iamConfig } from '../../modules/staff-iam/config'
 import { pool } from '../../modules/staff-iam/store'
 import { auditName } from '../../modules/staff-iam/audit-actor'
+import { closeRedisClient, registerShutdownHook } from '../graceful-shutdown'
 
 export const hubPath = /^\/admin\/marketing-hub(?:\/.*)?$/i
 export type HubActor = Pick<MarketingHubHeaders,'actor_mode'|'ai_task_id'|'request_id'> & {
@@ -18,6 +19,11 @@ const principals = new WeakMap<object,HubActor>()
 export const hubActor = (req:object)=>principals.get(req)
 
 let redis:Redis|undefined
+async function closeMarketingHubRedis() {
+  const current = redis
+  redis = undefined
+  await closeRedisClient(current)
+}
 async function reserve(key:string,ttl:number) {
   if (!process.env.REDIS_URL?.trim()) throw Error()
   if (!redis) {
@@ -25,6 +31,7 @@ async function reserve(key:string,ttl:number) {
       maxRetriesPerRequest:1,commandTimeout:2500,connectTimeout:1500,autoResendUnfulfilledCommands:false,
     })
     redis.on('error',()=>{ /* fail closed in the request */ })
+    registerShutdownHook('marketing-hub-redis', closeMarketingHubRedis, { phase: 'resources' })
   }
   const result = await redis.call('SET',key,'1','NX','EX',ttl)
   if (result!==null && result!=='OK') throw Error()

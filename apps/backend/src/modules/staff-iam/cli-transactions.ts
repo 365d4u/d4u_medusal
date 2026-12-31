@@ -1,4 +1,5 @@
 import { Redis } from 'ioredis'
+import { closeRedisClient, registerShutdownHook } from '../../lib/graceful-shutdown'
 
 // A browser may claim a pending login once. Keep the original deadline on claim,
 // replace it only on completion, and atomically consume an exact terminal record.
@@ -9,12 +10,18 @@ export type CliTransaction = { proof: string } & (
 )
 const memory = new Map<string, { value: string; expires: number }>()
 let connection: Redis | undefined
+async function closeCliRedis() {
+  const current = connection
+  connection = undefined
+  await closeRedisClient(current)
+}
 function redis() {
   if (process.env.NODE_ENV === 'test' || process.env.NODE_TEST_CONTEXT) return
   if (!process.env.REDIS_URL) throw new Error('IAM CLI login requires Redis')
   if (!connection) {
     connection = new Redis(process.env.REDIS_URL, { maxRetriesPerRequest: 1, commandTimeout: 3000 })
     connection.on('error', () => { /* Commands fail closed via the IAM endpoint wrapper. */ })
+    registerShutdownHook('staff-iam-cli-redis', closeCliRedis, { phase: 'resources' })
   }
   return connection
 }

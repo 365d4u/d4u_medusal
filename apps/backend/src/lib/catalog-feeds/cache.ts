@@ -5,6 +5,7 @@ import { gzip, gunzip } from 'node:zlib'
 import { CATALOG_FEED_PLATFORMS, type CatalogFeedPlatform } from '../../shared/contracts'
 import { generate, type Snapshot } from './generate'
 import { feedOrigin } from './project'
+import { closeRedisClient, registerShutdownHook } from '../graceful-shutdown'
 
 const compress = promisify(gzip), decompress = promisify(gunzip)
 const redisTtl = 900, memoryTtl = 60
@@ -15,12 +16,18 @@ const targets = CATALOG_FEED_PLATFORMS.flatMap(platform=>
   (platform==='google' ? [false] : [false,true]).map(custom=>({platform,custom})))
 
 let client:Redis|undefined
+export async function closeCatalogFeedsRedis(): Promise<void> {
+  const current = client
+  client = undefined
+  await closeRedisClient(current)
+}
 function redis() {
   const url = process.env.REDIS_URL?.trim()
   if (!url) return
   if (!client) {
     client = new Redis(url,{maxRetriesPerRequest:1,connectTimeout:1000,commandTimeout:2500,autoResendUnfulfilledCommands:false})
     client.on('error',()=>{ /* Fall back to a bounded process-local cache. */ })
+    registerShutdownHook('catalog-feeds-redis', () => closeCatalogFeedsRedis(), { phase: 'resources' })
   }
   return client
 }

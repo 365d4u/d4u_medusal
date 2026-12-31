@@ -1,11 +1,21 @@
 import { Pool } from 'pg'
 import type { StaffAuditLog } from '../../shared/contracts'
+import { registerShutdownHook } from '../../lib/graceful-shutdown'
 
 let writer: Pool | undefined
+async function closeAuditQueue() {
+  await auditQueue.flush()
+  const current = writer
+  writer = undefined
+  if (current) await current.end().catch(() => {})
+}
 async function insert(batch: StaffAuditLog[]) {
-  writer ??= new Pool({ connectionString: process.env.DATABASE_URL, max: 1,
-    connectionTimeoutMillis: 1500, statement_timeout: 2000, query_timeout: 3000,
-    allowExitOnIdle: true }).on('error', () => console.error('staff audit connection failed'))
+  if (!writer) {
+    writer = new Pool({ connectionString: process.env.DATABASE_URL, max: 1,
+      connectionTimeoutMillis: 1500, statement_timeout: 2000, query_timeout: 3000,
+      allowExitOnIdle: true }).on('error', () => console.error('staff audit connection failed'))
+    registerShutdownHook('staff-iam-audit-queue', closeAuditQueue, { phase: 'resources' })
+  }
   await writer.query(`INSERT INTO public.d4u_staff_audit_log
     SELECT * FROM jsonb_populate_recordset(NULL::public.d4u_staff_audit_log,$1::jsonb)
     ON CONFLICT (id) DO NOTHING`, [JSON.stringify(batch)])
@@ -56,3 +66,4 @@ export class AuditQueue {
   }
 }
 export const auditQueue = new AuditQueue()
+registerShutdownHook('staff-iam-audit-queue', closeAuditQueue, { phase: 'resources' })

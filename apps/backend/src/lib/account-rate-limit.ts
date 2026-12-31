@@ -4,6 +4,7 @@ export { accountIp } from './client-ip'
 import { Redis } from 'ioredis'
 import type { MedusaRequest } from '@medusajs/framework/http'
 import { AccountError } from '../modules/customer-account/errors'
+import { closeRedisClient, registerShutdownHook } from './graceful-shutdown'
 
 type Bucket = [key: string, max: number, windowMs?: number]
 export function accountLimiter(maxKeys = 32_768, clock = Date.now) {
@@ -55,11 +56,22 @@ type Counter = (script: string, n: number, ...args: string[]) => Promise<unknown
 function redisCounter(url: string): Counter {
   let connection: Promise<Redis> | undefined
   let retryAt = 0
+  async function close() {
+    const current = connection
+    connection = undefined
+    if (!current) return
+    const client = await current.catch(() => undefined)
+    await closeRedisClient(client)
+  }
   async function connect() {
     const client = new Redis(url,{ lazyConnect:true,enableOfflineQueue:false,maxRetriesPerRequest:0,
       retryStrategy:() => null,connectTimeout:500,commandTimeout:500 })
     client.on('error',() => { /* No connection details in logs. */ })
-    try { await client.connect(); return client }
+    registerShutdownHook('account-rate-limit-redis', close, { phase: 'resources' })
+    try {
+      await client.connect()
+      return client
+    }
     catch (error) { client.disconnect(); throw error }
   }
   return async (lua,n,...args) => {

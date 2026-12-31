@@ -2,6 +2,7 @@ import { Redis } from 'ioredis'
 import { businessEnvironment } from '../modules/payment-shared/environment'
 import { sha256 } from '../modules/payment-shared/security'
 import type { IamConfig } from '../modules/staff-iam/config'
+import { closeRedisClient, registerShutdownHook } from './graceful-shutdown'
 
 const consume = `
   local value = redis.call('GET', KEYS[1])
@@ -14,6 +15,11 @@ const rateLimit = `
   return n`
 
 let connection: Redis | undefined
+async function closeConnection() {
+  const current = connection
+  connection = undefined
+  await closeRedisClient(current)
+}
 function redis() {
   if (!process.env.REDIS_URL?.trim()) throw new Error('Preview storage unavailable')
   if (!connection) {
@@ -21,6 +27,7 @@ function redis() {
       maxRetriesPerRequest: 1, commandTimeout: 2500, connectTimeout: 1500, autoResendUnfulfilledCommands: false,
     })
     connection.on('error', () => { /* Commands fail closed at the HTTP boundary. */ })
+    registerShutdownHook('storefront-preview-redis', closeConnection, { phase: 'resources' })
   }
   return connection
 }

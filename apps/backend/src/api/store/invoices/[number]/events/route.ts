@@ -1,4 +1,5 @@
 import type { MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
+import { isShuttingDown, registerSseConnection } from '../../../../../lib/graceful-shutdown'
 import { subscribeToInvoicePayment } from '../../../../../lib/invoice-payment-events'
 import { database } from '../../../../../modules/payment-shared/security'
 import { invoiceProtection } from '../../../../../lib/invoice-payment-protection'
@@ -8,9 +9,16 @@ import { invoiceOrderSnapshot, invoiceRecord } from '../../../../../lib/invoices
 export const AUTHENTICATE = false
 
 export async function GET(req: MedusaRequest, res: MedusaResponse) {
+  if (res.destroyed || isShuttingDown()) {
+    if (!res.destroyed && !res.writableEnded) res.status(503).end()
+    return
+  }
   const key = String(req.headers['x-invoice-key'] || '')
   const record = await invoiceRecord(req.params.number, key)
-  if (res.destroyed) return
+  if (res.destroyed || isShuttingDown()) {
+    if (!res.destroyed && !res.writableEnded) res.status(503).end()
+    return
+  }
 
   res.set({
     'Content-Type': 'text/event-stream',
@@ -21,26 +29,42 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
   res.write('retry: 3000\n\n')
 
   let unsubscribe: (() => void) | undefined
+  let unregisterSse: (() => void) | undefined
   let version: string | undefined
   let lastStatus: string | undefined
   let pending = Promise.resolve()
-  const closed = () => res.destroyed || res.writableEnded
-  const end = () => { if (!closed()) res.end() }
+  let cleaned = false
+  const closed = () => res.destroyed || res.writableEnded || isShuttingDown()
+  const cleanup = () => {
+    if (cleaned) return
+    cleaned = true
+    clearInterval(heartbeat)
+    unsubscribe?.()
+    unsubscribe = undefined
+  }
+  const end = () => {
+    cleanup()
+    unregisterSse?.()
+    if (!res.destroyed && !res.writableEnded) res.end()
+  }
   const heartbeat = setInterval(() => {
-    if (closed()) return
+    if (closed()) return end()
     if (!res.write(': keep-alive\n\n')) return end()
     // Reconcile even when the database has no notification triggers.
     sendStatus()
   }, 15000)
+  heartbeat.unref?.()
+  unregisterSse = registerSseConnection(res, cleanup)
   res.once('close', () => {
-    clearInterval(heartbeat)
-    unsubscribe?.()
+    unregisterSse?.()
+    cleanup()
   })
 
   const sendStatus = () => {
     pending = pending.then(async () => {
       if (closed()) return
       const current = await invoiceRecord(req.params.number, key)
+      if (closed()) return
       const db = database(process.env.DATABASE_URL!)
       // xmin changes even if another writer leaves updated_at untouched.
       // Read only indexed rows and version stamps on idle heartbeats.
@@ -53,6 +77,7 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
         LEFT JOIN d4u_content_record legacy ON legacy.key=$3 AND legacy.deleted_at IS NULL
         WHERE o.id=$1 AND o.deleted_at IS NULL ORDER BY s.id`,[current.order_id,current.payment_collection_id,
           current.created_by==='api:woo-bill'?'order:'+current.display_id:null])
+      if (closed()) return
       const protection = await invoiceProtection(db,current.order_id)
       const next = JSON.stringify([protection.status,current.payment_version,current.payment_provider,current.amount,
         current.installment_return_session_id,current.klarna_return_session_id,rows])
@@ -74,7 +99,7 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
       changed: sendStatus,
       disconnected: end,
     })
-    if (closed()) unsubscribe()
+    if (closed()) end()
     // Subscribe before reading the current state so a capture is covered even during reconnect.
     else sendStatus()
   } catch {
