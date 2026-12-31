@@ -382,6 +382,14 @@ const nextConfig: NextConfig = {
         headers: privateInvoicePayHeaders,
       },
       {
+        source: '/payment/return',
+        headers: privateInvoicePayHeaders,
+      },
+      {
+        source: '/payment/return/:path*',
+        headers: privateInvoicePayHeaders,
+      },
+      {
         source: '/share-collection',
         headers: privateStorefrontHeaders,
       },

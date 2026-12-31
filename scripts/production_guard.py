@@ -13,7 +13,7 @@ if __package__:
 else:
     from production_inventory import MARKER, NEXT, content_digest, fingerprint, measure
 
-APPS = ("backend", "web", "admin", "storefront")
+APPS = ("backend", "web", "admin")
 
 
 def require(ok, message):
@@ -78,9 +78,7 @@ def required_targets(commits, commit, verify_only=False):
         base = commits[app]
         require(re.fullmatch("[a-f0-9]{40}", base), "Unknown component commit")
         git("merge-base", "--is-ancestor", base, commit)
-        paths = ["apps/" + app]
-        if app != "storefront":
-            paths.append("packages/contracts")
+        paths = ["apps/" + app, "packages/contracts"]
         if app == "backend":
             paths.append("packages/customization-core")
         files = git("diff", "--no-renames", "--name-only", "-z", base, commit, "--", *paths)
@@ -88,8 +86,6 @@ def required_targets(commits, commit, verify_only=False):
             continue
         migrations.update(name for name in files.split("\0")
                           if "/migrations/" in name.lower() or name.lower().endswith(".sql"))
-        if app == "storefront":
-            require(verify_only, "Compatibility service changes require separate review")
         targets.append(app)
     if migrations:
         print("::warning::Review migrations separately. This workflow does not run migrations or backfills.")
@@ -142,8 +138,6 @@ def verify(phase):
             require(git_sources(app, info["commit"]) == info["source"], "Production source and Git differ")
             print("Verified", app, info["commit"])
         commits = {app: info["commit"] for app, info in services.items()}
-        # This read-only legacy service is never packaged or restarted by this workflow.
-        commits["storefront"] = "9bb87692a831ba55e279f8e0dcee3ce9cb55c6a5"
         require(required_targets(commits, commit, targets == "verify") == targets,
                 "Targets differ from the live-to-main diff")
     else:

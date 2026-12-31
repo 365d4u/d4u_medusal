@@ -1,5 +1,21 @@
 # 正式服务器部署
 
+## 2026-12-31 退役旧 Express 前台 `d4u-medusa-storefront`（`:8100`，Step 1A）
+
+`165` 上冻结的旧 `d4u-medusa-storefront`（`127.0.0.1:8100`）已从生产反代与部署守卫中清退；`apps/storefront` 目录代码暂留，便于随时回滚。CRM 自动开单（`/wp-json/cus365d/v1/auto_create_order`、`get_order_status`）与 Woo Mobile App（`deploy/domains/www-woo-mobile.inc`）契约保持 100% 不变。
+
+- **`www.365d4u.com` 收口**：`location = /health`、`location ^~ /payit/`（含 `/payit/<id>/<key>/thank-you`）、`location ^~ /checkout/order-pay/`、`location ^~ /payment/return` 全部由 `d4u_medusa_web`（`apps/web`）承接；清理残留的 `= /api/collection`、`^~ /assets/`、`^~ /invoices/`、`^~ /api/staff/`、`= /api/staff/login`、`^~ /api/invoices/`（其中 `^~ /api/invoices/` 以静默 `404` 拒绝，避免密钥写入日志）。
+- **`madmin.365d4u.com` 收口**：`/app/invoices`、`/app/invoices/`、`/invoices`、`^~ /invoices/` 统一 `302` 跳转 `/app/payment-bills`（兼容老书签）；移除原指向 `:8100` 的 `^~ /assets/`、`^~ /api/staff/`、`= /api/staff/login`、`^~ /api/invoices/`、`^~ /api/staff/feishu/`；保留 `/app*`、`/app/preview/landing/`、`/app/preview/category/`、`/app/api/auth/login` 及 365D IAM `/auth/staff/iam/*` 链路不变。
+- **部署守卫收口**：`scripts/production_inventory.py` 仅校验 `d4u-medusa-backend`、`d4u-medusa-admin`、`d4u-medusa-web@3001`/`@3011`；`scripts/production_guard.py` 仅追踪 `("backend", "web", "admin")`。
+
+### Step 1A 生产切换与 1 秒回滚步骤
+
+1. **前置确认**：先合入 `main` 并通过 Actions `targets=web` 部署新版 `apps/web`（使 `/health`、`/payment/return`、`/payit/<id>/<key>/thank-you` 提前就绪）；在 `165` 核实 `apps/backend/.env` 中 `UNIFIED_PAYMENT_INVOICE_ENABLED=true`。
+2. **备份与更新 Nginx**：备份当前 `www.365d4u.com` 与 `madmin.365d4u.com` vhost 配置至 `/data/d4u_medusal/shared/backups/retire-8100-<ts>/`；按本仓 `deploy/domains/madmin.365d4u.com.conf` 与 `scripts/configure-nginx.py` 规则移除全部 14 条 `:8100` 反代，执行 `nginx -t && systemctl reload nginx`。
+3. **公网验收**：抽检 `https://www.365d4u.com/health`（200 JSON `{"storefront":"ok","backend":"ok"}`）、`GET /payit/<id>/<key>`、`GET /payit/<id>/<key>/thank-you`、`GET /checkout/order-pay/<id>/?pay_for_order=true&key=...`、`GET/POST /payment/return/`（303）、`https://madmin.365d4u.com/app/invoices` 与 `/invoices/new/`（302 -> `/app/payment-bills`），以及 CRM/Woo Mobile 路径正常。
+4. **停服释放内存**：确认无误后执行 `systemctl disable --now d4u-medusa-storefront`，检查 `free -m` / `/proc/meminfo` `MemAvailable` 增量（预计释放 ~64 MiB）并运行 Actions `targets=verify` 确认部署守卫绿灯。
+5. **1 秒回滚**：如发现任何异常，执行 `systemctl enable --now d4u-medusa-storefront`，还原备份的 `www`/`madmin` Nginx 配置并执行 `nginx -t && systemctl reload nginx` 即可立即恢复。
+
 ## 2026-12-30 生产域名退役
 
 `medusa.365d4u.com` 已下线。后端公网路由及 PayPal、CRM 回调统一使用 `www.365d4u.com`，内部路由仅放行白名单中的 69 服务器。运营台及 IAM/CLI 使用 `madmin.365d4u.com`。下方历史记录中的旧域名不再适用。
@@ -135,7 +151,7 @@ SMTP 认证及生产 order_paid 队列只读连通性验证通过；新订单仍
 - WordPress Nginx 原配置只读备份：本地 `.private/production-original-nginx.conf`。
 - 旧环境的完整暂存入口为 `scripts/deploy-production.py --stage-full`，只在单独准备新环境时使用。初次对账脚本为 `scripts/finalize-production.cjs`。日常发布按本页开头的增量流程处理。
 
-查看运行状态：`systemctl status d4u-medusa-backend d4u-medusa-storefront d4u-medusa-redis`。业务日志用对应 unit 的 `journalctl` 查看。如需发布，按本文顶部的 Biz 与 GitHub Actions 流程操作。
+查看运行状态：`systemctl status d4u-medusa-backend d4u-medusa-admin d4u-medusa-web@3001 d4u-medusa-web@3011 d4u-medusa-redis`（`d4u-medusa-storefront` 已于 2026-12-31 退役）。业务日志用对应 unit 的 `journalctl` 查看。如需发布，按本文顶部的 Biz 与 GitHub Actions 流程操作。
 
 ## 后台飞书登录（2026-12-08）
 

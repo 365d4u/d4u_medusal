@@ -119,13 +119,13 @@ def release(path):
 
 def inspect(candidate=None):
     before = LINK.resolve(strict=True)
-    units = ["d4u-medusa-" + name for name in ["backend", "admin", "storefront", "web@3001", "web@3011"]]
+    units = ["d4u-medusa-" + name for name in ["backend", "admin", "web@3001", "web@3011"]]
     states = subprocess.run(["systemctl", "is-active", *units], capture_output=True, text=True,
                             timeout=8).stdout.splitlines()
-    require(states[:3] == ["active"] * 3 and sorted(states[3:]) == ["active", "inactive"],
+    require(states[:2] == ["active"] * 2 and sorted(states[2:]) == ["active", "inactive"],
             "Verify the running services and active web slot")
     current = release(before)
-    current["web_slot"] = 3001 if states[3] == "active" else 3011
+    current["web_slot"] = 3001 if states[2] == "active" else 3011
     if candidate:
         require(TAG.fullmatch(candidate) and candidate != before.name, "Invalid candidate")
         current["candidate"] = release(ROOT / candidate)

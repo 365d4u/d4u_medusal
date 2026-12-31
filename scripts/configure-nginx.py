@@ -221,8 +221,9 @@ def render_test_config(current):
 def render_production_config(host='www.365d4u.com'):
     if not re.fullmatch(r'[a-z0-9.-]+', host):
         raise ValueError('Invalid production host')
-    # Keep only the old public invoice page, its API, payment return and the
-    # exact static dependencies in renderInvoicePayment. No staff bridge/shop.
+    # Legacy Express storefront (:8100) is retired in production. Route public
+    # invoice, order-pay, payment-return and health endpoints to apps/web (:3001)
+    # and close retired /api/invoices/ quietly without logging secrets.
     base = conf.replace('    add_header X-Robots-Tag "noindex, nofollow" always;\n','')
     base = re.sub(r'^    location = /app/invoices.*?\n', '', base, flags=re.M)
     def replace_legacy(match):
@@ -233,12 +234,15 @@ def render_production_config(host='www.365d4u.com'):
             return block.replace(':8100;', ':3001;')
         if 'payit|checkout/order-pay|api/invoices' not in block:
             return ''
-        routes = ('^~ /payit/', '^~ /checkout/order-pay/', '^~ /api/invoices/',
-                  ASSETS)
-        body = block.split('\n', 1)[1]
-        assets = re.sub(r'^        limit_req[^\n]+\n', '', body, flags=re.M)
-        return ''.join('    location ' + route + ' {\n' + private_logs +
-                       (assets if route.startswith('~ ^/assets/') else body) for route in routes)
+        routes = ('^~ /payit/', '^~ /checkout/order-pay/', '^~ /payment/return')
+        body = block.split('\n', 1)[1].replace(':8100;', ':3001;')
+        retired_api = (
+            '    location ^~ /api/invoices/ {\n'
+            + private_logs
+            + '        return 404;\n'
+            + '    }\n'
+        )
+        return ''.join('    location ' + route + ' {\n' + private_logs + body for route in routes) + retired_api
     base = re.sub(r'^    location [^\n]+ \{\n.*?^    \}\n', replace_legacy, base, flags=re.M | re.S)
     base = base.replace('    location ^~ /store/invoices/ {\n', '    location ^~ /store/invoices/ {\n' + private_logs)
     base = base.replace('    location = /admin {', '    location = /ready { return 404; }\n    location = /admin {')
@@ -255,7 +259,9 @@ private_logs = '        access_log off;\n        error_log /dev/null crit;\n'
 def _render(port, template, production):
     routes = ('^~ /_next/', '= /pay', '^~ /pay/', '^~ /account', '^~ /account/api/')
     routes += ('^~ /checkout/callback',)
-    if not production:
+    if production:
+        routes += ('= /health',)
+    else:
         routes = tuple('= /account' if r == '^~ /account' else r for r in routes)
         routes += ('^~ /account/', ASSETS, '= /health', '^~ /auth/staff/iam/',
                    '= /auth/session', '= /auth/session/', '= /auth/token/refresh', '= /auth/token/refresh/')
@@ -264,7 +270,7 @@ def _render(port, template, production):
         upstream = port
         if '/auth/' in route:
             upstream = 9055
-        if route in (ASSETS, '= /health'):
+        if not production and route in (ASSETS, '= /health'):
             upstream = 8100
         access = private_logs if '/auth/' in route or route == ASSETS else ''
         if route in ('^~ /pay/', '^~ /checkout/callback'):
@@ -352,7 +358,10 @@ map "$d4u_crm_key_nonempty:$request_method:$request_uri" $d4u_crm_outside_api {
 '''
     name = '    server_name testmedusa.365d4u.com;\n'
     if production:
-        private_redirect = private_redirect.replace('pay|store/payment-cards', 'pay|payit|store/payment-cards|store/invoices|api/invoices|checkout/order-pay|checkout/callback')
+        private_redirect = private_redirect.replace(
+            'pay|store/payment-cards',
+            'pay|payit|payment/return|store/payment-cards|store/invoices|api/invoices|checkout/order-pay|checkout/callback'
+        )
         private_redirect = private_redirect.replace(')/ {', ')(/|$) {')
     else:
         private_redirect = private_redirect.replace(

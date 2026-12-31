@@ -18,7 +18,9 @@ export default {
       // The production proxy redirects /cart to /cart/. Serve that URL without redirecting back.
       '/cart/$',
       '/payit/[^/]+/[^/]+/$',
+      '/payit/[^/]+/[^/]+/thank-you/$',
       '/checkout/order-pay/[^/]+/$',
+      '/payment/return/$',
       '/pay/irt_[a-z0-9]{1,11}[.][0-9]{10}[.][a-z0-9_-]{24}/$',
       '/pay/inv_[a-z0-9]{1,11}[.][a-z0-9_-]{24}/$',
       '/semi-custom/$',
