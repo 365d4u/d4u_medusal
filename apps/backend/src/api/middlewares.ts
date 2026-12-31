@@ -243,6 +243,7 @@ export default defineMiddlewares({
   { matcher: '/admin/catalog-cli/landing/*', method: 'POST', bodyParser: { sizeLimit: '128kb' } },
   { matcher: '/admin/landing-preview/handoff', method: 'POST', bodyParser: { sizeLimit: '2kb' } },
   { matcher: '/admin/catalog-cli/media/*', method: 'POST', bodyParser: { sizeLimit: '4kb' } },
+  { matcher: '/admin/catalog-cli/banners/media/*', method: 'POST', bodyParser: { sizeLimit: '4kb' } },
   { matcher: '/admin/catalog-cli/reviews/media/*', method: 'POST', bodyParser: { sizeLimit: '4kb' } },
   { matcher: '/admin/catalog-cli/daily/media/*', method: 'POST', bodyParser: { sizeLimit: '4kb' } },
   { matcher: /^\/admin\/unified-orders(?:\/|$)/i, middlewares: [privateAccountHeaders] },

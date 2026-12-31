@@ -5,6 +5,7 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { AdminApiError } from '../../src/lib/api-client'
 import {
+  bannerPreviewSrc,
   buildHomeBannersSavePayload,
   createEmptyBannerDraft,
   extractHomepageBannersFromValue,
@@ -28,6 +29,29 @@ import {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const ADMIN_SRC = path.resolve(__dirname, '../../src')
+
+test('Banner preview resolves legacy artwork against the storefront and preserves saved paths', t => {
+  const old = process.env.NEXT_PUBLIC_STOREFRONT_URL
+  t.after(() => {
+    if (old === undefined) delete process.env.NEXT_PUBLIC_STOREFRONT_URL
+    else process.env.NEXT_PUBLIC_STOREFRONT_URL = old
+  })
+  delete process.env.NEXT_PUBLIC_STOREFRONT_URL
+  const legacy = '/images/hero.webp?v=2'
+  const cdn = 'https://img.3654u.top/c365/medusa/banner-mobile.webp'
+  const drafts = extractHomepageBannersFromValue({ slides: [
+    { id: 'hero', pc_image_url: legacy, mobile_image_url: cdn },
+  ] })
+  assert.equal(bannerPreviewSrc(drafts[0].pcImageUrl), 'https://www.365d4u.com' + legacy)
+  process.env.NEXT_PUBLIC_STOREFRONT_URL = 'https://store.example///'
+  assert.equal(bannerPreviewSrc(drafts[0].pcImageUrl), 'https://store.example' + legacy)
+  assert.equal(bannerPreviewSrc(drafts[0].mobileImageUrl), cdn)
+  assert.equal(bannerPreviewSrc('//example.org/images/hero.jpg'), '//example.org/images/hero.jpg')
+  const saved = validateAndSerializeHomeBanners(drafts, 'zh-CN')
+  assert.ok(saved.ok)
+  assert.equal(saved.slides[0].pc_image_url, legacy)
+  assert.equal(saved.slides[0].mobile_image_url, cdn)
+})
 
 test('Item 1095 Admin: Beijing (UTC+8) <-> UTC ISO Z <-> America/New_York (EST/EDT) timezone conversions', () => {
   // Winter (EST = UTC-5, 13h behind Beijing): 2027-01-01 09:30 Beijing = 2027-01-01T01:30:00.000Z = 2026-12-31 20:30 EST

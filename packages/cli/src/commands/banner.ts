@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { HomepageHeroSlidesSchema, resolveHomepageHeroSlideStatus, type HomepageHeroSlide } from '../../../contracts/src/homepage-banners'
+import { HomepageHeroSlideSchema, HomepageHeroSlidesSchema, resolveHomepageHeroSlideStatus, type HomepageHeroSlide } from '../../../contracts/src/homepage-banners'
+import { bannerSlots, prepareBannerFile, uploadBannerFiles, type BannerMedia, type BannerSlot } from '../media/banner'
 import { api, output } from '../runtime'
 
 const fields = {
@@ -7,12 +8,15 @@ const fields = {
   video: 'video_url', 'pc-video': 'pc_video_url', 'mobile-video': 'mobile_video_url',
   link: 'link_url', 'click-action': 'click_action', alt: 'alt', eyebrow: 'eyebrow',
   title: 'title', subtitle: 'subtitle', cta: 'cta_label',
-}
+} as const
+const slots = Object.keys(bannerSlots) as BannerSlot[]
+const files = [...slots.map(slot => slot + '-file'), 'no-compress']
 const write = ['dry-run', 'revision']
 const dates = ['starts-at', 'ends-at']
 const schedule = [...dates, 'clear-start', 'clear-end']
-const edit = [...write, ...Object.keys(fields), 'enabled', 'live-sale', 'position']
+const edit = [...write, ...files, ...Object.keys(fields), 'enabled', 'live-sale', 'position']
 export const bannerFlags = {
+  'banner upload': [...files, 'dry-run'],
   'banner list': [], 'banner add': [...edit, ...dates], 'banner update': [...edit, ...schedule],
   'banner schedule': [...write, ...schedule], 'banner enable': write, 'banner disable': write,
   'banner reorder': write, 'banner remove': write,
@@ -37,15 +41,17 @@ function times(utc?: string | null) {
   return { utc, beijing: format('Asia/Shanghai'), new_york: format('America/New_York') }
 }
 
-function display(snapshot: Snapshot, dry_run = false) {
+function display(snapshot: Snapshot, dry_run = false, media: BannerMedia[] = []) {
   const slides = snapshot.slides.map((s, i) => ({
     ...s, position: i + 1, status: resolveHomepageHeroSlideStatus(s, Date.parse(snapshot.server_now)),
     start: times(s.starts_at), end: times(s.ends_at),
   }))
   const label = (time: ReturnType<typeof times>) => time
     ? time.utc + ' / 北京 ' + time.beijing + ' / America/New_York ' + time.new_york : '—'
-  output({ ...snapshot, slides, dry_run }, () => {
+  output({ ...snapshot, slides, dry_run, ...(media.length && { media }) }, () => {
     console.log(dry_run ? 'DRY RUN' : 'Homepage', 'revision', snapshot.revision, 'server_now', snapshot.server_now)
+    for (const item of media) console.log(item.slot, item.url, item.strategy,
+      item.before_bytes, '->', item.after_bytes, 'bytes', item.width + 'x' + item.height)
     for (const s of slides) {
       console.log(s.position, s.id, s.status, 'enabled=' + s.enabled, s.click_action, s.link_url ?? '',
         s.pc_image_url || s.image_url || '—', s.mobile_image_url || '—')
@@ -55,7 +61,17 @@ function display(snapshot: Snapshot, dry_run = false) {
 }
 
 export async function bannerCommand(action: string, args: string[], options: Options) {
-  if (args.length !== (['list', 'add'].includes(action) ? 0 : 1)) throw new Error('Check banner arguments')
+  if (args.length !== (['list', 'add', 'upload'].includes(action) ? 0 : 1)) throw new Error('Check banner arguments')
+  const local = slots.flatMap(slot => {
+    const flag = slot + '-file'
+    const path = options[flag]
+    if (path === undefined) return []
+    if (typeof path !== 'string' || !path.trim()) throw new Error('--' + flag + ' requires a file path')
+    const url = bannerSlots[slot]
+    if (options[url] !== undefined) throw new Error('--' + flag + ' and --' + url + ' are mutually exclusive')
+    return [{ slot, path }]
+  })
+  if (!local.length && (action === 'upload' || options['no-compress'])) throw new Error('Provide a local banner file')
   const patch: Record<string, unknown> = {}
   for (const [flag, key] of Object.entries(fields)) {
     const value = options[flag]
@@ -75,13 +91,29 @@ export async function bannerCommand(action: string, args: string[], options: Opt
     if (value !== undefined && clear) throw new Error('Conflicting ' + name + ' options')
     if (clear || value !== undefined) patch[name + 's_at'] = clear ? null : parseTime(String(value))
   }
-  if (action === 'add' && !Object.entries(patch).some(([k,v]) => /(?:image|video)_url$/.test(k) && v))
-    throw new Error('Provide a banner image or video URL')
-  if (['update', 'schedule'].includes(action) && !Object.keys(patch).length && options.position === undefined)
+  if (action === 'add' && !local.length && !Object.entries(patch).some(([k,v]) => /(?:image|video)_url$/.test(k) && v))
+    throw new Error('Provide a banner image or video file or URL')
+  if (['update', 'schedule'].includes(action) && !local.length && !Object.keys(patch).length && options.position === undefined)
     throw new Error('Provide changes')
   if (action === 'enable' || action === 'disable') patch.enabled = action === 'enable'
 
+  // Finish every local encode before the first PUT. File previews also work without a login.
+  const prepared = []
+  for (const { slot, path } of local) prepared.push(await prepareBannerFile(slot, path, !!options['no-compress']))
+  if (prepared.length && options['dry-run']) {
+    const media = prepared.map(file => file.info)
+    if (action === 'upload') return output({ dry_run: true, media })
+    if (options.position !== undefined && !/^[1-9]\d*$/.test(String(options.position)))
+      throw new Error('Invalid --position (1-based)')
+    // An update can inherit its link from the current slide. Validate the merged slide on the live run.
+    const preview = HomepageHeroSlideSchema.parse({ id: args[0] ?? 'new', ...patch,
+      ...(action === 'update' && options['click-action'] === 'link' && options.link === undefined && { click_action: undefined }) })
+    return output({ dry_run: true, action, id: args[0], revision: options.revision, position: options.position,
+      patch, start: times(preview.starts_at), end: times(preview.ends_at), media })
+  }
   const client = api()
+  if (action === 'upload') return output({ dry_run: false, media: await uploadBannerFiles(client, prepared) })
+  let media: BannerMedia[] = []
   // Read the exact values for read-modify-write. The generic read projection strips URL query strings.
   const current = await client.request<Snapshot>('banners')
   if (!current.revision || !Number.isFinite(Date.parse(current.server_now))) throw new Error('Invalid banner snapshot')
@@ -104,9 +136,14 @@ export async function bannerCommand(action: string, args: string[], options: Opt
         throw new Error('Invalid --position (1-based)')
       const next: Record<string, unknown> = { ...(old ?? { id: 'hero_' + randomUUID() }), ...patch }
       if (options.link !== undefined && options['click-action'] === undefined) delete next.click_action
-      slides.splice(Number(position) - 1, 0, HomepageHeroSlidesSchema.parse([next])[0])
+      const slide = HomepageHeroSlideSchema.parse(next)
+      if (prepared.length) {
+        media = await uploadBannerFiles(client, prepared)
+        for (const item of media) slide[fields[bannerSlots[item.slot]]] = item.url
+      }
+      slides.splice(Number(position) - 1, 0, slide)
     }
   }
   if (options['dry-run']) return display({ ...current, slides }, true)
-  display(await client.request<Snapshot>('banners', { revision: current.revision, slides }))
+  display(await client.request<Snapshot>('banners', { revision: current.revision, slides }), false, media)
 }

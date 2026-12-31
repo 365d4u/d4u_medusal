@@ -25,6 +25,7 @@ import {
 } from 'lucide-react'
 import { AdminApiError, uploadAdminImageDirect } from '@/lib/api-client'
 import {
+  bannerPreviewSrc,
   buildHomeBannersSavePayload,
   createEmptyBannerDraft,
   extractHomepageBannersFromValue,
@@ -675,7 +676,7 @@ export function HomeBannersSection({
                           {draft.pcImageUrl.trim() ? (
                             // eslint-disable-next-line @next/next/no-img-element
                             <img
-                              src={draft.pcImageUrl.trim()}
+                              src={bannerPreviewSrc(draft.pcImageUrl.trim())}
                               alt={draft.alt.trim() || `Desktop Banner #${idx + 1}`}
                               className="h-full w-full object-cover"
                             />
@@ -748,7 +749,7 @@ export function HomeBannersSection({
                             {mobilePreviewSrc ? (
                               // eslint-disable-next-line @next/next/no-img-element
                               <img
-                                src={mobilePreviewSrc}
+                                src={bannerPreviewSrc(mobilePreviewSrc)}
                                 alt={draft.alt.trim() || `Mobile Banner #${idx + 1}`}
                                 className="h-full w-full object-cover"
                               />

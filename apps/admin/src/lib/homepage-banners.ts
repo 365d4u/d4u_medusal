@@ -61,6 +61,12 @@ function pad2(num: number): string {
   return String(num).padStart(2, '0')
 }
 
+export function bannerPreviewSrc(src: string): string {
+  if (!src.startsWith('/images/')) return src
+  const storefront = process.env.NEXT_PUBLIC_STOREFRONT_URL?.trim() || 'https://www.365d4u.com'
+  return storefront.replace(/\/+$/, '') + src
+}
+
 export function generateBannerId(): string {
   if (typeof globalThis.crypto?.randomUUID === 'function') {
     return globalThis.crypto.randomUUID()

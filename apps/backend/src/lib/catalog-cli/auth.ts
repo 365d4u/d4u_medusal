@@ -219,7 +219,8 @@ export function catalogAccess(req: MedusaRequest, res: MedusaResponse, next: () 
     /^(?:PUT \/admin\/catalog-cli\/tracking\/channels\/[a-z0-9_]+(?:\/secret)?|POST \/admin\/catalog-cli\/tracking\/(?:feeds\/refresh|channels\/[a-z0-9_]+\/test-event|events\/[\w.:-]{1,200}\/replay))$/.test(key)
       ? ['tracking-manage'] : undefined
   const banners: StaffPermission[] | undefined = key === 'GET /admin/catalog-cli/banners'
-    ? ['store-settings','store-settings-edit'] : key === 'POST /admin/catalog-cli/banners' ? ['store-settings-edit'] : undefined
+    ? ['store-settings','store-settings-edit']
+    : /^POST \/admin\/catalog-cli\/banners(?:\/media\/(?:prepare|complete))?$/.test(key) ? ['store-settings-edit'] : undefined
   const required = banners ?? tracking ?? pins ?? storiesPermissions(key,req.body) ?? categoryPermissions(key) ?? landingPermissions(key)
   if (required) {
     const actor = cliActor(req)

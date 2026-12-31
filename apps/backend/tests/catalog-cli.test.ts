@@ -2,6 +2,8 @@ import { EventEmitter } from 'node:events'
 import { staffAudit } from '../src/lib/staff-audit'
 import { auditQueue } from '../src/modules/staff-iam/audit-queue'
 import { GET as getBanners, POST as saveBanners } from '../src/api/admin/catalog-cli/banners/route'
+import { POST as prepareBanner } from '../src/api/admin/catalog-cli/banners/media/prepare/route'
+import { POST as completeBanner } from '../src/api/admin/catalog-cli/banners/media/complete/route'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -58,7 +60,7 @@ import { POST as dailyUpsert } from '../src/api/admin/catalog-cli/daily/upsert/r
 import { POST as dailyPublish } from '../src/api/admin/catalog-cli/daily/publish/route'
 import { POST as dailyUnpublish } from '../src/api/admin/catalog-cli/daily/unpublish/route'
 import { GET as legacy } from '../src/api/store/legacy/route'
-import { contentRecord } from '../src/lib/store-management'
+import { contentRecord, validAdminMediaUrl } from '../src/lib/store-management'
 
 const example = (name: string) => JSON.parse(readFileSync(join(__dirname, '../../../packages/cli/examples', name, 'product.json'), 'utf8'))
 const ring = example('standard-ring'), pendant = example('custom-pendant')
@@ -82,6 +84,7 @@ const routes = { whoami, taxonomy, 'media/prepare': prepare, 'media/complete': c
 
 const env = {
   NODE_ENV: 'test', BUSINESS_ENVIRONMENT: 'test', COOKIE_SECRET: 'fixture-cookie', MEDUSA_MEDIA_PROVIDER: 'r2',
+  STAFF_IAM_TOKEN_ENCRYPTION_KEY: 'test-only-catalog-cli-iam-encryption-key',
   R2_ENDPOINT: 'https://' + '0'.repeat(32) + '.r2.cloudflarestorage.com', R2_BUCKET: 'test-direct',
   R2_ACCESS_KEY_ID: 'fixture', R2_SECRET_ACCESS_KEY: 'fixture', DATABASE_URL: 'postgres://local-catalog-cli-fixture',
   STAFF_IAM_ENABLED: 'true', STAFF_IAM_UPSTREAM_APP_ID: 'app', IAM_ISSUER: 'https://iam.test/auth',
@@ -1162,4 +1165,125 @@ test('banner CLI restricts settings access, audits the IAM principal and conflic
   assert.equal(event.source_channel,'cli')
   assert.equal(event.resource_type,'banners')
   assert.doesNotMatch(JSON.stringify(event),/a\.webp/)
+})
+
+async function bannerMedia(action: 'prepare' | 'complete', body: object, token = one) {
+  const req: any = {
+    method: 'POST', originalUrl: '/admin/catalog-cli/banners/media/' + action, body,
+    get: (name: string) => name === 'Authorization' ? token && 'Bearer ' + token :
+      name.toLowerCase() === 'x-d4u-cli-command' ? 'banner upload' : '0.16.0',
+  }
+  const res = Object.assign(new EventEmitter(), response(), { statusCode: 200 })
+  let allowed = false
+  staffAudit(req, res as any, () => {})
+  await requireCliStaffAuth(req, res as any, () => catalogAccess(req, res as any, () => { allowed = true }))
+  if (allowed) await (action === 'prepare' ? prepareBanner : completeBanner)(req, res as any)
+  res.statusCode = res.code
+  res.emit('finish')
+  return res
+}
+
+const artwork = { kind: 'image', slot: 'pc', content_type: 'image/webp', filename: 'banner-pc.webp', content_length: 64 }
+const clip = { kind: 'video', slot: 'video', content_type: 'video/mp4', filename: 'banner.mp4', content_length: 64 }
+
+test('banner media requires settings edit, accepts metadata only and fails closed without configured R2', async t => {
+  setup(t)
+  t.after(() => grant(['products']))
+  const events: any[] = []
+  t.mock.method(auditQueue, 'add', row => events.push(row))
+  await grant(['store-settings', 'products', 'category-edit'])
+  for (const action of ['prepare', 'complete'] as const) {
+    assert.equal((await bannerMedia(action, artwork, '')).code, 401)
+    const denied = await bannerMedia(action, artwork)
+    assert.equal(denied.code, 403)
+    assert.equal(denied.data.permission, 'store-settings-edit')
+  }
+  await grant(['store-settings-edit'])
+  for (const invalid of [
+    { ...artwork, slot: 'video' }, { ...clip, slot: 'mobile' }, { ...artwork, slot: 'other' },
+    { ...artwork, content_type: 'image/svg+xml' }, { ...clip, content_type: 'video/quicktime' },
+    { ...artwork, content_length: 10 * 1024 ** 2 + 1 }, { ...clip, content_length: 50 * 1024 ** 2 + 1 },
+    { ...artwork, bytes: 'base64' }, { ...clip, width: 42 }, { ...clip, filename: '../clip.mp4' },
+  ]) assert.equal((await bannerMedia('prepare', invalid)).code, 400)
+  assert.equal((await bannerMedia('prepare', { ...artwork, content_type: 'image/gif' })).code, 200)
+  for (const body of [artwork, clip]) {
+    const { upload_ticket } = (await bannerMedia('prepare', body)).data
+    const receipt = { kind: body.kind, slot: body.slot, upload_ticket }
+    for (const override of [
+      { MEDUSA_MEDIA_PROVIDER: 'local' }, { MEDUSA_MEDIA_PROVIDER: 'cos' }, { R2_BUCKET: '' },
+      { R2_PUBLIC_URL: 'https://other.example' }, { R2_PREFIX: 'c365/medusa/' }, { R2_ENDPOINT: 'https://other.example' },
+    ]) {
+      process.env = { ...env, ...override }
+      assert.equal((await bannerMedia('prepare', body)).code, 503)
+      assert.equal((await bannerMedia('complete', receipt)).code, 503)
+    }
+    process.env = { ...env }
+  }
+  const event = events.find(row => row.status_code === 200)
+  assert.equal(event.actor_id, 'alice')
+  assert.equal(event.resource_type, 'banners')
+  assert.equal(event.cli_command, 'banner upload')
+  assert.doesNotMatch(JSON.stringify(events), /upload_ticket|X-Amz-|banner-pc.webp/)
+})
+
+for (const body of [artwork, clip]) test('banner ' + body.kind + ' binds R2 PUT and immutable publication to actor and slot', async t => {
+  setup(t)
+  const bob = (permission: string) => pg.query("UPDATE d4u_staff_direct_grant SET permissions=$1 WHERE open_id='bob'", [[permission]])
+  await grant(['store-settings-edit'])
+  await bob('store-settings-edit')
+  t.after(async () => { await grant(['products']); await bob('products') })
+  t.mock.method(auditQueue, 'add', () => {})
+  const { kind, slot, content_type } = body
+  const image = kind === 'image'
+  const signed = (await bannerMedia('prepare', body)).data
+  const url = new URL(signed.upload_url)
+  assert.equal(signed.method, 'PUT')
+  assert.equal(url.origin, env.R2_ENDPOINT)
+  assert.ok(url.pathname.startsWith('/test-direct/test_c365/medusa/' + (image ? 'pending-media/' : 'pending-video/')))
+  assert.equal(url.searchParams.get('X-Amz-SignedHeaders'), 'content-length;content-type;host')
+  assert.equal(url.searchParams.get('X-Amz-Expires'), '300')
+  const receipt = { kind, slot, upload_ticket: signed.upload_ticket }
+  const denial = image ? 403 : 400
+  assert.equal((await bannerMedia('complete', receipt, two)).code, denial)
+  assert.equal((await bannerMedia('complete', { ...receipt, slot: image ? 'mobile' : 'pc-video' })).code, denial)
+  assert.equal((await bannerMedia('complete', { ...receipt, upload_ticket: 'x' + signed.upload_ticket })).code, denial)
+  process.env = { ...env, BUSINESS_ENVIRONMENT: 'production', STOREFRONT_URL: 'https://www.365d4u.com' }
+  assert.equal((await bannerMedia('complete', receipt)).code, denial)
+  const production = (await bannerMedia('prepare', body)).data
+  assert.ok(new URL(production.upload_url).pathname.startsWith('/test-direct/c365/medusa/pending-'))
+  process.env = { ...env }
+  let valid = false
+  const copies: string[] = []
+  t.mock.method(S3Client.prototype, 'send', async (cmd: any) => {
+    const file = { ContentLength: 64, ContentType: content_type, ETag: '"asset"' }
+    if (cmd instanceof HeadObjectCommand) {
+      if (!cmd.input.Key?.includes('pending-')) throw { $metadata: { httpStatusCode: 404 } }
+      return file
+    }
+    if (cmd instanceof GetObjectCommand) {
+      if (!cmd.input.Key?.includes('pending-')) return {}
+      const header = Buffer.alloc(image ? 32 : 12)
+      assert.equal(cmd.input.Range, 'bytes=0-' + (header.length - 1))
+      if (valid) header.write(image ? 'RIFF....WEBP' : '....ftypisom')
+      return { ...file, ContentLength: header.length, ContentRange: 'bytes 0-' + (header.length - 1) + '/64',
+        Body: { transformToByteArray: async () => header } }
+    }
+    if (cmd instanceof CopyObjectCommand) {
+      assert.equal(cmd.input.CopySourceIfMatch, file.ETag)
+      assert.equal(cmd.input.ContentType, content_type)
+      assert.match(cmd.input.CacheControl!, /immutable/)
+      copies.push(cmd.input.Key!)
+    }
+    return {}
+  })
+  assert.equal((await bannerMedia('complete', receipt)).code, 400)
+  assert.equal(copies.length, 0)
+  valid = true
+  const fresh = (await bannerMedia('prepare', body)).data
+  const result = await bannerMedia('complete', { kind, slot, upload_ticket: fresh.upload_ticket })
+  assert.equal(result.code, 200)
+  assert.equal(copies.length, 1)
+  assert.equal(result.data.url, 'https://img.3654u.top/' + copies[0])
+  assert.ok(validAdminMediaUrl(result.data.url))
+  assert.match(copies[0], image ? /^test_c365\/medusa\/banner-pc-[\w-]+\.webp$/ : /^test_c365\/medusa\/video-[\w-]+\.mp4$/)
 })
