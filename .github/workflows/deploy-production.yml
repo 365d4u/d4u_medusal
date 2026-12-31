@@ -55,9 +55,6 @@ jobs:
       include_backend: ${{ steps.plan.outputs.INCLUDE_NM_BACKEND }}
       include_web: ${{ steps.plan.outputs.INCLUDE_NM_WEB }}
       include_admin: ${{ steps.plan.outputs.INCLUDE_NM_ADMIN }}
-      release: ${{ steps.plan.outputs.RELEASE_NAME }}
-      drain: ${{ steps.plan.outputs.DRAIN_SECONDS }}
-      baseline: ${{ steps.plan.outputs.baseline }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -153,7 +150,7 @@ jobs:
           deployment_info python3 - < scripts/production_inventory.py > "$RUNNER_TEMP/production.json"
           [[ "$active" =~ ^[0-9]{8}-[0-9a-f]{7,12}-r[0-9]+$ ]] ||
             { echo "::error::Cannot identify the active Actions release"; exit 1; }
-          echo "active=$active" >> "$GITHUB_OUTPUT"
+          echo "BASE_RELEASE=$active" >> "$GITHUB_ENV"
           echo "Previous active release: $active" >> "$GITHUB_STEP_SUMMARY"
 
           echo '#### Preflight' >> "$GITHUB_STEP_SUMMARY"
@@ -223,7 +220,6 @@ jobs:
           if [[ "${INCLUDE_NM_BACKEND:-true}" == false && "$local_sha" == "${PROD_LOCK_SHA_BACKEND:-}" && "$worker69_lock_changed" == false ]]; then
             include_nm_backend=false
           fi
-          echo "active=$active" >> "$GITHUB_OUTPUT"
           echo "LOCK_SHA_BACKEND=$remote_sha" >> "$GITHUB_OUTPUT"
           echo "INCLUDE_NM_BACKEND=$include_nm_backend" >> "$GITHUB_ENV"
 
@@ -238,19 +234,43 @@ jobs:
       - name: Verify per-service ancestry, production files, targets and remote HEAD
         env:
           GH_TOKEN: ${{ github.token }}
-          BASE_RELEASE: ${{ steps.preflight.outputs.active }}
         run: python3 -B scripts/production_guard.py preflight
 
-      - name: Export validated plan and inventory
+      - name: Export validated build flags
         id: plan
         run: |
           set -euo pipefail
-          {
-            for key in BUILD_BACKEND BUILD_WEB BUILD_ADMIN INCLUDE_NM_BACKEND INCLUDE_NM_WEB INCLUDE_NM_ADMIN RELEASE_NAME DRAIN_SECONDS; do
-              echo "$key=${!key}"
-            done
-            echo "baseline=$(base64 -w0 "$RUNNER_TEMP/production.json")"
-          } >> "$GITHUB_OUTPUT"
+          for key in BUILD_BACKEND BUILD_WEB BUILD_ADMIN INCLUDE_NM_BACKEND INCLUDE_NM_WEB INCLUDE_NM_ADMIN; do
+            [[ "${!key}" == true || "${!key}" == false ]]
+            echo "$key=${!key}" >> "$GITHUB_OUTPUT"
+          done
+
+      - name: Prepare deployment artifacts
+        if: inputs.targets != 'verify'
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          sha256sum production.json > production.json.sha256
+          echo "$RELEASE_NAME" > release-name
+
+      - uses: actions/upload-artifact@v4
+        if: inputs.targets != 'verify'
+        with:
+          name: preflight-baseline-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/production.json
+            ${{ runner.temp }}/production.json.sha256
+          retention-days: 1
+          if-no-files-found: error
+
+      # Build jobs need the same UTC release name even across midnight, but no inventory.
+      - uses: actions/upload-artifact@v4
+        if: inputs.targets != 'verify'
+        with:
+          name: production-${{ github.run_attempt }}-release
+          path: ${{ runner.temp }}/release-name
+          retention-days: 1
+          if-no-files-found: error
 
   build-backend:
     needs: preflight
@@ -303,11 +323,15 @@ jobs:
             exit 1
           fi
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: production-${{ github.run_attempt }}-release
+          path: ${{ runner.temp }}/release
+
       - name: Package backend and check archive contents
         id: package
         env:
           TARGETS: ${{ inputs.targets }}
-          RELEASE_NAME: ${{ needs.preflight.outputs.release }}
           INCLUDE_NM: ${{ needs.preflight.outputs.include_backend }}
         run: bash scripts/production_package.sh backend
 
@@ -404,11 +428,15 @@ jobs:
               { echo "::error::Missing required static route $route"; exit 1; }
           done
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: production-${{ github.run_attempt }}-release
+          path: ${{ runner.temp }}/release
+
       - name: Package web and check archive contents
         id: package
         env:
           TARGETS: ${{ inputs.targets }}
-          RELEASE_NAME: ${{ needs.preflight.outputs.release }}
           INCLUDE_NM: ${{ needs.preflight.outputs.include_web }}
         run: bash scripts/production_package.sh web
 
@@ -476,11 +504,15 @@ jobs:
           jq -e 'type == "object" and all(keys[]; test("(^|/)invoices(/|$)") | not)' \
             .next/server/app-paths-manifest.json
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: production-${{ github.run_attempt }}-release
+          path: ${{ runner.temp }}/release
+
       - name: Package admin and check archive contents
         id: package
         env:
           TARGETS: ${{ inputs.targets }}
-          RELEASE_NAME: ${{ needs.preflight.outputs.release }}
           INCLUDE_NM: ${{ needs.preflight.outputs.include_admin }}
         run: bash scripts/production_package.sh admin
 
@@ -506,9 +538,8 @@ jobs:
     timeout-minutes: 25
     env:
       TARGETS: ${{ inputs.targets }}
-      RELEASE_NAME: ${{ needs.preflight.outputs.release }}
       STAGE_ID: run-${{ github.run_id }}-${{ github.run_attempt }}
-      DRAIN_SECONDS: ${{ needs.preflight.outputs.drain }}
+      DRAIN_SECONDS: ${{ inputs.drain_seconds }}
       KEEP_RELEASES: ${{ inputs.keep_releases }}
       DEPLOY_BACKEND: ${{ needs.preflight.outputs.backend }}
       DEPLOY_WEB: ${{ needs.preflight.outputs.web }}
@@ -531,10 +562,15 @@ jobs:
           path: ${{ runner.temp }}/bundles
           merge-multiple: true
 
+      - uses: actions/download-artifact@v4
+        if: inputs.targets != 'verify'
+        with:
+          name: preflight-baseline-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/baseline
+
       - name: Verify selected archives and restore guard inputs
         if: inputs.targets != 'verify'
         env:
-          BASELINE: ${{ needs.preflight.outputs.baseline }}
           SHA_BACKEND: ${{ needs.build-backend.outputs.sha256 }}
           SHA_WEB: ${{ needs.build-web.outputs.sha256 }}
           SHA_ADMIN: ${{ needs.build-admin.outputs.sha256 }}
@@ -542,7 +578,12 @@ jobs:
           set -euo pipefail
           echo "[timing] Artifact download: $(($(date +%s) - DOWNLOAD_START))s"
           start=$SECONDS
-          printf '%s' "${BASELINE:?}" | base64 -d > "$RUNNER_TEMP/production.json"
+          (cd "$RUNNER_TEMP/baseline" && sha256sum -c production.json.sha256)
+          mv "$RUNNER_TEMP/baseline/production.json" "$RUNNER_TEMP/production.json"
+          release=$(cat "$RUNNER_TEMP/bundles/release-name")
+          [[ "$release" =~ ^[0-9]{8}-${GITHUB_SHA:0:7}-r${GITHUB_RUN_NUMBER}$ ]]
+          echo "RELEASE_NAME=$release" >> "$GITHUB_ENV"
+          echo "DRAIN_SECONDS=$((10#$DRAIN_SECONDS))" >> "$GITHUB_ENV"
           IFS=, read -ra selected <<< "$TARGETS"
           for target in "${selected[@]}"; do
             key="SHA_$(tr '[:lower:]' '[:upper:]' <<< "$target")"
@@ -634,7 +675,7 @@ jobs:
           set -euo pipefail
           api="/repos/$GITHUB_REPOSITORY/actions"
           ids=$(gh api --paginate "$api/runs/$GITHUB_RUN_ID/artifacts?per_page=100" |
-            jq -r '.artifacts[] | select(.name | test("^production-[0-9]+-(backend|web|admin)$")) | .id')
+            jq -r '.artifacts[] | select(.name | test("^(preflight-baseline-[0-9]+|production-[0-9]+-(backend|web|admin|release))$")) | .id')
           failed=0
           while read -r id; do
             [[ "$id" =~ ^[0-9]+$ ]] || continue

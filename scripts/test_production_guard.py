@@ -1,5 +1,4 @@
 """Offline tests for GitHub Actions. No credentials or production requests."""
-import base64
 import hashlib
 import json
 import os
@@ -237,14 +236,35 @@ class Guard(unittest.TestCase):
             archive = root / "bundles/web.tar.gz"
             with tarfile.open(archive, "w:gz") as bundle:
                 bundle.add(marker, arcname=marker.name)
+            release = "20261231-abcdef1-r42"
             env = dict(PATH=f"{tmp}:{os.environ['PATH']}", RUNNER_TEMP=tmp, TARGETS="web",
-                       DOWNLOAD_START="0", BASELINE=base64.b64encode(b'{"active":"fixture"}').decode(),
+                       DOWNLOAD_START="0", GITHUB_SHA="abcdef1" + "0" * 33, GITHUB_RUN_NUMBER="42",
+                       GITHUB_ENV=str(root / "env"), DRAIN_SECONDS="008", RELEASE_NAME=release,
                        SHA_WEB=hashlib.sha256(archive.read_bytes()).hexdigest())
+            snapshot = root / "production.json"
+            snapshot.write_text('{"active":"fixture"}')
+            prepare = _step_run_script(steps["Prepare deployment artifacts"])
+            subprocess.run(["bash", "-c", prepare], env=env, check=True)
+            (root / "release-name").rename(root / "bundles/release-name")
+            baseline = root / "baseline"
+            baseline.mkdir()
+            for path in root.glob("production.json*"):
+                path.rename(baseline / path.name)
+
+            inventory = baseline / "production.json"
+            original = inventory.read_bytes()
+            inventory.write_bytes(b"corrupted")
+            proc = subprocess.run(["bash", "-c", script], env=env, capture_output=True)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertFalse(snapshot.exists())
+            inventory.write_bytes(original)
             proc = subprocess.run(["bash", "-c", script], env=env, text=True, capture_output=True)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertEqual((root / "production.json").read_text(), '{"active":"fixture"}')
             self.assertEqual((root / "revisions/web" / marker.name).read_bytes(), marker.read_bytes())
+            self.assertEqual((root / "env").read_text(), f"RELEASE_NAME={release}\nDRAIN_SECONDS=8\n")
             for changes in ({"SHA_WEB": "1" * 64}, {"TARGETS": "web,admin", "SHA_ADMIN": "2" * 64}):
+                inventory.write_bytes(original)
                 proc = subprocess.run(["bash", "-c", script], env=dict(env, **changes), capture_output=True)
                 self.assertNotEqual(proc.returncode, 0)
 
@@ -257,7 +277,7 @@ class Guard(unittest.TestCase):
             _write_exe(root / "gh", """#!/bin/sh
 echo "$*" >> "$LOG"
 case "$*" in
-  *--paginate*) echo '{"artifacts":[{"name":"production-2-web","id":12},{"name":"other","id":13}]}' ;;
+  *--paginate*) echo '{"artifacts":[{"name":"production-2-web","id":12},{"name":"other","id":13},{"name":"preflight-baseline-2","id":14},{"name":"production-2-release","id":15}]}' ;;
 esac
 """)
             env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}", LOG=str(root/"log"),
@@ -265,7 +285,9 @@ esac
             subprocess.run(["bash", "-c", script], env=env, check=True)
             self.assertEqual((root/"log").read_text().splitlines(), [
                 "api --paginate /repos/org/repo/actions/runs/55/artifacts?per_page=100",
-                "api --silent --method DELETE /repos/org/repo/actions/artifacts/12"])
+                "api --silent --method DELETE /repos/org/repo/actions/artifacts/12",
+                "api --silent --method DELETE /repos/org/repo/actions/artifacts/14",
+                "api --silent --method DELETE /repos/org/repo/actions/artifacts/15"])
 
     def test_master_removes_private_files_even_on_failure(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -377,8 +399,7 @@ esac
                     proc, gh_env, gh_out, gh_sum, log = run_preflight(prod_nm, prod_sha, base_lines(w69_sha))
                     self.assertEqual(proc.returncode, 0, proc.stderr)
                     self.assertIn(f"INCLUDE_NM_BACKEND={expected_nm}\n", gh_env)
-                    self.assertIn("active=20261226-1234567-r10\n", gh_out)
-                    self.assertIn(f"LOCK_SHA_BACKEND={w69_sha}\n", gh_out)
+                    self.assertEqual(f"LOCK_SHA_BACKEND={w69_sha}\n", gh_out)
                     self.assertIn("sudo /usr/local/sbin/d4u-worker-deploy preflight", log)
                     self.assertIn("- Active release: 20261226-1234567-r10", gh_sum)
                     self.assertIn("- Service state: active", gh_sum)

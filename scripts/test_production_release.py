@@ -50,6 +50,31 @@ class IncrementalPlan(unittest.TestCase):
 
 
 class ProductionRelease(unittest.TestCase):
+    def test_preflight_baseline_uses_checked_temporary_artifact(self):
+        workflow = (ROOT.parent / '.github/workflows/deploy-production.yml').read_text()
+        preflight, rest = workflow.split('\n  build-backend:')
+        builds, rest = rest.split('\n  activate:')
+        activate, cleanup = rest.split('\n  prune-caches:')
+        self.assertNotIn('base64', workflow)
+        self.assertNotIn('outputs.baseline', workflow)
+        self.assertNotIn('preflight-baseline', builds)
+        self.assertEqual([line.strip() for line in workflow.splitlines() if 'GITHUB_OUTPUT' in line], [
+            'echo "LOCK_SHA_$label=$remote_sha" >> "$GITHUB_OUTPUT"',
+            'echo "LOCK_SHA_BACKEND=$remote_sha" >> "$GITHUB_OUTPUT"',
+            'echo "$key=${!key}" >> "$GITHUB_OUTPUT"',
+        ])
+        self.assertIn('[[ "${!key}" == true || "${!key}" == false ]]', preflight)
+        name = 'name: preflight-baseline-${{ github.run_attempt }}'
+        upload = preflight.split('actions/upload-artifact@v4')[1]
+        for value in (name, "if: inputs.targets != 'verify'", 'retention-days: 1',
+                      '${{ runner.temp }}/production.json\n', '${{ runner.temp }}/production.json.sha256'):
+            self.assertIn(value, upload)
+        self.assertIn(name, activate.split('actions/download-artifact@v4')[-1])
+        self.assertLess(activate.index('sha256sum -c production.json.sha256'),
+                        activate.index('mv "$RUNNER_TEMP/baseline/production.json"'))
+        self.assertIn('preflight-baseline-[0-9]+', cleanup)
+        self.assertIn('--method DELETE', cleanup)
+
     def test_default_plan_and_status_only_call_biz(self):
         main = deploy['main']
         reply = Mock(returncode=0, stdout=json.dumps({'ok': True, 'data': {'environment': 'production'}}))

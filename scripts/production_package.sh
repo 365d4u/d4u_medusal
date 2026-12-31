@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 target=${1:?}
+RELEASE_NAME=$(cat "$RUNNER_TEMP/release/release-name")
+[[ "$RELEASE_NAME" =~ ^[0-9]{8}-${GITHUB_SHA:0:7}-r${GITHUB_RUN_NUMBER}$ ]]
+export RELEASE_NAME
 include=${INCLUDE_NM:?}
 [[ "$include" == true || "$include" == false ]]
 mkdir "$RUNNER_TEMP/bundles"
