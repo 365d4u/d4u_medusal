@@ -3,7 +3,11 @@ import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import type { Pool } from 'pg'
 import { websiteTasks } from '../src/worker/registry'
+import { CUSTOM_OUTBOX_REPAIR_CRON_TASK, ORDER_CENTER_RECONCILE_CRON_TASK } from '../src/worker/cron'
 import { CUSTOM_TASK, ORDER_TASK, queueCustom, queueOrder } from '../src/modules/customization/outbox-queue'
+
+const outboxKeys = (db: Pool) =>
+  Object.keys(websiteTasks(db)).filter((k) => k.startsWith('custom_outbox.') || k.startsWith('order_center.'))
 
 test('outbox engines opt in independently and only publish typed delivery IDs',async t=>{
   const previous=process.env
@@ -16,13 +20,13 @@ test('outbox engines opt in independently and only publish typed delivery IDs',a
   const custom='evt_'+randomUUID(),receipt='delivery_'+randomUUID(),order='odel_'+randomUUID()
   for (const value of [undefined,'','legacy','GRAPHILE_WORKER','graphile_worker ']) {
     process.env=value===undefined?{}:{CUSTOM_ORDER_OUTBOX_DELIVERY_ENGINE:value,ORDER_CENTER_EVENTS_DELIVERY_ENGINE:value}
-    assert.deepEqual(websiteTasks(tx),{})
+    assert.deepEqual(outboxKeys(tx),[])
     await queueCustom(tx,receipt,'customer_email')
     await queueOrder(tx,order)
   }
   assert.equal(calls.length,0)
   process.env.CUSTOM_ORDER_OUTBOX_DELIVERY_ENGINE='graphile_worker'
-  assert.deepEqual(Object.keys(websiteTasks(tx)),[CUSTOM_TASK])
+  assert.deepEqual(outboxKeys(tx).sort(),[CUSTOM_TASK,CUSTOM_OUTBOX_REPAIR_CRON_TASK].sort())
   await queueOrder(tx,order)
   await queueCustom(tx,receipt,'customer_email')
   await queueCustom(tx,custom,'webhook')
@@ -30,7 +34,7 @@ test('outbox engines opt in independently and only publish typed delivery IDs',a
   await assert.rejects(queueCustom(tx,'user@example.test','customer_email'),/Invalid/)
   process.env.CUSTOM_ORDER_OUTBOX_DELIVERY_ENGINE='legacy'
   process.env.ORDER_CENTER_EVENTS_DELIVERY_ENGINE='graphile_worker'
-  assert.deepEqual(Object.keys(websiteTasks(tx)),[ORDER_TASK])
+  assert.deepEqual(outboxKeys(tx).sort(),[ORDER_TASK,ORDER_CENTER_RECONCILE_CRON_TASK].sort())
   await queueCustom(tx,receipt,'customer_email')
   await queueOrder(tx,order)
   await assert.rejects(queueOrder(tx,custom),/Invalid/)

@@ -1,6 +1,6 @@
 import { protectedCardSQL } from '../payment-shared/custom-protection'
 import { customKeys, hasUnifiedPayments, lockTarget } from '../payment-shared/target'
-import { update, type CustomizationRuntime } from './store'
+import { update, type Connection } from './store'
 
 // Only reclaim untouched guest drafts. Even a terminal intent may still carry
 // a late provider result. Those drafts stay with payment reconciliation.
@@ -18,7 +18,7 @@ const untouched = `
   AND NOT EXISTS (SELECT 1 FROM d4u_custom_payment_card other WHERE other.id<>c.id
     AND other.items_json @> jsonb_build_array(jsonb_build_object('custom_order_id',o.id)))`
 
-export function expireGuestDeposits(rt: CustomizationRuntime) {
+export function expireGuestDeposits(rt: { transaction<T>(work: (tx: Connection) => Promise<T>): Promise<T> }) {
   return rt.transaction(async tx => {
     // Lock in the same order as settlement. Recheck in a fresh statement
     // after locking so even an intent committed while scanning wins.

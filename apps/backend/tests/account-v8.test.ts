@@ -21,9 +21,7 @@ import { linkPromotions, nativeReadFixture } from './order-center-fixture'
 import { accountService } from '../src/modules/customer-account/account'
 import { tokenHash, type AccountClaims } from '../src/modules/customer-account/sessions'
 import type { Row } from '../src/modules/customization/store'
-import runMaintenance from '../src/jobs/customer-auth-maintenance'
-import { createMedusaContainer } from '@medusajs/framework/utils'
-import { asValue } from '@medusajs/framework/awilix'
+import { runCustomerAuthMaintenance } from '../src/modules/customer-account/maintenance'
 
 async function setup(t: TestContext) {
   const { pg,draft,pay,rt } = await fixture()
@@ -277,9 +275,12 @@ test('maintenance and a reset wakeup share a dispatcher while the first delivery
     deliveries.push(address)
     if (address===email) { started(); await blocked }
   }}
-  const scope = createMedusaContainer()
-  scope.register('accountDependencies',asValue(deps))
-  const job = runMaintenance(scope)
+  const job = runCustomerAuthMaintenance(undefined, {
+    db: deps.db,
+    secret: deps.secret,
+    mailer: deps.mailer,
+    exists: deps.native.exists,
+  })
   let joined!: Promise<number>
   try {
     await firstDelivery

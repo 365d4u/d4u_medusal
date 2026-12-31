@@ -2,8 +2,12 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import type { Pool } from 'pg'
 import { graphilePaid, paidPriority, PAID_TASK } from '../src/lib/paid-notifications-queue'
+import { PAID_NOTIFICATIONS_RECONCILE_CRON_TASK } from '../src/worker/cron'
 import { websiteTasks } from '../src/worker/registry'
 import { deliverNotification, drainPaidNotifications } from '../src/lib/paid-notifications'
+
+const paidKeys = (db: Pool) =>
+  Object.keys(websiteTasks(db)).filter((k) => k.startsWith('paid_notifications.'))
 
 test('paid delivery is opt-in, independently gated, and accepts only ledger IDs',async t=>{
   const env=process.env
@@ -16,14 +20,14 @@ test('paid delivery is opt-in, independently gated, and accepts only ledger IDs'
     assert.equal(websiteTasks(db)[PAID_TASK],undefined)
   }
   process.env.PAID_NOTIFICATIONS_DELIVERY_ENGINE='graphile_worker'
-  assert.deepEqual(Object.keys(websiteTasks(db)),[PAID_TASK])
+  assert.deepEqual(paidKeys(db).sort(),[PAID_TASK,PAID_NOTIFICATIONS_RECONCILE_CRON_TASK].sort())
   const task=websiteTasks(db)[PAID_TASK]!
   for (const payload of [null,{}, {record_id:'buyer@example.test'},{record_id:'paid_'+'-'.repeat(36)}])
     await assert.rejects(async()=>task(payload,{} as never),/^Error: Invalid paid notification job$/)
   await drainPaidNotifications({resolve:assert.fail})
   await assert.rejects(deliverNotification({}),/Direct paid delivery disabled/)
   process.env.PAID_NOTIFICATIONS_ENABLED='false'
-  assert.deepEqual(websiteTasks(db),{})
+  assert.deepEqual(paidKeys(db),[])
 })
 
 test('only the paid receipt and the relay get critical priority',()=>{

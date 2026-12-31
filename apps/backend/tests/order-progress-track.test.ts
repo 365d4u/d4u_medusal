@@ -19,7 +19,7 @@ import { recordManualRefund } from '../src/modules/customer-account/manual-refun
 import { type CustomizationRuntime, getCard } from '../src/modules/customization/store'
 import { checkoutCard } from '../src/modules/customization/queries'
 import { POST as confirm } from '../src/api/store/track/confirm/route'
-import { reconcilePaidOrders } from '../src/jobs/reconcile-paid-orders'
+import { reconcilePaidOrders } from '../src/modules/customer-account/reconcile-paid-orders'
 import { paymentStatusSql } from '../src/modules/customer-account/order-products'
 import { allowsStaffRequest } from '../src/lib/staff-access'
 import { exerciseProgressQueue } from './order-progress-queue-fixture'

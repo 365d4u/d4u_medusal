@@ -11,7 +11,7 @@ import { flowClassification } from '../src/modules/customer-account/flow-order-s
 import { importFlowStaging } from '../src/modules/customer-account/flow-order-staging-import'
 import { backfillOrderMaster } from '../src/scripts/backfill-order-master'
 import { reconcileManifest } from '../src/scripts/reconcile-order-payment-links'
-import { reconcilePaidOrders } from '../src/jobs/reconcile-paid-orders'
+import { reconcilePaidOrders } from '../src/modules/customer-account/reconcile-paid-orders'
 import { paymentBillDetail } from '../src/lib/payment-bills-detail'
 import { paymentUrl } from '../src/lib/payment-bills-view'
 import { invoiceSharePath } from '../src/lib/invoices'

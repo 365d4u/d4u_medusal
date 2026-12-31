@@ -167,6 +167,29 @@ node scripts/pds-cloud-backfill.mjs --months 2026-12 --kinds stages --recover-st
 
 构建后在后端目录执行 `node --test tests/outbox-worker.pg.cjs`。测试使用自动清理的 PG17 私有套接字和模拟传输。可将 `OUTBOX_WORKER_ROOT` 指向含独立 `npm ci --omit=dev` 依赖及同版 `.medusa/server/src` 的目录，用该目录的生产入口消费终态任务并验证 SIGTERM。
 
+## 定时任务迁入 Worker Crontab（Step 1C-2）
+
+为彻底释放 `165` 主 API 进程的分钟级 Redis Cron 唤醒与队列负载，除仍强依赖 Medusa 原生工作流（`completeCartWorkflow` / `capturePaymentWorkflow` / `Modules.ORDER.createOrders`）的 6 个兜底任务外，原 `apps/backend/src/jobs/` 中其余 10 个纯 PG / 外部 HTTP 定时与巡检任务已全部迁入 `apps/backend/src/worker/cron.ts` 并随 `d4u-medusa-worker`（`worker 69`）自动注册与优雅退出。
+
+- 所有迁移 Cron 均使用 `PRIORITY_LOW`（80），绝不抢占 P10（验证码/回执/客户付款邮件/relay）、P20（账单/出站通知）或 P50（转化归因）。
+- 每项 Cron 拥有独立 `queueName` + `jobKey`（`jobKeyMode: 'preserve_run_at'`）+ `maxAttempts: 1` + PG `pg_try_advisory_lock` 防重入锁，避免慢任务堆积或跨实例并发冲突。
+- `worker 69` 严禁静态或动态导入 `@medusajs/*` 运行期包，且无本机 Redis（`127.0.0.1:6389` 仅在 `165`），以下全部任务均经纯 PG 与无 Redis 验证。
+
+| 任务标识（`src/worker/cron.ts`） | 原 `src/jobs/` 文件（已删除） | Cron（UTC） | 启用开关 | 作用与批大小上限 |
+| --- | --- | --- | --- | --- |
+| `tracking.repair_outbox` | `tracking-outbox.ts` | `* * * * *` | `TRACKING_DELIVERY_ENGINE=graphile_worker` | 每分钟最多补入 25 条停留 2 分钟以上的到期孤儿追踪事件 |
+| `custom_outbox.repair_pending` | `custom-order-outbox.ts` | `* * * * *` | `CUSTOM_ORDER_OUTBOX_DELIVERY_ENGINE=graphile_worker` | 回收过期租约，每已启用渠道每分钟最多补入 20 条到期记录 |
+| `order_center.reconcile_and_repair` | `order-center-events.ts` | `* * * * *` | `ORDER_CENTER_EVENTS_DELIVERY_ENGINE=graphile_worker` | 补扫缺失订单中心事件，挂起过期租约并每目标最多补入 20 条 |
+| `invoice.reconcile_emails` | `invoice-email.ts` | `* * * * *` | `INVOICE_EMAIL_DELIVERY_ENGINE=graphile_worker` 且 `INVOICE_EMAIL_ENABLED=true` | 纯 PG 补建缺失账单邮件账本并每轮最多补入 25 条到期任务 |
+| `paid_notifications.reconcile` | `paid-notifications.ts` | `* * * * *` | `PAID_NOTIFICATIONS_DELIVERY_ENGINE=graphile_worker` 且 `PAID_NOTIFICATIONS_ENABLED=true` | 纯 PG 补建缺失付款/自助/挂起/分期账本，过期 SMTP 转复核并每轮最多补入 25 条 |
+| `staff.sync_directory` | `staff-directory.ts` | `* * * * *` | `STAFF_IAM_ENABLED=true` | 同步飞书/IAM 员工组织目录（自带 `pg_try_advisory_xact_lock` 与冷却窗口） |
+| `daily_shipments.sync` | `feishu-daily-shipments.ts` | `*/10 * * * *` | `DAILY_FEISHU_ENABLED=true` | 同步飞书每日出货素材至 R2；未配置或 `READY_FILE` 缺失时静默跳过不报错（上线前需将 `/etc/d4u-daily.env` 同步至 69 `shared/daily.env` 并挂载 systemd drop-in） |
+| `customization.expire_guest_deposits` | `guest-deposit-expiry.ts` | `13 * * * *` | 默认启用（`WEBSITE_WORKER_CRON_DISABLED=true` 可关闭） | 每小时第 13 分回收最多 100 条未触碰过期游客定金草稿 |
+| `customer_auth.maintenance` | `customer-auth-maintenance.ts` | `* * * * *` | 默认启用（`WEBSITE_WORKER_CRON_DISABLED=true` 可关闭） | 纯 PG 清理过期 OTP/会话/轮换回执（批 200）并投递 `password_reset` 邮件出站（批 20） |
+| `orders.reconcile_paid` | `reconcile-paid-orders.ts` | `* * * * *` | `PAID_ORDER_PROJECTION_ENABLED=true` | 纯 PG 48h 增量对账与 UTC 18:00 全量对账（每页 100 条游标分页） |
+
+仍保留在 `apps/backend/src/jobs/`（`165`）的 6 个 Medusa 原生工作流兜底任务（留待 Step 3 / Step 5 彻底替换原生结账与账单后移除）：`invoice-installment-recovery.ts`、`storefront-checkout-recovery.ts`、`storefront-checkout-expiry.ts`、`unified-payment-expiry.ts`、`unified-payment-recovery.ts`、`custom-order-payment-recovery.ts`。
+
 ## Flow 产品订单分类校正（Item 987）
 
 这条命令在独立的 `apps/flow-sync-worker` 发布目录运行。先发布 165 的 backend，再在 69 暂停 `prod-flow@sync.service` 并更新 Worker。后端兼容旧载荷，反向顺序会使旧后端拒绝新字段。无数据库迁移。沿用同步服务账号、只读 Flow 连接和内网 API 机器令牌，确认通用定制草稿 SKU `CUSTOM-JEWELRY-GENERIC` 已存在。避免与增量、历史导入或回扫并行。

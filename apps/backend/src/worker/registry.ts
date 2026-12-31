@@ -9,6 +9,7 @@ import type { Pool } from 'pg'
 import { trackingDispatcher } from '../lib/tracking/dispatcher'
 import { workerReaders } from '../lib/tracking/worker-readers'
 import { graphileTracking, TRACKING_TASK } from '../lib/tracking/queue'
+import { workerCronTasks } from './cron'
 
 // Comms is hot-configured in PostgreSQL. Register independently of the legacy
 // engine switches so existing task-specific runners keep their original scope.
@@ -35,14 +36,14 @@ export function websiteTasks(db: Pool, tracking?: ReturnType<typeof trackingDisp
       catch { throw Error('Live chat dispatch failed') }
     }
   }
+  const trackingInstance = graphileTracking() ? (tracking ?? trackingDispatcher(db,workerReaders(db))) : undefined
   // An accidentally started legacy instance must not acknowledge tracking jobs.
-  if (graphileTracking()) {
-    const dispatcher = tracking ?? trackingDispatcher(db,workerReaders(db))
+  if (trackingInstance) {
     tasks[TRACKING_TASK] = async (payload: unknown,{job})=>{
       const id = (payload as {outbox_event_id?:unknown} | null)?.outbox_event_id
       if (typeof id!=='string' || !id) throw new Error('Invalid tracking job')
       try {
-        await dispatcher.deliverJob(id,job.attempts,job.max_attempts)
+        await trackingInstance.deliverJob(id,job.attempts,job.max_attempts)
       } catch {
         // Graphile persists thrown messages in last_error. Do not forward
         // driver diagnostics, adapter responses, identifiers or credentials.
@@ -100,5 +101,6 @@ export function websiteTasks(db: Pool, tracking?: ReturnType<typeof trackingDisp
       }
     }
   }
+  Object.assign(tasks, workerCronTasks(db, trackingInstance))
   return tasks
 }

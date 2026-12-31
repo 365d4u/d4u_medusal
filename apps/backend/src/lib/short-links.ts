@@ -1,5 +1,5 @@
 import { revokeProgressNotice } from '../modules/customer-account/progress-queue'
-import { z } from '@medusajs/framework/zod'
+import { z } from 'zod'
 import { CustomizationError, type CustomizationRuntime } from '../modules/customization/store'
 import { sha256 } from '../modules/payment-shared/security'
 import { shortLinkCode, shortLinkNamespaces, shortLinkStatuses, type AdminShortLinkCreateResponse,

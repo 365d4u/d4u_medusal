@@ -1,4 +1,4 @@
-import { pdsCron } from '../lib/pds-media/tasks'
+import { websiteCron } from './cron'
 import { commsTasks, websiteTasks } from './registry'
 import { log, runnerPreset, workerOptions } from './runtime'
 
@@ -16,7 +16,7 @@ export async function startWebsiteWorker() {
     }
     const runner = await run({
       ...options,
-      parsedCronItems:parseCronItems(pdsCron()),
+      parsedCronItems:parseCronItems(websiteCron()),
       preset:runnerPreset(),
       noHandleSignals:true,
       taskList,

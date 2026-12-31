@@ -11,6 +11,7 @@ import { database } from '../modules/payment-shared/security'
 import { buildInvoiceEmailTemplate, invoiceCopyEmail, invoiceEmailText } from './invoice-email-template'
 import { mailEscape as esc } from './mail-escape'
 import { validInvoiceEmail } from './invoice-note'
+import { loadInvoiceEmailView } from './paid-order-reader'
 import { parseUnifiedInvoiceDisplayId } from '../shared/contracts'
 const db=()=>database(process.env.DATABASE_URL!)
 export function invoiceEmailSettings(env:NodeJS.ProcessEnv=process.env){
@@ -146,5 +147,28 @@ export async function reconcileInvoiceEmails(scope:any) {
   } finally {
     if(graphileInvoice()) await repairInvoiceJobs(db(),invoiceEmailSettings().environment!)
     else await drainInvoiceEmails(undefined,undefined,logger)
+  }
+}
+
+export async function reconcileInvoiceEmailsWorker(pool:Pool,logger:{warn(message:string):void}=console) {
+  if (process.env.INVOICE_EMAIL_ENABLED!=='true') return
+  try {
+    return await scanNotifications(pool,'invoice',`SELECT r.id,r.payload,coalesce(r.created_at,'epoch'::timestamptz) AS created_at,
+      coalesce(r.updated_at,r.created_at,'epoch'::timestamptz)::text AS revision
+      FROM d4u_content_record r WHERE starts_with(r.key,'invoice:') AND r.deleted_at IS NULL
+      AND r.payload->>'invoice_email_enabled'='true'
+      AND EXISTS (SELECT 1 FROM (VALUES ('customer'),('admin_copy')) AS channels(name)
+        WHERE NOT EXISTS(SELECT 1 FROM d4u_content_record m WHERE starts_with(m.key,'invoice-mail:'||$1||':')
+        AND m.payload->>'order_id'=r.payload->>'order_id'
+        AND m.payload->>'customer_recipient'=r.payload->>'invoice_email_recipient'
+        AND m.payload->>'channel'=channels.name AND m.deleted_at IS NULL))`,[],async ({payload})=>{
+      if (!payload.order_id || !payload.display_id || !payload.payment_collection_id ||
+          !validInvoiceEmail(payload.invoice_email_recipient??'')) throw new Quarantine('INVALID_INVOICE')
+      const view=await loadInvoiceEmailView(pool,payload)
+      await enqueueInvoiceEmail(payload,view)
+    },logger)
+  } finally {
+    if (graphileInvoice()) await repairInvoiceJobs(pool,invoiceEmailSettings().environment!)
+    else await processInvoiceMail(pool,deliverInvoiceEmail,undefined,logger)
   }
 }

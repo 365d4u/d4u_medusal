@@ -1,4 +1,4 @@
-import { deliveryId, graphileOrders, queueOrder } from './outbox-queue'
+import { deliveryId, graphileOrders, queueOrder, type DeliveryRuntime } from './outbox-queue'
 import { orderSender, orderTargets, type OrderTarget, type OrderTransport } from '../../adapters/order-event-targets'
 import { PublishUnknown } from '../../adapters/custom-outbox-amqp'
 import { assertOrderCenterEvent, ContractValidationError } from '../../shared/contracts'
@@ -17,7 +17,7 @@ async function holdExpired(rt:Pick<CustomizationRuntime,'reader'>,env:string,tar
       AND ($3::text IS NULL OR id=$3)`,[env,target,id??null])
 }
 
-export async function dispatchOrderEvents(rt:CustomizationRuntime,logger:{warn(message:string):void},transport:OrderTransport={}) {
+export async function dispatchOrderEvents(rt:Pick<DeliveryRuntime,'reader'|'transaction'>,logger:{warn(message:string):void},transport:OrderTransport={}) {
   const env=businessEnvironment()
   const results=await Promise.allSettled(orderTargets.map(async target=>{
     const sender=orderSender(target,transport)

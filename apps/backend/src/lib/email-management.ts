@@ -1,8 +1,9 @@
 import {emailOverride} from './comms/email'
-import {bad,contentRecord,managementDb} from './store-management'
+import {contentRecord,managementDb} from './content-record-store'
 import {invoiceEmailTemplate} from './invoice-email-template'
 import {mailEscape} from './mail-escape'
 export {mailEscape}
+const bad=(message:string)=>Object.assign(new Error(message),{type:'invalid_data',__isMedusaError:true})
 export const EMAIL_DEFAULTS:any={
  invoice:{name:'Invoice / payment link',enabled:true,subject:'Invoice #{{ORDER_ID}}',html:invoiceEmailTemplate,trigger:'Explicit invoice Email field; unpaid invoice only',recipient:'Invoice Email'},
  invoice_copy:{name:'Invoice sent - internal copy',enabled:true,subject:'We sent your invoice #{{ORDER_ID}}',html:'{{CONTENT}}',trigger:'After customer invoice email is accepted',recipient:'Existing environment-specific invoice copy address'},

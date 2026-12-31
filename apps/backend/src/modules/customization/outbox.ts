@@ -356,7 +356,7 @@ export async function consumeCustomEvent(rt:DeliveryRuntime,id:string) {
   await dispatchChannel(rt,channel,1,send,process.env,undefined,id)
 }
 
-export async function dispatchPendingCustomOutboxEvents(rt: CustomizationRuntime, options: DispatchOptions = {}) {
+export async function dispatchPendingCustomOutboxEvents(rt: DeliveryRuntime, options: DispatchOptions = {}) {
   const env = options.env ?? process.env
   const limit = options.limit ?? 20
   if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error('Invalid outbox batch size')

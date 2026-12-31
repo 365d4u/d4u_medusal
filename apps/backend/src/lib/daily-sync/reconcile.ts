@@ -1,7 +1,13 @@
 import { createHash } from 'node:crypto'
-import { snapshot } from '../catalog-cli/timeline'
+import { parseShipmentSnapshot } from './snapshot'
 import { fieldText, reason, SyncError, type Row, type Attachment } from './source'
 import type { Media } from './media'
+
+function snapshot(raw: any) {
+  const parsed = parseShipmentSnapshot(raw)
+  if (!parsed) throw new Error('Unrecognized shipment snapshot. Refusing to replace historical data.')
+  return parsed
+}
 
 export const liveKey = 'feishu_daily_shipments'
 export const syncKey = 'daily_feishu_sync'

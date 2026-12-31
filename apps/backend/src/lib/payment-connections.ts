@@ -1,5 +1,4 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto'
-import { MedusaError } from '@medusajs/framework/utils'
 import { database, equal, seal } from '../modules/payment-shared/security'
 
 const KEY = 'settings:payment-connections'
@@ -11,7 +10,8 @@ export type Connections = {
   ocean: { enabled: boolean; environment: Environment; account: string; terminal: string; secure_code: string; public_key: string }
   applepay: { enabled: boolean; terminal: string; secure_code: string }
 }
-const invalid = (message: string) => new MedusaError(MedusaError.Types.INVALID_DATA, message)
+const invalid = (message: string) =>
+  Object.assign(new Error(message), { type: 'invalid_data', __isMedusaError: true })
 export function environmentConnections(env: NodeJS.ProcessEnv = process.env): Connections {
   return {
     revision: 0,

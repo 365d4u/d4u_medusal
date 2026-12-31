@@ -10,8 +10,8 @@ const {websiteTasks} = require('../.medusa/server/src/worker/registry')
 const {runnerPreset} = require('../.medusa/server/src/worker/runtime')
 const {database} = require('../.medusa/server/src/modules/payment-shared/security')
 const authority = require('../.medusa/server/src/modules/customization/order-authority')
-const {enqueueInvoiceEmail,drainInvoiceEmails} = require('../.medusa/server/src/lib/invoice-email')
-const scheduled = require('../.medusa/server/src/jobs/invoice-email').default
+const {enqueueInvoiceEmail,drainInvoiceEmails,reconcileInvoiceEmailsWorker} = require('../.medusa/server/src/lib/invoice-email')
+const invoiceTasks = db => Object.keys(websiteTasks(db)).filter(k => k.startsWith('invoice.'))
 const pg = (cmd,...args)=>execFileSync(cmd,args,{encoding:'utf8'})
 const origin='https://testmedusa.365d4u.com'
 const email='buyer@example.test'
@@ -39,7 +39,7 @@ test('invoice outbox and P20 worker',async t=>{
   const rows=()=>sql("SELECT id,payload->>'state' state FROM d4u_content_record WHERE key LIKE 'invoice-mail:%' ORDER BY payload->>'channel' DESC")
   const jobs=()=>sql('SELECT * FROM graphile_worker.jobs ORDER BY id')
   const enqueue=key=>enqueueInvoiceEmail(record,view,key)
-  const scan=()=>scheduled({resolve:()=>console})
+  const scan=()=>reconcileInvoiceEmailsWorker(db,console)
   db.on('error',assert.fail)
   db.on('connect',client=>client.on('error',assert.fail))
   const run=async()=>{
@@ -66,7 +66,7 @@ test('invoice outbox and P20 worker',async t=>{
     return {accepted:[to]}
   }}))
   await t.test('legacy needs no schema, missing add_job rolls back new and resend',async()=>{
-    assert.deepEqual(websiteTasks(db),{})
+    assert.deepEqual(invoiceTasks(db),[])
     await enqueue()
     assert.equal((await rows()).length,2)
     await sql("DELETE FROM d4u_content_record WHERE key LIKE 'invoice-mail:%'")
@@ -154,7 +154,7 @@ test('invoice outbox and P20 worker',async t=>{
   await t.test('rollback resumes legacy, stale jobs are harmless',async()=>{
     await reset()
     process.env.INVOICE_EMAIL_DELIVERY_ENGINE='legacy'
-    assert.deepEqual(websiteTasks(db),{})
+    assert.deepEqual(invoiceTasks(db),[])
     await scan()
     assert.equal((await jobs()).length,2)
     process.env.INVOICE_EMAIL_DELIVERY_ENGINE='graphile_worker'

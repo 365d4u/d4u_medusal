@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { z } from '@medusajs/framework/zod'
+import { z } from 'zod'
 import type { Connection, Row } from '../customization/store'
 import type { IamConfig } from './config'
 import { ancestors, lineage, readDirectory, syncStatus } from './access'

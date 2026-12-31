@@ -1,6 +1,6 @@
-import { graphileOrders, queueOrder } from './outbox-queue'
+import { graphileOrders, queueOrder, type DeliveryRuntime } from './outbox-queue'
 import { orderSender, orderTargets, type OrderTarget } from '../../adapters/order-event-targets'
-import { availableStockSince } from '../../adapters/order-center-native'
+import { availableStockSince } from './order-stock'
 import { assertOrderCenterEvent, orderAmounts, orderEventId, ORDER_EVENT_KEYS,
   type OrderAmounts, type OrderEventCause } from '../../shared/contracts'
 import { Quarantine, reviewNotification, scanNotifications } from '../../lib/notification-scan'
@@ -160,7 +160,7 @@ export async function recordOrderEvents(db:Connection,id:string) {
   return true
 }
 
-export async function reconcileOrderEvents(rt:CustomizationRuntime,logger:{warn(message:string):void}) {
+export async function reconcileOrderEvents(rt:Pick<DeliveryRuntime,'reader'|'transaction'>,logger:{warn(message:string):void}) {
   const cutoff=Date.parse(process.env.ORDER_CENTER_EVENTS_START_AT??'')
   if (!Number.isFinite(cutoff)) {
     logger.warn('Order event backfill disabled: ORDER_CENTER_EVENTS_START_AT missing')

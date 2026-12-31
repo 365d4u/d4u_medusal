@@ -11,7 +11,7 @@ import {
   SmsChannelWrite,
   RecipientScene,
 } from '../../shared/contracts/comms'
-import { managementAudit } from '../store-management'
+import { managementAudit } from '../content-record-store'
 import { websiteTransaction } from '../../worker/enqueue'
 import { openTracking, sealTracking } from '../tracking/envelope'
 import { CommsError, defaultTemplate, registry, validateTemplate } from './registry'

@@ -6,11 +6,11 @@ import { randomBytes } from 'node:crypto'
 import { guestDepositCardPrefix, type Connection, type Row } from '../customization/store'
 import { businessEnvironment } from '../payment-shared/environment'
 import { database } from '../payment-shared/security'
-import { allocateNextCustomerNo, ensureWebsiteCustomerProfile, websiteCusIssuanceEnabled } from './customer-master'
+import { allocateNextCustomerNo, ensureWebsiteCustomerProfile, websiteCusIssuanceEnabled } from './customer-profile-issuance'
 import { cleanNativeCustomer } from './native-order-owner'
 import { resolveRootCustomer, resolveOrderRoot } from './customer-root'
 import { accountDatabase } from './database'
-import { allocateNextOrderNo } from './order-master'
+import { allocateNextOrderNo } from './order-number'
 import { allocationRoot, eligibleTarget, allocations, nativeFacts, customFacts, type Fact, digest, lockFacts, lockOrders, refreshPaid, requireFact, sum,
   type Capture, type Claim, type Split, type VerifiedRefund } from './order-payment-links'
 

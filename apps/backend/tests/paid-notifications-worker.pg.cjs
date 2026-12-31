@@ -17,7 +17,9 @@ const {runnerPreset}=require('../.medusa/server/src/worker/runtime')
 const {PAID_TASK}=require('../.medusa/server/src/lib/paid-notifications-queue')
 const {notifyInvoiceHold}=require('../.medusa/server/src/lib/invoice-hold-email')
 const {notifyInstallmentChange}=require('../.medusa/server/src/lib/klarna-notifications')
-const scheduled=require('../.medusa/server/src/jobs/paid-notifications').default
+const {reconcilePaidNotifications}=require('../.medusa/server/src/lib/paid-notifications')
+const paidTasks=db=>Object.keys(websiteTasks(db)).filter(k=>k.startsWith('paid_notifications.'))
+const scheduled=reconcilePaidNotifications
 const subscriber=require('../.medusa/server/src/subscribers/paid-notifications').default
 const pg=(cmd,...args)=>execFileSync(cmd,args,{encoding:'utf8',env:{...process.env,LC_ALL:'C'}})
 
@@ -107,7 +109,7 @@ test('paid notification ledger and worker',async t=>{
     payload=payload||jsonb_build_object('next_at',now()-interval '1 second') WHERE payload->>'channel'=$1`,[channel])
 
   await t.test('legacy without schema, missing add_job rolls back, disabled subscribers do nothing',async()=>{
-    assert.deepEqual(websiteTasks(db),{})
+    assert.deepEqual(paidTasks(db),[])
     await trigger()
     assert.deepEqual((await rows()).map(r=>r.state),['sent','sent','sent'])
     assert.equal(sent.length,2)
@@ -121,7 +123,7 @@ test('paid notification ledger and worker',async t=>{
     process.env.PAID_NOTIFICATIONS_ENABLED='false'
     await trigger()
     await scan()
-    assert.deepEqual(websiteTasks(db),{})
+    assert.deepEqual(paidTasks(db),[])
     assert.deepEqual(await rows(),[])
     process.env.PAID_NOTIFICATIONS_ENABLED='true'
   })
@@ -279,7 +281,7 @@ test('paid notification ledger and worker',async t=>{
   await t.test('legacy takes over outstanding jobs, returning worker skips terminal rows',async()=>{
     await reset('customer_email')
     process.env.PAID_NOTIFICATIONS_DELIVERY_ENGINE='legacy'
-    assert.deepEqual(websiteTasks(db),{})
+    assert.deepEqual(paidTasks(db),[])
     await scan()
     assert.equal((await jobs()).length,1)
     assert.deepEqual(sent.map(m=>m.to),[buyer])

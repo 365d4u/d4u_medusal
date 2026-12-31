@@ -1,6 +1,5 @@
 import type { MedusaContainer } from '@medusajs/framework/types'
-import { Modules } from '@medusajs/framework/utils'
-import { concreteProductSql, ensureGenericCustomProduct, genericHandle, publicProductSql } from '../../lib/generic-custom-product'
+import { concreteProductSql, ensureGenericCustomProduct, genericHandle, publicProductSql } from '../../lib/generic-custom-product-sql'
 import { DEFAULT_GENERIC_CUSTOM_JEWELRY_SKU as genericSku, type AdminUnifiedOrderCreateRequest,
   type OrderLineItem, type AdminOrderProductSearchResponse } from '../../shared/contracts'
 import type { Connection, Row } from '../customization/store'
@@ -40,7 +39,7 @@ export async function genericLine(db:Connection,scope?:MedusaContainer) {
       AND p.metadata @> '{"internal_only":true,"d4u_generic_custom_product":true}'`,[genericHandle,genericSku])).rows[0]
   let line = await find()
   if (!line && scope) {
-    await ensureGenericCustomProduct(scope.resolve(Modules.PRODUCT))
+    await ensureGenericCustomProduct(scope.resolve('product'))
     line = await find()
   }
   if (!line) throw new AccountError(503,'GENERIC_CUSTOM_PRODUCT_REQUIRED')

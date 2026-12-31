@@ -16,8 +16,9 @@ const {enqueue} = require('../.medusa/server/src/modules/tracking/service')
 const {TrackingDispatcher,dispatcher} = require('../.medusa/server/src/lib/tracking/dispatcher')
 const {parseStoreTrackingEvent} = require('../.medusa/server/src/shared/contracts')
 const {replay} = require('../.medusa/server/src/lib/tracking/admin-http')
-const scheduled = require('../.medusa/server/src/jobs/tracking-outbox').default
 const {websiteTasks} = require('../.medusa/server/src/worker/registry')
+const scheduled = scope => dispatcher(scope).dispatch(25,true)
+const trackingTasks = db => Object.keys(websiteTasks(db)).filter(k => k.startsWith('tracking.'))
 const {workerOptions,runnerPreset} = require('../.medusa/server/src/worker/runtime')
 const {enqueueWebsiteJob} = require('../.medusa/server/src/worker/enqueue')
 
@@ -98,7 +99,7 @@ test('Medusa migrates tracking from an empty PG17 database in one batch and skip
 test('default legacy enqueue, dispatch and replay work without Graphile; opt-in fails atomically before migration',async ()=>{
   assert.equal(options.concurrency,5)
   assert.equal(options.pollInterval,2000)
-  assert.deepEqual(websiteTasks(db),{})
+  assert.deepEqual(trackingTasks(db),[])
   await insert('legacy')
   await scheduled(scope)
   const saved = await row('legacy')

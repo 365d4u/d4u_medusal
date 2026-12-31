@@ -15,11 +15,17 @@ const {fundsSchema}=require('../.medusa/server/src/modules/payment-shared/schema
 const {websiteTasks}=require('../.medusa/server/src/worker/registry')
 const {runnerPreset}=require('../.medusa/server/src/worker/runtime')
 const {CUSTOM_TASK,ORDER_TASK,deliveryRuntime}=require('../.medusa/server/src/modules/customization/outbox-queue')
-const {customOutbox,enqueueReceipt,enqueueDepositNotice,paymentEvent,retryOutboxEvent}=require('../.medusa/server/src/modules/customization/outbox')
-const {recordOrderEvents}=require('../.medusa/server/src/modules/customization/order-events')
-const {replayOrderEvent}=require('../.medusa/server/src/modules/customization/order-delivery')
-const customSweep=require('../.medusa/server/src/jobs/custom-order-outbox').default
-const orderSweep=require('../.medusa/server/src/jobs/order-center-events').default
+const {CUSTOM_OUTBOX_REPAIR_CRON_TASK,ORDER_CENTER_RECONCILE_CRON_TASK}=require('../.medusa/server/src/worker/cron')
+const {customOutbox,dispatchPendingCustomOutboxEvents,enqueueReceipt,enqueueDepositNotice,paymentEvent,retryOutboxEvent}=require('../.medusa/server/src/modules/customization/outbox')
+const {recordOrderEvents,reconcileOrderEvents}=require('../.medusa/server/src/modules/customization/order-events')
+const {dispatchOrderEvents,replayOrderEvent}=require('../.medusa/server/src/modules/customization/order-delivery')
+const customSweep=c=>dispatchPendingCustomOutboxEvents(c.resolve('customizationRuntime'))
+const orderSweep=async c=>{
+  const rt=c.resolve('customizationRuntime'),logger=c.resolve('logger')
+  try { await reconcileOrderEvents(rt,logger) }
+  finally { await dispatchOrderEvents(rt,logger) }
+}
+const outboxTasks=db=>Object.keys(websiteTasks(db)).filter(k=>k.startsWith('custom_outbox.')||k.startsWith('order_center.'))
 const subscriber=require('../.medusa/server/src/subscribers/order-center-events').default
 const pg=(cmd,...args)=>execFileSync(cmd,args,{encoding:'utf8',env:{...process.env,LC_ALL:'C'}})
 const release=process.env.OUTBOX_WORKER_ROOT||process.cwd()
@@ -137,7 +143,7 @@ test('transactional custom and order-center outboxes',async t=>{
   }
 
   await t.test('legacy dispatch works without Graphile and missing add_job rolls both writers back',async()=>{
-    assert.deepEqual(websiteTasks(db),{})
+    assert.deepEqual(outboxTasks(db),[])
     await rt.transaction(insert)
     await trigger()
     await customSweep(container)
@@ -362,11 +368,11 @@ test('transactional custom and order-center outboxes',async t=>{
     await trigger()
     const pending=await jobs()
     process.env[custom]='legacy'
-    assert.deepEqual(Object.keys(websiteTasks(db)),[ORDER_TASK])
+    assert.deepEqual(outboxTasks(db).sort(),[ORDER_TASK,ORDER_CENTER_RECONCILE_CRON_TASK].sort())
     await customSweep(container)
     assert.deepEqual(sent.sort(),['custom-http','custom-mq','smtp'])
     process.env[orders]='legacy'
-    assert.deepEqual(websiteTasks(db),{})
+    assert.deepEqual(outboxTasks(db),[])
     await orderSweep(container)
     assert.ok(sent.includes('order-http') && sent.includes('order-mq'))
     assert.deepEqual(await jobs(),pending)

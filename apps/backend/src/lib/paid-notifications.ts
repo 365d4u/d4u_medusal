@@ -28,6 +28,7 @@ import { checkoutProducts, verifiedPaidEvent } from './website-order-alert'
 import { CUSTOMER_EMAIL_PROVIDERS, customerEmailCutoff, customerPaidEmailEligible, customerPaidRecipient, customerPaidEmail, customerPaidAttachment } from './customer-paid-email'
 import { reconcileSelfServe, verifySelfServe } from './self-serve-paid'
 import { validInvoiceEmail } from './invoice-note'
+import { loadPaidOrder } from './paid-order-reader'
 
 export { chinaTime, notificationKey, notificationTargets, paidEmail } from './payment-notification-outbox'
 
@@ -64,13 +65,19 @@ function crmPaymentEvidence(order:any, payload:ReturnType<typeof paidPayload>, c
   }
 }
 
-export async function enqueuePaidOrder(scope: any, orderId: string) {
+export async function enqueuePaidOrder(scope: any, orderId: string, pool?: Pool) {
   if(process.env.PAID_NOTIFICATIONS_ENABLED!=='true')return
   const cutoff=Date.parse(process.env.PAID_NOTIFICATIONS_START_AT||'')
   if(!Number.isFinite(cutoff))throw new Error('A notification start time is required; historical orders are not backfilled')
-  const {invoiceOrder}:typeof import('./invoices')=require('./invoices')
-  let order=await invoiceOrder(scope,{order_id:orderId})
-  if (isCustomNativeOrder(order.metadata) || (await db().query(
+  const conn = pool ?? db()
+  let order: any
+  if (scope && typeof scope.resolve === 'function') {
+    const {invoiceOrder}:typeof import('./invoices')=require('./invoices')
+    order=await invoiceOrder(scope,{order_id:orderId})
+  } else {
+    order=await loadPaidOrder(conn,orderId)
+  }
+  if (isCustomNativeOrder(order.metadata) || (await conn.query(
     'SELECT 1 FROM d4u_custom_order WHERE medusa_order_id=$1 LIMIT 1',[order.id])).rows.length) return false
   const collections=order.payment_collections||[]
   if(Number(order.total)<=0||collections.reduce((n:number,c:any)=>n+Number(c.captured_amount||0),0)<Number(order.total))return false
@@ -78,25 +85,25 @@ export async function enqueuePaidOrder(scope: any, orderId: string) {
   if(!payments.length)return false
   const payment=payments[0]
   const finalPayment=payments[payments.length-1]
-  const fact=await paidFact(db(),payment,order.id)
+  const fact=await paidFact(conn,payment,order.id)
   // order.placed can run before the core commits settlement. The core or
   // reconciliation will retry. Never let an incomplete posting fall back to v1.
   if (payments.some(p=>p.data?.unified_posting) &&
       (!fact || payments.length!==1 || new Date(fact.paid_at).getTime()<cutoff)) return false
   const targets=notificationTargets()
-  const start=installmentProvider(finalPayment.provider_id) ? await installmentMailStart(db(),targets.environment) : undefined
+  const start=installmentProvider(finalPayment.provider_id) ? await installmentMailStart(conn,targets.environment) : undefined
   const customer=customerPaidEmailEligible(order,finalPayment,process.env,start)
   const customerKey=notificationKey(targets.environment!,order.id,'customer_email')
   let frozen:Awaited<ReturnType<typeof receiptContact>>|undefined
   if (customer || order.metadata?.is_invoice ||
       (payment.payment_session_id && CUSTOMER_EMAIL_PROVIDERS.includes(payment.provider_id))) {
     try {
-      frozen=await receiptContact(db(),order)
+      frozen=await receiptContact(conn,order)
       order=frozen.order
     } catch (error) {
       if (!(error instanceof Quarantine)) throw error
-      await reviewNotification(db(),'receipt',order.id,String(order.display_id),error.message)
-      if (customer) await savePaidRecord(db(),customerKey,{...targets,channel:'customer_email',order_id:order.id,
+      await reviewNotification(conn,'receipt',order.id,String(order.display_id),error.message)
+      if (customer) await savePaidRecord(conn,customerKey,{...targets,channel:'customer_email',order_id:order.id,
         order_no:String(order.display_id),state:'skipped',recipient:'',last_error:error.message})
       return false
     }
@@ -105,7 +112,7 @@ export async function enqueuePaidOrder(scope: any, orderId: string) {
   // Recover old records only from the gateway's verified durable receipt.
   if(payment.provider_id.startsWith('pp_oceanpayment')&&!payment.data?.ocean_payment_id){
     const sessionId=payment.data?.binding?.session_id
-    const receipt=(await db().query("SELECT payload FROM d4u_content_record WHERE key=$1 AND deleted_at IS NULL",['ocean-receipt:'+sessionId])).rows[0]?.payload
+    const receipt=(await conn.query("SELECT payload FROM d4u_content_record WHERE key=$1 AND deleted_at IS NULL",['ocean-receipt:'+sessionId])).rows[0]?.payload
     if(!receipt)throw new Error('Paid notification receipt is missing')
     const apple=payment.provider_id==='pp_oceanpayment-applepay_oceanpayment'
     const envBase={
@@ -132,7 +139,7 @@ export async function enqueuePaidOrder(scope: any, orderId: string) {
     payment.data={...payment.data,ocean_payment_id:receipt.payment_id}
   }
   // Keep the scan cutoff and idempotency keys tied to the actual posting.
-  const callback = fact?.paid_at ?? (payments.length===1 ? (await oceanPaidTimes(db(),[payment])).get(payment.id)?.paidAt : undefined)
+  const callback = fact?.paid_at ?? (payments.length===1 ? (await oceanPaidTimes(conn,[payment])).get(payment.id)?.paidAt : undefined)
   const paidAt = callback ?? finalPayment.captured_at
   const payload=paidPayload(order,payment,callback)
   if(!payload)throw new Quarantine('UNSUPPORTED_PAYMENT')
@@ -148,9 +155,9 @@ export async function enqueuePaidOrder(scope: any, orderId: string) {
   }
   // Render before acquiring a transaction client. Templates use the same pool.
   const queued=graphilePaid()
-  if (!queued) await saveInternal(db())
+  if (!queued) await saveInternal(conn)
   let envelope:Row|undefined
-  if(customer && frozen && !(await db().query(
+  if(customer && frozen && !(await conn.query(
     'SELECT id FROM d4u_content_record WHERE key=$1 AND deleted_at IS NULL',[customerKey])).rows.length){
     const recipient=customerPaidRecipient(order)
     const mail=await customizedMail('customer_processing_order',{ORDER_ID:payload.order_no,EMAIL:recipient||'',AMOUNT:order.currency_code.toUpperCase()+' '+Number(payload.amount).toFixed(2)},customerPaidEmail(order,payload.method))
@@ -158,11 +165,11 @@ export async function enqueuePaidOrder(scope: any, orderId: string) {
     envelope={...targets,channel:'customer_email',session_id:frozen.session_id,payment_version:frozen.payment_version,recipient:recipient||'',order_id:order.id,order_no:payload.order_no,state:recipient?'pending':'skipped',attempts:0,next_at:new Date().toISOString(),last_error:recipient?null:'MISSING_OR_INVALID_PAYER_EMAIL',email_body:mail,message_id:createHash('sha256').update(customerKey).digest('hex')}
   }
   if (queued) {
-    await websiteTransaction(db(),async tx=>{
+    await websiteTransaction(conn,async tx=>{
       await saveInternal(tx)
       if (envelope) await savePaidRecord(tx,customerKey,envelope)
     })
-  } else if (envelope) await savePaidRecord(db(),customerKey,envelope)
+  } else if (envelope) await savePaidRecord(conn,customerKey,envelope)
 }
 
 export async function deliverNotification(envelope: any) {
@@ -277,6 +284,40 @@ export async function reconcilePaidNotifications(scope:any) {
     finally {
       if (graphilePaid()) await repairPaidJobs(db(),notificationTargets().environment)
       else await drainPaidNotifications(scope)
+    }
+  }
+}
+
+export async function reconcilePaidNotificationsWorker(pool:Pool,logger:{warn(message:string):void}=console) {
+  if (process.env.PAID_NOTIFICATIONS_ENABLED!=='true') return
+  const cutoff=process.env.PAID_NOTIFICATIONS_START_AT
+  if (!cutoff || !Number.isFinite(Date.parse(cutoff))) throw new Error('Notification start time is required')
+  const customer=customerEmailCutoff()
+  const installment=await installmentMailStart(pool,notificationTargets().environment)
+  try {
+    return await scanNotifications(pool,'paid',`SELECT o.id,o.created_at,greatest(o.updated_at,max(p.updated_at))::text AS revision
+      FROM order_payment_collection l JOIN payment p ON p.payment_collection_id=l.payment_collection_id
+      JOIN "order" o ON o.id=l.order_id AND o.deleted_at IS NULL
+      WHERE ${ordinaryOrderSql} AND l.deleted_at IS NULL AND p.deleted_at IS NULL AND p.captured_at >= $5::timestamptz
+      AND (NOT EXISTS(SELECT 1 FROM d4u_content_record r WHERE r.key='paid-notification:'||$1||':'||l.order_id||':email' AND r.deleted_at IS NULL)
+      OR NOT EXISTS(SELECT 1 FROM d4u_content_record r WHERE r.key='paid-notification:'||$1||':'||l.order_id||':queue' AND r.deleted_at IS NULL)
+      OR (((p.captured_at >= $6::timestamptz AND p.provider_id=ANY($7::text[]))
+         OR (p.captured_at >= $8::timestamptz AND p.provider_id=ANY($9::text[])))
+        AND o.status::text NOT IN ('canceled','cancelled')
+        AND NOT EXISTS(SELECT 1 FROM d4u_content_record r WHERE r.key='paid-notification:'||$1||':'||l.order_id||':customer_email' AND r.deleted_at IS NULL)))
+      GROUP BY o.id,o.created_at,o.updated_at`,[cutoff,customer===null?null:new Date(customer).toISOString(),CUSTOMER_EMAIL_PROVIDERS,
+        new Date(installment).toISOString(),plans.map(p=>p.id)],
+      async row=>{
+        if (await enqueuePaidOrder(null,row.id,pool)===false) throw new Quarantine('CAPTURE_NOT_VERIFIABLE')
+      },logger)
+  } finally {
+    try {
+      try { await reconcileSelfServe(pool,cutoff,logger) }
+      finally { await enqueueInvoiceHolds(pool); await enqueueInstallmentNotices(pool) }
+    }
+    finally {
+      if (graphilePaid()) await repairPaidJobs(pool,notificationTargets().environment)
+      else await processPaidNotifications(pool,workerReaders(pool).invoice,logger)
     }
   }
 }

@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import type { PoolClient } from 'pg'
 import { contentIds, type CliStaffUser } from '../../shared/contracts'
+import { saveContent } from '../content-record-store'
 import { bad, managementDb } from '../store-management'
+
+export { saveContent } from '../content-record-store'
 
 export type Query = Record<string, unknown>
 export type Actor = Pick<CliStaffUser, 'user_id' | 'name'>
@@ -29,13 +32,6 @@ export async function changeContent<T>(keys: string[], actor: Actor, action: str
   } finally {
     db.release()
   }
-}
-
-export async function saveContent(db: PoolClient, key: string, payload: unknown, insertOnly = false) {
-  const conflict = insertOnly ? 'NOTHING' : 'UPDATE SET payload=EXCLUDED.payload,updated_at=now()'
-  await db.query(`INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at)
-    VALUES($1,$2,$3,now(),now()) ON CONFLICT(key) WHERE deleted_at IS NULL DO ` + conflict,
-    ['content_' + randomUUID(), key, JSON.stringify(payload)])
 }
 
 export function lookup<T>(ids: string[], items: T[], matches: (item: T, id: string) => boolean) {

@@ -1,6 +1,6 @@
 import { installmentProvider } from '../modules/oceanpayment/installments'
 import { createHash, timingSafeEqual } from 'node:crypto'
-import { invoiceSharePath } from './invoices'
+import { invoiceSharePath } from './invoice-links'
 
 export class WooError extends Error {
   constructor(public code:string, message:string, public status=400){super(message)}

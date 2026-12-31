@@ -1,6 +1,5 @@
 import type { PoolClient } from 'pg'
-import { contentRecord, managementDb, upsertContent } from '../store-management'
-import { saveContent } from '../catalog-cli/content'
+import { contentRecord, managementDb, saveContent, upsertContent } from '../content-record-store'
 import { configured, connectFeishu, reason } from './source'
 import { shipmentStorage } from './media'
 import { emptyResult, indexKey, liveKey, prepare, publish, syncKey, withdraw, type Index, type Result } from './reconcile'

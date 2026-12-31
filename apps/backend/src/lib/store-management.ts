@@ -5,17 +5,11 @@ import type { PoolClient } from 'pg'
 import { availablePlans, installmentProvider } from '../modules/oceanpayment/installments'
 import {MedusaError} from '@medusajs/framework/utils'
 import {database} from '../modules/payment-shared/security'
+import { contentRecord, managementAudit, managementDb, upsertContent } from './content-record-store'
 import {publicMediaLocation} from './media-storage'
 import {paymentConnections,connectionAvailability} from './payment-connections'
-export const managementDb=()=>database(process.env.DATABASE_URL!)
+export { contentRecord, managementAudit, managementDb, upsertContent } from './content-record-store'
 export const bad=(message:string)=>new MedusaError(MedusaError.Types.INVALID_DATA,message)
-export async function contentRecord(key:string,client:any=managementDb()){
- return (await client.query('SELECT payload FROM d4u_content_record WHERE key=$1 AND deleted_at IS NULL',[key])).rows[0]?.payload
-}
-export async function managementAudit(client:any,actor:string,subject:string,before:any,after:any){
- const name=(await client.query('SELECT d4u_invoice_actor_name($1) AS name',[actor])).rows[0]?.name||actor
- await client.query(`INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at) VALUES($1,$2,$3,now(),now())`,['audit_'+randomUUID(),'admin-event:'+randomUUID(),JSON.stringify({actor,actor_name:name,subject,before,after,at:new Date().toISOString()})])
-}
 export async function withContentLocks<T>(keys:readonly string[],work:(client:PoolClient)=>Promise<T>){
  const client=await managementDb().connect()
  try{
@@ -25,13 +19,6 @@ export async function withContentLocks<T>(keys:readonly string[],work:(client:Po
   await client.query('COMMIT')
   return result
  }catch(e){await client.query('ROLLBACK');throw e}finally{client.release()}
-}
-export async function upsertContent(client:PoolClient,key:string,payload:unknown){
- const {rows}=await client.query<{key:string,payload:unknown,updated_at:Date}>(`INSERT INTO d4u_content_record(id,key,payload,created_at,updated_at)
-   VALUES($1,$2,$3,now(),clock_timestamp()) ON CONFLICT(key) WHERE deleted_at IS NULL
-   DO UPDATE SET payload=EXCLUDED.payload,updated_at=EXCLUDED.updated_at RETURNING key,payload,updated_at`,
-   ['content_'+randomUUID(),key,JSON.stringify(payload)])
- return rows[0]
 }
 export async function editContent(key:string,actor:string,edit:(value:any,client:any)=>any){
  return withContentLocks([key],async client=>{

@@ -1,10 +1,12 @@
-import { BigNumber } from '@medusajs/framework/utils'
 import { storefrontAmount } from '../../shared/contracts/storefront'
 
 // Medusa serializes BigNumber with precision padding. Only insignificant
 // trailing zeroes may follow the second decimal digit. Never round a PSP value.
 export function decimal(input: unknown): string {
-  const raw = input instanceof BigNumber ? input.raw : input
+  const raw =
+    input && typeof input === 'object' && 'raw' in input && (input as { raw?: unknown }).raw !== undefined
+      ? (input as { raw: unknown }).raw
+      : input
   const value = raw && typeof raw === 'object' && Object.hasOwn(raw,'value')
     ? (raw as {value: unknown}).value : raw
   if (typeof value !== 'string' && (typeof value !== 'number' || !Number.isFinite(value) ||
