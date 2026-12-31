@@ -21,9 +21,9 @@ import {
 } from './attribution.ts'
 import {
   ALLOWED_STORE_METADATA_KEYS,
-  CHAT_HISTORY_AUTH,
+  CHAT_HISTORY_BLOCKED_PATH,
   GA4_ONLY_EVENTS,
-  isChatHistoryAuthProperties,
+  resolveChatHistoryClick,
   isContactWidgetMetadata,
   trackingMetadataValue,
   type DispatchedWebEvent,
@@ -244,11 +244,16 @@ export function track(
     ) {
       return null
     }
+    let dedupKey = input.dedup_key
     if (input.event_name === 'chat_history_auth_click') {
-      if (typeof window !== 'undefined' && isSensitivePrivacyRoute(window.location?.pathname)) return null
-      if (!isChatHistoryAuthProperties(input.properties)) return null
-      // Rebuild from literals so untyped callers cannot attach form values or identifiers.
-      input = { event_name: 'chat_history_auth_click', properties: CHAT_HISTORY_AUTH[input.properties.action] }
+      if ([windowPath, propPagePath].some(path =>
+        isSensitivePrivacyRoute(path) || CHAT_HISTORY_BLOCKED_PATH.test(path ?? '')
+      )) return null
+      const properties = resolveChatHistoryClick(input.properties)
+      if (!properties) return null
+      // Discard caller-supplied fields, including dedup overrides and identifiers.
+      input = { event_name: 'chat_history_auth_click', properties }
+      dedupKey = `chat_history_auth_click:${properties.placement}:${properties.action}`
     }
     const rawName = input?.event_name
     const ga4Only = GA4_ONLY_EVENTS.some(name => name === rawName)
@@ -273,7 +278,7 @@ export function track(
     const now = nowFn()
     if (
       shouldSkipDuplicate(
-        input.dedup_key,
+        dedupKey,
         input.dedup_window_ms ?? DEFAULT_DEDUP_WINDOW_MS,
         now
       )

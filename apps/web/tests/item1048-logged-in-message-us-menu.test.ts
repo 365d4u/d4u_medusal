@@ -325,7 +325,7 @@ describe('Item 1048: Logged-in Message Us opens multi-channel menu with unified 
     // ContactChannelMenuPanel Live Chat click closes menu then opens Live Chat drawer in-place
     assert.match(
       menuSrc,
-      /onClick=\{\(\) => \{\s*onNavigateLinkClick\?\.\(\)\s*liveChat\?\.openLiveChat\(resolvedProductContext\)\s*\}\}/
+      /action: 'open_order_support_chat', method: 'in_app_drawer',[\s\S]*?onNavigateLinkClick\?\.\(\)\s*liveChat\?\.openLiveChat\(resolvedProductContext\)\s*\}\}/
     )
 
     // MobileBottomTabBar:

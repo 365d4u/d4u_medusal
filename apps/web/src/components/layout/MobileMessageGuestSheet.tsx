@@ -298,7 +298,11 @@ export function MobileMessageGuestSheet({
       return
     }
 
-    trackChatHistoryAuthClick('send_code')
+    try {
+      trackChatHistoryAuthClick('send_code')
+    } catch {
+      // Keep authentication available if analytics fails.
+    }
     const res = await sendLoginOtp(false)
     if (!mountedRef.current) return
     if (res.ok) {
@@ -680,7 +684,11 @@ export function MobileMessageGuestSheet({
                         prefetch={false}
                         data-testid="mobile-message-google-link"
                         onClick={() => {
-                          trackChatHistoryAuthClick('google')
+                          try {
+                            trackChatHistoryAuthClick('google')
+                          } catch {
+                            // Keep authentication available if analytics fails.
+                          }
                           closeSheetCleanly(false)
                         }}
                         className="font-semibold text-[#0B0B0B] underline underline-offset-2 hover:opacity-75"
@@ -695,7 +703,11 @@ export function MobileMessageGuestSheet({
                         disabled={submitting}
                         data-testid="mobile-message-switch-password"
                         onClick={() => {
-                          trackChatHistoryAuthClick('password')
+                          try {
+                            trackChatHistoryAuthClick('password')
+                          } catch {
+                            // Keep authentication available if analytics fails.
+                          }
                           handleSwitchToPassword()
                         }}
                         className="font-semibold text-[#0B0B0B] underline underline-offset-2 hover:opacity-75 disabled:opacity-45 cursor-pointer"

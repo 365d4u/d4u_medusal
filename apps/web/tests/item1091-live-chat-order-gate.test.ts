@@ -44,7 +44,7 @@ function createMemoryStorage() {
   }
 }
 
-function loadContactChannelMenuPanel() {
+function loadContactChannelMenuPanel(trackChatHistoryAuthClick = (_click: unknown) => {}) {
   const menuSrc = readSrc('components/storefront/ContactChannelMenuPanel.tsx')
   const { outputText } = ts.transpileModule(menuSrc, {
     compilerOptions: {
@@ -97,6 +97,7 @@ function loadContactChannelMenuPanel() {
 
   const mocks: Record<string, unknown> = {
     react: React,
+    '@/lib/tracking': { trackChatHistoryAuthClick },
     'next/link': {
       default: ({
         href,
@@ -161,18 +162,31 @@ function loadContactChannelMenuPanel() {
       id: string
       pageType: string
       trackingPlacement: string
+      onNavigateLinkClick?: () => void
       testIdPrefix?: string
       productId?: string
       productHandle?: string
     }>
   }
+  const entries = new Map<string, { href?: string; onClick: () => void }>()
+  const captureReact = {
+    ...React,
+    createElement(type: React.ElementType, props: Record<string, unknown>, ...children: React.ReactNode[]) {
+      const id = props?.['data-testid']
+      if (typeof id === 'string' && typeof props.onClick === 'function') {
+        entries.set(id, props as { href?: string; onClick: () => void })
+      }
+      return React.createElement(type, props, ...children)
+    },
+  }
   new Function('require', 'exports', 'React', outputText)(
     (name: string) => mocks[name] ?? {},
     mod,
-    React
+    captureReact
   )
 
   return {
+    entries,
     ContactChannelMenuPanel: mod.ContactChannelMenuPanel,
     setState(flag: boolean, liveChatVal: typeof mockLiveChat) {
       mockFlag = flag
@@ -291,6 +305,72 @@ describe('Item 1091: Order-Gated Live Chat frontend contract & 3-state UI routin
     )
     assert.equal(readLiveChatAuthHint(storage), false)
     assert.equal(readLiveChatEligibilityHint(storage), null)
+  })
+
+  it('tracks each guest and eligible entry once without blocking navigation or chat on failure', () => {
+    const clicks: unknown[] = []
+    const { ContactChannelMenuPanel, entries, setState } = loadContactChannelMenuPanel(click => {
+      clicks.push(click)
+      throw new Error('analytics unavailable')
+    })
+    for (const placement of ['floating_contact_widget', 'mobile_chat_drawer', 'pdp_custom_cta', 'high_custom_story_player']) {
+      const effects: string[] = []
+      const render = () => renderToStaticMarkup(React.createElement(ContactChannelMenuPanel, {
+        id: 'panel', pageType: placement, trackingPlacement: placement, testIdPrefix: 'test',
+        onNavigateLinkClick: () => effects.push('navigate'),
+      }))
+      setState(true, null)
+      entries.clear()
+      render()
+      const guest = entries.get('test-signin-live-chat')
+      assert.equal(guest?.href, '/account/login?next=%2Faccount%2Fmessages')
+      guest.onClick()
+      assert.deepEqual(clicks.splice(0), [{ placement, action: 'order_support_sign_in', method: 'login_page' }])
+      assert.deepEqual(effects.splice(0), ['navigate'])
+
+      setState(true, {
+        availability: 'enabled', enabled: true, isAuthenticated: true,
+        openLiveChat: () => effects.push('open'), preloadLiveChat: () => {},
+      })
+      entries.clear()
+      render()
+      const chat = entries.get('test-channel-live-chat')
+      assert.ok(chat)
+      chat.onClick()
+      assert.deepEqual(clicks.splice(0), [{ placement, action: 'open_order_support_chat', method: 'in_app_drawer' }])
+      assert.deepEqual(effects, ['navigate', 'open'])
+    }
+  })
+
+  it('preserves the OrderHelp Chat history link when its tracking throws', () => {
+    const { outputText } = ts.transpileModule(readSrc('components/storefront/OrderHelp.tsx'), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
+    })
+    const clicks: unknown[] = []
+    const links = new Map<string, (event: { preventDefault(): void }) => void>()
+    const mocks: Record<string, unknown> = {
+      react: { ...React, useState: () => [true, () => {}] },
+      'next/link': { default: ({ href, onClick, children }: React.ComponentProps<'a'>) => {
+        if (href && onClick) links.set(href, onClick as () => void)
+        return React.createElement('a', { href }, children)
+      } },
+      'lucide-react': { Package: 'svg', X: 'svg' },
+      './OrderHelp.module.css': { default: {} },
+      '@/lib/tracking': { trackChatHistoryAuthClick(click: unknown) {
+        clicks.push(click)
+        throw new Error('analytics unavailable')
+      } },
+    }
+    const mod = {} as { OrderHelp: React.FC }
+    new Function('require', 'exports', 'React', outputText)((id: string) => mocks[id] ?? {}, mod, React)
+    const html = renderToStaticMarkup(React.createElement(mod.OrderHelp))
+    assert.match(html, /href="\/account\/chat-history">Chat history/)
+    const click = links.get('/account/chat-history')
+    assert.ok(click)
+    let prevented = false
+    click({ preventDefault() { prevented = true } })
+    assert.equal(prevented, false)
+    assert.deepEqual(clicks, [{ placement: 'order_help_modal', action: 'chat_history_link', method: 'chat_history_page' }])
   })
 
   it('implements 3-state Message Us & PDP Custom Quote routing in ContactChannelMenuPanel', () => {

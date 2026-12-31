@@ -16,6 +16,7 @@ import { Check, ChevronRight, Copy, Mail } from 'lucide-react'
 import { MessageBubbleIcon } from '@/components/live-chat/ChatIcons'
 import { useContactChannels } from '@/components/contact/ContactChannelsProvider'
 import { useOptionalLiveChat } from '@/components/live-chat/LiveChatProvider'
+import { trackChatHistoryAuthClick, type OrderSupportPlacement } from '@/lib/tracking'
 import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
 import {
   PROTECTED_CONTACT_CONFIG,
@@ -131,7 +132,7 @@ export interface ContactChannelMenuPanelProps {
   bodyRef?: Ref<HTMLDivElement>
   heading?: string
   referenceOrderNo?: string | null
-  trackingPlacement: string
+  trackingPlacement: OrderSupportPlacement
   productHandle?: string
   pageType: string
   productId?: string
@@ -489,6 +490,13 @@ export function ContactChannelMenuPanel({
               onPointerEnter={() => liveChat?.preloadLiveChat()}
               onFocus={() => liveChat?.preloadLiveChat()}
               onClick={() => {
+                try {
+                  trackChatHistoryAuthClick({
+                    placement: trackingPlacement, action: 'open_order_support_chat', method: 'in_app_drawer',
+                  })
+                } catch {
+                  // Analytics must never block order support.
+                }
                 onNavigateLinkClick?.()
                 liveChat?.openLiveChat(resolvedProductContext)
               }}
@@ -563,7 +571,16 @@ export function ContactChannelMenuPanel({
               href={guestLoginHref}
               prefetch={false}
               tabIndex={tabIndex}
-              onClick={() => onNavigateLinkClick?.()}
+              onClick={() => {
+                try {
+                  trackChatHistoryAuthClick({
+                    placement: trackingPlacement, action: 'order_support_sign_in', method: 'login_page',
+                  })
+                } catch {
+                  // Analytics must never block order support.
+                }
+                onNavigateLinkClick?.()
+              }}
               data-testid={`${testIdPrefix}-signin-live-chat`}
               className="flex w-full items-center justify-between gap-2 rounded-xl border border-[#0B0B0B] bg-[#0B0B0B] px-3.5 py-2.5 text-left text-[12px] font-semibold text-white no-underline transition-colors hover:bg-[#222222] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-1"
             >

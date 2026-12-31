@@ -297,15 +297,35 @@ export const CHAT_HISTORY_AUTH = {
 } as const
 
 export type ChatHistoryAuthAction = keyof typeof CHAT_HISTORY_AUTH
-type ChatHistoryAuthProperties = (typeof CHAT_HISTORY_AUTH)[ChatHistoryAuthAction]
+const ORDER_SUPPORT_PLACEMENTS = [
+  'mobile_chat_drawer', 'floating_contact_widget', 'pdp_custom_cta', 'high_custom_story_player',
+] as const
+export type OrderSupportPlacement = (typeof ORDER_SUPPORT_PLACEMENTS)[number]
+
+const CHAT_HISTORY_CLICKS = [
+  ...Object.values(CHAT_HISTORY_AUTH),
+  ...ORDER_SUPPORT_PLACEMENTS.flatMap(placement => [
+    { placement, action: 'order_support_sign_in', method: 'login_page' },
+    { placement, action: 'open_order_support_chat', method: 'in_app_drawer' },
+  ] as const),
+  { placement: 'order_help_modal', action: 'chat_history_link', method: 'chat_history_page' },
+] as const
+export type ChatHistoryAuthProperties = (typeof CHAT_HISTORY_CLICKS)[number]
+
+export function resolveChatHistoryClick(props: Record<string, unknown> | undefined) {
+  return CHAT_HISTORY_CLICKS.find(({ placement, action, method }) =>
+    props?.placement === placement && props.action === action && props.method === method
+  ) ?? null
+}
 
 export function isChatHistoryAuthProperties(
   props: Record<string, unknown> | undefined
 ): props is ChatHistoryAuthProperties {
-  return Object.values(CHAT_HISTORY_AUTH).some(({ placement, action, method }) =>
-    props?.placement === placement && props.action === action && props.method === method
-  )
+  return resolveChatHistoryClick(props) !== null
 }
+
+// Additional chat-only exclusions shared by dispatch and direct GA4 mapping.
+export const CHAT_HISTORY_BLOCKED_PATH = /^\/(?:sms-consent|preview\/orders|track)(?:\/|$|[?#])/i
 
 export type TrackEventInput = StandardTrackEventInput | ({
   event_name: 'chat_history_auth_click'

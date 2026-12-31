@@ -8,6 +8,7 @@ import {
   openFloatingContactWidget,
   subscribeContactMenuOpened,
 } from '@/lib/floating-contact-bus'
+import { trackChatHistoryAuthClick } from '@/lib/tracking'
 import styles from './OrderHelp.module.css'
 
 export const ORDER_HELP_DISMISSED_KEY = '365d4u.order-help.dismissed.v1'
@@ -180,7 +181,19 @@ export function OrderHelp({
           </p>
           <div className={styles.actions}>
             <Link href="/account/orders" prefetch={false}>View orders</Link>
-            <Link href="/account/chat-history" prefetch={false}>Chat history</Link>
+            <Link
+              href="/account/chat-history"
+              prefetch={false}
+              onClick={() => {
+                try {
+                  trackChatHistoryAuthClick({
+                    placement: 'order_help_modal', action: 'chat_history_link', method: 'chat_history_page',
+                  })
+                } catch {
+                  // Keep the link usable if analytics fails.
+                }
+              }}
+            >Chat history</Link>
           </div>
           <div className={styles.support}>
             Can’t find your order?{' '}

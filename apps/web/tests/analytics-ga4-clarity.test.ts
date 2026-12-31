@@ -48,6 +48,10 @@ import {
   centsToGa4Amount,
   consumePendingSearchNavigation,
   createClarityAdapter,
+  createFirstPartyStoreAdapter,
+  createGtmRestrictedAdapter,
+  createMetaPixelAdapter,
+  createZernioWebAdapter,
   createDocumentNavigationState,
   createGa4Adapter,
   enforcePrivacyNavigationBoundary,
@@ -444,40 +448,137 @@ describe('Direct GA4 + Microsoft Clarity Analytics (Zero Zernio Lock-In)', () =>
     assert.doesNotMatch(JSON.stringify(calls), /@|secret-token/)
   })
 
-  it('keeps chat history auth GA4-only and discards injected credentials before dispatch', t => {
+  const chatPlacements = [
+    'mobile_chat_drawer', 'floating_contact_widget', 'pdp_custom_cta', 'high_custom_story_player',
+  ] as const
+  const chatClicks = [
+    { placement: 'mobile_chat_drawer', action: 'send_code', method: 'email_otp' },
+    { placement: 'mobile_chat_drawer', action: 'google', method: 'google' },
+    { placement: 'mobile_chat_drawer', action: 'password', method: 'password' },
+    ...chatPlacements.flatMap(placement => [
+      { placement, action: 'order_support_sign_in', method: 'login_page' },
+      { placement, action: 'open_order_support_chat', method: 'in_app_drawer' },
+    ] as const),
+    { placement: 'order_help_modal', action: 'chat_history_link', method: 'chat_history_page' },
+  ] as const
+
+  it('sends only exact chat click triples to GA4 and skips all other adapters before enablement', t => {
     const browser = createFakeBrowserEnv('https://www.365d4u.com/product/ring?email=buyer@example.test&token=private-key',
       'Ring', 'https://www.365d4u.com/pay/private-key')
-    const unexpected: string[] = []
+    const fbq = t.mock.fn()
+    Object.assign(browser.win, { fbq })
+    for (const [key, value] of Object.entries({ window: browser.win, document: browser.doc })) {
+      const previous = Object.getOwnPropertyDescriptor(globalThis, key)
+      Object.defineProperty(globalThis, key, { configurable: true, value })
+      t.after(() => {
+        if (previous) Object.defineProperty(globalThis, key, previous)
+        else Reflect.deleteProperty(globalThis, key)
+      })
+    }
+    const http = t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 202 }))
+    const excluded = [
+      createMetaPixelAdapter(), createFirstPartyStoreAdapter(), createGtmRestrictedAdapter(),
+      createClarityAdapter(), createZernioWebAdapter(),
+    ]
+    const spies = excluded.map(adapter => ({
+      name: adapter.name,
+      enabled: t.mock.method(adapter, 'isEnabled'),
+      send: t.mock.method(adapter, 'track'),
+    }))
     setTrackingAdaptersForTests([
       createGa4Adapter({ measurementId: 'G-TESTAUTH01' }, {
         getWindow: () => browser.win, getDocument: () => browser.doc,
       }),
-      ...['meta_pixel', 'first_party_store', 'clarity', 'zernio_web', 'debug_console', 'posthog'].map(name => ({
-        name, isEnabled: () => true, track() { unexpected.push(name) },
-      })),
+      ...excluded,
     ])
     const product = { item_id: 'prod_ring', item_name: 'Ring', pricing_mode: 'standard', page_type: 'product' } as const
     t.after(registerProductContext(product))
-    const placement = 'mobile_chat_drawer'
     const secrets = { email: 'buyer@example.test', password: 'Secret123!', otp: '645321', token: 'private-key' }
-    const properties = { placement, action: 'send_code', method: 'email_otp', ...secrets } as const
-    const event = track({ event_name: 'chat_history_auth_click', properties })
-    assert.ok(event)
-    assert.doesNotMatch(JSON.stringify(event), /@|private-key|Secret123|645321/)
-    trackChatHistoryAuthClick('google')
-    trackChatHistoryAuthClick('password')
+    for (const click of chatClicks) {
+      const event = trackChatHistoryAuthClick(Object.assign({}, click, secrets))
+      assert.ok(event)
+      assert.deepEqual(event.attribution, {})
+      assert.equal(buildStoreTrackingEventPayload(event), null)
+      assert.doesNotMatch(JSON.stringify(event), /@|private-key|Secret123|645321/)
+    }
     const calls = browser.readDataLayerCalls()
     assert.doesNotMatch(JSON.stringify(calls), /@|private-key|Secret123|645321/)
-    assert.deepEqual(unexpected, [])
-    const events = calls.filter(c => c[0] === 'event')
-    assert.equal(events.length, 3)
-    for (const [i, [action, method]] of [['send_code', 'email_otp'], ['google', 'google'], ['password', 'password']].entries()) {
-      assert.deepEqual(events[i].slice(1), ['chat_history_auth_click', {
-        ...product, placement, action, method, page_path: '/product/ring',
+    assert.deepEqual(calls.filter(c => c[0] === 'event').map(c => c.slice(1)), chatClicks.map(click =>
+      ['chat_history_auth_click', {
+        ...product, ...click, page_path: '/product/ring',
         page_location: 'https://www.365d4u.com/product/ring', page_title: 'Ring', page_referrer: '',
-      }])
+      }]
+    ))
+    for (const { name, enabled, send } of spies) {
+      assert.equal(enabled.mock.callCount(), 0, name)
+      assert.equal(send.mock.callCount(), 0, name)
     }
-    assert.equal(mapWebEventToGa4({ ...event, properties: { ...properties, method: secrets.password } }), null)
+    assert.equal(fbq.mock.callCount(), 0)
+    assert.equal(http.mock.callCount(), 0, 'no /tracking/meta-payment or first-party Outbox HTTP')
+  })
+
+  it('rejects cross-placement, mismatched and unknown values at both tracking boundaries', () => {
+    setTrackingAdaptersForTests([])
+    const event = trackChatHistoryAuthClick('send_code')
+    assert.ok(event)
+    for (const placement of [...chatPlacements, 'order_help_modal', 'unknown']) {
+      for (const action of new Set([...chatClicks.map(c => c.action), 'unknown'])) {
+        for (const method of new Set([...chatClicks.map(c => c.method), 'unknown'])) {
+          if (chatClicks.some(c => c.placement === placement && c.action === action && c.method === method)) continue
+          const properties = { placement, action, method }
+          assert.equal(trackChatHistoryAuthClick(properties as never), null)
+          assert.equal(mapWebEventToGa4({ ...event, properties }), null)
+        }
+      }
+    }
+  })
+
+  it('deduplicates chat clicks by placement and action for exactly two seconds', () => {
+    const sent: unknown[] = []
+    setTrackingAdaptersForTests([{ name: 'ga4', isEnabled: () => true, track(event) { sent.push(event.properties) } }])
+    const click = (index: number, ms: number) => track({
+      event_name: 'chat_history_auth_click', properties: chatClicks[index],
+      dedup_key: String(ms), dedup_window_ms: 1,
+    } as never, { nowMs: () => ms })
+    assert.ok(click(3, 0))
+    assert.equal(click(3, 1999), null)
+    assert.ok(click(4, 1999))
+    assert.ok(click(5, 1999))
+    assert.ok(click(3, 2000))
+    assert.deepEqual(sent, [chatClicks[3], chatClicks[4], chatClicks[5], chatClicks[3]])
+    assert.ok(trackChatHistoryAuthClick('google'))
+    assert.ok(trackChatHistoryAuthClick('password'))
+  })
+
+  it('blocks chat clicks on sensitive and preview paths before dispatch and in direct GA4 mapping', t => {
+    const browser = createFakeBrowserEnv()
+    const adapter = createGa4Adapter({ measurementId: 'G-TESTAUTH01' }, {
+      getWindow: () => browser.win, getDocument: () => browser.doc,
+    })
+    setTrackingAdaptersForTests([])
+    const event = trackChatHistoryAuthClick('google')
+    assert.ok(event)
+    setTrackingAdaptersForTests([adapter])
+    const previous = Object.getOwnPropertyDescriptor(globalThis, 'window')
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: browser.win })
+    t.after(() => {
+      if (previous) Object.defineProperty(globalThis, 'window', previous)
+      else Reflect.deleteProperty(globalThis, 'window')
+    })
+    for (const path of [
+      '/sms-consent', '/sms-consent/opt-in', '/preview/landing/x', '/preview/orders/1',
+      '/account/preview-orders/1', '/preview/category/rings', '/account/messages', '/track/CD123',
+      '/pay/tok', '/payit/1/tok', '/checkout', '/auth/callback',
+    ]) {
+      browser.win.setUrl(path)
+      assert.equal(trackChatHistoryAuthClick('google'), null, path)
+      assert.equal(mapWebEventToGa4(event, { href: browser.win.location.href }), null, path)
+      adapter.track(event)
+    }
+    assert.deepEqual(browser.readDataLayerCalls().filter(c => c[0] === 'event'), [])
+    browser.win.setUrl('/shop')
+    assert.ok(trackChatHistoryAuthClick('google'))
+    assert.equal(browser.readDataLayerCalls().filter(c => c[0] === 'event').length, 1)
   })
 
   it('routes cart funnel events exclusively to GA4 with isolated attribution and sanitized page context', () => {

@@ -4,7 +4,7 @@ import {
 } from './attribution.ts'
 import {
   GA4_ONLY_EVENTS, CONTACT_PLACEMENTS, getRuntimeTrackingConfig, isGaClientId, isGaSessionId,
-  isChatHistoryAuthProperties, isContactWidgetMetadata,
+  CHAT_HISTORY_BLOCKED_PATH, resolveChatHistoryClick, isContactWidgetMetadata,
   metaProductContentId, resolveRuntimeChannelState,
   sanitizeCustomDepositPlacement,
   sanitizePaymentAttemptBucket,
@@ -991,8 +991,10 @@ export function mapWebEventToGa4(
         ...(event.properties.action && { action: event.properties.action }),
       } }
     case 'chat_history_auth_click': {
-      if (loc.isPrivateRoute || !isChatHistoryAuthProperties(event.properties)) return null
-      const { placement, action, method } = event.properties
+      if (loc.isPrivateRoute || CHAT_HISTORY_BLOCKED_PATH.test(loc.page_path)) return null
+      const properties = resolveChatHistoryClick(event.properties)
+      if (!properties) return null
+      const { placement, action, method } = properties
       return { name: 'chat_history_auth_click', params: { ...baseParams, ...productParams(), placement, action, method } }
     }
     case 'open_contact_widget': {

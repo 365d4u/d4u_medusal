@@ -6,7 +6,7 @@ import { track, type TrackDispatchOptions } from './dispatcher.ts'
 import { currentProductView } from './pdp-context.ts'
 export { registerProductContext } from './pdp-context.ts'
 import { safeShippingTier } from './ga4.ts'
-import { CHAT_HISTORY_AUTH, type ChatHistoryAuthAction } from './types.ts'
+import { CHAT_HISTORY_AUTH, type ChatHistoryAuthAction, type ChatHistoryAuthProperties } from './types.ts'
 import type { ContactChannel, ContactPlacement, ContactWidgetAction, DispatchedWebEvent, TrackingItem, TrackingPropertyValue, WebTrackingItem } from './types.ts'
 
 export const MAX_SEARCH_QUERY_CHARS = 120
@@ -422,8 +422,9 @@ export function trackOpenContactWidget(action: ContactWidgetAction, placement: C
   })
 }
 
-export function trackChatHistoryAuthClick(action: ChatHistoryAuthAction) {
-  return track({ event_name: 'chat_history_auth_click', properties: CHAT_HISTORY_AUTH[action] })
+export function trackChatHistoryAuthClick(input: ChatHistoryAuthAction | ChatHistoryAuthProperties) {
+  const properties = typeof input === 'string' ? CHAT_HISTORY_AUTH[input] : input
+  return track({ event_name: 'chat_history_auth_click', properties })
 }
 
 type ProductInteraction =
