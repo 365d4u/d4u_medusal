@@ -30,9 +30,16 @@ import {
 } from '@/lib/account-api'
 import { attachLocalCartAfterLogin } from '@/lib/cart-api'
 import {
+  FLOATING_CONTACT_OPEN_EVENT,
   notifyContactMenuOpened,
   subscribeContactMenuOpened,
+  type FloatingContactOpenDetail,
 } from '@/lib/floating-contact-bus'
+import {
+  MOBILE_BOTTOM_TABBAR_MEDIA_QUERY,
+  shouldMobileTabBarClaimContactOpen,
+  shouldTrackFloatingContactOpen,
+} from '@/lib/contact-url-trigger'
 import {
   LIVE_CHAT_BUTTON_PULSE_RESET_MS,
   prefersReducedMotion,
@@ -139,6 +146,7 @@ export function MobileBottomTabBar() {
   const messageProbeControllerRef = useRef<AbortController | null>(null)
   const mountedRef = useRef(true)
   const wasSheetOpenRef = useRef(false)
+  const suppressNextOpenTrackRef = useRef(false)
   const ordersTooltipPhaseRef = useRef<'hidden' | 'entering' | 'visible' | 'exiting'>('hidden')
   ordersTooltipPhaseRef.current = ordersTooltipPhase
   const inMemoryTooltipSeenRef = useRef(false)
@@ -164,7 +172,7 @@ export function MobileBottomTabBar() {
 
     const mql =
       typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-        ? window.matchMedia('(max-width: 767px)')
+        ? window.matchMedia(MOBILE_BOTTOM_TABBAR_MEDIA_QUERY)
         : null
     const syncViewport = () => {
       setIsMobileViewport(mql ? mql.matches : false)
@@ -256,6 +264,7 @@ export function MobileBottomTabBar() {
     messageOpSeqRef.current += 1
     messageProbeControllerRef.current?.abort()
     messageProbeControllerRef.current = null
+    suppressNextOpenTrackRef.current = false
     if (mountedRef.current) {
       setCheckingMessageSession(false)
     }
@@ -451,11 +460,18 @@ export function MobileBottomTabBar() {
   const anyMessageMenuOpen = guestSheetOpen || authMenuOpen
 
   // Item 455 analytics contract: fire OpenContactWidget (widget_open) strictly on closed -> open while visible
+  // Skip when triggered automatically via URL (`?contact=1` / `#open-contact`, `source === 'url'`).
   useEffect(() => {
     const opening = anyMessageMenuOpen && !wasSheetOpenRef.current
     wasSheetOpenRef.current = anyMessageMenuOpen
     if (opening && visible) {
+      if (suppressNextOpenTrackRef.current) {
+        suppressNextOpenTrackRef.current = false
+        return
+      }
       trackOpenContactWidget('widget_open', 'mobile_chat_drawer')
+    } else if (!anyMessageMenuOpen) {
+      suppressNextOpenTrackRef.current = false
     }
   }, [anyMessageMenuOpen, visible])
 
@@ -500,6 +516,111 @@ export function MobileBottomTabBar() {
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [authMenuOpen, closeAuthMenu])
 
+  const openMessageMenu = useCallback(
+    async (options?: { suppressOpenTrack?: boolean }) => {
+      const suppressOpenTrack = Boolean(options?.suppressOpenTrack)
+      if (checkingMessageSession || !visibleRef.current) return
+
+      // Fast path: already verified authenticated (eligible or order-gated) -> open multi-channel menu!
+      if (
+        liveChat?.availability === 'enabled' ||
+        liveChat?.availability === 'order_required'
+      ) {
+        setGuestSheetOpen(false)
+        cart?.setDrawerOpen(false)
+        notifyContactMenuOpened('mobile_tabbar_message')
+        suppressNextOpenTrackRef.current = suppressOpenTrack
+        setAuthMenuOpen(true)
+        return
+      }
+
+      messageProbeControllerRef.current?.abort()
+      const controller =
+        typeof AbortController !== 'undefined' ? new AbortController() : null
+      messageProbeControllerRef.current = controller
+
+      const opSeq = ++messageOpSeqRef.current
+      const startPath = effectivePathnameRef.current
+      const startAuthEpoch = getAccountAuthEpoch()
+
+      const isOpStillActive = () =>
+        mountedRef.current &&
+        visibleRef.current &&
+        messageOpSeqRef.current === opSeq &&
+        effectivePathnameRef.current === startPath &&
+        !(controller?.signal.aborted ?? false)
+
+      setCheckingMessageSession(true)
+      try {
+        // Isolated fresh session check (does NOT touch or abort shared feedback-auth-session).
+        let session = await fetchAccountSession(
+          undefined,
+          controller ? { signal: controller.signal } : undefined
+        )
+        if (!isOpStillActive()) return
+
+        // If fetchAccountSession itself observed a silent expiry or server-side account switch
+        // (bumping accountAuthEpoch without an external session-change event) or raced with
+        // another silent probe, re-verify at most once before branching so the first tap acts
+        // immediately on the latest verified state while still dropping externally cancelled ops.
+        if (getAccountAuthEpoch() !== startAuthEpoch) {
+          const recheckEpoch = getAccountAuthEpoch()
+          session = await fetchAccountSession(
+            undefined,
+            controller ? { signal: controller.signal } : undefined
+          )
+          if (!isOpStillActive() || getAccountAuthEpoch() !== recheckEpoch) return
+        }
+
+        if (session.authenticated && session.customer) {
+          setGuestSheetOpen(false)
+          cart?.setDrawerOpen(false)
+          if (session.customer.live_chat_eligible === false) {
+            liveChat?.syncCustomerEligibility(false)
+            notifyContactMenuOpened('mobile_tabbar_message')
+            suppressNextOpenTrackRef.current = suppressOpenTrack
+            setAuthMenuOpen(true)
+            return
+          }
+          if (liveChat) {
+            if (liveChat.availability === 'disabled') {
+              navigateToChatDestination(MOBILE_TABBAR_MESSAGE_HREF, false)
+              return
+            }
+            const status = await liveChat.refreshAvailability({ force: false })
+            if (!isOpStillActive()) return
+            if (status === 'enabled' || status === 'order_required') {
+              notifyContactMenuOpened('mobile_tabbar_message')
+              suppressNextOpenTrackRef.current = suppressOpenTrack
+              setAuthMenuOpen(true)
+              return
+            }
+          }
+          navigateToChatDestination(MOBILE_TABBAR_MESSAGE_HREF, false)
+          return
+        }
+
+        if (session.authenticated === false) {
+          cart?.setDrawerOpen(false)
+          notifyContactMenuOpened('mobile_tabbar_message')
+          suppressNextOpenTrackRef.current = suppressOpenTrack
+          setGuestSheetOpen(true)
+        }
+      } catch {
+        // Network/abort failure is NOT a confirmed guest session: unlock so user can retry cleanly
+        // without opening the guest contact sheet or firing OpenContactWidget.
+      } finally {
+        if (messageProbeControllerRef.current === controller) {
+          messageProbeControllerRef.current = null
+        }
+        if (mountedRef.current && messageOpSeqRef.current === opSeq) {
+          setCheckingMessageSession(false)
+        }
+      }
+    },
+    [cart, checkingMessageSession, liveChat, navigateToChatDestination]
+  )
+
   const handleMessageClick = useCallback(async () => {
     dismissOrdersTooltip(true)
     if (guestSheetOpen) {
@@ -522,110 +643,72 @@ export function MobileBottomTabBar() {
       smoothScrollToTop()
       return
     }
-    if (checkingMessageSession || !visibleRef.current) return
-
-    // Fast path: already verified authenticated (eligible or order-gated) -> open multi-channel menu!
-    if (
-      liveChat?.availability === 'enabled' ||
-      liveChat?.availability === 'order_required'
-    ) {
-      setGuestSheetOpen(false)
-      cart?.setDrawerOpen(false)
-      notifyContactMenuOpened('mobile_tabbar_message')
-      setAuthMenuOpen(true)
-      return
-    }
-
-    messageProbeControllerRef.current?.abort()
-    const controller =
-      typeof AbortController !== 'undefined' ? new AbortController() : null
-    messageProbeControllerRef.current = controller
-
-    const opSeq = ++messageOpSeqRef.current
-    const startPath = effectivePathnameRef.current
-    const startAuthEpoch = getAccountAuthEpoch()
-
-    const isOpStillActive = () =>
-      mountedRef.current &&
-      visibleRef.current &&
-      messageOpSeqRef.current === opSeq &&
-      effectivePathnameRef.current === startPath &&
-      !(controller?.signal.aborted ?? false)
-
-    setCheckingMessageSession(true)
-    try {
-      // Isolated fresh session check (does NOT touch or abort shared feedback-auth-session).
-      let session = await fetchAccountSession(
-        undefined,
-        controller ? { signal: controller.signal } : undefined
-      )
-      if (!isOpStillActive()) return
-
-      // If fetchAccountSession itself observed a silent expiry or server-side account switch
-      // (bumping accountAuthEpoch without an external session-change event) or raced with
-      // another silent probe, re-verify at most once before branching so the first tap acts
-      // immediately on the latest verified state while still dropping externally cancelled ops.
-      if (getAccountAuthEpoch() !== startAuthEpoch) {
-        const recheckEpoch = getAccountAuthEpoch()
-        session = await fetchAccountSession(
-          undefined,
-          controller ? { signal: controller.signal } : undefined
-        )
-        if (!isOpStillActive() || getAccountAuthEpoch() !== recheckEpoch) return
-      }
-
-      if (session.authenticated && session.customer) {
-        setGuestSheetOpen(false)
-        cart?.setDrawerOpen(false)
-        if (session.customer.live_chat_eligible === false) {
-          liveChat?.syncCustomerEligibility(false)
-          notifyContactMenuOpened('mobile_tabbar_message')
-          setAuthMenuOpen(true)
-          return
-        }
-        if (liveChat) {
-          if (liveChat.availability === 'disabled') {
-            navigateToChatDestination(MOBILE_TABBAR_MESSAGE_HREF, false)
-            return
-          }
-          const status = await liveChat.refreshAvailability({ force: false })
-          if (!isOpStillActive()) return
-          if (status === 'enabled' || status === 'order_required') {
-            notifyContactMenuOpened('mobile_tabbar_message')
-            setAuthMenuOpen(true)
-            return
-          }
-        }
-        navigateToChatDestination(MOBILE_TABBAR_MESSAGE_HREF, false)
-        return
-      }
-
-      if (session.authenticated === false) {
-        cart?.setDrawerOpen(false)
-        notifyContactMenuOpened('mobile_tabbar_message')
-        setGuestSheetOpen(true)
-      }
-    } catch {
-      // Network/abort failure is NOT a confirmed guest session: unlock so user can retry cleanly
-      // without opening the guest contact sheet or firing OpenContactWidget.
-    } finally {
-      if (messageProbeControllerRef.current === controller) {
-        messageProbeControllerRef.current = null
-      }
-      if (mountedRef.current && messageOpSeqRef.current === opSeq) {
-        setCheckingMessageSession(false)
-      }
-    }
+    suppressNextOpenTrackRef.current = false
+    await openMessageMenu({ suppressOpenTrack: false })
   }, [
     authMenuOpen,
-    cart,
-    checkingMessageSession,
     closeAuthMenu,
     closeGuestSheet,
     dismissOrdersTooltip,
     guestSheetOpen,
     liveChat,
-    navigateToChatDestination,
+    openMessageMenu,
+  ])
+
+  // Claim URL-triggered `?contact=1` / `#open-contact` open events on mobile (< 768px)
+  // so they open the exact same native bottom drawer/sheet as manually tapping Message Us.
+  useEffect(() => {
+    if (!visible) return
+
+    const handleExternalContactOpen = (event: Event) => {
+      if (event.defaultPrevented) return
+      const detail =
+        event instanceof CustomEvent
+          ? (event.detail as FloatingContactOpenDetail | undefined)
+          : undefined
+      if (
+        !shouldMobileTabBarClaimContactOpen({
+          visible: visibleRef.current,
+          source: detail?.source,
+        })
+      ) {
+        return
+      }
+      event.preventDefault()
+      dismissOrdersTooltip(true)
+      if (guestSheetOpen || authMenuOpen || liveChat?.drawerOpen) {
+        return
+      }
+      const currentNormalized = normalizeMobileTabPathname(
+        effectivePathnameRef.current
+      )
+      if (
+        currentNormalized === MOBILE_TABBAR_MESSAGE_HREF ||
+        currentNormalized === MOBILE_TABBAR_MESSAGES_LIVE_HREF
+      ) {
+        return
+      }
+      const suppressOpenTrack = !shouldTrackFloatingContactOpen(detail?.source)
+      void openMessageMenu({ suppressOpenTrack })
+    }
+
+    window.addEventListener(
+      FLOATING_CONTACT_OPEN_EVENT,
+      handleExternalContactOpen
+    )
+    return () => {
+      window.removeEventListener(
+        FLOATING_CONTACT_OPEN_EVENT,
+        handleExternalContactOpen
+      )
+    }
+  }, [
+    authMenuOpen,
+    dismissOrdersTooltip,
+    guestSheetOpen,
+    liveChat?.drawerOpen,
+    openMessageMenu,
+    visible,
   ])
 
   const handleGuestAuthenticated = useCallback(

@@ -5,6 +5,17 @@ export const CONTACT_URL_QUERY_VALUE = '1' as const
 export const CONTACT_URL_OPEN_SOURCE = 'url' as const
 
 /**
+ * Exact viewport breakpoint matching `MobileBottomTabBar` (`md:hidden` / `< 768px`).
+ * Keeps URL auto-open handoff 100% aligned with the tab bar's visible range so
+ * `768px-1023px` never falls into a gap and `< 768px` never double-opens.
+ */
+export const MOBILE_BOTTOM_TABBAR_MAX_WIDTH_PX = 767 as const
+export const MOBILE_BOTTOM_TABBAR_MEDIA_QUERY =
+  `(max-width: ${MOBILE_BOTTOM_TABBAR_MAX_WIDTH_PX}px)` as const
+export const MOBILE_BOTTOM_TABBAR_SELECTOR =
+  '[data-testid="mobile-bottom-tabbar"]' as const
+
+/**
  * Routes where `?contact=1` / `#open-contact` MUST NEVER auto-open the
  * floating `Message Us` menu.
  */
@@ -204,4 +215,37 @@ export function shouldTrackFloatingContactOpen(
   source?: string | null
 ): boolean {
   return source !== CONTACT_URL_OPEN_SOURCE
+}
+
+/**
+ * Returns `true` when `MobileBottomTabBar` should claim a `365d4u:floating-contact:open`
+ * event and open the native mobile bottom drawer/sheet instead of letting
+ * `FloatingContactWidget` open the desktop floating card.
+ */
+export function shouldMobileTabBarClaimContactOpen(input: {
+  visible: boolean
+  source?: string | null
+}): boolean {
+  return input.visible && input.source === CONTACT_URL_OPEN_SOURCE
+}
+
+/**
+ * Returns `true` when `FloatingContactWidget` must yield a `365d4u:floating-contact:open`
+ * event so it never opens a desktop floating card over (or instead of) the
+ * mounted mobile bottom tab bar on `< 768px` viewports.
+ */
+export function shouldFloatingContactYieldToMobileTabBar(input: {
+  defaultPrevented: boolean
+  source?: string | null
+  isMobileViewport: boolean
+  hideTriggerForMobileTabBar: boolean
+  mobileTabBarMounted: boolean
+}): boolean {
+  if (input.defaultPrevented) return true
+  return (
+    input.source === CONTACT_URL_OPEN_SOURCE &&
+    input.isMobileViewport &&
+    input.hideTriggerForMobileTabBar &&
+    input.mobileTabBarMounted
+  )
 }

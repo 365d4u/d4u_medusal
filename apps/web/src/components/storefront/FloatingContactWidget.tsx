@@ -42,8 +42,11 @@ import {
 } from '@/lib/floating-contact-bus'
 import {
   CONTACT_URL_OPEN_SOURCE,
+  MOBILE_BOTTOM_TABBAR_MEDIA_QUERY,
+  MOBILE_BOTTOM_TABBAR_SELECTOR,
   cleanContactUrlTrigger,
   shouldAutoOpenFloatingContact,
+  shouldFloatingContactYieldToMobileTabBar,
   shouldTrackFloatingContactOpen,
 } from '@/lib/contact-url-trigger'
 import { hasPendingNoticeHandoff } from '@/lib/chat-notice'
@@ -271,7 +274,7 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
 
     const mql =
       typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-        ? window.matchMedia('(max-width: 767px)')
+        ? window.matchMedia(MOBILE_BOTTOM_TABBAR_MEDIA_QUERY)
         : null
     const syncViewport = () => setIsMobileViewport(mql ? mql.matches : false)
     syncViewport()
@@ -393,11 +396,25 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
   useEffect(() => {
     if (layoutMode === 'hidden' && !showDesktopAccountLiveChat) return
     const handleExternalOpen = (event: Event) => {
-      event.preventDefault()
       const detail =
         event instanceof CustomEvent
           ? (event.detail as FloatingContactOpenDetail | undefined)
           : undefined
+      const mobileTabBarMounted =
+        typeof document !== 'undefined' &&
+        Boolean(document.querySelector(MOBILE_BOTTOM_TABBAR_SELECTOR))
+      if (
+        shouldFloatingContactYieldToMobileTabBar({
+          defaultPrevented: event.defaultPrevented,
+          source: detail?.source,
+          isMobileViewport,
+          hideTriggerForMobileTabBar,
+          mobileTabBarMounted,
+        })
+      ) {
+        return
+      }
+      event.preventDefault()
       if (
         typeof detail?.clientX === 'number' &&
         Number.isFinite(detail.clientX) &&
@@ -431,7 +448,13 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
     return () => {
       window.removeEventListener(FLOATING_CONTACT_OPEN_EVENT, handleExternalOpen)
     }
-  }, [isMobileViewport, layoutMode, liveChat, showDesktopAccountLiveChat])
+  }, [
+    hideTriggerForMobileTabBar,
+    isMobileViewport,
+    layoutMode,
+    liveChat,
+    showDesktopAccountLiveChat,
+  ])
 
   // Auto-open Message Us when URL carries `?contact=1` (preferred) or `#open-contact`,
   // then immediately remove only the trigger parameter via silent `history.replaceState`.
@@ -440,7 +463,10 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
       return
     }
 
+    let cancelled = false
+
     const tryAutoOpenFromUrl = () => {
+      if (cancelled) return
       const loc = window.location
       const currentKey = `${loc.pathname}${loc.search}${loc.hash}`
       if (handledUrlTriggerKeyRef.current === currentKey) {
@@ -485,9 +511,16 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
       }
     }
 
-    tryAutoOpenFromUrl()
+    // Schedule initial dispatch on a microtask so sibling <MobileBottomTabBar />
+    // finishes registering its FLOATING_CONTACT_OPEN_EVENT listener in the same commit.
+    if (typeof queueMicrotask === 'function') {
+      queueMicrotask(tryAutoOpenFromUrl)
+    } else {
+      window.setTimeout(tryAutoOpenFromUrl, 0)
+    }
     window.addEventListener('hashchange', tryAutoOpenFromUrl)
     return () => {
+      cancelled = true
       window.removeEventListener('hashchange', tryAutoOpenFromUrl)
     }
   }, [layoutMode, liveChat, mounted, pathname])
