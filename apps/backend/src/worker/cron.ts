@@ -92,9 +92,42 @@ async function tableExists(db: Pool, table: string): Promise<boolean> {
   return rows[0]?.installed === true
 }
 
+function isExpectedDisabledWarning(message: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (/^Order event backfill disabled: ORDER_CENTER_EVENTS_START_AT missing$/.test(message)) {
+    return !env.ORDER_CENTER_EVENTS_START_AT?.trim()
+  }
+  const targetMatch = /^Order event (webhook|amqp) disabled or invalid for (?:production|test)$/.exec(message)
+  if (!targetMatch) return false
+  if (!env.ORDER_CENTER_EVENTS_START_AT?.trim()) return true
+  if (targetMatch[1] === 'webhook') {
+    return !env.ORDER_CENTER_WEBHOOK_URL?.trim() && !env.ORDER_CENTER_WEBHOOK_SECRET?.trim()
+  }
+  return !env.ORDER_CENTER_AMQP_URL?.trim() && !env.ORDER_CENTER_AMQP_QUEUE?.trim()
+}
+
+export function sanitizeCronWarning(message: string): string {
+  return String(message)
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/[\x00-\x1f\x7f]/g, '')
+    .replace(/(?:https?|amqps?|postgres(?:ql)?):\/\/\S+/gi, '[redacted-url]')
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[redacted-email]')
+    .trim()
+    .slice(0, 200)
+}
+
+export function createWorkerCronLogger(env: NodeJS.ProcessEnv = process.env) {
+  return {
+    warn(message: string) {
+      if (isExpectedDisabledWarning(message, env)) return
+      const sanitized = sanitizeCronWarning(message)
+      log('cron_warning', 'warning', sanitized ? { message: sanitized } : undefined)
+    },
+  }
+}
+
 const workerLogger = {
-  warn(_message: string) {
-    log('cron_warning', 'warning')
+  warn(message: string) {
+    createWorkerCronLogger(process.env).warn(message)
   },
 }
 
@@ -191,7 +224,7 @@ export function workerCronTasks(db: Pool, tracking?: ReturnType<typeof trackingD
     if (!(await tableExists(db, 'public.d4u_customer_auth_otp'))) return
     const { runCustomerAuthMaintenance }: typeof import('../modules/customer-account/maintenance') =
       require('../modules/customer-account/maintenance')
-    await runCustomerAuthMaintenance(db, { now: new Date(), batchSize: 200 })
+    await runCustomerAuthMaintenance(db, { now: new Date(), batchSize: 200, resumeTimers: false })
   })
 
   if (graphileTracking()) {

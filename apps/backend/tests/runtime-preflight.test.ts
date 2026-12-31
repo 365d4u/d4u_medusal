@@ -21,7 +21,8 @@ const env={NODE_ENV:'production',BUSINESS_ENVIRONMENT:'production',STAFF_ACCESS_
   STOREFRONT_URL:origin,PUBLIC_BACKEND_URL:origin,CUSTOM_STOREFRONT_URL:origin,
   ADMIN_CORS:origin,AUTH_CORS:origin,STORE_CORS:origin,R2_BUCKET:'bucket',R2_ENDPOINT:'https://'+'b'.repeat(32)+'.r2.cloudflarestorage.com',
   R2_ACCESS_KEY_ID:'fixture',R2_SECRET_ACCESS_KEY:'private-r2-key',PAID_SMTP_USER:'fixture',PAID_SMTP_PASSWORD:'private-password',
-  PAID_SMTP_HOST:'smtp.invalid',PAID_SMTP_FROM:'test@example.invalid'}
+  PAID_SMTP_HOST:'smtp.invalid',PAID_SMTP_FROM:'test@example.invalid',
+  TRACKING_DELIVERY_ENGINE:'graphile_worker',CUSTOM_ORDER_OUTBOX_DELIVERY_ENGINE:'graphile_worker'}
 
 test('production preflight validates the exact proxy list, origins and independent secrets without leaking values',async t=>{
   assert.deepEqual(runtimeIssues(env),[])
@@ -80,6 +81,43 @@ test('production preflight supports passwordless TLS relay and validates PAID_SM
   // Scenario 5: independent authenticated ACCOUNT_SMTP_* passes.
   assert.deepEqual(runtimeIssues({
     ...env, ACCOUNT_SMTP_USER: 'noreply@365d4u.com', ACCOUNT_SMTP_PASSWORD: 'otp-password', ACCOUNT_SMTP_FROM: 'noreply@365d4u.com',
+  }), [])
+})
+
+test('production preflight enforces graphile_worker delivery engines with channel-enabled guards', () => {
+  // Disabled invoice/paid channels and unconfigured order-center channel pass without engine flags.
+  assert.deepEqual(runtimeIssues(env), [])
+  assert.deepEqual(runtimeIssues({ ...env, INVOICE_EMAIL_ENABLED: 'false', PAID_NOTIFICATIONS_ENABLED: 'false' }), [])
+
+  // Enabled invoice/paid channels must use graphile_worker.
+  assert.deepEqual(runtimeIssues({ ...env, INVOICE_EMAIL_ENABLED: 'true' }), ['INVOICE_EMAIL_DELIVERY_ENGINE'])
+  assert.deepEqual(runtimeIssues({ ...env, INVOICE_EMAIL_ENABLED: 'true', INVOICE_EMAIL_DELIVERY_ENGINE: 'legacy' }), ['INVOICE_EMAIL_DELIVERY_ENGINE'])
+  assert.deepEqual(runtimeIssues({ ...env, INVOICE_EMAIL_ENABLED: 'true', INVOICE_EMAIL_DELIVERY_ENGINE: 'graphile_worker' }), [])
+  assert.deepEqual(runtimeIssues({ ...env, PAID_NOTIFICATIONS_ENABLED: 'true' }), ['PAID_NOTIFICATIONS_DELIVERY_ENGINE'])
+  assert.deepEqual(runtimeIssues({ ...env, PAID_NOTIFICATIONS_ENABLED: 'true', PAID_NOTIFICATIONS_DELIVERY_ENGINE: 'legacy' }), ['PAID_NOTIFICATIONS_DELIVERY_ENGINE'])
+  assert.deepEqual(runtimeIssues({ ...env, PAID_NOTIFICATIONS_ENABLED: 'true', PAID_NOTIFICATIONS_DELIVERY_ENGINE: 'graphile_worker' }), [])
+
+  // Tracking and custom outbox require graphile_worker in NODE_ENV=production.
+  assert.deepEqual(runtimeIssues({ ...env, TRACKING_DELIVERY_ENGINE: 'legacy' }), ['TRACKING_DELIVERY_ENGINE'])
+  assert.deepEqual(runtimeIssues({ ...env, TRACKING_DELIVERY_ENGINE: '' }), ['TRACKING_DELIVERY_ENGINE'])
+  assert.deepEqual(runtimeIssues({ ...env, CUSTOM_ORDER_OUTBOX_DELIVERY_ENGINE: 'legacy' }), ['CUSTOM_ORDER_OUTBOX_DELIVERY_ENGINE'])
+  assert.deepEqual(runtimeIssues({ ...env, CUSTOM_ORDER_OUTBOX_DELIVERY_ENGINE: '' }), ['CUSTOM_ORDER_OUTBOX_DELIVERY_ENGINE'])
+
+  // Order center events: unconfigured & unset passes; explicit non-graphile or configured target requires graphile_worker.
+  assert.deepEqual(runtimeIssues({ ...env, ORDER_CENTER_EVENTS_DELIVERY_ENGINE: 'legacy' }), ['ORDER_CENTER_EVENTS_DELIVERY_ENGINE'])
+  assert.deepEqual(runtimeIssues({ ...env, ORDER_CENTER_EVENTS_START_AT: '2026-12-01T00:00:00Z' }), ['ORDER_CENTER_EVENTS_DELIVERY_ENGINE'])
+  assert.deepEqual(runtimeIssues({ ...env, ORDER_CENTER_WEBHOOK_URL: 'https://hooks.example.test/order' }), ['ORDER_CENTER_EVENTS_DELIVERY_ENGINE'])
+  assert.deepEqual(runtimeIssues({ ...env, ORDER_CENTER_AMQP_QUEUE: 'order.events' }), ['ORDER_CENTER_EVENTS_DELIVERY_ENGINE'])
+  assert.deepEqual(runtimeIssues({ ...env, ORDER_CENTER_EVENTS_START_AT: '2026-12-01T00:00:00Z', ORDER_CENTER_EVENTS_DELIVERY_ENGINE: 'graphile_worker' }), [])
+
+  // Non-production NODE_ENV skips delivery engine enforcement.
+  assert.deepEqual(runtimeIssues({
+    ...env,
+    NODE_ENV: 'development',
+    TRACKING_DELIVERY_ENGINE: 'legacy',
+    CUSTOM_ORDER_OUTBOX_DELIVERY_ENGINE: 'legacy',
+    INVOICE_EMAIL_ENABLED: 'true',
+    INVOICE_EMAIL_DELIVERY_ENGINE: 'legacy',
   }), [])
 })
 

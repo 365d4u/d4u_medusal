@@ -1,5 +1,6 @@
 import { iamIssues } from '../modules/staff-iam/config'
 import { isIP } from 'node:net'
+import { deliveryEngineIssues } from './delivery-engine-guard'
 import { migrationDirectory } from './migration-directory'
 import { assertMigrationsCurrent } from '../shared/db-migrate'
 import { Pool } from 'pg'
@@ -48,6 +49,7 @@ export function runtimeIssues(env: NodeJS.ProcessEnv) {
     }
   }
   for (const key of iamIssues(env, true)) issues.add(key)
+  for (const key of deliveryEngineIssues(env)) issues.add(key)
   if (!['test','production'].includes(env.BUSINESS_ENVIRONMENT ?? '')) issues.add('BUSINESS_ENVIRONMENT')
   if (env.STAFF_ACCESS_ENABLED!=='true') issues.add('STAFF_ACCESS_ENABLED')
   if (env.MEDUSA_MEDIA_PROVIDER && env.MEDUSA_MEDIA_PROVIDER!=='r2') issues.add('MEDUSA_MEDIA_PROVIDER')

@@ -1,11 +1,25 @@
+import { closeAccountEmailTransporter } from '../adapters/account-email'
+import { triggerGracefulShutdown } from '../lib/graceful-shutdown'
+import { closePaymentPools } from '../modules/payment-shared/security'
 import { websiteCron } from './cron'
 import { commsTasks, websiteTasks } from './registry'
 import { log, runnerPreset, workerOptions } from './runtime'
+
+const shutdownLogger = {
+  info() {},
+  warn() {
+    log('shutdown_hook_warning', 'warning')
+  },
+  error() {
+    log('shutdown_hook_error', 'error')
+  },
+}
 
 export async function startWebsiteWorker() {
   const {run,parseCronItems} = await import('graphile-worker')
   const options = await workerOptions()
   const db = options.pgPool
+  let stopSignal: NodeJS.Signals = 'SIGTERM'
   try {
     const taskList = websiteTasks(db)
     const {rows:[{installed}]}=await db.query("SELECT to_regclass('public.d4u_comms_delivery_log') IS NOT NULL AS installed")
@@ -22,14 +36,17 @@ export async function startWebsiteWorker() {
       taskList,
     })
     let stopping: Promise<void> | undefined
-    const stop = () => {
+    const stop = (signal: NodeJS.Signals) => {
+      stopSignal = signal
       if (!stopping) {
         log('draining')
         stopping = runner.stop()
       }
     }
-    process.on('SIGINT',stop)
-    process.on('SIGTERM',stop)
+    const onSigInt = () => stop('SIGINT')
+    const onSigTerm = () => stop('SIGTERM')
+    process.on('SIGINT',onSigInt)
+    process.on('SIGTERM',onSigTerm)
     log('started')
     try {
       await runner.promise
@@ -37,10 +54,23 @@ export async function startWebsiteWorker() {
       if (!stopping) throw new Error('Unexpected worker exit')
       log('stopped')
     } finally {
-      process.off('SIGINT',stop)
-      process.off('SIGTERM',stop)
+      process.off('SIGINT',onSigInt)
+      process.off('SIGTERM',onSigTerm)
     }
-  } finally { await db.end() }
+  } finally {
+    await Promise.allSettled([
+      triggerGracefulShutdown(stopSignal, {
+        drainTimeoutMs: 0,
+        hookTimeoutMs: 3000,
+        hardTimeoutMs: 0,
+        exitOnComplete: false,
+        logger: shutdownLogger,
+      }),
+      closePaymentPools(),
+      Promise.resolve().then(() => closeAccountEmailTransporter()),
+      db.end(),
+    ])
+  }
 }
 
 if (require.main===module) startWebsiteWorker().catch(()=>{

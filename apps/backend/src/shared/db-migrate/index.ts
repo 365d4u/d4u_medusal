@@ -19,14 +19,14 @@ const createTable = `CREATE TABLE IF NOT EXISTS public.d4u_schema_migrations (
   applied_at timestamptz NOT NULL DEFAULT clock_timestamp()
 )`
 
-function scan(dir: string, strict = false) {
+function scan(dir: string) {
   const files = readdirSync(dir, { withFileTypes: true })
     .filter(entry => entry.isFile()).map(entry => entry.name).sort()
   const seen = new Set<string>()
   return files.flatMap(name => {
     const version = /^(\d{14})_[a-z0-9_]+\.sql$/.exec(name)?.[1]
     if (!version) {
-      if (strict && /\.sql$/i.test(name)) throw new Error(`Invalid migration filename: ${name}`)
+      if (/\.sql$/i.test(name)) throw new Error(`Invalid migration filename: ${name}`)
       return []
     }
     if (seen.has(version)) throw new Error(`Duplicate migration version: ${version}`)
@@ -76,7 +76,7 @@ export async function getMigrationStatus(pool: Pool, options: MigrationOptions) 
 }
 
 export async function assertMigrationsCurrent(pool: Reader, options: MigrationOptions & { allowMissingBaseline?: boolean }) {
-  const files = scan(options.dir, true)
+  const files = scan(options.dir)
   const { tableExists, pending } = await inspect(pool, files)
   if (!tableExists && options.allowMissingBaseline && files.length === 1 &&
       files[0].name === '00000000000000_baseline_marker.sql' &&

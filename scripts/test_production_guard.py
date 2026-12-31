@@ -193,6 +193,7 @@ class Guard(unittest.TestCase):
         self.assertIn("count >= 31", body)
         self.assertIn("npm run check:shared", body)
         self.assertIn('test("(^|/)invoices(/|$)") | not', body)
+        self.assertIn("scripts/test_backend_bluegreen_deploy.py", body)
 
         steps = _workflow_steps(body)
         step_map = dict(steps)
@@ -353,11 +354,13 @@ esac
                 + "printf '%s\\n' \"$FAKE_PREFLIGHT_OUT\"\n",
             )
 
-            def run_preflight(preflight_lines, target="worker"):
+            def run_preflight(preflight_lines, target="worker", prod_inventory=None):
                 runner_temp = root / "runner_temp"
                 if runner_temp.exists():
                     shutil.rmtree(runner_temp)
                 runner_temp.mkdir()
+                if prod_inventory is not None:
+                    (runner_temp / "production.json").write_text(json.dumps(prod_inventory))
                 gh_env = root / "gh_env"
                 gh_out = root / "gh_out"
                 gh_sum = root / "gh_sum"
@@ -420,6 +423,20 @@ esac
                 for secret_leak in ("150.107.38.69", "d4udeploy", "FAKE-PRIVATE-KEY"):
                     self.assertNotIn(secret_leak, gh_sum)
             self.assertEqual(run_preflight(base_lines(WORKER_BUNDLE=""), "verify")[0].returncode, 0)
+
+            # Verify mode warns (without failing) when worker 69 drifts from prod 165 active backend commit.
+            matching_inv = {"services": {"backend": {"commit": "1234567" + "0" * 33}}}
+            proc, _, _, gh_sum, _ = run_preflight(base_lines(), "verify", prod_inventory=matching_inv)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertNotIn("::warning::", proc.stdout)
+            self.assertNotIn("drifts from prod 165", gh_sum)
+
+            drifting_inv = {"services": {"backend": {"commit": "abcdef0" + "9" * 33}}}
+            proc, _, _, gh_sum, _ = run_preflight(base_lines(), "verify", prod_inventory=drifting_inv)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("::warning::Worker 69 active release 20261226-1234567-r10 (1234567) drifts from prod 165 active backend commit abcdef0", proc.stdout)
+            self.assertIn("drifts from prod 165 active backend commit", gh_sum)
+
             for bad in (
                 {"ACTIVE_BASENAME": "invalid-release"},
                 {"SVC_WORKER": "inactive"},
@@ -514,9 +531,13 @@ while ! test -f "$RUNNER_TEMP/$other"; do sleep 0.02; done
             self.assertEqual(proc.returncode, 0, proc.stderr)
             health = next(i for i, cmd in enumerate(commands) if "9055/health" in cmd)
             switch = next(i for i, cmd in enumerate(commands) if "d4u-worker-deploy activate" in cmd)
+            worker_gc = next(i for i, cmd in enumerate(commands) if "d4u-worker-deploy gc" in cmd)
             prod_switch = next(i for i, cmd in enumerate(commands) if "d4u-actions-deploy activate" in cmd)
+            prod_gc = next(i for i, cmd in enumerate(commands) if "d4u-actions-deploy gc" in cmd)
             self.assertLess(prod_switch, health)
             self.assertLess(health, switch)
+            self.assertLess(switch, worker_gc)
+            self.assertLess(worker_gc, prod_gc)
             for label in ("165 upload", "165 assemble", "165 activate and drain", "69 stage wait", "69 activate, health and gc"):
                 self.assertRegex(proc.stdout, rf"\[timing\] {label}: [0-9]+s")
             self.assertTrue(all("ControlPath=" in cmd and "ProxyCommand=false" in cmd for cmd in commands))
@@ -565,6 +586,7 @@ while ! test -f "$RUNNER_TEMP/$other"; do sleep 0.02; done
                     self.assertNotEqual(proc.returncode, 0)
                     self.assertNotIn("Verified worker 69 active release", gh_sum)
                     self.assertFalse(any("d4u-worker-deploy gc" in cmd for cmd in commands))
+                    self.assertFalse(any("d4u-actions-deploy gc" in cmd for cmd in commands))
 
 
 if __name__ == "__main__":

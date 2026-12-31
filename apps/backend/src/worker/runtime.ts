@@ -1,9 +1,14 @@
+import { deliveryEngineIssues } from '../lib/delivery-engine-guard'
 import { migrationDirectory } from '../lib/migration-directory'
 import { assertMigrationsCurrent } from '../shared/db-migrate'
 import { Pool } from 'pg'
 
-export function log(event: string, level = 'info') {
-  console.log(JSON.stringify({service:'d4u-medusa-worker',event,level}))
+export function log(event: string, level = 'info', details?: Record<string, string>) {
+  console.log(JSON.stringify({ service: 'd4u-medusa-worker', event, level, ...details }))
+}
+
+export function workerRuntimeIssues(env: NodeJS.ProcessEnv = process.env): string[] {
+  return deliveryEngineIssues(env)
 }
 
 function positive(value: string|undefined, fallback: number, max = 2147483647) {
@@ -15,6 +20,12 @@ function positive(value: string|undefined, fallback: number, max = 2147483647) {
 
 export async function workerOptions() {
   const {Logger} = await import('graphile-worker')
+  const engineIssues = workerRuntimeIssues(process.env)
+  if (engineIssues.length) {
+    const message = `Invalid delivery engine configuration: ${engineIssues.join(', ')}`
+    log('invalid_delivery_engine', 'error', { message })
+    throw new Error(message)
+  }
   const connectionString = process.env.DATABASE_URL
   if (!connectionString) throw new Error('Missing database URL')
   const concurrency = positive(process.env.WEBSITE_WORKER_CONCURRENCY,5,100)

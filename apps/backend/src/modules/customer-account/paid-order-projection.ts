@@ -1,6 +1,7 @@
 import { flowTransitionCapabilities } from '../../lib/flow-transition-guards'
 import { confirmProgressQueue } from './progress-queue'
 import type { MedusaContainer } from '@medusajs/framework/types'
+import type { Pool } from 'pg'
 import { checkoutLines, customLine } from './order-products'
 import { randomBytes } from 'node:crypto'
 import { guestDepositCardPrefix, type Connection, type Row } from '../customization/store'
@@ -20,7 +21,7 @@ export type FlowProof = {
   source_kind:'standard'|'custom_tranche'|'invoice', source_order_number:string, customer_no:string,
   items:{allocation_id:string,product_no:string,amount_cents:string,tranche_id?:string}[]
 }
-type Mode = { scope?:MedusaContainer, claim?:Claim, flow?:FlowProof, refund?:VerifiedRefund & {family:string}, dryRun?:boolean }
+type Mode = { scope?:MedusaContainer, db?:Pool, claim?:Claim, flow?:FlowProof, refund?:VerifiedRefund & {family:string}, dryRun?:boolean }
 
 async function root(db:Connection,no:string,preview=false) {
   const owner=no && (await resolveRootCustomer(db,{customer_no:no}))?.root_customer_no
@@ -189,7 +190,7 @@ async function readFacts(db:Connection,source:Source,ref:string,mode:Mode,postin
 }
 
 export async function projectPaidOrder(source:Source,ref:string,mode:Mode={}) {
-  return accountDatabase(database(process.env.DATABASE_URL!)).run(work=>work.transaction(async db=>{
+  return accountDatabase(mode.db ?? database(process.env.DATABASE_URL!)).run(work=>work.transaction(async db=>{
     if (mode.dryRun) await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
     await db.query("SET LOCAL statement_timeout='6s'")
     await db.query("SET LOCAL lock_timeout='3s'")

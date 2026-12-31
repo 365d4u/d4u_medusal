@@ -23,16 +23,11 @@
 - **白名单特例**：静态营销落地页用 Astro（`apps/lp`），重媒体转码用 Cloudflare Containers（`apps/media-processor`）。
 - **构建打包**：后端和 Worker 统一用 `esbuild` / `tsc`。
 
-## SQL 版本迁移
+## SQL 版本迁移（已生效规范）
 
-### 过渡期（Step 1 共享迁移包上线前）
+12 个自定义空壳 Medusa Module 已在 Step 1B 全量退壳，严禁再新建空壳模块、MikroORM 迁移类（`apps/backend/src/migrations/Migration*.ts`）、模块 `migrations/` 重导出桩，或对 `d4u_*` 表执行 `npx medusa db:migrate`。
 
-严禁为运行迁移新建空壳 Medusa Module。`apps/backend` 新增表按以下步骤处理。
-
-1. 在 `apps/backend/src/migrations/Migration<YYYYMMDDHHMMSS>.ts` 编写同名迁移类，时间戳全局唯一。`up()` 仅用 `this.addSql(...)` 执行原生幂等 SQL，`down()` 留空，禁止删表。
-2. 在 `apps/backend/src/modules/` 下的既有空壳模块中放一行重导出桩。支付和商贸放在 `unified-payment/migrations/`，客户和订单放在 `customer-account/migrations/`。
-3. 发版前对目标库独立执行 `npx medusa db:migrate --skip-links --skip-scripts`。**生产 CI 严禁自动运行迁移。**
-
-### Step 1 全仓目标
-
-自建极简共享迁移包，仅用 `node + pg`。每个 `.sql` 文件使用全局唯一时间戳，以 `d4u_schema_migrations` 表记录版本，用 PostgreSQL 咨询锁防止并发迁移，用 SHA-256 校验防篡改。每个文件独立运行一个事务，含 `CONCURRENTLY` 的迁移文件在事务外运行。进程启动时设置只读门禁，迁移版本检查未通过则阻止启动，禁止自动执行迁移。
+1. 所有新表与改表一律直写原生幂等 SQL 文件：`apps/backend/src/db/migrations/YYYYMMDDHHMMSS_<domain>_<action>.sql`（14 位全局唯一 UTC 时间戳 + 小写下划线命名；禁止在迁移中删表）。
+2. 每个 `.sql` 文件由 `packages/db-migrate`（仅 `node + pg`）在独立事务内执行，以 `public.d4u_schema_migrations` 记录版本、PostgreSQL 咨询锁防并发、SHA-256 校验防篡改；含 `CREATE INDEX CONCURRENTLY` 等不可事务化语句的文件必须在首行声明 `-- d4u:transaction=false`。
+3. 发版前对目标库独立执行 `npm run sql:migrate`（状态只读检查：`npm run sql:migrate:status`）。**生产 CI 严禁自动运行迁移。**
+4. `165` 后端与 `worker 69` 进程启动均执行只读门禁 `assertMigrationsCurrent`，存在待执行、被篡改或非法命名 `.sql` 迁移时直接拒绝启动，严禁在进程内自动执行迁移。

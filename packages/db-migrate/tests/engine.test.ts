@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import type { Pool } from 'pg'
-import { assertMigrationsCurrent, runMigrations } from '../src/index.ts'
+import { assertMigrationsCurrent, getMigrationStatus, runMigrations } from '../src/index.ts'
 
 const version = '20261010010101'
 const checksum = createHash('sha256').update('SELECT 1\n').digest('hex')
@@ -98,4 +98,7 @@ test('only the inert baseline may precede the migration table, and only by opt-i
   await assertMigrationsCurrent(present, options)
   writeFileSync(join(dir, 'invalid.sql'), 'SELECT 1')
   await assert.rejects(assertMigrationsCurrent(missing, options), /Invalid migration filename: invalid.sql/)
+  await assert.rejects(getMigrationStatus(missing as unknown as Pool, options), /Invalid migration filename: invalid.sql/)
+  await assert.rejects(runMigrations(missing as unknown as Pool, options), /Invalid migration filename: invalid.sql/)
+  await assert.rejects(runMigrations(missing as unknown as Pool, { ...options, dryRun: true }), /Invalid migration filename: invalid.sql/)
 })

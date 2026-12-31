@@ -13,6 +13,7 @@ WorkingDirectory=/opt/d4u-medusa-worker/current/apps/backend
 Environment=NODE_ENV=production
 EnvironmentFile=/opt/d4u-medusa-worker/shared/backend.env
 EnvironmentFile=/opt/d4u-medusa-worker/shared/order-paid-client.env
+EnvironmentFile=-/opt/d4u-medusa-worker/shared/daily.env
 # Keep the existing 10-live-chat-outbound.conf drop-in for shared/live-chat-outbound.env.
 ExecStart=/opt/d4u-medusa-worker/runtime/node-v22.22.2-linux-x64/bin/node dist/worker/index.js
 Restart=on-failure

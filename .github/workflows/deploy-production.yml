@@ -120,7 +120,7 @@ jobs:
           echo "### Production release $RELEASE_NAME ($TARGETS) at $HEAD_SHA" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Test release checks and blue-green service selection
-        run: python3 -B -m unittest scripts/test_production_*.py scripts/test_web_bluegreen_deploy.py
+        run: python3 -B -m unittest scripts/test_production_*.py scripts/test_web_bluegreen_deploy.py scripts/test_backend_bluegreen_deploy.py
 
       - name: Preflight production and compare dependency locks
         id: preflight
@@ -221,6 +221,18 @@ jobs:
           echo "- Service state: $svc_worker" >> "$GITHUB_STEP_SUMMARY"
           awk -F= 'NF == 2 && $1 ~ /^(MEM_AVAILABLE_MIB|OPT_AVAIL_MB|OPT_AVAIL_KB|OPT_USE_PCT|WORKER_NRESTARTS)$/ &&
             $2 ~ /^[0-9]+%?$/ {print "- " $1 ": " $2}' <<< "$metrics" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$TARGETS" == verify && -f "$RUNNER_TEMP/production.json" ]]; then
+            worker_short="${active#*-}"
+            worker_short="${worker_short%-r*}"
+            backend_commit=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("services",{}).get("backend",{}).get("commit",""))' "$RUNNER_TEMP/production.json" 2>/dev/null || true)
+            if [[ "$backend_commit" =~ ^[0-9a-f]{40}$ ]]; then
+              worker_commit=$(git rev-parse --verify "${worker_short}^{commit}" 2>/dev/null || true)
+              if [[ ( -n "$worker_commit" && "$worker_commit" != "$backend_commit" ) || ( -z "$worker_commit" && "$backend_commit" != "$worker_short"* ) ]]; then
+                echo "::warning::Worker 69 active release ${active} (${worker_short}) drifts from prod 165 active backend commit ${backend_commit:0:7} (${backend_commit})"
+                echo "- WARNING: Worker 69 active release \`${active}\` drifts from prod 165 active backend commit \`${backend_commit:0:7}\`" >> "$GITHUB_STEP_SUMMARY"
+              fi
+            fi
+          fi
 
       - name: Verify per-service ancestry, production files, targets and remote HEAD
         env:

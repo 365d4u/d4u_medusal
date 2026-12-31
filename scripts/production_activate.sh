@@ -105,12 +105,13 @@ if [[ "$DEPLOY_BACKEND" == true ]]; then
   echo "- Backend health check passed on 165" >> "$GITHUB_STEP_SUMMARY"
 fi
 echo "Verified active release: $RELEASE_NAME ($TARGETS) at $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
-run_remote sudo /usr/local/sbin/d4u-actions-deploy gc --keep "$KEEP_RELEASES"
-run_remote sudo /usr/local/sbin/d4u-actions-deploy status
-timing "165 health and gc" "$start"
-
 if [[ "$DEPLOY_BACKEND" == true ]]; then
+  timing "165 health" "$start"
   start=$SECONDS
   activate_worker
   timing "69 activate, health and gc" "$start"
+  start=$SECONDS
 fi
+run_remote sudo /usr/local/sbin/d4u-actions-deploy gc --keep "$KEEP_RELEASES"
+run_remote sudo /usr/local/sbin/d4u-actions-deploy status
+timing "165 gc and status" "$start"

@@ -64,7 +64,7 @@ export async function reconcilePaidOrders(full = false, scope?: MedusaContainer,
       stamp = row.stamp
       cursor = row.kind + ':' + row.id
       try {
-        const result = await projectPaidOrder(row.kind, row.id, { scope })
+        const result = await projectPaidOrder(row.kind, row.id, { scope, db })
         if ('state' in result && result.state === 'waiting' && row.late) review++
       } catch {
         review++

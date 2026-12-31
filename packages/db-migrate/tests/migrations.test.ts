@@ -31,18 +31,33 @@ async function fixture(t: TestContext) {
   return { pool, options: { dir }, write }
 }
 
-test('strict filenames, lexical order, one row per version and idempotent replay', async t => {
+test('strict filenames across all entry points, lexical order, one row per version and idempotent replay', async t => {
   const { pool, options, write } = await fixture(t)
   write(v2, 'INSERT INTO events VALUES (1)')
   write(v1, 'CREATE TABLE events (n int)')
-  write('123', 'INVALID')
-  writeFileSync(join(options.dir, v3 + '_Upper.sql'), 'INVALID')
+  writeFileSync(join(options.dir, 'README.md'), 'non-sql files are ignored')
+  const invalidFiles = [
+    join(options.dir, '123_test.sql'),
+    join(options.dir, v3 + '_Upper.sql'),
+    join(options.dir, '20260101000004_bad.SQL'),
+  ]
+  for (const invalid of invalidFiles) {
+    writeFileSync(invalid, 'INVALID')
+    await assert.rejects(getMigrationStatus(pool, options), /Invalid migration filename:/)
+    await assert.rejects(runMigrations(pool, { ...options, dryRun: true }), /Invalid migration filename:/)
+    await assert.rejects(runMigrations(pool, options), /Invalid migration filename:/)
+    await assert.rejects(assertMigrationsCurrent(pool, options), /Invalid migration filename:/)
+    rmSync(invalid)
+  }
   assert.deepEqual(await runMigrations(pool, options), [v1, v2])
   assert.deepEqual(await runMigrations(pool, options), [])
   assert.deepEqual((await pool.query('SELECT * FROM events')).rows, [{ n: 1 }])
   assert.equal((await pool.query(`SELECT * FROM ${table} WHERE execution_ms >= 0`)).rowCount, 2)
   writeFileSync(join(options.dir, v1 + '_other.sql'), '-- duplicate')
+  await assert.rejects(getMigrationStatus(pool, options), /Duplicate/)
+  await assert.rejects(runMigrations(pool, { ...options, dryRun: true }), /Duplicate/)
   await assert.rejects(runMigrations(pool, options), /Duplicate/)
+  await assert.rejects(assertMigrationsCurrent(pool, options), /Duplicate/)
 })
 
 test('both runners wait on the same advisory key and recheck after acquiring it', async t => {
@@ -129,4 +144,16 @@ test('status, dry run and startup preflight work under read-only permissions', a
   await assertMigrationsCurrent(pool, options)
   write(v2, '-- next')
   await assert.rejects(assertMigrationsCurrent(pool, options), new RegExp('pending.*' + v2))
+})
+
+test('allowMissingBaseline exempts only an inert baseline marker before real SQL migrations exist', async t => {
+  const { pool, options, write } = await fixture(t)
+  const baseline = join(options.dir, '00000000000000_baseline_marker.sql')
+  writeFileSync(baseline, '-- baseline marker only\n')
+  await assert.rejects(assertMigrationsCurrent(pool, options), /Missing public\.d4u_schema_migrations/)
+  await assertMigrationsCurrent(pool, { ...options, allowMissingBaseline: true })
+  write(v1, 'CREATE TABLE real_change (id int)')
+  await assert.rejects(assertMigrationsCurrent(pool, { ...options, allowMissingBaseline: true }), new RegExp('Missing.*' + v1))
+  assert.deepEqual(await runMigrations(pool, options), ['00000000000000', v1])
+  await assertMigrationsCurrent(pool, { ...options, allowMissingBaseline: true })
 })

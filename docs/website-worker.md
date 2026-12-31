@@ -4,9 +4,9 @@
 
 | 后端和 Worker 配置 | 默认值 | 作用 |
 | --- | --- | --- |
-| `TRACKING_DELIVERY_ENGINE` | `legacy` | 仅精确值 `graphile_worker` 启用新链路。默认后端不访问任务 Schema。没有启用的任务时独立进程正常退出。 |
-| `CUSTOM_ORDER_OUTBOX_DELIVERY_ENGINE` | `legacy` | 定制单出站。仅精确值 `graphile_worker` 切换。 |
-| `ORDER_CENTER_EVENTS_DELIVERY_ENGINE` | `legacy` | 订单中心事件出站。仅精确值 `graphile_worker` 切换。 |
+| `TRACKING_DELIVERY_ENGINE` | `legacy`（生产必须 `graphile_worker`） | 仅精确值 `graphile_worker` 启用新链路。原 `src/jobs/tracking-outbox.ts` 已在 Step 1C-2 删除，生产启动强校验该值必须为 `graphile_worker`。 |
+| `CUSTOM_ORDER_OUTBOX_DELIVERY_ENGINE` | `legacy`（生产必须 `graphile_worker`） | 定制单出站。原 `src/jobs/custom-order-outbox.ts` 已删除，生产启动强校验必须为 `graphile_worker`。 |
+| `ORDER_CENTER_EVENTS_DELIVERY_ENGINE` | `legacy`（启用通道时生产必须 `graphile_worker`） | 订单中心事件出站。原 `src/jobs/order-center-events.ts` 已删除，生产显式设置或启用对应目标时强校验必须为 `graphile_worker`。 |
 | `WEBSITE_WORKER_CONCURRENCY` | `5` | 单进程并发数，1 到 100。共享 PG 池上限为并发数加 3。 |
 | `WEBSITE_WORKER_POLL_INTERVAL_MS` | `2000` | 通知之外的兜底轮询间隔，正整数毫秒。 |
 | `WEBSITE_WORKER_AUTO_MIGRATE` | `false` | 已停用。启动只检查版本，不能自动建表或升级。 |
@@ -18,7 +18,7 @@
 3. 在隔离环境先验证 `ANALYTICS_ZERNIO_ENABLED=false`、`ANALYTICS_ZERNIO_MODE=dry_run` 和 GA4 dry run。核对两进程的 `NODE_ENV`、`BUSINESS_ENVIRONMENT`、`ANALYTICS_STOREFRONT_ORIGIN`、`ANALYTICS_ZERNIO_ALLOWED_PROD_HOSTS`、各渠道开关、凭据和模式一致。生产切换只改引擎，保持原有渠道配置。切勿用生产待发记录演练 dry run，预览会进入需手动重放的终态。
 4. 将环境文件的引擎改为 `graphile_worker`，安装[服务模板](../deploy/systemd/d4u-medusa-worker.service)，重载 systemd 后启用单个 Worker，等价入口为 `node dist/worker/index.js`。确认日志出现 `started`，再滚动重启 backend。旧进程保留旧环境，过渡期共享同一业务租约。每次切换 backend Release 都要同步重启 Worker，核对实际进程目录与版本。
 5. 在 `/app/tracking` 核对各渠道结果、队列积压、失败率和重放。巡检每分钟最多恢复 25 条停留两分钟以上的到期记录，跳过仍有任务或有效租约的记录。后台批量 dispatch 立即补入到期孤儿，单条 replay 重置重试计数并替换为立即执行。两者的 processed 均表示已安排数。Worker 日志只记录固定事件和级别，诊断时只查任务数量、锁龄与业务脱敏摘要。
-6. 回滚时先停 Worker，等 `draining`、`stopped`，再将引擎改为 `legacy` 并滚动重启 backend，确认恢复分钟轮询。不删除任务或 Schema。恢复新引擎时，已完成或终态的旧任务会空操作。若进程被强杀，业务租约两分钟过期，Graphile 自身的异常锁可能需四小时以上才自动释放，需监测各队列锁龄。
+6. **回滚约束（Step 1C-2 起已生效）**：上述 10 个原 `apps/backend/src/jobs/*` 定时轮询任务已全部迁入 `worker 69` 并从当前代码库删除，**仅将 `*_DELIVERY_ENGINE` 改回 `legacy` 无法恢复分钟级轮询**（且生产启动门禁会拒绝启动）。如需回滚，须先停 `worker 69` 等 `draining`、`stopped`，再将 `165` 后端与 `69` 同步回退到仍包含旧调度器的匹配 Release，不删除任务表或 Schema。恢复新版本时，已完成或终态的旧任务会空操作。若进程被强杀，业务租约两分钟过期，Graphile 自身的异常锁可能需四小时以上才自动释放，需监测各队列锁龄。
 
 ## 开发与验证
 
@@ -133,7 +133,7 @@ node scripts/pds-cloud-backfill.mjs --months 2026-12 --kinds stages --recover-st
 
 分钟任务只补入队，不调用 SMTP。每轮最多补 25 条到期且缺少有效任务的账本记录。SMTP 退避由账本控制，明确未提交或拒收后等待至少一小时，最多尝试两次。两分钟租约过期或结果不明时记为 `uncertain`，人工核查后再决定是否重发。Graphile 仅对基础设施异常重试，最多三次，不能绕过账本状态。监控到期积压、队列锁龄、`failed` 和 `uncertain` 数量，禁止输出邮件内容。
 
-回滚时把两端引擎改回 `legacy` 并重启进程，等待 Worker 优雅退出，保留其他任务配置。分钟任务按原租约继续处理，已完成账本不会被残留任务重发。构建后执行 `node --test tests/invoice-email-worker.pg.cjs`，使用临时 PG17 私有套接字与模拟 SMTP。
+原 `src/jobs/invoice-email.ts` 已在 Step 1C-2 迁出删除，启用 `INVOICE_EMAIL_ENABLED=true` 时生产必须保持 `INVOICE_EMAIL_DELIVERY_ENGINE=graphile_worker`（改回 `legacy` 无法恢复轮询且会被启动门禁拒绝）。如需回滚，须等待 Worker 优雅退出并将 `165` 后端回退到含旧调度器的匹配 Release，已完成账本不会被残留任务重发。构建后执行 `node --test tests/invoice-email-worker.pg.cjs`，使用临时 PG17 私有套接字与模拟 SMTP。
 
 ## 支付回执和收款通知（P10、P20）
 
@@ -148,7 +148,7 @@ node scripts/pds-cloud-backfill.mjs --months 2026-12 --kinds stages --recover-st
 
 分钟任务补建缺失账本，每轮最多补入 25 条到期且缺少有效任务的记录，另可将 25 条过期 SMTP 租约转入复核。消费者按 ID 用 `SKIP LOCKED` 领取两分钟租约。SMTP 明确失败时至少间隔一小时，最多尝试两次。结果不明或租约过期时标记 `uncertain`，同时写入 `d4u_notification_review`（`job=paid-delivery`），人工核查前切勿重发。relay 必须同时确认 `routed=true` 和原 `message_id`，失败按账本指数退避，总计最多六次。Graphile 仅对基础设施错误最多尝试三次。关注积压、锁龄、复核和失败数量，禁止打印账本内容。
 
-回滚时将两端引擎切回 `legacy` 并重启相应进程，保留其他任务开关、旧任务和账本。切换依赖进程重新加载环境配置。在途投递仍受同一租约保护，恢复新引擎时终态任务会直接结束。构建后在后端目录执行 `node --test tests/paid-notifications-worker.pg.cjs`，使用自动清理的 PG17 私有套接字、模拟 SMTP 和模拟 relay。
+原 `src/jobs/paid-notifications.ts` 已在 Step 1C-2 迁出删除，启用 `PAID_NOTIFICATIONS_ENABLED=true` 时生产必须保持 `PAID_NOTIFICATIONS_DELIVERY_ENGINE=graphile_worker`（仅改回 `legacy` 无法恢复轮询且会被启动门禁拒绝）。如需回滚，须等待 Worker 优雅退出并将 `165` 后端回退到含旧调度器的匹配 Release，保留其他任务开关、旧任务和账本。在途投递仍受同一租约保护，恢复新版本时终态任务会直接结束。构建后在后端目录执行 `node --test tests/paid-notifications-worker.pg.cjs`，使用自动清理的 PG17 私有套接字、模拟 SMTP 和模拟 relay。
 
 ## 定制单与订单中心出站（P10、P20）
 
@@ -163,7 +163,7 @@ node scripts/pds-cloud-backfill.mjs --months 2026-12 --kinds stages --recover-st
 
 - 定制单保留 `CUSTOM_ORDER_NOTIFY_SINCE` 对客户邮件和定金飞书的双时间核验，以及发信前的归属、账本与退款核验。SMTP 结果不明或租约过期转 `suppressed`，错误码 `SMTP_UNCONFIRMED`，需人工核查。其他渠道沿用 `max_attempts` 和死信规则。
 - 订单中心保留 `ORDER_CENTER_EVENTS_START_AT`、目标指纹、签名 Webhook、AMQP confirm 和发货资格复核。最多投递八次。回执未知或发送租约过期转 `held`，错误码 `DELIVERY_OUTCOME_UNKNOWN`。核对远端回执后才可通过原有审计入口按单一目标 replay。普通巡检不会释放该状态。
-- 回滚任一模块时，将该开关在两端改回 `legacy`，优雅重启 Worker 和后端，保留其他开关、业务记录与队列。进程重新加载配置后恢复原投递方式，旧任务再次运行时跳过终态。监测到期积压、任务锁龄、死信和待人工核查数量，勿打印载荷或凭据。
+- 原 `src/jobs/custom-order-outbox.ts` 与 `src/jobs/order-center-events.ts` 已在 Step 1C-2 迁出删除，生产严禁仅改回 `legacy` 期望恢复轮询。如需回滚任一模块，须优雅停止 Worker 并将 `165` 后端回退到含旧调度器的匹配 Release，保留其他开关、业务记录与队列；恢复新版时终态任务会自动跳过。监测到期积压、任务锁龄、死信和待人工核查数量，勿打印载荷或凭据。
 
 构建后在后端目录执行 `node --test tests/outbox-worker.pg.cjs`。测试使用自动清理的 PG17 私有套接字和模拟传输。可将 `OUTBOX_WORKER_ROOT` 指向含独立 `npm ci --omit=dev` 依赖及同版 `.medusa/server/src` 的目录，用该目录的生产入口消费终态任务并验证 SIGTERM。
 

@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { PGlite } from '@electric-sql/pglite'
-import type { Pool } from 'pg'
+import { Pool } from 'pg'
 import {
   CUSTOMER_AUTH_MAINTENANCE_CRON_TASK,
   CUSTOM_OUTBOX_REPAIR_CRON_TASK,
@@ -16,12 +16,15 @@ import {
   STAFF_DIRECTORY_CRON_TASK,
   TRACKING_REPAIR_CRON_TASK,
   WORKER_CRON_TASKS,
+  createWorkerCronLogger,
+  sanitizeCronWarning,
   websiteCron,
   withCronLock,
   workerCronItems,
   workerCronTasks,
 } from '../src/worker/cron'
 import { websiteTasks } from '../src/worker/registry'
+import { workerOptions, workerRuntimeIssues } from '../src/worker/runtime'
 import { PRIORITY_LOW } from '../src/worker/priorities'
 import { startSync } from '../src/lib/daily-sync/service'
 import { runCustomerAuthMaintenance } from '../src/modules/customer-account/maintenance'
@@ -29,6 +32,7 @@ import { expireGuestDeposits } from '../src/modules/customization/guest-deposit-
 import { initializeCustomizationSchema } from '../src/modules/customization/schema-v1'
 import { issueOtp } from '../src/modules/customer-account/otp'
 import { accountDatabase } from '../src/modules/customer-account/database'
+import { reconcilePaidOrders } from '../src/modules/customer-account/reconcile-paid-orders'
 
 const srcRoot = resolve(__dirname, '../src')
 
@@ -383,4 +387,141 @@ test('pure-PG expireGuestDeposits runs cleanly via worker transaction runtime wi
   )
   assert.equal(card.status, 'expired')
   assert.equal(order.status, 'cancelled')
+})
+
+test('workerCronLogger suppresses expected-disabled order-center warnings and emits sanitized messages for real warnings', (t) => {
+  const lines: string[] = []
+  t.mock.method(console, 'log', (line: string) => {
+    lines.push(line)
+  })
+
+  // Unset ORDER_CENTER_EVENTS_START_AT: all 3 expected-disabled warnings are silenced.
+  const disabledLogger = createWorkerCronLogger({ BUSINESS_ENVIRONMENT: 'production' })
+  disabledLogger.warn('Order event backfill disabled: ORDER_CENTER_EVENTS_START_AT missing')
+  disabledLogger.warn('Order event webhook disabled or invalid for production')
+  disabledLogger.warn('Order event amqp disabled or invalid for production')
+  assert.deepEqual(lines, [])
+
+  // Configured ORDER_CENTER_EVENTS_START_AT + unconfigured amqp stays silent, while partial webhook warns.
+  const partialLogger = createWorkerCronLogger({
+    BUSINESS_ENVIRONMENT: 'production',
+    ORDER_CENTER_EVENTS_START_AT: '2026-12-01T00:00:00Z',
+    ORDER_CENTER_WEBHOOK_URL: 'https://hooks.example.test/secret',
+  })
+  partialLogger.warn('Order event amqp disabled or invalid for production')
+  assert.deepEqual(lines, [])
+  partialLogger.warn('Order event webhook disabled or invalid for production')
+  assert.equal(lines.length, 1)
+  assert.deepEqual(JSON.parse(lines[0]), {
+    service: 'd4u-medusa-worker',
+    event: 'cron_warning',
+    level: 'warning',
+    message: 'Order event webhook disabled or invalid for production',
+  })
+
+  // Legitimate warnings include sanitized message with URLs, emails, and newlines redacted.
+  lines.length = 0
+  disabledLogger.warn('paid-notifications failed for buyer@example.com via https://secret.example.test/hook?tok=1\nnext')
+  assert.equal(lines.length, 1)
+  const parsed = JSON.parse(lines[0])
+  assert.equal(parsed.event, 'cron_warning')
+  assert.equal(parsed.level, 'warning')
+  assert.doesNotMatch(parsed.message, /buyer@example\.com|secret\.example\.test|\n/)
+  assert.match(parsed.message, /\[redacted-email\]/)
+  assert.match(parsed.message, /\[redacted-url\]/)
+  assert.equal(sanitizeCronWarning('a\rb\nc\td'), 'a b c d')
+})
+
+test('reconcilePaidOrders forwards injected pool to projectPaidOrder without creating a secondary payment-shared pool', async (t) => {
+  const prev = process.env
+  t.after(() => {
+    process.env = prev
+  })
+  process.env = { BUSINESS_ENVIRONMENT: 'test', DATABASE_URL: 'postgres://127.0.0.1:1/unused-secondary-pool' }
+  const poolConnectSpy = t.mock.method(Pool.prototype, 'connect', async () => {
+    throw new Error('Must not connect secondary payment-shared pg.Pool when db pool is injected')
+  })
+
+  const queries: string[] = []
+  const client = {
+    async query(sql: string) {
+      queries.push(sql)
+      return { rows: [], command: sql.trim().split(/\s+/)[0] }
+    },
+    release() {},
+  }
+  let pageCount = 0
+  const injectedPool = {
+    async query(sql: string) {
+      queries.push(sql)
+      if (pageCount++ === 0) {
+        return { rows: [{ kind: 'intent', id: 'pi_1', stamp: '2026-12-31T00:00:00Z', late: false }] }
+      }
+      return { rows: [] }
+    },
+    async connect() {
+      return client
+    },
+  } as unknown as Pool
+
+  const summary = await reconcilePaidOrders(false, undefined, injectedPool)
+  assert.deepEqual(summary, { scanned: 1, review: 0 })
+  assert.equal(poolConnectSpy.mock.callCount(), 0)
+  assert.ok(queries.some((sql) => sql.includes('BEGIN')))
+  assert.ok(queries.some((sql) => sql.includes('COMMIT')))
+})
+
+test('workerOptions enforces production delivery engines before opening a database pool', async (t) => {
+  const prev = process.env
+  t.after(() => {
+    process.env = prev
+  })
+
+  assert.deepEqual(
+    workerRuntimeIssues({
+      NODE_ENV: 'production',
+      TRACKING_DELIVERY_ENGINE: 'graphile_worker',
+      CUSTOM_ORDER_OUTBOX_DELIVERY_ENGINE: 'graphile_worker',
+    }),
+    [],
+  )
+  assert.deepEqual(
+    workerRuntimeIssues({
+      NODE_ENV: 'production',
+      INVOICE_EMAIL_ENABLED: 'true',
+      INVOICE_EMAIL_DELIVERY_ENGINE: 'legacy',
+      PAID_NOTIFICATIONS_ENABLED: 'true',
+      TRACKING_DELIVERY_ENGINE: 'legacy',
+      CUSTOM_ORDER_OUTBOX_DELIVERY_ENGINE: 'legacy',
+      ORDER_CENTER_EVENTS_DELIVERY_ENGINE: 'legacy',
+    }),
+    [
+      'INVOICE_EMAIL_DELIVERY_ENGINE',
+      'PAID_NOTIFICATIONS_DELIVERY_ENGINE',
+      'TRACKING_DELIVERY_ENGINE',
+      'CUSTOM_ORDER_OUTBOX_DELIVERY_ENGINE',
+      'ORDER_CENTER_EVENTS_DELIVERY_ENGINE',
+    ],
+  )
+
+  process.env = {
+    NODE_ENV: 'production',
+    DATABASE_URL: 'postgres://127.0.0.1:1/unused',
+    TRACKING_DELIVERY_ENGINE: 'legacy',
+    CUSTOM_ORDER_OUTBOX_DELIVERY_ENGINE: 'graphile_worker',
+  }
+  const logged: string[] = []
+  t.mock.method(console, 'log', (line: string) => logged.push(line))
+  await assert.rejects(workerOptions(), /Invalid delivery engine configuration: TRACKING_DELIVERY_ENGINE/)
+  assert.ok(logged.some((line) => line.includes('"event":"invalid_delivery_engine"')))
+})
+
+test('worker cron passes resumeTimers: false to runCustomerAuthMaintenance and worker index cleans up auxiliary pools', () => {
+  const cronSource = readFileSync(join(srcRoot, 'worker/cron.ts'), 'utf8')
+  assert.match(cronSource, /runCustomerAuthMaintenance\(db,\s*\{[^}]*resumeTimers:\s*false[^}]*\}\)/)
+
+  const indexSource = readFileSync(join(srcRoot, 'worker/index.ts'), 'utf8')
+  assert.match(indexSource, /closePaymentPools\(\)/)
+  assert.match(indexSource, /closeAccountEmailTransporter\(\)/)
+  assert.match(indexSource, /triggerGracefulShutdown\(/)
 })

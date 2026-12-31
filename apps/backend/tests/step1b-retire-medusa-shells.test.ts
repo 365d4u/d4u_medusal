@@ -188,6 +188,8 @@ test('startProductionRuntimePreflight is a no-op outside production, fails fast 
     R2_ENDPOINT: 'https://' + 'b'.repeat(32) + '.r2.cloudflarestorage.com',
     R2_ACCESS_KEY_ID: 'fixture', R2_SECRET_ACCESS_KEY: 'private-r2-key',
     PAID_SMTP_HOST: 'smtp.invalid', PAID_SMTP_FROM: 'test@example.invalid',
+    TRACKING_DELIVERY_ENGINE: 'graphile_worker',
+    CUSTOM_ORDER_OUTBOX_DELIVERY_ENGINE: 'graphile_worker',
   }
   let captured: unknown
   await startProductionRuntimePreflight(prodEnv, {
