@@ -55,7 +55,7 @@ async function shorten(input: {ttl_days:number;created_by:string}, id: string, t
 
 export async function issueProgressLink(db:Connection,raw:unknown,
   ensure?:CustomizationRuntime['acl']['resolveOrEnsureCustomer'],
-  transaction?:CustomizationRuntime['transaction'],deferNotification=false):Promise<AdminOrderProgressCreateResponse> {
+  transaction?:CustomizationRuntime['transaction'],deferNotification=false):Promise<AdminOrderProgressCreateResponse & { deferredShortLink?: boolean }> {
   const parsed = internalProgressInput.safeParse(raw)
   if (!parsed.success) fail(400,'INVALID_REQUEST','Select 1–20 orders with valid stages and amounts')
   const input = parsed.data
@@ -93,10 +93,12 @@ export async function issueProgressLink(db:Connection,raw:unknown,
   const api = process.env.SHORTLINK_API_URL?.trim()
   const secret = process.env.SHORTLINK_API_TOKEN?.trim()
   let short_url:string|undefined
-  if (input.create_short_link!==false && api && secret) {
+  // Deferred stage mail is issued inside the batch transaction. Its worker requests
+  // the short URL after checking the original token and committing the checks.
+  if (!deferNotification && input.create_short_link!==false && api && secret) {
     try { short_url=await shorten(input,id,track_url) } catch { /* Optional service, long URL still works. */ }
   }
-  if (!short_url && input.create_short_link) fail(502,'SHORTLINK_CREATE_FAILED','Short link unavailable')
+  if (!deferNotification && !short_url && input.create_short_link) fail(502,'SHORTLINK_CREATE_FAILED','Short link unavailable')
   // Do not hold order locks across customer provisioning or shortener I/O.
   // Admin issuance serializes with uploads and rechecks prices after those calls.
   async function activate(tx:Connection) {
@@ -149,7 +151,8 @@ export async function issueProgressLink(db:Connection,raw:unknown,
           dismissed_at=NULL,dismissed_by=NULL,updated_at=now()
       ) SELECT expires_at FROM link`,[id,sha256(token),owner.customer_id,owner.customer_email,owner.customer_no,owner.crm_id,
       input.currency_code,short_url?.slice(-8) ?? null,short_url ?? null,input.ttl_days,input.created_by,JSON.stringify(items)])
-    return {id,track_url,expires_at:link.expires_at.toISOString(),...(short_url && {short_url})}
+    return {id,track_url,expires_at:link.expires_at.toISOString(),...(short_url && {short_url}),
+      ...(deferNotification && {deferredShortLink:input.create_short_link===true})}
   }
   return transaction?transaction(activate):activate(db)
 }

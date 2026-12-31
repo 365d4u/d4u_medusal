@@ -6,7 +6,7 @@ import { searchProducts } from '../modules/customer-account/order-products'
 import { accountDatabase } from '../modules/customer-account/database'
 import { AccountError } from '../modules/customer-account/errors'
 import { singleDetails,submitStage,batchStatus,previewBatch } from '../modules/customer-account/stage-batch'
-import { stageLink } from '../modules/customer-account/stage-links'
+import { publicStageLink, stageLink } from '../modules/customer-account/stage-links'
 import { retryMail } from '../modules/customer-account/stage-mail'
 import { sendProgressNotice, retryProgressNotice, issueProgressNoticeLink } from '../modules/customer-account/progress-notices'
 import { createUnifiedOrder, getUnifiedOrderDetail, listUnifiedOrders,
@@ -87,7 +87,7 @@ export function unifiedOrders(action:MediaAction|NoticeAction|'manual-refunds'|'
         if(action==='stage-status') return batchStatus(work,z.uuid().parse(req.params.batchId))
         if(action==='stage-link' || action==='stage-retry') {
           z.strictObject({}).parse(req.body??{})
-          if(action==='stage-link') return work.transaction(tx=>stageLink(tx,z.uuid().parse(req.params.batchId),'issue'))
+          if(action==='stage-link') return publicStageLink(await work.transaction(tx=>stageLink(tx,z.uuid().parse(req.params.batchId),'issue')))
           return work.transaction(tx=>retryMail(tx,z.uuid().parse(req.params.emailOutboxId)))
         }
         if(action==='stage-submit' || (action==='send-notice' && (Object.hasOwn(req.body??{},'send_email') ||
@@ -101,7 +101,7 @@ export function unifiedOrders(action:MediaAction|NoticeAction|'manual-refunds'|'
           z.object({}).strict().parse(req.body??{})
           const id=field.parse(req.params.id),deliveryId=z.string().uuid().parse(req.params.deliveryId)
           if (action==='retry-notice') return work.transaction(db=>retryProgressNotice(db,id,deliveryId))
-          return work.transaction(db=>issueProgressNoticeLink(db,id,deliveryId))
+          return issueProgressNoticeLink(work,id,deliveryId)
         }
         if (action==='media-version' || action==='media-version-visibility' || action==='media-presign' || action==='media-commit' || action==='media-visibility' || action==='media-delete') {
           const id = field.parse(req.params.id)

@@ -149,8 +149,29 @@ test('PG17 IAM order notice API, Graphile delivery and progress queue',async t=>
   process.env.LIVE_CHAT_API_BASE_URL=origin
   let heads=0, bytes=99, mime='video/mp4'
   const localFetch=global.fetch
+  const links=new Map(), calls=[]
+  const shortPattern=/^https:\/\/s\.365d4u\.com\/p\/[A-Za-z0-9]{8}$/
+  const target=url=>[...links.values()].find(link=>link.short_url===url)?.target_url ?? url
+  Object.assign(process.env,{SHORTLINK_API_URL:'https://short.test',SHORTLINK_API_TOKEN:'fake-short-secret',
+    SHORTLINK_PUBLIC_BASE_URL:'https://s.365d4u.com'})
+  let offline=false
   t.mock.method(global,'fetch',async(url,options)=>{
     if (String(url).startsWith(origin+'/')) return localFetch(url,options)
+    if (url==='https://short.test/api/links') {
+      const body=JSON.parse(options.body)
+      calls.push(body)
+      if (offline) throw Error('fake-short-secret')
+      const {entity_type,entity_ref,idempotency_key,target_url}=body
+      const track=entity_type==='order_progress_link'
+      const table={chat_notice_link:'d4u_chat_notice_link',chat_notice_batch_link:'d4u_chat_notice_batch_link'}[entity_type]
+      const committed=await sql(track?'SELECT id FROM d4u_order_progress_link WHERE id=$1 UNION SELECT id FROM d4u_content_record WHERE id=$1':
+        'SELECT id FROM '+table+' WHERE id=$1',[entity_ref])
+      if (!committed.length || body.namespace!=='p' || body.ttl_days!==7 || !body.created_by ||
+          idempotency_key!==(track?entity_ref:entity_type+':'+entity_ref)) return Response.json({}, {status:400})
+      if (!links.has(idempotency_key)) links.set(idempotency_key,{target_url,
+        short_url:'https://s.365d4u.com/p/'+String(links.size+1).padStart(8,'0')})
+      return Response.json(links.get(idempotency_key))
+    }
     heads++
     assert.equal(options.method,'HEAD')
     assert.equal(options.redirect,'error')
@@ -166,7 +187,11 @@ test('PG17 IAM order notice API, Graphile delivery and progress queue',async t=>
     return result
   }
   const get=async(id='A')=>contracts.adminOrderProgressNoticesResponse.parse(await request(route.replace(':id',id)))
-  const send=async(body)=>contracts.adminOrderProgressNoticeResponse.parse(await request(base,body))
+  const send=async(body)=>{
+    const receipt=await request(base,body)
+    contracts.adminOrderProgressNoticeResponse.parse({...receipt,notice_url:target(receipt.notice_url)})
+    return receipt
+  }
   const run=()=>runOnce({pgPool:db,taskList:websiteTasks(db),preset:runnerPreset(),noHandleSignals:true})
   const pending=async()=> (await sql("SELECT * FROM d4u_order_progress_queue WHERE order_id='A'"))[0]
   const delivery=async id=>(await sql('SELECT * FROM d4u_live_chat_outbound_delivery WHERE id=$1',[id]))[0]
@@ -226,6 +251,7 @@ test('PG17 IAM order notice API, Graphile delivery and progress queue',async t=>
     await enqueueProgressMedia(db,'A','cad',null,1)
     const results=await Promise.all([send(input),send(input)])
     const sent=results.find(r=>!r.deduplicated)
+    assert.match(sent.notice_url,shortPattern)
     const id=sent.delivery_id
     assert.equal(results.find(r=>r.deduplicated).delivery_id,id)
     assert.equal(heads,3) // committed PDS receipt
@@ -265,11 +291,17 @@ test('PG17 IAM order notice API, Graphile delivery and progress queue',async t=>
     assert.equal(history.operator_name,'Ada')
     const path=base+'/'+id+'/notice-link'
     await request(path.replace('/A/','/B/'),{},404)
-    const replacement=contracts.adminOrderProgressNoticeLinkResponse.parse(await request(path,{}))
+    const replacement=await request(path,{})
+    assert.match(replacement.notice_url,shortPattern)
+    contracts.adminOrderProgressNoticeLinkResponse.parse({...replacement,notice_url:target(replacement.notice_url)})
     assert.notEqual(replacement.notice_url,sent.notice_url)
     assert.ok(Math.abs(Date.parse(replacement.notice_expires_at)-Date.now()-604800000)<10000)
-    const token=replacement.notice_url.split('/').pop()
+    const token=target(replacement.notice_url).split('/').pop()
     assert.equal((await resolveChatNotice(db,token,'alice')).message_id,'msg_1')
+    offline=true
+    const fallback=await request(path,{})
+    contracts.adminOrderProgressNoticeLinkResponse.parse(fallback)
+    offline=false
   })
 
   await t.test('casting maps to silver, failure stays pending, atomic retry reuses the delivery and key',async()=>{
@@ -347,7 +379,7 @@ test('PG17 IAM order notice API, Graphile delivery and progress queue',async t=>
     assert.equal(messages.length,count)
     assert.equal((await delivery(delivery_id)).status,'cancelled')
     assert.equal((await pending()).status,'pending')
-    assert.equal((await resolveChatNotice(db,notice_url.split('/').pop(),'alice')).state,'invalid')
+    assert.equal((await resolveChatNotice(db,target(notice_url).split('/').pop(),'alice')).state,'invalid')
     await request(base+'/'+delivery_id+'/notice-link',{},409)
     await request(base+'/'+delivery_id+'/retry',{},409)
   })
@@ -385,7 +417,11 @@ test('PG17 IAM order notice API, Graphile delivery and progress queue',async t=>
     const done=await request(path)
     assert.equal(done.email_delivery.status,'queued')
     assert.equal(done.email_delivery.email_edited,true)
-    assert.ok(done.notice_url && done.summary_sms_text.includes(done.notice_url))
+    assert.match(done.notice_url,shortPattern)
+    assert.ok(done.summary_sms_text.endsWith(done.notice_url))
+    const batchKey=calls.at(-1).idempotency_key
+    assert.match(batchKey,/^chat_notice_batch_link:/)
+    assert.equal((await request(path)).notice_url,done.notice_url)
     const outboxId=done.email_delivery.id
     await Promise.all([1,2].map(()=>dispatchStageMail(db,{outboxId},submit)))
     assert.equal(results.length,1)
@@ -398,6 +434,12 @@ test('PG17 IAM order notice API, Graphile delivery and progress queue',async t=>
     assert.doesNotMatch(results[0].mail.text,/(?:^|\s)V\d+\b/)
     assert.match(results[0].mail.html,/A &lt;test&gt;/)
     assert.ok(results[0].mail.html.includes(done.notice_url))
+    assert.equal(calls.at(-1).idempotency_key,batchKey)
+    assert.match(results[0].mail.text,/Open Live Chat & Reply/)
+    const issued=await request(path+'/notice-link',{})
+    assert.match(issued.notice_url,shortPattern)
+    assert.notEqual(issued.notice_url,done.notice_url)
+    assert.ok(issued.summary_sms_text.endsWith(issued.notice_url))
     assert.equal((await request(path)).status,'sent')
     assert.equal((await get('B')).email_deliveries[0].id,outboxId)
     assert.equal((await sql("SELECT email FROM customer WHERE id='alice'"))[0].email,'Alice@example.test')
@@ -408,7 +450,13 @@ test('PG17 IAM order notice API, Graphile delivery and progress queue',async t=>
     const sent=await request(base,{...input,request_id:'single-dual',send_email:true})
     await dispatchLiveChatOutbound(db,{deliveryId:sent.items[0].delivery_id})
     const outboxId=sent.email_delivery.id
-    await dispatchStageMail(db,{outboxId},async()=>{throw Error('unknown')})
+    const issued=await request(prefix+'/batches/'+sent.batch_id+'/notice-link',{})
+    assert.match(issued.notice_url,shortPattern)
+    assert.match(calls.at(-1).idempotency_key,/^chat_notice_link:/)
+    let attempted
+    await dispatchStageMail(db,{outboxId},async mail=>{attempted=mail;throw Error('unknown')})
+    assert.ok(attempted.text.includes(links.get(calls.at(-1).idempotency_key).short_url))
+    assert.match(attempted.text,/no sign-in required for 72 hours/)
     await assert.rejects(retryMail(db,outboxId),/SMTP_UNCONFIRMED/)
     await dispatchStageMail(db,{outboxId},submit)
     assert.equal((await get()).email_deliveries[0].status,'uncertain')
@@ -421,7 +469,14 @@ test('PG17 IAM order notice API, Graphile delivery and progress queue',async t=>
     assert.equal((await pending()).status,'pending')
     await dispatchStageMail(db,{outboxId:sent.email_delivery.id},submit)
     assert.equal((await pending()).status,'notified')
-    assert.match(results.at(-1).mail.text,/\/track\/pt_/)
+    assert.match(results.at(-1).mail.text,/View Order Progress/)
+    assert.ok(results.at(-1).mail.text.includes(links.get(calls.at(-1).idempotency_key).short_url))
+    assert.equal(calls.at(-1).entity_type,'order_progress_link')
+    const track=await sql('SELECT short_code,short_url FROM d4u_order_progress_link WHERE id=$1',[calls.at(-1).entity_ref])
+    assert.equal(track[0].short_url,links.get(calls.at(-1).idempotency_key).short_url)
+    assert.equal(track[0].short_code,track[0].short_url.slice(-8))
+    assert.match(calls.at(-1).target_url,/\/track\/pt_/)
+    delete process.env.SHORTLINK_API_TOKEN
   })
   await t.test('five email-only orders share one token, retry a definite failure and preserve newer uploads',async()=>{
     const ids=['A','B','D','E','F']

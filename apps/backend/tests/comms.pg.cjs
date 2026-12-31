@@ -153,6 +153,16 @@ test('template GET, preview, legacy fallback, optimistic edit and versioned rese
   const stage='order_progress_notice'
   const paramsStage={channel:'email',key:stage}
   const stagePreview=await http(admin.previewTemplate,'POST','templates/email/'+stage+'/preview',{},paramsStage)
+  const {stageEmail}=require('../src/lib/comms/stage-email')
+  const {renderTemplate}=require('../src/lib/comms/registry')
+  const template=await readTemplate(db,'email',stage)
+  const short='https://s.365d4u.com/p/Ab12Cd34'
+  for(const mode of ['track','live_chat_notice']) {
+    const original=stageEmail([{order_no:'CD1',stage_bucket:'cad',version_no:1,message_text:'',media_snapshot_json:[]}],short,mode)
+    const rendered=renderTemplate(template,{ORDER_ID:'CD1',SITE_URL:'https://www.365d4u.com'},original)
+    assert.ok(rendered.html.includes('href="'+short+'"'))
+    assert.match(rendered.text,mode==='track'?/View Order Progress/:/Open Live Chat & Reply/)
+  }
   assert.match(stagePreview.html,/>Sketch<\/span>/)
   assert.match(stagePreview.html,/>Finished Piece<\/span>/)
   assert.match(stagePreview.text,/^#200001 · Sketch$/m)

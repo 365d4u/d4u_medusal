@@ -1,3 +1,4 @@
+import { shortenStageNoticeUrl } from '../../lib/stage-short-link'
 import { isDeepStrictEqual } from 'node:util'
 import { createHash, createHmac, randomUUID } from 'node:crypto'
 import { noticeGuestAnchor } from '../../shared/contracts/live-chat-outbound'
@@ -98,10 +99,11 @@ export async function stageLink(db: Connection, id: string, mode: 'read' | 'issu
     throw new AccountError(409, 'NOTICE_NOT_READY')
   for (const i of rows)
     if (!(await ownsOrder(db, i.order_id, b.medusa_customer_id))) throw new AccountError(409, 'OWNER_CHANGED')
-  let path: string, expires: Date
+  let path: string, expires: Date, linkId: string
   if (rows.length === 1) {
     if (mode === 'read') return null
     const link = await createChatNoticeLink(db, rows[0].delivery_id, 604800)
+    linkId = link.id
     path = link.path
     expires = link.expires_at
   } else {
@@ -127,6 +129,7 @@ export async function stageLink(db: Connection, id: string, mode: 'read' | 'issu
         )
       ).rows[0]
     }
+    linkId = link.id
     const token = batchToken(link.id)
     if (digest(token) !== link.token_hash) throw new AccountError(409, 'NOTICE_REISSUE_REQUIRED')
     path = '/account/messages/notice/' + token
@@ -134,12 +137,24 @@ export async function stageLink(db: Connection, id: string, mode: 'read' | 'issu
   }
   const notice_url = publicSite() + path
   return {
+    linkId,
+    single: rows.length === 1,
     notice_url,
     notice_expires_at: expires.toISOString(),
-    summary_sms_text:
+    summaryPrefix:
       'Your order updates for ' +
       rows.map((i) => '#' + i.order_no).join(', ') +
-      ' are ready. Open Live Chat: ' +
-      notice_url,
+      ' are ready. Open Live Chat: ',
+  }
+}
+
+export async function publicStageLink(link: Awaited<ReturnType<typeof stageLink>>) {
+  if (!link) return null
+  const notice_url = await shortenStageNoticeUrl(link.notice_url,
+    link.single ? 'chat_notice_link' : 'chat_notice_batch_link', link.linkId)
+  return {
+    notice_url,
+    notice_expires_at: link.notice_expires_at,
+    summary_sms_text: link.summaryPrefix + notice_url,
   }
 }

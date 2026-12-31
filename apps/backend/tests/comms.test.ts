@@ -164,3 +164,27 @@ test('stage renderer restricts images, escapes copy and uses brand CTA and layou
   const t=defaultTemplate('email','order_progress_notice')
   assert.throws(()=>validateTemplate({...t,body_html:'<img src="https://evil.example">{{CONTENT}}'}))
 })
+
+test('stage short links use the configured base and explicit email mode', () => {
+  const items = [{order_no:'CD1',stage_bucket:'cad',version_no:1,message_text:'',media_snapshot_json:[]}]
+  const url = 'https://s.365d4u.com/p/Ab12Cd34'
+  const previous = process.env.SHORTLINK_PUBLIC_BASE_URL
+  try {
+    delete process.env.SHORTLINK_PUBLIC_BASE_URL
+    const chat = stageEmail(items, url, 'live_chat_notice')
+    assert.match(chat.text, /Open Live Chat & Reply/)
+    assert.match(chat.html, /no sign-in required for 72 hours/)
+    const track = stageEmail(items, url, 'track')
+    assert.match(track.text, /View Order Progress/)
+    assert.doesNotMatch(track.html, /72 hours/)
+    for (const invalid of [url+'?',url+'#x',url+'X',url.slice(0,-1),url.replace('https:', 'http:'),
+      url.replace('s.', 'evil.'),url.replace('/p/', '/prefix/p/'),url.replace('/p/', '/pay/')])
+      assert.throws(()=>stageEmail(items,invalid,'track'), /Invalid notice URL/)
+    process.env.SHORTLINK_PUBLIC_BASE_URL = 'https://go.example.test/mount/'
+    assert.throws(()=>stageEmail(items,url))
+    assert.match(stageEmail(items,'https://go.example.test/mount/p/Ab12Cd34','track').html, /View Order Progress/)
+  } finally {
+    if (previous === undefined) delete process.env.SHORTLINK_PUBLIC_BASE_URL
+    else process.env.SHORTLINK_PUBLIC_BASE_URL = previous
+  }
+})

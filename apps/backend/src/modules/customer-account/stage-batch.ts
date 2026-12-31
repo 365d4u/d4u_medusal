@@ -25,7 +25,8 @@ import { billingOwner } from './progress-owner'
 import { noticeAttachments, selectedMedia } from './progress-notice-media'
 import { enqueueLiveChatOutboundNotice, progressNoticeOrigin } from './live-chat-outbound'
 import { issueProgressLink } from './order-progress'
-import { stageLink, digest } from './stage-links'
+import { isStageShortUrl } from '../../lib/stage-short-link'
+import { publicStageLink, stageLink, digest } from './stage-links'
 import { queueMail, sealedUrl } from './stage-mail'
 
 async function emails(db: Connection, key: 'order_id' | 'batch_id', id: string) {
@@ -103,6 +104,10 @@ async function preview(db: Connection, ids: string[]) {
 export async function previewBatch(db: Connection, body: unknown) {
   return stageBatchPreviewResponse.parse(await preview(db, stageBatchPreviewRequest.parse(body).order_ids))
 }
+// The shared schema still describes the original bearer URL.
+const publicBatchResponse = stageBatchResponse.extend({
+  notice_url: stageBatchResponse.shape.notice_url.or(z.string().refine(isStageShortUrl)),
+})
 export async function batchStatus(db: Connection, id: string, deduplicated = false) {
   const { rows } = await db.query(
     `SELECT i.order_id,i.order_no,i.stage_bucket,i.version_no,i.live_chat_delivery_id delivery_id,d.status
@@ -118,7 +123,7 @@ export async function batchStatus(db: Connection, id: string, deduplicated = fal
     ['uncertain', 'cancelled', 'failed'].find((s) => states.includes(s as (typeof states)[number])) ??
     (states.every((s) => s === 'sent') ? 'sent' : 'pending')
   const link = items.every((i) => i.status === 'sent') ? await stageLink(db, id, 'read') : null
-  return stageBatchResponse.parse({
+  return publicBatchResponse.parse({
     batch_id: id,
     items,
     email_delivery,
@@ -127,7 +132,7 @@ export async function batchStatus(db: Connection, id: string, deduplicated = fal
     notice_url: null,
     notice_expires_at: null,
     summary_sms_text: null,
-    ...link,
+    ...await publicStageLink(link),
   })
 }
 
@@ -190,7 +195,7 @@ export async function submitStage(work: AccountWork, body: unknown, actor: Actor
       }
     }),
   )
-  return work.transaction(async (tx) => {
+  const batchId = await work.transaction(async (tx) => {
     const ids = items.map((i) => i.order_id)
     await tx.query('SELECT id FROM d4u_order WHERE id=ANY($1) ORDER BY id FOR UPDATE', [ids])
     const {
@@ -224,7 +229,7 @@ export async function submitStage(work: AccountWork, body: unknown, actor: Actor
             items: items.map((i) => ({ order_id: i.order_id, amount_cents: 0, focus_stage: i.stage_bucket })),
             created_by: actor.operator_user_id,
             ttl_days: 7,
-            create_short_link: false,
+            create_short_link: true,
           },
           undefined,
           undefined,
@@ -329,7 +334,7 @@ export async function submitStage(work: AccountWork, body: unknown, actor: Actor
           edited,
           chat ? 'live_chat_notice' : 'track',
           JSON.stringify(sections),
-          track ? sealedUrl(id, track.track_url) : null,
+          track ? sealedUrl(id, track.short_url || track.track_url, track.deferredShortLink) : null,
           chat ? 'waiting_live_chat' : 'queued',
           actor.operator_user_id,
           actor.operator_name,
@@ -337,6 +342,7 @@ export async function submitStage(work: AccountWork, body: unknown, actor: Actor
       )
       if (track) await queueMail(tx, id)
     }
-    return batchStatus(tx, batch)
+    return batch
   })
+  return batchStatus(work, batchId)
 }

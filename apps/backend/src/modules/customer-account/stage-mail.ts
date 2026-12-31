@@ -1,3 +1,4 @@
+import { shortenStageNoticeUrl } from '../../lib/stage-short-link'
 import { billingOwner } from './progress-owner'
 import { nativePrefix } from './native-progress'
 import { randomUUID } from 'node:crypto'
@@ -19,7 +20,8 @@ import { selectedMedia } from './progress-notice-media'
 
 export const stageTask = 'stage_notice_email_dispatch'
 const aad = (id: string) => 'stage-notice/mail/v1/' + id
-export const sealedUrl = (id: string, url: string) => sealTracking(aad(id), { url })
+export const sealedUrl = (id: string, url: string, shorten = true) =>
+  sealTracking(aad(id), { url, shorten: String(shorten) })
 export function queueMail(tx: Connection, outboxId: string, runAt?: Date) {
   return enqueueWebsiteJob(
     tx,
@@ -149,30 +151,29 @@ export async function dispatchStageMail(pool: Pool, payload: unknown, send = sen
     const t = await readTemplate(pool, 'email', orderProgressNoticeTemplate)
     version = t.version
     if (!t.enabled) throw new AccountError(409, 'TEMPLATE_DISABLED')
-    const { url } = openTracking(aad(id), m.sealed_link_url)
+    const { url, shorten } = openTracking(aad(id), m.sealed_link_url)
     const items = m.payload_snapshot_json
-    await websiteTransaction(pool, async (tx) => {
+    const linkId = await websiteTransaction(pool, async (tx) => {
+      let ref: string
       if (m.link_mode === 'track') {
         const { rows } = await tx.query(
-          `SELECT 1 FROM d4u_order_progress_link l JOIN d4u_stage_notice_batch b ON b.track_link_id=l.id
+          `SELECT l.id FROM d4u_order_progress_link l JOIN d4u_stage_notice_batch b ON b.track_link_id=l.id
           WHERE b.id=$1 AND l.token_hash=$2 AND l.expires_at>now() AND l.revoked_at IS NULL
-          UNION ALL SELECT 1 FROM d4u_content_record c JOIN d4u_stage_notice_batch b ON b.track_link_id=c.id
+          UNION ALL SELECT c.id FROM d4u_content_record c JOIN d4u_stage_notice_batch b ON b.track_link_id=c.id
           WHERE b.id=$1 AND c.key=$3||$2 AND c.deleted_at IS NULL AND (c.payload->>'expires_at')::timestamptz>now()
           AND c.payload->>'revoked_at' IS NULL`,
           [m.batch_id, digest(url.split('/').pop()!), nativePrefix],
         )
         if (!rows.length) throw new AccountError(409, 'LINK_UNAVAILABLE')
+        ref = rows[0].id
       } else {
         const table = items.length === 1 ? 'd4u_chat_notice_link' : 'd4u_chat_notice_batch_link'
-        if (
-          !(
-            await tx.query(
-              `SELECT 1 FROM ${table} WHERE token_hash=$1 AND expires_at>now() AND revoked_at IS NULL`,
-              [digest(url.split('/').pop()!)],
-            )
-          ).rowCount
+        const { rows } = await tx.query(
+          `SELECT id FROM ${table} WHERE token_hash=$1 AND expires_at>now() AND revoked_at IS NULL`,
+          [digest(url.split('/').pop()!)],
         )
-          throw new AccountError(409, 'LINK_UNAVAILABLE')
+        if (!rows.length) throw new AccountError(409, 'LINK_UNAVAILABLE')
+        ref = rows[0].id
       }
       for (const i of items) {
         const ctx = await noticeContext(tx, i.order_id)
@@ -192,8 +193,27 @@ export async function dispatchStageMail(pool: Pool, payload: unknown, send = sen
         )
           throw new AccountError(409, 'NOTICE_MEDIA_CHANGED')
       }
+      return ref
     })
-    const original = stageEmail(items, url)
+    const entity = m.link_mode === 'track' ? 'order_progress_link'
+      : items.length === 1 ? 'chat_notice_link' : 'chat_notice_batch_link'
+    const buttonUrl = shorten === 'false' ? url : await shortenStageNoticeUrl(url, entity, linkId, m.operator_user_id)
+    if (entity === 'order_progress_link' && buttonUrl !== url) {
+      // Keep both progress stores discoverable by the existing short-code revocation path.
+      const saved = await pool.query(
+        `WITH formal AS (
+          UPDATE d4u_order_progress_link SET short_code=$2,short_url=$3,updated_at=now()
+          WHERE id=$1 AND revoked_at IS NULL AND expires_at>now() RETURNING id
+        ), native AS (
+          UPDATE d4u_content_record SET payload=payload||jsonb_build_object('short_code',$2::text,'short_url',$3::text)
+          WHERE id=$1 AND key=$4 AND deleted_at IS NULL AND payload->>'revoked_at' IS NULL
+            AND (payload->>'expires_at')::timestamptz>now() RETURNING id
+        ) SELECT id FROM formal UNION ALL SELECT id FROM native`,
+        [linkId, buttonUrl.slice(-8), buttonUrl, nativePrefix + digest(url.split('/').pop()!)],
+      )
+      if (!saved.rowCount) throw new AccountError(409, 'LINK_UNAVAILABLE')
+    }
+    const original = stageEmail(items, buttonUrl, m.link_mode)
     const content = renderTemplate(
       t,
       { ORDER_ID: items.map((i: { order_no: string }) => i.order_no).join(', '), SITE_URL: publicSite() },

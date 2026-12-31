@@ -1,3 +1,4 @@
+import { shortenStageNoticeUrl } from '../../lib/stage-short-link'
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { checkedOrigin } from '../../lib/short-links'
@@ -12,9 +13,9 @@ import { noticeAttachments, selectedMedia, snapshotMediaVisible } from './progre
 import { deliveryColumns, deliverySummary, noticeContext, noticeStatus, type DeliveryRow } from './progress-notice-read'
 
 const ttl = 7*86400
-function noticeLink(notice:{path:string;expires_at:Date}) {
+async function noticeLink(notice:{id:string;path:string;expires_at:Date}) {
   const origin = checkedOrigin(process.env.STOREFRONT_PUBLIC_ORIGIN || 'https://www.365d4u.com')
-  return {notice_url:origin+notice.path,notice_expires_at:notice.expires_at.toISOString()}
+  return {notice_url:await shortenStageNoticeUrl(origin+notice.path,'chat_notice_link',notice.id),notice_expires_at:notice.expires_at.toISOString()}
 }
 
 function recipient(context:Awaited<ReturnType<typeof noticeContext>>,id:string) {
@@ -38,7 +39,7 @@ export async function sendProgressNotice(work:AccountWork,id:string,body:unknown
   const attachments = await noticeAttachments(files)
   const intent = request_id ?? [stage_bucket,version_no,medusa_customer_id,text,files.map(f=>f.id)]
   const key = createHash('sha256').update(JSON.stringify([id,intent])).digest('hex')
-  return work.transaction(async tx=>{
+  const {notice,...receipt} = await work.transaction(async tx=>{
     const current = await noticeContext(tx,id,true)
     const {email:recipient_email} = recipient(current,medusa_customer_id)
     if (before.media_at!==current.media_at || !isDeepStrictEqual(files,await selectedMedia(tx,id,input,true)))
@@ -63,9 +64,9 @@ export async function sendProgressNotice(work:AccountWork,id:string,body:unknown
     }
     const {rows:[delivery]} = await tx.query('SELECT status FROM public.d4u_live_chat_outbound_delivery WHERE id=$1',[deliveryId])
     return {delivery_id:deliveryId,status:noticeStatus(delivery.status),deduplicated,recipient_email,
-      stage_bucket,version_no,attachment_count:attachments.length,
-      ...(notice ? noticeLink(notice) : {notice_url:null,notice_expires_at:null})}
+      stage_bucket,version_no,attachment_count:attachments.length,notice} as const
   })
+  return {...receipt,...(notice ? await noticeLink(notice) : {notice_url:null,notice_expires_at:null})}
 }
 
 async function loadDelivery(tx:Connection,id:string,deliveryId:string) {
@@ -98,7 +99,10 @@ export async function retryProgressNotice(tx:Connection,id:string,deliveryId:str
   return {delivery_id:deliveryId,status:'pending',retried:true}
 }
 
-export async function issueProgressNoticeLink(tx:Connection,id:string,deliveryId:string):Promise<AdminOrderProgressNoticeLinkResponse> {
-  await loadDelivery(tx,id,deliveryId)
-  return {delivery_id:deliveryId,...noticeLink(await createChatNoticeLink(tx,deliveryId,ttl))}
+export async function issueProgressNoticeLink(work:AccountWork,id:string,deliveryId:string):Promise<AdminOrderProgressNoticeLinkResponse> {
+  const notice = await work.transaction(async tx=>{
+    await loadDelivery(tx,id,deliveryId)
+    return createChatNoticeLink(tx,deliveryId,ttl)
+  })
+  return {delivery_id:deliveryId,...await noticeLink(notice)}
 }

@@ -1,3 +1,4 @@
+import { isStageShortUrl } from '../stage-short-link'
 import { isChatOrderMedia } from '../../shared/contracts/live-chat-outbound'
 import { brandFooterText, emailButton, emailIntro } from '../brand-email-layout'
 import { mailEscape } from '../mail-escape'
@@ -37,16 +38,14 @@ function renderImages(images: { url: string; kind: string }[], safeUrl: string) 
   return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin-top:14px;border-collapse:collapse;"><tr>${cells}</tr></table>`
 }
 
-export function stageEmail(items: StageSection[], url: string) {
+export function stageEmail(items: StageSection[], url: string, linkMode?: 'live_chat_notice' | 'track') {
   const origin = checkedOrigin(process.env.STOREFRONT_PUBLIC_ORIGIN || 'https://www.365d4u.com')
-  if (
-    !url.startsWith(origin + '/') ||
-    !/^\/(account\/messages\/notice\/|track\/pt_)[\w-]{43}$/.test(url.slice(origin.length))
-  )
-    throw Error('Invalid notice URL')
+  const storefront = url.startsWith(origin + '/') &&
+    /^\/(account\/messages\/notice\/|track\/pt_)[\w-]{43}$/.test(url.slice(origin.length))
+  if (!storefront && !isStageShortUrl(url)) throw Error('Invalid notice URL')
 
   const isSingle = items.length === 1
-  const isTrack = url.includes('/track/')
+  const isTrack = linkMode ? linkMode === 'track' : url.includes('/track/')
   const subject = isSingle
     ? 'Your order update ' + formatOrderRef(items[0].order_no)
     : 'Updates for your ' + items.length + ' orders'
