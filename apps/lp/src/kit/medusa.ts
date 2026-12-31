@@ -9,6 +9,7 @@
 import {
   isSafeLpMediaUrl,
   isSafeLpText,
+  isSafeLpVideoUrl,
   type LpProductItemCard,
   type LpProductMedia,
 } from '../../../../packages/contracts/src/lp-blocks'
@@ -328,11 +329,80 @@ interface StoreApiProductSummary {
   title?: string
   subtitle?: string | null
   thumbnail?: string | null
+  cover_video_url?: string | null
+  video_url?: string | null
+  video?: string | null
+  metadata?: {
+    cover_video_url?: unknown
+    catalog_cover_video?: unknown
+    video_url?: unknown
+    video?: unknown
+    videos?: unknown
+    legacy?: {
+      video?: unknown
+      gallery_images?: unknown
+    } | null
+  } | null
   images?: Array<{ url?: string | null }> | null
   variants?: Array<{
     calculated_price?: { calculated_amount?: number | null } | null
     prices?: Array<{ amount?: number | null; currency_code?: string | null }> | null
   }> | null
+}
+
+function pickSafeVideoUrl(raw: unknown): string | null {
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim()
+    return isSafeLpVideoUrl(trimmed) ? trimmed : null
+  }
+  if (raw && typeof raw === 'object' && 'url' in raw) {
+    const url = (raw as { url?: unknown }).url
+    if (typeof url === 'string') {
+      const trimmed = url.trim()
+      return isSafeLpVideoUrl(trimmed) ? trimmed : null
+    }
+  }
+  return null
+}
+
+function extractLiveVideoUrl(product: StoreApiProductSummary): string | null {
+  const directCandidates: unknown[] = [
+    product.cover_video_url,
+    product.video_url,
+    product.video,
+    product.metadata?.cover_video_url,
+    product.metadata?.catalog_cover_video,
+    product.metadata?.video_url,
+    product.metadata?.video,
+    product.metadata?.legacy?.video,
+  ]
+  for (const candidate of directCandidates) {
+    const safe = pickSafeVideoUrl(candidate)
+    if (safe) return safe
+  }
+
+  if (Array.isArray(product.metadata?.videos)) {
+    for (const entry of product.metadata.videos) {
+      const safe = pickSafeVideoUrl(entry)
+      if (safe) return safe
+    }
+  }
+
+  if (Array.isArray(product.metadata?.legacy?.gallery_images)) {
+    for (const entry of product.metadata.legacy.gallery_images) {
+      const safe = pickSafeVideoUrl(entry)
+      if (safe) return safe
+    }
+  }
+
+  if (Array.isArray(product.images)) {
+    for (const img of product.images) {
+      const safe = pickSafeVideoUrl(img?.url)
+      if (safe) return safe
+    }
+  }
+
+  return null
 }
 
 function extractLivePriceUsd(product: StoreApiProductSummary): number | null {
@@ -475,6 +545,9 @@ export async function hydrateLpProductItems(
           }))
         : item.gallery
 
+    const liveVideoUrl = extractLiveVideoUrl(live)
+    const nextVideoUrl = liveVideoUrl ?? item.videoUrl
+
     const livePriceUsd = extractLivePriceUsd(live)
     const nextPriceUsd = livePriceUsd !== null ? livePriceUsd : item.priceUsd
     const nextCompareAtPriceUsd =
@@ -490,6 +563,7 @@ export async function hydrateLpProductItems(
       ...(liveSubtitle ? { subtitle: liveSubtitle } : {}),
       image: primaryImage,
       ...(hoverImage ? { hoverImage } : {}),
+      ...(nextVideoUrl ? { videoUrl: nextVideoUrl, preferVideo: item.preferVideo ?? true } : {}),
       ...(gallery ? { gallery } : {}),
       ...(nextPriceUsd !== undefined ? { priceUsd: nextPriceUsd } : {}),
       ...(nextCompareAtPriceUsd !== undefined ? { compareAtPriceUsd: nextCompareAtPriceUsd } : {}),

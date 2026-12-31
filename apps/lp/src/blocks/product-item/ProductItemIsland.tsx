@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Expand,
   MessageCircle,
+  Play,
   X,
 } from 'lucide-react'
 import type {
@@ -13,6 +14,7 @@ import type {
   LpProductItemCard,
   LpProductMedia,
 } from '../../../../../packages/contracts/src/lp-blocks'
+import ViewportProductVideo from '../ViewportProductVideo'
 
 export interface ProductItemIslandProps {
   variant: LpProductItemBlock['variant']
@@ -140,62 +142,92 @@ function ProductCardTile({
   const primaryPriceDisplay =
     item.priceLabel ?? (typeof item.priceUsd === 'number' ? formatUsd(item.priceUsd) : 'Custom Quote')
   const showKlarna = item.showKlarnaHint === true && typeof item.priceUsd === 'number' && item.priceUsd >= 35
-  const hasHover = Boolean(item.hoverImage && item.hoverImage.src !== item.image.src)
+  const useVideoFirst = Boolean(item.videoUrl && item.preferVideo !== false)
+  const hasHover = !useVideoFirst && Boolean(item.hoverImage && item.hoverImage.src !== item.image.src)
 
   return (
     <article
       data-product-item-card={item.id}
       data-product-handle={item.productHandle}
+      data-has-video={useVideoFirst ? 'true' : 'false'}
       data-track-id="product_card"
       className={`group flex flex-col rounded-[12px] border overflow-hidden transition-colors duration-200 ${tokens.cardBg}`}
     >
-      {/* Square studio photo aligned with www.365d4u.com ProductCard */}
-      <a
-        href={item.primaryCta.href}
-        data-d4u-cta={item.primaryCta.ctaId ?? `product_card_${item.id}`}
-        data-d4u-event={item.primaryCta.event ?? 'view_item'}
-        data-d4u-placement={item.primaryCta.placement ?? 'lp_product_grid'}
-        data-d4u-product-handle={item.primaryCta.productHandle ?? item.productHandle}
-        data-track-id={item.primaryCta.trackId ?? 'lp_primary_cta'}
-        aria-label={item.title}
-        className={`relative block w-full aspect-square overflow-hidden ${tokens.mediaStage} no-underline`}
-      >
+      {/* Square studio media aligned with www.365d4u.com ProductCard (Video-First when available) */}
+      <div className={`relative w-full aspect-square overflow-hidden ${tokens.mediaStage}`}>
         {item.badge && (
           <span
-            className={`pointer-events-none absolute top-2.5 left-2.5 z-10 inline-flex items-center rounded-full border px-2.5 py-1 text-[10px] sm:text-[10.5px] font-medium tracking-[0.02em] leading-none ${tokens.badgePill}`}
+            className={`pointer-events-none absolute top-2.5 left-2.5 z-20 inline-flex items-center rounded-full border px-2.5 py-1 text-[10px] sm:text-[10.5px] font-medium tracking-[0.02em] leading-none ${tokens.badgePill}`}
           >
             {item.badge}
           </span>
         )}
 
-        <div className="relative w-full h-full transform-gpu transition-transform duration-500 ease-out md:group-hover:scale-[1.04]">
-          <img
-            src={item.image.src}
-            alt={item.image.alt || item.title}
-            width={item.image.width ?? 640}
-            height={item.image.height ?? 640}
-            loading="lazy"
-            decoding="async"
-            className="w-full h-full object-cover object-center block opacity-100"
-          />
-
-          {hasHover && item.hoverImage && (
-            <img
-              src={item.hoverImage.src}
-              alt=""
-              aria-hidden="true"
-              width={item.hoverImage.width ?? 640}
-              height={item.hoverImage.height ?? 640}
-              loading="lazy"
-              decoding="async"
-              onLoad={() => setHoverLoaded(true)}
-              className={`pointer-events-none absolute inset-0 w-full h-full object-cover object-center block transition-opacity duration-300 ease-out ${
-                hoverLoaded ? 'opacity-0 md:group-hover:opacity-100' : 'opacity-0'
-              }`}
+        {useVideoFirst && item.videoUrl ? (
+          <>
+            <a
+              href={item.primaryCta.href}
+              data-d4u-cta={item.primaryCta.ctaId ?? `product_card_${item.id}`}
+              data-d4u-event={item.primaryCta.event ?? 'view_item'}
+              data-d4u-placement={item.primaryCta.placement ?? 'lp_product_grid'}
+              data-d4u-product-handle={item.primaryCta.productHandle ?? item.productHandle}
+              data-track-id={item.primaryCta.trackId ?? 'lp_primary_cta'}
+              aria-label={item.title}
+              className="absolute inset-0 z-10 block no-underline"
             />
-          )}
-        </div>
-      </a>
+            <div className="relative w-full h-full">
+              <ViewportProductVideo
+                src={item.videoUrl}
+                poster={item.image.src}
+                alt={item.image.alt || item.title}
+                duration={item.videoDuration}
+                showToggleControl={true}
+                controlPositionClass="bottom-2.5 right-2.5"
+                className="w-full h-full object-cover object-center block"
+              />
+            </div>
+          </>
+        ) : (
+          <a
+            href={item.primaryCta.href}
+            data-d4u-cta={item.primaryCta.ctaId ?? `product_card_${item.id}`}
+            data-d4u-event={item.primaryCta.event ?? 'view_item'}
+            data-d4u-placement={item.primaryCta.placement ?? 'lp_product_grid'}
+            data-d4u-product-handle={item.primaryCta.productHandle ?? item.productHandle}
+            data-track-id={item.primaryCta.trackId ?? 'lp_primary_cta'}
+            aria-label={item.title}
+            className="relative block w-full h-full no-underline"
+          >
+            <div className="relative w-full h-full transform-gpu transition-transform duration-500 ease-out md:group-hover:scale-[1.04]">
+              <img
+                src={item.image.src}
+                alt={item.image.alt || item.title}
+                width={item.image.width ?? 640}
+                height={item.image.height ?? 640}
+                loading="lazy"
+                decoding="async"
+                className="w-full h-full object-cover object-center block opacity-100"
+              />
+
+              {hasHover && item.hoverImage && (
+                <img
+                  src={item.hoverImage.src}
+                  alt=""
+                  aria-hidden="true"
+                  width={item.hoverImage.width ?? 640}
+                  height={item.hoverImage.height ?? 640}
+                  loading="lazy"
+                  decoding="async"
+                  onLoad={() => setHoverLoaded(true)}
+                  className={`pointer-events-none absolute inset-0 w-full h-full object-cover object-center block transition-opacity duration-300 ease-out ${
+                    hoverLoaded ? 'opacity-0 md:group-hover:opacity-100' : 'opacity-0'
+                  }`}
+                />
+              )}
+            </div>
+          </a>
+        )}
+      </div>
 
       {/* Card Body */}
       <div className={`${compact ? 'p-3.5 sm:p-4' : 'p-3 sm:p-4'} flex-1 flex flex-col justify-between gap-3`}>
@@ -355,6 +387,8 @@ function FeaturedSpotlightView({
     return list
   }, [activeItem])
 
+  const hasVideo = Boolean(activeItem.videoUrl && activeItem.preferVideo !== false)
+  const [showingVideo, setShowingVideo] = useState(hasVideo)
   const [activeImgIdx, setActiveImgIdx] = useState(0)
   const [selectedSwatchIdx, setSelectedSwatchIdx] = useState(() => {
     const idx = activeItem.swatches?.findIndex((s) => s.active) ?? -1
@@ -363,10 +397,33 @@ function FeaturedSpotlightView({
   const [zoomOpen, setZoomOpen] = useState(false)
 
   useEffect(() => {
+    setShowingVideo(Boolean(activeItem.videoUrl && activeItem.preferVideo !== false))
     setActiveImgIdx(0)
     const idx = activeItem.swatches?.findIndex((s) => s.active) ?? -1
     setSelectedSwatchIdx(idx >= 0 ? idx : 0)
   }, [activeItem])
+
+  const totalMediaSlides = (hasVideo ? 1 : 0) + gallery.length
+  const currentSlideNumber = hasVideo
+    ? showingVideo
+      ? 1
+      : activeImgIdx + 2
+    : activeImgIdx + 1
+
+  const stepSpotlightMedia = useCallback(
+    (delta: -1 | 1) => {
+      if (totalMediaSlides <= 1) return
+      const currentZeroIdx = hasVideo ? (showingVideo ? 0 : activeImgIdx + 1) : activeImgIdx
+      const nextZeroIdx = (currentZeroIdx + delta + totalMediaSlides) % totalMediaSlides
+      if (hasVideo && nextZeroIdx === 0) {
+        setShowingVideo(true)
+      } else {
+        setShowingVideo(false)
+        setActiveImgIdx(hasVideo ? nextZeroIdx - 1 : nextZeroIdx)
+      }
+    },
+    [hasVideo, showingVideo, activeImgIdx, totalMediaSlides],
+  )
 
   useEffect(() => {
     if (!zoomOpen) return
@@ -375,10 +432,10 @@ function FeaturedSpotlightView({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         setZoomOpen(false)
-      } else if (event.key === 'ArrowRight' && gallery.length > 1) {
-        setActiveImgIdx((prev) => (prev + 1) % gallery.length)
-      } else if (event.key === 'ArrowLeft' && gallery.length > 1) {
-        setActiveImgIdx((prev) => (prev - 1 + gallery.length) % gallery.length)
+      } else if (event.key === 'ArrowRight' && totalMediaSlides > 1) {
+        stepSpotlightMedia(1)
+      } else if (event.key === 'ArrowLeft' && totalMediaSlides > 1) {
+        stepSpotlightMedia(-1)
       }
     }
     window.addEventListener('keydown', onKeyDown)
@@ -386,7 +443,7 @@ function FeaturedSpotlightView({
       document.body.style.overflow = prevOverflow
       window.removeEventListener('keydown', onKeyDown)
     }
-  }, [zoomOpen, gallery.length])
+  }, [zoomOpen, totalMediaSlides, stepSpotlightMedia])
 
   const currentMedia = gallery[activeImgIdx] ?? gallery[0]!
   const hasCompareAt =
@@ -430,48 +487,107 @@ function FeaturedSpotlightView({
         data-product-spotlight={activeItem.id}
         className={`rounded-xl border overflow-hidden grid grid-cols-1 lg:grid-cols-12 ${tokens.cardBg}`}
       >
-        {/* Left: Multi-image gallery + click to zoom */}
+        {/* Left: Video-First gallery + click to zoom */}
         <div className={`lg:col-span-6 p-4 sm:p-6 flex flex-col gap-3.5 border-b lg:border-b-0 lg:border-r ${tokens.divider}`}>
           <div className={`relative w-full aspect-square rounded-[12px] overflow-hidden ${tokens.mediaStage}`}>
             {activeItem.badge && (
               <span
-                className={`pointer-events-none absolute top-3 left-3 z-10 inline-flex items-center rounded-full border px-3 py-1 text-[11px] font-medium tracking-[0.03em] leading-none ${tokens.badgePill}`}
+                className={`pointer-events-none absolute top-3 left-3 z-20 inline-flex items-center rounded-full border px-3 py-1 text-[11px] font-medium tracking-[0.03em] leading-none ${tokens.badgePill}`}
               >
                 {activeItem.badge}
               </span>
             )}
 
-            <button
-              type="button"
-              onClick={() => setZoomOpen(true)}
-              aria-label={`Zoom image of ${activeItem.title}`}
-              className="group relative block w-full h-full border-0 p-0 bg-transparent cursor-zoom-in"
-            >
-              <img
-                src={currentMedia.src}
-                alt={currentMedia.alt || activeItem.title}
-                width={currentMedia.width ?? 900}
-                height={currentMedia.height ?? 900}
-                loading="eager"
-                decoding="async"
-                className="w-full h-full object-cover object-center block transition-transform duration-500 ease-out md:group-hover:scale-[1.03]"
-              />
-              <span className="pointer-events-none absolute bottom-3 right-3 inline-flex items-center gap-1.5 rounded-full bg-[#0B0B0B]/85 px-3 py-1.5 text-[11px] font-medium text-white">
-                <Expand className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Zoom</span>
-              </span>
-            </button>
+            {hasVideo && showingVideo && activeItem.videoUrl ? (
+              <div className="relative w-full h-full">
+                <ViewportProductVideo
+                  src={activeItem.videoUrl}
+                  poster={activeItem.image.src}
+                  alt={activeItem.image.alt || activeItem.title}
+                  duration={activeItem.videoDuration}
+                  showToggleControl={true}
+                  controlPositionClass="bottom-3 left-3"
+                  className="w-full h-full object-cover object-center block"
+                />
+                <button
+                  type="button"
+                  onClick={() => setZoomOpen(true)}
+                  aria-label={`Expand video for ${activeItem.title}`}
+                  className="absolute bottom-3 right-3 z-20 inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-[#0B0B0B]/85 px-3 py-1.5 text-[11px] font-medium text-white hover:bg-[#0B0B0B] hover:border-white/50 transition-colors cursor-pointer"
+                >
+                  <Expand className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Expand</span>
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setZoomOpen(true)}
+                aria-label={`Zoom image of ${activeItem.title}`}
+                className="group relative block w-full h-full border-0 p-0 bg-transparent cursor-zoom-in"
+              >
+                <img
+                  src={currentMedia.src}
+                  alt={currentMedia.alt || activeItem.title}
+                  width={currentMedia.width ?? 900}
+                  height={currentMedia.height ?? 900}
+                  loading="eager"
+                  decoding="async"
+                  className="w-full h-full object-cover object-center block transition-transform duration-500 ease-out md:group-hover:scale-[1.03]"
+                />
+                <span className="pointer-events-none absolute bottom-3 right-3 inline-flex items-center gap-1.5 rounded-full bg-[#0B0B0B]/85 px-3 py-1.5 text-[11px] font-medium text-white">
+                  <Expand className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Zoom</span>
+                </span>
+              </button>
+            )}
           </div>
 
-          {gallery.length > 1 && (
-            <div className="flex items-center gap-2.5 overflow-x-auto pb-0.5" role="group" aria-label="Product gallery thumbnails">
+          {totalMediaSlides > 1 && (
+            <div className="flex items-center gap-2.5 overflow-x-auto pb-0.5" role="group" aria-label="Product media thumbnails">
+              {hasVideo && (
+                <button
+                  type="button"
+                  onClick={() => setShowingVideo(true)}
+                  aria-label={`Play video preview of ${activeItem.title}`}
+                  aria-pressed={showingVideo}
+                  className={`relative h-16 w-16 sm:h-[74px] sm:w-[74px] shrink-0 rounded-[10px] overflow-hidden border-2 p-0 cursor-pointer transition-colors ${tokens.mediaStage} ${
+                    showingVideo
+                      ? tokens.isObsidian
+                        ? 'border-[#C9A96E]'
+                        : 'border-[#0B0B0B]'
+                      : tokens.isObsidian
+                        ? 'border-[#262420] opacity-75 hover:opacity-100'
+                        : 'border-[#E7E2DA] opacity-80 hover:opacity-100'
+                  }`}
+                >
+                  <img
+                    src={activeItem.image.src}
+                    alt={`${activeItem.title} video thumbnail`}
+                    width={120}
+                    height={120}
+                    loading="lazy"
+                    decoding="async"
+                    className="w-full h-full object-cover block"
+                  />
+                  <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-[#0B0B0B]/45">
+                    <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[#0B0B0B]/90 border border-white/30 text-white">
+                      <Play className="h-3 w-3 fill-current ml-0.5" aria-hidden="true" />
+                    </span>
+                  </span>
+                </button>
+              )}
+
               {gallery.map((media, idx) => {
-                const isSelected = idx === activeImgIdx
+                const isSelected = !showingVideo && idx === activeImgIdx
                 return (
                   <button
                     key={`${media.src}-${idx}`}
                     type="button"
-                    onClick={() => setActiveImgIdx(idx)}
+                    onClick={() => {
+                      setShowingVideo(false)
+                      setActiveImgIdx(idx)
+                    }}
                     aria-label={`View image ${idx + 1} of ${activeItem.title}`}
                     aria-pressed={isSelected}
                     className={`relative h-16 w-16 sm:h-[74px] sm:w-[74px] shrink-0 rounded-[10px] overflow-hidden border-2 p-0 cursor-pointer transition-colors ${tokens.mediaStage} ${
@@ -659,7 +775,7 @@ function FeaturedSpotlightView({
           >
             <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-[#262420]">
               <p className="m-0 text-[13.5px] font-medium text-white truncate">
-                {activeItem.title} ({activeImgIdx + 1}/{gallery.length})
+                {activeItem.title} ({currentSlideNumber}/{totalMediaSlides})
               </p>
               <button
                 type="button"
@@ -671,26 +787,42 @@ function FeaturedSpotlightView({
               </button>
             </div>
 
-            <div className="relative bg-[#141414] flex items-center justify-center max-h-[75vh] overflow-hidden">
-              <img
-                src={currentMedia.src}
-                alt={currentMedia.alt || activeItem.title}
-                className="max-h-[75vh] w-auto max-w-full object-contain block"
-              />
-              {gallery.length > 1 && (
+            <div className="relative bg-[#141414] flex items-center justify-center max-h-[72vh] overflow-hidden">
+              {hasVideo && showingVideo && activeItem.videoUrl ? (
+                <video
+                  key={`zoom-video-${activeItem.id}`}
+                  src={activeItem.videoUrl}
+                  poster={activeItem.image.src}
+                  controls
+                  autoPlay
+                  muted
+                  loop
+                  playsInline
+                  preload="metadata"
+                  data-track-id="lp_video_player"
+                  className="max-h-[72vh] w-full object-contain bg-[#0B0B0B]"
+                />
+              ) : (
+                <img
+                  src={currentMedia.src}
+                  alt={currentMedia.alt || activeItem.title}
+                  className="max-h-[72vh] w-auto max-w-full object-contain block"
+                />
+              )}
+              {totalMediaSlides > 1 && (
                 <>
                   <button
                     type="button"
-                    aria-label="Previous image"
-                    onClick={() => setActiveImgIdx((prev) => (prev - 1 + gallery.length) % gallery.length)}
+                    aria-label="Previous media"
+                    onClick={() => stepSpotlightMedia(-1)}
                     className="absolute left-3 top-1/2 -translate-y-1/2 inline-flex h-10 w-10 items-center justify-center rounded-full border border-white/25 bg-[#0B0B0B]/85 text-white hover:border-white cursor-pointer"
                   >
                     <ChevronLeft className="h-5 w-5" aria-hidden="true" />
                   </button>
                   <button
                     type="button"
-                    aria-label="Next image"
-                    onClick={() => setActiveImgIdx((prev) => (prev + 1) % gallery.length)}
+                    aria-label="Next media"
+                    onClick={() => stepSpotlightMedia(1)}
                     className="absolute right-3 top-1/2 -translate-y-1/2 inline-flex h-10 w-10 items-center justify-center rounded-full border border-white/25 bg-[#0B0B0B]/85 text-white hover:border-white cursor-pointer"
                   >
                     <ChevronRight className="h-5 w-5" aria-hidden="true" />
@@ -698,6 +830,48 @@ function FeaturedSpotlightView({
                 </>
               )}
             </div>
+
+            {totalMediaSlides > 1 && (
+              <div className="px-4 py-3 border-t border-[#262420] bg-[#141414] flex items-center gap-2 overflow-x-auto">
+                {hasVideo && (
+                  <button
+                    type="button"
+                    onClick={() => setShowingVideo(true)}
+                    className={`inline-flex items-center gap-1.5 h-11 px-3 rounded-lg border text-[11.5px] font-medium shrink-0 cursor-pointer transition-colors ${
+                      showingVideo
+                        ? 'border-[#C9A96E] bg-[#1F1D19] text-[#FAF7F0]'
+                        : 'border-[#2A2824] bg-[#0B0B0B] text-white/70 hover:text-white'
+                    }`}
+                  >
+                    <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                    <span>Video{activeItem.videoDuration ? ` (${activeItem.videoDuration})` : ''}</span>
+                  </button>
+                )}
+                {gallery.map((media, idx) => {
+                  const selected = !showingVideo && idx === activeImgIdx
+                  return (
+                    <button
+                      key={`zoom-thumb-${media.src}-${idx}`}
+                      type="button"
+                      onClick={() => {
+                        setShowingVideo(false)
+                        setActiveImgIdx(idx)
+                      }}
+                      aria-label={`View photo ${idx + 1}`}
+                      className={`h-11 w-11 shrink-0 rounded-lg overflow-hidden border-2 p-0 cursor-pointer ${
+                        selected ? 'border-[#C9A96E]' : 'border-[#2A2824] opacity-70 hover:opacity-100'
+                      }`}
+                    >
+                      <img
+                        src={media.src}
+                        alt={media.alt || `${activeItem.title} photo ${idx + 1}`}
+                        className="w-full h-full object-cover block"
+                      />
+                    </button>
+                  )
+                })}
+              </div>
+            )}
           </div>
         </div>
       )}

@@ -7,6 +7,7 @@ import {
   LP_PAGE_SCHEMA_VERSION,
   LP_RESERVED_SLUGS,
   LP_SLUG_RE,
+  isSafeLpMediaUrl,
   isSafeLpVideoUrl,
   lpPageSchema,
   validateLpPageConfig,
@@ -943,6 +944,7 @@ function scanGuardrails(lpDir: string, slug?: string): LpGuardrailViolation[] {
     }
 
     for (const str of collectJsonStrings(parsedJson)) {
+      if (isSafeLpMediaUrl(str) || isSafeLpVideoUrl(str)) continue
       const vm = str.match(vendor)
       if (vm) {
         v.push({

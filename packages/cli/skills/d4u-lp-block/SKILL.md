@@ -24,7 +24,7 @@ description: 365D4U 营销落地页模式 B SOP：当现有标准积木无法满
 3. **归因与埋点契约**：
    - 根 `<section>` 必须输出 `data-lp-block="<block-id>"`、`data-lp-variant={variant}`、`data-track-id={block.trackId ?? 'lp_<block_id>'}`，并按 `surface: 'white' | 'stone' | 'obsidian'` 真实切换三底色；
    - 每个主/次 CTA 必须输出 `data-d4u-cta`、`data-d4u-event`、`data-d4u-placement`、`data-track-id`（支持 `/product/<handle>` 与 `?contact=1` 呼出 `Message Us`），严禁内联任何第三方像素 `<script>`；
-   - 涉及视频播放的积木须遵守 `lpVideoUrlSchema` 白名单（`img.3654u.top` / `img.365d4u.com` / `media.365d4u.com` / `/lp/videos/*.mp4|webm`），并在 `<video>` 上挂载 `data-track-id="lp_video_player"` 以联动规则引擎 `video_play` 埋点，弹窗遮罩严禁使用 `backdrop-blur`（统一使用实色半透明 `bg-[#0B0B0B]/85`）。
+   - **Video-First 与视频安全规范**：商品展示积木遵循 Video-First（存在 `videoUrl` 且 `preferVideo !== false` 时默认直接加载 `<video poster={image.src} muted loop playsInline preload="metadata" data-track-id="lp_video_player">` 并通过 `IntersectionObserver` 实现进入视口自动播放、离开视口暂停，同时尊重 `prefers-reduced-motion: reduce`）；全部视频地址必须遵守 `lpVideoUrlSchema` 白名单（`img.3654u.top` / `img.365d4u.com` / `media.365d4u.com` / `/lp/videos/*.mp4|webm`），微控制条与弹窗遮罩严禁使用 `backdrop-blur`（统一使用纯实色半透明 `bg-[#0B0B0B]/85`）。
 
 ## 标准开发步骤
 

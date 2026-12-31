@@ -142,6 +142,7 @@ test('lpPageSchema rejects unknown block types, unknown variants, invalid URLs, 
   assert.equal(isSafeLpVideoUrl('/lp/videos/atelier-clip.mp4'), true)
   assert.equal(isSafeLpVideoUrl('/lp/videos/atelier-clip.webm'), true)
   assert.equal(isSafeLpVideoUrl('https://img.3654u.top/c365/2026/04/output.mp4'), true)
+  assert.equal(isSafeLpVideoUrl('https://img.3654u.top/c365/2026/03/CT25NOV2065%E8%A7%86%E9%A2%91-.mp4'), true)
   assert.equal(isSafeLpVideoUrl('https://img.365d4u.com/2024/12/25.mp4'), true)
   assert.equal(isSafeLpVideoUrl('https://media.365d4u.com/reels/custom-ring.webm'), true)
   assert.equal(isSafeLpVideoUrl('https://untrusted.example.org/reel.mp4'), false)
@@ -181,6 +182,8 @@ test('product-item and waterfall-showcase schemas validate valid blocks and reje
               src: 'https://img.3654u.top/c365/2025/10/04-9-1.jpg',
               alt: '12mm Snake Head Cuban Chain alternate angle',
             },
+            videoUrl: 'https://img.3654u.top/c365/2026/03/CT25NOV2065%E8%A7%86%E9%A2%91-.mp4',
+            videoDuration: '0:12',
             priceUsd: 399,
             compareAtPriceUsd: 480,
             showKlarnaHint: true,
@@ -248,6 +251,63 @@ test('product-item and waterfall-showcase schemas validate valid blocks and reje
     ],
   })
   assert.equal(valid.ok, true)
+  if (valid.ok) {
+    const firstBlock = valid.data.blocks[0]
+    assert.equal(firstBlock?.type, 'product-item')
+    if (firstBlock?.type === 'product-item') {
+      assert.equal(firstBlock.items[0]?.preferVideo, true)
+      assert.equal(
+        firstBlock.items[0]?.videoUrl,
+        'https://img.3654u.top/c365/2026/03/CT25NOV2065%E8%A7%86%E9%A2%91-.mp4',
+      )
+    }
+  }
+
+  // product-item with preferVideo: false is valid; invalid videoUrl is rejected
+  const preferVideoFalse = validateLpPageConfig({
+    slug: 'prefer-video-false',
+    title: 'Static Fallback',
+    description: 'Explicit preferVideo false.',
+    blocks: [
+      {
+        type: 'product-item',
+        title: 'Products',
+        items: [
+          {
+            id: 'p_static',
+            title: 'Static Priority Item',
+            image: { src: 'https://img.3654u.top/c365/2025/10/01-10-1.jpg', alt: 'Item' },
+            videoUrl: 'https://img.3654u.top/c365/2026/04/output.mp4',
+            preferVideo: false,
+            primaryCta: { label: 'Shop', href: '/shop' },
+          },
+        ],
+      },
+    ],
+  })
+  assert.equal(preferVideoFalse.ok, true)
+
+  const badProductVideo = validateLpPageConfig({
+    slug: 'bad-product-video',
+    title: 'Bad Product Video',
+    description: 'Untrusted video on product-item.',
+    blocks: [
+      {
+        type: 'product-item',
+        title: 'Products',
+        items: [
+          {
+            id: 'p_bad_vid',
+            title: 'Untrusted Video',
+            image: { src: 'https://img.3654u.top/c365/2025/10/01-10-1.jpg', alt: 'Item' },
+            videoUrl: 'https://evil.cdn.test/clip.mp4',
+            primaryCta: { label: 'Shop', href: '/shop' },
+          },
+        ],
+      },
+    ],
+  })
+  assert.equal(badProductVideo.ok, false)
 
   // Missing videoUrl for mediaType: 'video' must fail
   const missingVideoUrl = validateLpPageConfig({

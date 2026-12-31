@@ -15,6 +15,7 @@ import type {
   LpWaterfallItem,
   LpWaterfallShowcaseBlock,
 } from '../../../../../packages/contracts/src/lp-blocks'
+import ViewportProductVideo from '../ViewportProductVideo'
 
 export interface WaterfallShowcaseIslandProps {
   variant: LpWaterfallShowcaseBlock['variant']
@@ -203,6 +204,7 @@ function WaterfallLightbox({
                 src={item.videoUrl}
                 poster={item.image.src}
                 controls
+                autoPlay
                 playsInline
                 preload="metadata"
                 data-track-id="lp_video_player"
@@ -492,15 +494,25 @@ export default function WaterfallShowcaseIsland({
                         className="relative block w-full border-0 p-0 bg-transparent text-left cursor-pointer"
                       >
                         <div className={`relative w-full overflow-hidden ${aspectClass}`}>
-                          <img
-                            src={item.image.src}
-                            alt={item.image.alt || item.title}
-                            width={item.image.width ?? 640}
-                            height={item.image.height ?? 800}
-                            loading="lazy"
-                            decoding="async"
-                            className="w-full h-full object-cover block transition-transform duration-500 ease-out md:group-hover:scale-[1.04]"
-                          />
+                          {isVideo && item.videoUrl ? (
+                            <ViewportProductVideo
+                              src={item.videoUrl}
+                              poster={item.image.src}
+                              alt={item.image.alt || item.title}
+                              duration={item.videoDuration}
+                              className="w-full h-full object-cover block"
+                            />
+                          ) : (
+                            <img
+                              src={item.image.src}
+                              alt={item.image.alt || item.title}
+                              width={item.image.width ?? 640}
+                              height={item.image.height ?? 800}
+                              loading="lazy"
+                              decoding="async"
+                              className="w-full h-full object-cover block transition-transform duration-500 ease-out md:group-hover:scale-[1.04]"
+                            />
+                          )}
 
                           {/* Top badges */}
                           <div className="pointer-events-none absolute top-2.5 left-2.5 right-2.5 flex items-start justify-between gap-2">
@@ -554,15 +566,25 @@ export default function WaterfallShowcaseIsland({
                         className="relative block w-full no-underline"
                       >
                         <div className={`relative w-full overflow-hidden ${aspectClass}`}>
-                          <img
-                            src={item.image.src}
-                            alt={item.image.alt || item.title}
-                            width={item.image.width ?? 640}
-                            height={item.image.height ?? 800}
-                            loading="lazy"
-                            decoding="async"
-                            className="w-full h-full object-cover block"
-                          />
+                          {isVideo && item.videoUrl ? (
+                            <ViewportProductVideo
+                              src={item.videoUrl}
+                              poster={item.image.src}
+                              alt={item.image.alt || item.title}
+                              duration={item.videoDuration}
+                              className="w-full h-full object-cover block"
+                            />
+                          ) : (
+                            <img
+                              src={item.image.src}
+                              alt={item.image.alt || item.title}
+                              width={item.image.width ?? 640}
+                              height={item.image.height ?? 800}
+                              loading="lazy"
+                              decoding="async"
+                              className="w-full h-full object-cover block"
+                            />
+                          )}
                           <div className="absolute inset-x-0 bottom-0 bg-[#0B0B0B]/85 px-3 py-2.5">
                             <p className="m-0 text-[12.5px] sm:text-[13.5px] font-semibold text-white leading-snug line-clamp-1">
                               {item.title}
@@ -596,15 +618,25 @@ export default function WaterfallShowcaseIsland({
                       className="block w-full border-0 p-0 bg-transparent text-left cursor-pointer"
                     >
                       <div className={`relative w-full overflow-hidden ${aspectClass} ${tokens.mediaStage}`}>
-                        <img
-                          src={item.image.src}
-                          alt={item.image.alt || item.title}
-                          width={item.image.width ?? 640}
-                          height={item.image.height ?? 800}
-                          loading="lazy"
-                          decoding="async"
-                          className="w-full h-full object-cover block transition-transform duration-500 ease-out md:group-hover:scale-[1.04]"
-                        />
+                        {isVideo && item.videoUrl ? (
+                          <ViewportProductVideo
+                            src={item.videoUrl}
+                            poster={item.image.src}
+                            alt={item.image.alt || item.title}
+                            duration={item.videoDuration}
+                            className="w-full h-full object-cover block"
+                          />
+                        ) : (
+                          <img
+                            src={item.image.src}
+                            alt={item.image.alt || item.title}
+                            width={item.image.width ?? 640}
+                            height={item.image.height ?? 800}
+                            loading="lazy"
+                            decoding="async"
+                            className="w-full h-full object-cover block transition-transform duration-500 ease-out md:group-hover:scale-[1.04]"
+                          />
+                        )}
 
                         {item.badge && (
                           <span
@@ -654,15 +686,25 @@ export default function WaterfallShowcaseIsland({
                       className="block w-full no-underline"
                     >
                       <div className={`relative w-full overflow-hidden ${aspectClass} ${tokens.mediaStage}`}>
-                        <img
-                          src={item.image.src}
-                          alt={item.image.alt || item.title}
-                          width={item.image.width ?? 640}
-                          height={item.image.height ?? 800}
-                          loading="lazy"
-                          decoding="async"
-                          className="w-full h-full object-cover block"
-                        />
+                        {isVideo && item.videoUrl ? (
+                          <ViewportProductVideo
+                            src={item.videoUrl}
+                            poster={item.image.src}
+                            alt={item.image.alt || item.title}
+                            duration={item.videoDuration}
+                            className="w-full h-full object-cover block"
+                          />
+                        ) : (
+                          <img
+                            src={item.image.src}
+                            alt={item.image.alt || item.title}
+                            width={item.image.width ?? 640}
+                            height={item.image.height ?? 800}
+                            loading="lazy"
+                            decoding="async"
+                            className="w-full h-full object-cover block"
+                          />
+                        )}
                         {item.badge && (
                           <span
                             className={`pointer-events-none absolute top-2.5 left-2.5 z-10 inline-flex items-center rounded-full border px-2.5 py-1 text-[10px] font-medium leading-none ${tokens.badgePill}`}
