@@ -28,6 +28,8 @@
     "test:integration:modules": "TEST_TYPE=integration:modules NODE_OPTIONS=--experimental-vm-modules jest --silent=false --runInBand --forceExit",
     "test:unit": "TEST_TYPE=unit NODE_OPTIONS=--experimental-vm-modules jest --silent --runInBand --forceExit",
     "test:payments": "node --require ts-node/register --test tests/*.test.ts",
+    "sql:migrate": "node --experimental-strip-types ../../packages/db-migrate/src/cli.ts --dir src/db/migrations",
+    "sql:migrate:status": "node --experimental-strip-types ../../packages/db-migrate/src/cli.ts --dir src/db/migrations --status",
     "worker:migrate": "node --env-file-if-exists=.env .medusa/server/src/worker/migrate.js",
     "start:worker": "node --env-file-if-exists=.env .medusa/server/src/worker/index.js",
     "test:tracking-worker": "node --test tests/tracking-worker.pg.cjs",

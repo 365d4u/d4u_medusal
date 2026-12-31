@@ -109,7 +109,7 @@ npx medusa exec ./src/scripts/import-woocommerce-contract.ts
 
 生产域名切换已按用户要求撤销，当前继续使用 `medusa.365d4u.com`，`www.custom365d.com` 不再作为本项目入口。原 WordPress 的 `www.365d4u.com` 未切换。域名恢复记录见 [生产部署记录](production-deployment.md)。
 
-发布脚本为 `scripts/deploy-woocommerce-compat.py`，复核脚本为 `scripts/verify-woocommerce-deployment.py`。由于生产账单/后台版本早于测试站，发布器以每个环境当前代码为基础，只补入兼容 helper、来源元数据、幂等指纹和密钥校验；没有顺带升级生产站的账单邮件、员工后台或媒体模块。发布的目标源码和编译文件保存在本机私有 staging 目录，可与服务器逐文件核对。
+此次一次性发布和复核脚本已移除。由于生产账单/后台版本早于测试站，发布器以每个环境当前代码为基础，只补入兼容 helper、来源元数据、幂等指纹和密钥校验；没有顺带升级生产站的账单邮件、员工后台或媒体模块。发布的目标源码和编译文件保存在本机私有 staging 目录，可与服务器逐文件核对。
 
 两个环境均启用 `WOO_COMPAT_CREATE_ENABLED=true`。通过原站 REST index 核实其时区为 `Asia/Shanghai`，两边兼容层使用该时区。生产配置了已发现调用方使用的两对既有凭据；测试使用独立生成的凭据。凭据只保存于私有文件和服务器 env，不写入此文档。
 

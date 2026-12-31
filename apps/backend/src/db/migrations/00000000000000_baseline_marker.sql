@@ -1,0 +1,1 @@
+-- Boundary for native SQL migrations. Leave public.mikro_orm_migrations untouched.

@@ -1,0 +1,15 @@
+{
+  "name": "@d4u/db-migrate",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "exports": "./src/index.ts",
+  "engines": { "node": ">=22.6" },
+  "scripts": {
+    "migrate": "node --experimental-strip-types src/cli.ts",
+    "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "typecheck": "tsc --noEmit --strict --skipLibCheck --module nodenext --target es2022 --allowImportingTsExtensions src/*.ts tests/*.ts"
+  },
+  "dependencies": { "pg": "8.16.3" },
+  "devDependencies": { "@types/node": "^22", "@types/pg": "8.15.6", "typescript": "5.9.3" }
+}

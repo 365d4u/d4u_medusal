@@ -36,6 +36,7 @@ test('buildAdminBrandAssets resolves official dark and light 365D4U logo URLs wi
 test('login-form uses official brand logo, multi-color Feishu SVG, zero backdrop-blur, and preserves auth testids', () => {
   const loginFormPath = path.resolve(import.meta.dirname, '../../src/app/login/login-form.tsx')
   const source = fs.readFileSync(loginFormPath, 'utf8')
+  assert.doesNotMatch(source, /legacy_feishu_enabled|\/api\/staff\/feishu\/start/)
 
   assert.equal(source.includes('backdrop-blur'), false, 'login-form must not use backdrop-blur')
   assert.ok(source.includes('ADMIN_BRAND_ASSETS'), 'login-form should use official ADMIN_BRAND_ASSETS')

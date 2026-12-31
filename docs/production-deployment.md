@@ -271,7 +271,7 @@ DNS 指向 165.154.134.51。独立 Nginx vhost 已启用 HTTPS，HTTP 自动跳�
 
 SMTP 认证及生产 order_paid 队列只读连通性验证通过；新订单仍为 0，下一单号为 200000，通知任务为 0。原 WordPress vhost 已再次校验未改动。
 
-验证报告：本地 `.private/production-domain-verification.json`、`.private/production-payment-readiness.json`。新域名发布脚本为 `scripts/configure-production-domain.py`；正式支付启用脚本为 `scripts/activate-production-payments.py`，其运行前须完成支付测试和后端构建。
+验证报告：本地 `.private/production-domain-verification.json`、`.private/production-payment-readiness.json`。新域名发布脚本为 `scripts/configure-production-domain.py`。当时的一次性支付启用脚本已移除。
 
 ## 运维位置
 
@@ -306,7 +306,7 @@ SMTP 认证及生产 order_paid 队列只读连通性验证通过；新订单仍
 
 验证：HTTPS、首页/健康/后台/账单页、管理员登录和 CORS、手机端账单界面、Woo 订单鉴权查询/分页与状态接口、旧域名所有业务路径 410、三个服务 active。浏览器检查未发起对旧 Medusa 域名的请求。此次没有创建订单或发起真实支付；当前没有生产账单可用于现有付款链接抽样，因此付款链接域名通过运行环境配置确认，不宣称完成真实付款验收。`www.365d4u.com` 及其他已启用站点配置逐字节核对未变。
 
-部署脚本：`scripts/migrate-production-domain.py`（一次性切换；默认只读预检，`--apply` 执行，成功后重复运行会拒绝覆盖已启用新站）。UI 验证：`node scripts/check-production-domain.cjs`。常规生产发布/验证脚本中的入口也已更新为新域名。
+本次域名切换的一次性部署和 UI 验证脚本已移除。常规生产发布/验证脚本中的入口也已更新为新域名。
 
 备份：`/data/d4u_medusal/shared/backups/domain-custom365d-20260926-022826`，`manifest.json` 对应各 `original-N` 文件，包含切换前的两个 vhost 与两份 env，另有 PayPal webhook 快照和验收报告。回退时须同时恢复这些文件、撤销新站 enabled 软链接并恢复原 PayPal webhook URL，执行 `nginx -t` 后重载及重启应用；不恢复数据库。私有本地验收报告：`.private/production-custom-domain-verification.json`、`.private/production-domain-verification.json`。
 
@@ -314,7 +314,7 @@ SMTP 认证及生产 order_paid 队列只读连通性验证通过；新订单仍
 
 按用户要求恢复 `medusa.365d4u.com` 的原有 Nginx vhost、两个应用的公开 URL/CORS 与 PayPal webhook URL；撤下 `www.custom365d.com` 的 enabled 配置，并还原其原先未启用的旧配置。独立 custom365d 证书保留，续期配置移入回退备份停用。支付商户、Woo 兼容接口、订单数据和编号、测试环境均不变。常规发布脚本和当前入口文档也恢复原域名。
 
-恢复脚本：`scripts/restore-production-domain.py`。期间发现 `medusa.365d4u.com` 的 DNS 已不存在（1.1.1.1 与 223.5.5.5 均返回 NXDOMAIN），已请用户恢复 `medusa → 165.154.134.51` 的 A 记录。服务器验收可定向连接已知 IP，仍验证 HTTPS 主机名与证书，不能将此结果等同于公网 DNS 已恢复。最终配置验收记录保存于 `.private/production-domain-restore-verification.json`。
+此次域名恢复的一次性脚本已移除。期间发现 `medusa.365d4u.com` 的 DNS 已不存在（1.1.1.1 与 223.5.5.5 均返回 NXDOMAIN），已请用户恢复 `medusa → 165.154.134.51` 的 A 记录。服务器验收可定向连接已知 IP，仍验证 HTTPS 主机名与证书，不能将此结果等同于公网 DNS 已恢复。最终配置验收记录保存于 `.private/production-domain-restore-verification.json`。
 
 用户随后确认恢复解析，已通过 1.1.1.1、223.5.5.5 和本机正常 DNS 确认 A 记录为 `165.154.134.51`；不使用 DNS 覆盖的公网 HTTPS 首页、健康、后台和账单页面均返回 200。管理员登录/CORS、Woo 查询和状态接口验证通过，PayPal webhook 已核实恢复原地址，三个应用服务均 active。回退备份为 `/data/d4u_medusal/shared/backups/domain-revert-20260926-024852`。
 

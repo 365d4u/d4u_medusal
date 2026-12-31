@@ -163,13 +163,12 @@ export function LoginForm({ iamConfig }: { iamConfig: StaffIamPublicConfig | nul
   const showConsoleIamUnconfiguredWarning =
     iamConfig?.enabled === true && iamConfig?.console_iam_enabled !== true
   const showPasswordLogin = iamConfig?.password_login_enabled === true
-  const showLegacyFeishuButton = Boolean(iamConfig?.legacy_feishu_enabled && !iamConfig.enabled)
   const noLoginMethodsAvailable = !showConsoleIamButton && !showPasswordLogin
 
   const brandLogoSrc =
     resolvedTheme === 'dark' ? ADMIN_BRAND_ASSETS.logoLight : ADMIN_BRAND_ASSETS.logoDark
 
-  const subtitle = showConsoleIamButton || showLegacyFeishuButton
+  const subtitle = showConsoleIamButton
     ? t('使用企业飞书账号验证身份后进入', 'Verify your company Feishu account to continue')
     : showPasswordLogin
       ? t('使用管理员账号密码进入运营台', 'Enter your administrator credentials to continue')
@@ -378,24 +377,6 @@ export function LoginForm({ iamConfig }: { iamConfig: StaffIamPublicConfig | nul
               </div>
             ) : (
               <>
-                {showLegacyFeishuButton && (
-                  <Button
-                    asChild
-                    className="h-12 w-full rounded-xl bg-[#0b0b0b] text-white shadow-none hover:bg-[#1f1f1f] active:scale-[0.995] transition-all font-medium dark:bg-primary dark:text-primary-foreground dark:hover:bg-primary/90"
-                  >
-                    <a
-                      href="/api/staff/feishu/start?target=admin"
-                      data-testid="login-feishu-admin"
-                      className="flex items-center justify-center gap-2.5"
-                    >
-                      <FeishuBadge />
-                      <span className="text-[14px] tracking-[0.01em]">
-                        {t('使用飞书登录', 'Sign in with Feishu')}
-                      </span>
-                    </a>
-                  </Button>
-                )}
-
                 {showConsoleIamButton && (
                   <div data-testid="login-feishu-iam-section">
                     <Button
