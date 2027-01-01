@@ -802,5 +802,14 @@ describe('Item 712 Lane B1: Dynamic Storefront Stories API, Revalidation, Dual P
         `${uiRel} must not leak technical terms into customer-facing UI`
       )
     }
+
+    // 5. HighCustomHotStoriesRail implements IntersectionObserver viewport video loading, modal pause mutex, and decoder release
+    const railSrc = readWebFile('src/components/hot/HighCustomHotStoriesRail.tsx')
+    assert.match(railSrc, /new IntersectionObserver\(/)
+    assert.match(railSrc, /preload="metadata"/)
+    assert.match(railSrc, /shouldMountStoryCardVideo/)
+    assert.match(railSrc, /shouldPlayStoryCardVideo/)
+    assert.match(railSrc, /isPlayerOpen/)
+    assert.match(railSrc, /releaseStoryCardVideoElement/)
   })
 })

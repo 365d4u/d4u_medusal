@@ -37,7 +37,10 @@ export interface HotStoryVideoItem {
   readonly tones: readonly string[]
   readonly primaryTone: string
   readonly note?: string
+  readonly previewVideoUrl?: string | null
+  readonly preview_video_url?: string | null
   readonly videoUrl: string
+  readonly video_url?: string | null
   readonly posterUrl: string
   readonly width: number
   readonly height: number

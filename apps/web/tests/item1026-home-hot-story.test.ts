@@ -247,4 +247,181 @@ describe('Item 1026: Homepage Fresh Drops replaced with /custom Hot Stories', ()
     }
     assert.ok(readWebFile('src/components/hot/HotStoryPlayer.tsx').includes('<span>Message Us</span>'))
   })
+
+  it('supports viewport video autoplay, skips pure-image stories, and pauses on offscreen or fullscreen Story modal open', () => {
+    const railMod = loadTsxModule<{
+      HighCustomHotStoriesRail: React.ComponentType<Record<string, unknown>>
+      HotStoryCardVideo: React.ComponentType<{
+        videoId: string
+        videoUrl: string
+        shouldPlay: boolean
+        onError: () => void
+      }>
+      resolveHotStoryCardVideoUrl: (
+        story: Partial<HotStoryVideoItem>
+      ) => string | null
+      shouldMountStoryCardVideo: (params: {
+        videoUrl: string | null
+        isVisible: boolean
+        isFailed: boolean
+        autoplayAllowed: boolean
+      }) => boolean
+      shouldPlayStoryCardVideo: (params: {
+        shouldMount: boolean
+        isPlayerOpen: boolean
+        isPageHidden: boolean
+      }) => boolean
+    }>('components/hot/HighCustomHotStoriesRail.tsx', {
+      react: React,
+      '@/content/pages/hot': hotContent,
+      './HotIcons': {
+        HotChevronLeftIcon: () => React.createElement('svg', { 'data-icon': 'left' }),
+        HotChevronRightIcon: () => React.createElement('svg', { 'data-icon': 'right' }),
+        HotPlayIcon: () => React.createElement('svg', { 'data-icon': 'play' }),
+      },
+      './HotStoryPlayer': {
+        HotStoryPlayer: () => null,
+      },
+      './hot-stories.css': {},
+    })
+
+    const {
+      HighCustomHotStoriesRail,
+      HotStoryCardVideo,
+      resolveHotStoryCardVideoUrl,
+      shouldMountStoryCardVideo,
+      shouldPlayStoryCardVideo,
+    } = railMod
+
+    // 1. Video URL resolution: prefers preview video over main video; pure-image / invalid URLs return null
+    const videoStory = makeStory('hot-40', 'Custom Chain')
+    const previewStory: HotStoryVideoItem = {
+      ...videoStory,
+      id: 'hot-preview',
+      preview_video_url: 'https://img.3654u.top/c365/medusa/stories/hot-preview-lite.mp4',
+    }
+    const pureImageStory: HotStoryVideoItem = {
+      ...videoStory,
+      id: 'new-year-giveaway',
+      name: '$500 New Year Giveaway',
+      shortTitle: '$500 New Year Giveaway',
+      videoUrl: '',
+    }
+
+    assert.equal(
+      resolveHotStoryCardVideoUrl(previewStory),
+      'https://img.3654u.top/c365/medusa/stories/hot-preview-lite.mp4'
+    )
+    assert.equal(
+      resolveHotStoryCardVideoUrl(videoStory),
+      'https://img.3654u.top/c365/medusa/stories/hot-40.mp4'
+    )
+    assert.equal(resolveHotStoryCardVideoUrl(pureImageStory), null)
+    assert.equal(
+      resolveHotStoryCardVideoUrl({ videoUrl: 'https://evil.example.com/a.mp4' }),
+      null
+    )
+    assert.equal(
+      resolveHotStoryCardVideoUrl({ videoUrl: 'https://img.3654u.top/c365/poster.webp' }),
+      null
+    )
+
+    // 2. Mount & playback state machine: viewport visible mounts + plays; pure image / offscreen / failed do not mount; modal open or hidden tab pauses
+    const validUrl = resolveHotStoryCardVideoUrl(videoStory)
+    assert.equal(
+      shouldMountStoryCardVideo({
+        videoUrl: validUrl,
+        isVisible: true,
+        isFailed: false,
+        autoplayAllowed: true,
+      }),
+      true
+    )
+    assert.equal(
+      shouldMountStoryCardVideo({
+        videoUrl: null,
+        isVisible: true,
+        isFailed: false,
+        autoplayAllowed: true,
+      }),
+      false
+    )
+    assert.equal(
+      shouldMountStoryCardVideo({
+        videoUrl: validUrl,
+        isVisible: false,
+        isFailed: false,
+        autoplayAllowed: true,
+      }),
+      false
+    )
+    assert.equal(
+      shouldMountStoryCardVideo({
+        videoUrl: validUrl,
+        isVisible: true,
+        isFailed: true,
+        autoplayAllowed: true,
+      }),
+      false
+    )
+    assert.equal(
+      shouldPlayStoryCardVideo({
+        shouldMount: true,
+        isPlayerOpen: false,
+        isPageHidden: false,
+      }),
+      true
+    )
+    assert.equal(
+      shouldPlayStoryCardVideo({
+        shouldMount: true,
+        isPlayerOpen: true,
+        isPageHidden: false,
+      }),
+      false
+    )
+    assert.equal(
+      shouldPlayStoryCardVideo({
+        shouldMount: true,
+        isPlayerOpen: false,
+        isPageHidden: true,
+      }),
+      false
+    )
+
+    // 3. HotStoryCardVideo mounts <video muted playsInline loop preload="metadata">
+    const cardVideoHtml = renderToStaticMarkup(
+      React.createElement(HotStoryCardVideo, {
+        videoId: videoStory.id,
+        videoUrl: videoStory.videoUrl,
+        shouldPlay: true,
+        onError: () => {},
+      })
+    )
+    assert.ok(cardVideoHtml.includes('<video'))
+    assert.ok(cardVideoHtml.includes(`src="${videoStory.videoUrl}"`))
+    assert.ok(cardVideoHtml.includes('playsInline') || cardVideoHtml.includes('playsinline'))
+    assert.ok(cardVideoHtml.includes('loop'))
+    assert.ok(cardVideoHtml.includes('preload="metadata"'))
+    assert.ok(cardVideoHtml.includes('data-story-card-video="true"'))
+    assert.ok(cardVideoHtml.includes('class="hc-story-video"'))
+
+    // 4. Mixed rail marks video vs pure-image stories accurately and keeps poster <img> underneath with zero SSR <video>
+    const mixedHtml = renderToStaticMarkup(
+      React.createElement(HighCustomHotStoriesRail, {
+        videos: [videoStory, pureImageStory],
+      })
+    )
+    assert.ok(mixedHtml.includes('data-video-id="hot-40" data-has-video="true"'))
+    assert.ok(mixedHtml.includes('data-video-id="new-year-giveaway" data-has-video="false"'))
+    assert.equal(mixedHtml.includes('<video'), false, 'SSR keeps static poster underlay before viewport intersection')
+
+    // 5. CSS layering ensures smooth poster->video fade-in underneath scrim and title
+    const cssSrc = readWebFile('src/components/hot/hot-stories.css')
+    assert.match(cssSrc, /\.hc-story > img\s*\{[\s\S]*z-index:\s*0/)
+    assert.match(cssSrc, /\.hc-story > \.hc-story-video\s*\{[\s\S]*z-index:\s*1[\s\S]*opacity:\s*0/)
+    assert.match(cssSrc, /\.hc-story > \.hc-story-video\.hc-story-video-ready\s*\{[\s\S]*opacity:\s*1/)
+    assert.match(cssSrc, /\.hc-story::after\s*\{[\s\S]*z-index:\s*2/)
+    assert.match(cssSrc, /\.hc-story-text\s*\{[\s\S]*z-index:\s*3/)
+  })
 })

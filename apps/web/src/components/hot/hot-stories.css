@@ -229,6 +229,29 @@
   transition: transform 0.55s cubic-bezier(0.2, 0.65, 0.3, 1);
 }
 
+.hc-story > img {
+  z-index: 0;
+}
+
+.hc-story > .hc-story-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+  pointer-events: none;
+  z-index: 1;
+  opacity: 0;
+  transition:
+    opacity 0.24s ease-out,
+    transform 0.55s cubic-bezier(0.2, 0.65, 0.3, 1);
+}
+
+.hc-story > .hc-story-video.hc-story-video-ready {
+  opacity: 1;
+}
+
 .hc-story::after,
 .hc-stage::after {
   content: '';
@@ -244,6 +267,10 @@
   pointer-events: none;
 }
 
+.hc-story::after {
+  z-index: 2;
+}
+
 .hc-story-text {
   position: absolute;
   left: 12px;
@@ -252,7 +279,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  z-index: 1;
+  z-index: 3;
   font-size: clamp(13.5px, 1.12vw, 16.5px);
   font-weight: 700;
   line-height: 1.18;
@@ -720,7 +747,8 @@
 
 @media (hover: hover) {
   .hc-tile-main:hover .hc-photo-img,
-  .hc-story:hover > img {
+  .hc-story:hover > img,
+  .hc-story:hover > .hc-story-video {
     transform: scale(1.05);
   }
   .hc-save:hover {
