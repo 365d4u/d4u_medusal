@@ -12,6 +12,7 @@
  */
 
 import type { ContactWidgetAction } from '../../../../packages/contracts/src/tracking'
+import type { SiteBehaviorEvent } from '../../../../packages/contracts/src/inquiry-tracking'
 import type { PublishedTrackingRule, TrackingRuleQuery } from '../../../../packages/contracts/src/tracking-rules'
 import { mountLpTrackingRulesEngine, type LpRulesEngineHandle } from './rules-engine'
 
@@ -116,6 +117,7 @@ export interface LpTrackingRuntimeStatus {
   loadedChannels: string[]
   configEndpoint: string
   eventsEndpoint: string
+  behaviorEndpoint: string
   recordedEvents: Array<{
     event_id: string
     event_name: LpStandardEventName
@@ -222,7 +224,256 @@ let runtimeStatus: LpTrackingRuntimeStatus | null = null
 let activeConfig: StoreTrackingPublicConfig | null = null
 let activeRulesHandle: LpRulesEngineHandle | null = null
 let initialized = false
+let lpBehaviorSessionId: string | null = null
+let lpBehaviorSequence = 0
 const reportedPageViewEventIds = new Map<string, string>()
+
+const BEHAVIOR_UUID_RE = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
+const BEHAVIOR_UNDERSCORE_UUID_RE = /^[a-f0-9]{8}(?:_[a-f0-9]{4}){3}_[a-f0-9]{12}$/i
+const BEHAVIOR_LABEL_RE = /^[a-z0-9][a-z0-9_-]{0,95}$/i
+const BEHAVIOR_FORBIDDEN_RE =
+  /(?:^|[-_/])(?:cus|customer|secret|token|password|bearer|sk|pk|rk|ghp|github_pat|api[_-]?key|access[_-]?token)(?:[-_/]|$)|(?:\d[-_]?){9,}|(?:^|\/)[a-z0-9_-]{43}(?:\/|$)|AKIA[A-Z0-9]{16}/i
+const BEHAVIOR_SENSITIVE_PATH_RE =
+  /\/(?:checkout|pay|payit|account|auth|reset-password|preview|invoices|payment-cards|share-collection|track|sms-consent)(?:\/|$)/i
+
+function generateLpBehaviorUuid(): string {
+  const cryptoObj = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined
+  if (cryptoObj && typeof cryptoObj.randomUUID === 'function') {
+    const id = cryptoObj.randomUUID()
+    if (BEHAVIOR_UUID_RE.test(id)) return id
+  }
+  const part = (len: number) =>
+    Math.floor(Math.random() * 16 ** len)
+      .toString(16)
+      .padStart(len, '0')
+  return `${part(8)}-${part(4)}-4${part(3)}-a${part(3)}-${part(8)}${part(4)}`
+}
+
+function isLpBehaviorPrivacyOptedOut(): boolean {
+  if (typeof navigator !== 'undefined') {
+    const nav = navigator as Navigator & {
+      msDoNotTrack?: string | null
+      globalPrivacyControl?: boolean
+    }
+    if (nav.doNotTrack === '1' || nav.msDoNotTrack === '1' || nav.globalPrivacyControl === true) {
+      return true
+    }
+  }
+  if (typeof window !== 'undefined') {
+    const win = window as Window & { doNotTrack?: string | null; __d4uConsent?: { analytics?: boolean } }
+    if (win.doNotTrack === '1' || win.__d4uConsent?.analytics === false) {
+      return true
+    }
+  }
+  return false
+}
+
+function safeLpBehaviorPath(raw: string | undefined): string | null {
+  if (!raw) return null
+  const clean = raw.split(/[?#]/, 1)[0]?.replace(/\/$/, '') || '/'
+  if (
+    clean.length > 384 ||
+    !/^\/(?:[a-z0-9_-]+\/)*[a-z0-9_-]*$/i.test(clean) ||
+    BEHAVIOR_SENSITIVE_PATH_RE.test(clean) ||
+    BEHAVIOR_FORBIDDEN_RE.test(clean)
+  ) {
+    return null
+  }
+  return clean
+}
+
+function safeLpBehaviorLabel(raw: string | undefined): string | undefined {
+  if (!raw) return undefined
+  const trimmed = raw.trim()
+  if (!trimmed || !BEHAVIOR_LABEL_RE.test(trimmed) || BEHAVIOR_FORBIDDEN_RE.test(trimmed)) return undefined
+  return trimmed
+}
+
+function safeLpBehaviorAdId(raw: string | undefined): string | undefined {
+  if (!raw) return undefined
+  const trimmed = raw.trim()
+  if (!trimmed) return undefined
+  if (/^\d{16,32}$/.test(trimmed)) return trimmed
+  return safeLpBehaviorLabel(trimmed)
+}
+
+function classifyLpContactBehavior(input: TrackLpEventInput): {
+  event_name: 'inquiry_click' | 'contact_other'
+  action: 'click' | 'open_panel'
+  channel: NonNullable<SiteBehaviorEvent['channel']>
+  target_type: NonNullable<SiteBehaviorEvent['target_type']>
+} | null {
+  if (input.event_name === 'open_contact_widget') {
+    return {
+      event_name: 'contact_other',
+      action: 'open_panel',
+      channel: 'unknown',
+      target_type: 'panel_open',
+    }
+  }
+  if (input.event_name !== 'contact') return null
+
+  const dest = (input.destination || '').trim()
+  if (input.channel === 'live_chat' || dest === '/account/messages') {
+    return {
+      event_name: 'inquiry_click',
+      action: 'click',
+      channel: 'live_chat',
+      target_type: 'direct_chat',
+    }
+  }
+  if (dest) {
+    try {
+      const parsed = new URL(dest, window.location.origin)
+      const proto = parsed.protocol.toLowerCase()
+      if (proto === 'sms:' || proto === 'imessage:') {
+        return { event_name: 'inquiry_click', action: 'click', channel: 'sms', target_type: 'direct_chat' }
+      }
+      if (proto === 'mailto:') {
+        return { event_name: 'contact_other', action: 'click', channel: 'email', target_type: 'email' }
+      }
+      if (proto === 'tel:') {
+        return { event_name: 'contact_other', action: 'click', channel: 'phone', target_type: 'phone' }
+      }
+      if (proto === 'https:' || proto === 'http:') {
+        const host = parsed.hostname.toLowerCase()
+        const path = parsed.pathname.replace(/\/+$/, '') || '/'
+        if (host === 'wa.me' && path !== '/') {
+          return { event_name: 'inquiry_click', action: 'click', channel: 'whatsapp', target_type: 'direct_chat' }
+        }
+        if ((host === 'api.whatsapp.com' || host === 'web.whatsapp.com') && /^\/send(?:\/|$)/i.test(path)) {
+          return { event_name: 'inquiry_click', action: 'click', channel: 'whatsapp', target_type: 'direct_chat' }
+        }
+        if (host === 'instagram.com' || host.endsWith('.instagram.com')) {
+          return {
+            event_name: /^\/direct(?:\/|$)/i.test(path) ? 'inquiry_click' : 'contact_other',
+            action: 'click',
+            channel: 'instagram',
+            target_type: /^\/direct(?:\/|$)/i.test(path) ? 'direct_chat' : 'social_profile',
+          }
+        }
+        if (
+          host === 'tiktok.com' ||
+          host.endsWith('.tiktok.com') ||
+          host === 'facebook.com' ||
+          host.endsWith('.facebook.com') ||
+          host === 'youtube.com' ||
+          host.endsWith('.youtube.com')
+        ) {
+          return { event_name: 'contact_other', action: 'click', channel: 'social', target_type: 'social_profile' }
+        }
+      }
+    } catch {
+      // Fall through to unknown target
+    }
+  }
+  return {
+    event_name: 'contact_other',
+    action: 'click',
+    channel: 'unknown',
+    target_type: 'unknown',
+  }
+}
+
+function sendLpBehaviorEvent(input: TrackLpEventInput, status: LpTrackingRuntimeStatus): void {
+  if (isLpBehaviorPrivacyOptedOut()) return
+  const classified = classifyLpContactBehavior(input)
+  if (!classified) return
+  const pagePath = safeLpBehaviorPath(window.location.pathname)
+  if (!pagePath) return
+
+  const host = (window.location.hostname || '').toLowerCase()
+  const environment: 'production' | 'test' =
+    host === 'www.365d4u.com' || host === '365d4u.com' ? 'production' : 'test'
+
+  if (!lpBehaviorSessionId) {
+    lpBehaviorSessionId = generateLpBehaviorUuid()
+  }
+  lpBehaviorSequence += 1
+
+  const touch = status.attribution.last_touch ?? status.attribution.first_touch
+  const landingPage = safeLpBehaviorPath(touch?.landing_page) ?? pagePath
+  const componentId = safeLpBehaviorLabel(input.placement) ?? 'floating_contact_widget'
+
+  const adFields: Partial<SiteBehaviorEvent> = {}
+  if (touch) {
+    const adAccountId = safeLpBehaviorAdId(touch.ad_account_id)
+    if (adAccountId) adFields.ad_account_id = adAccountId
+    const adId = safeLpBehaviorAdId(touch.ad_id)
+    if (adId) adFields.ad_id = adId
+    const adsetId = safeLpBehaviorAdId(touch.adset_id)
+    if (adsetId) adFields.adset_id = adsetId
+    const campaignId = safeLpBehaviorAdId(touch.campaign_id)
+    if (campaignId) adFields.campaign_id = campaignId
+    const utmSource = safeLpBehaviorLabel(touch.utm_source)
+    if (utmSource) adFields.utm_source = utmSource
+    const utmMedium = safeLpBehaviorLabel(touch.utm_medium)
+    if (utmMedium) adFields.utm_medium = utmMedium
+    const utmCampaign = safeLpBehaviorLabel(touch.utm_campaign)
+    if (utmCampaign) adFields.utm_campaign = utmCampaign
+    const utmContent = safeLpBehaviorAdId(touch.utm_content)
+    if (utmContent) adFields.utm_content = utmContent
+    const utmTerm = safeLpBehaviorLabel(touch.utm_term)
+    if (utmTerm) adFields.utm_term = utmTerm
+  }
+  const hasAd = Object.keys(adFields).length > 0
+
+  let anonymousId: string | undefined
+  if (status.anonymousId) {
+    const candidate = BEHAVIOR_UNDERSCORE_UUID_RE.test(status.anonymousId)
+      ? status.anonymousId.replaceAll('_', '-')
+      : status.anonymousId
+    const valid = BEHAVIOR_UUID_RE.test(candidate) ? candidate : safeLpBehaviorLabel(candidate)
+    const disallowed = new Set(
+      [adFields.ad_id, adFields.ad_account_id, componentId, ...landingPage.split('/'), ...pagePath.split('/')].filter(Boolean)
+    )
+    if (valid && !disallowed.has(valid)) {
+      anonymousId = valid
+    }
+  }
+
+  const behaviorEvent: SiteBehaviorEvent = {
+    environment,
+    event_key: generateLpBehaviorUuid(),
+    event_name: classified.event_name,
+    occurred_at: new Date().toISOString(),
+    ...(anonymousId ? { anonymous_id: anonymousId } : {}),
+    session_id: lpBehaviorSessionId,
+    sequence: lpBehaviorSequence,
+    landing_page: landingPage,
+    page_path: pagePath,
+    page_version: 'v2',
+    component_id: componentId,
+    action: classified.action,
+    channel: classified.channel,
+    target_type: classified.target_type,
+    visit_kind: hasAd ? 'ad' : 'organic',
+    ...(hasAd ? adFields : {}),
+  }
+
+  const body = JSON.stringify({ events: [behaviorEvent] })
+  const tryBeacon = () => {
+    try {
+      navigator.sendBeacon?.(status.behaviorEndpoint, new Blob([body], { type: 'application/json' }))
+    } catch {
+      // Best-effort unload fallback
+    }
+  }
+  try {
+    void fetch(status.behaviorEndpoint, {
+      method: 'POST',
+      credentials: 'omit',
+      keepalive: true,
+      referrerPolicy: 'no-referrer',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body,
+    }).catch(() => {
+      tryBeacon()
+    })
+  } catch {
+    tryBeacon()
+  }
+}
 
 function sanitizeValue(key: keyof LpAttributionTouch, raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined
@@ -834,19 +1085,30 @@ export function trackLpEvent(input: TrackLpEventInput): string {
     metadata,
   })
 
+  const serializedPayload = JSON.stringify(payload)
+  const tryEventBeacon = () => {
+    if (input.event_name !== 'contact' && input.event_name !== 'open_contact_widget') return
+    try {
+      navigator.sendBeacon?.(status.eventsEndpoint, new Blob([serializedPayload], { type: 'application/json' }))
+    } catch {
+      // Best-effort unload fallback
+    }
+  }
   try {
     void fetch(status.eventsEndpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+      body: serializedPayload,
       keepalive: true,
       credentials: 'same-origin',
     }).catch(() => {
-      // Never block CTA navigation on telemetry transport failure
+      tryEventBeacon()
     })
   } catch {
-    // Ignore transport failure
+    tryEventBeacon()
   }
+
+  sendLpBehaviorEvent(input, status)
 
   return eventId
 }
@@ -892,6 +1154,7 @@ export function initLpTracking(options?: {
   slug?: string
   configUrl?: string
   eventsUrl?: string
+  behaviorUrl?: string
   allowedHosts?: string
   disabled?: boolean
 }): LpTrackingRuntimeStatus | null {
@@ -902,6 +1165,7 @@ export function initLpTracking(options?: {
   const slug = options?.slug || window.location.pathname.replace(/^\/lp\/?/, '').replace(/\/+$/, '') || 'index'
   const configEndpoint = options?.configUrl || '/api/store/tracking/config'
   const eventsEndpoint = options?.eventsUrl || '/api/tracking/events'
+  const behaviorEndpoint = options?.behaviorUrl || '/api/tracking/behavior'
 
   // Always capture first-party same-domain attribution cookies (_d4u_aid & _d4u_attr) unless explicitly disabled
   const { anonymousId, attribution } = options?.disabled
@@ -921,6 +1185,7 @@ export function initLpTracking(options?: {
     loadedChannels: [],
     configEndpoint,
     eventsEndpoint,
+    behaviorEndpoint,
     recordedEvents: [],
   }
 

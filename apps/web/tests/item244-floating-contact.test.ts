@@ -89,7 +89,8 @@ function collectFilesByBasename(dir: string, targetBasename: string): string[] {
 describe('Item 244: Static single contact config, routing silence matrix & source guards', () => {
   it('exposes exact authoritative channel numbers, hrefs, and TCPA opt-in config', () => {
     assert.equal(SITE_CONTACT_CONFIG.imessageSms.displayValue, '+1 (929) 872-7151')
-    assert.equal(SITE_CONTACT_CONFIG.imessageSms.href, 'sms:+19298727151')
+    assert.equal(SITE_CONTACT_CONFIG.imessageSms.label, 'iMessage')
+    assert.equal(SITE_CONTACT_CONFIG.imessageSms.href, 'imessage:+19298727151')
     assert.equal(SITE_CONTACT_CONFIG.imessageSms.e164, '+19298727151')
 
     assert.equal(SITE_CONTACT_CONFIG.whatsapp.displayValue, '+1 (617) 309-7363')
@@ -114,15 +115,15 @@ describe('Item 244: Static single contact config, routing silence matrix & sourc
     assert.equal(SITE_CONTACT_CONFIG.instagram.displayValue, '@365d4u')
     assert.equal(SITE_CONTACT_CONFIG.instagram.href, 'https://www.instagram.com/365d4u/')
 
-    // Floating widget channels ordered: iMessage/SMS, WhatsApp, Call Us
+    // Floating widget channels ordered: iMessage, WhatsApp, Call Us, Email
     assert.deepEqual(
       FLOATING_CONTACT_CHANNELS.map((c) => c.href),
-      ['sms:+19298727151', 'https://wa.me/16173097363', 'tel:+16173097891']
+      ['imessage:+19298727151', 'https://wa.me/16173097363', 'tel:+16173097891', 'mailto:support@365d4u.com']
     )
 
     // brand.ts CONTACT_CHANNELS derived from the same single source of truth
     const byId = new Map(CONTACT_CHANNELS.map((c) => [c.id, c]))
-    assert.equal(byId.get('sms')?.href, 'sms:+19298727151')
+    assert.equal(byId.get('sms')?.href, 'imessage:+19298727151')
     assert.equal(byId.get('sms')?.value, '+1 (929) 872-7151')
     assert.equal(byId.get('whatsapp')?.href, 'https://wa.me/16173097363')
     assert.equal(byId.get('whatsapp')?.value, '+1 (617) 309-7363')
@@ -1418,8 +1419,9 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     const moreOptionsLink = page.getByTestId('floating-contact-more-options')
     const consentLink = page.getByTestId('floating-contact-sms-consent')
 
-    assert.equal(await smsLink.getAttribute('href'), 'sms:+19298727151')
-    assert.match((await smsLink.textContent()) ?? '', /iMessage \/ SMS/)
+    assert.equal(await smsLink.getAttribute('href'), 'imessage:+19298727151')
+    assert.match((await smsLink.textContent()) ?? '', /iMessage/)
+    assert.doesNotMatch((await smsLink.textContent()) ?? '', /iMessage\s*\/\s*SMS/)
     assert.match((await smsLink.textContent()) ?? '', /\+1 \(929\) 872-7151/)
 
     assert.equal(await waLink.getAttribute('href'), 'https://wa.me/16173097363')
@@ -1556,7 +1558,7 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     const headerContactBtn = page.locator(
       'header button[aria-label="Contact 365D4U"]'
     )
-    const headerSmsLink = page.locator('header a[href="sms:+19298727151"]')
+    const headerSmsLink = page.locator('header a[href="imessage:+19298727151"]')
 
     // Scenario A: open floating card, hover header Contact popover, press Escape once
     await trigger.click()
@@ -2033,18 +2035,18 @@ describe('Item 244: Production Next.js & Playwright Chromium floating contact re
     assert.equal(await page.locator('main a[href="mailto:support@365d4u.com"]').count(), 1)
     assert.equal(await page.locator('footer a[href="mailto:support@365d4u.com"]').innerText(), 'support@365d4u.com')
 
-    assert.ok((await page.locator('a[href="sms:+19298727151"]').count()) >= 1)
+    assert.ok((await page.locator('a[href="imessage:+19298727151"]').count()) >= 1)
     assert.ok((await page.locator('a[href="https://wa.me/16173097363"]').count()) >= 1)
     assert.ok((await page.locator('a[href="tel:+16173097891"]').count()) >= 1)
     assert.ok((await page.locator('a[href="/sms-consent"]').count()) >= 1)
     assert.equal(await page.locator('a[href="sms:+16173097363"]').count(), 0)
 
-    // Open SiteHeader contact dropdown via hover and verify unified SMS & Call links
+    // Open SiteHeader contact dropdown via hover and verify unified iMessage & Call links
     const headerContactBtn = page.locator('header button[aria-label="Contact 365D4U"]')
     await headerContactBtn.hover()
-    await page.locator('header a[href="sms:+19298727151"]').waitFor()
+    await page.locator('header a[href="imessage:+19298727151"]').waitFor()
     assert.equal(
-      await page.locator('header a[href="sms:+19298727151"]').count(),
+      await page.locator('header a[href="imessage:+19298727151"]').count(),
       1
     )
     assert.equal(

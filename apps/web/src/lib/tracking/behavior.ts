@@ -373,7 +373,7 @@ export function classifyContactLinkTarget(input: {
   }
 
   const protocol = parsed.protocol.toLowerCase()
-  if (protocol === 'sms:') {
+  if (protocol === 'sms:' || protocol === 'imessage:') {
     return {
       event_name: 'inquiry_click',
       action: 'click',

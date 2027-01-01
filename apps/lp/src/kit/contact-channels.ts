@@ -157,10 +157,11 @@ export function resolveHeaderContactChannels(
       const picked = pickPoolNumber(settings.channels.sms.numbers, SMS_PIN_COOKIE)
       const phone = picked ? normalizeContactPhone(picked.phone) : null
       if (phone) {
+        const rawSmsLabel = settings.channels.sms.public_label || 'iMessage'
         result.push({
           id: 'sms',
-          label: settings.channels.sms.public_label || 'iMessage / SMS',
-          href: `sms:${phone}`,
+          label: /^imessage\s*\/\s*sms$/i.test(rawSmsLabel.trim()) ? 'iMessage' : rawSmsLabel,
+          href: `imessage:${phone}`,
           external: false,
         })
       }

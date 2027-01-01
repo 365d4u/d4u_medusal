@@ -27,9 +27,11 @@ export function TrackedContactLink({
       ? 'whatsapp_cta'
       : inferredChannel === 'sms' || inferredChannel === 'imessage'
         ? 'sms_cta'
-        : inferredChannel === 'live_chat'
-          ? 'live_chat_cta'
-          : undefined
+        : inferredChannel === 'email'
+          ? 'web_email_cta'
+          : inferredChannel === 'live_chat'
+            ? 'live_chat_cta'
+            : undefined
 
   return (
     <a

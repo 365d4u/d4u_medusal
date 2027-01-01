@@ -186,6 +186,9 @@ export function isSafeLpHref(raw: string): boolean {
   if (value.startsWith('mailto:')) {
     return /^mailto:[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(value)
   }
+  if (value.startsWith('imessage:')) {
+    return /^imessage:\+[1-9]\d{6,14}$/i.test(value)
+  }
   try {
     const parsed = new URL(value)
     return parsed.protocol === 'https:' && !EXAMPLE_HOST_RE.test(parsed.href)

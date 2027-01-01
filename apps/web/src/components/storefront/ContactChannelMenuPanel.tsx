@@ -116,8 +116,14 @@ export function ChannelGlyph({ id }: { id: ContactChannelDefinition['id'] }) {
 }
 
 export function getChannelDisplayLabel(channel: ContactChannelDefinition): string {
+  if (channel.id === 'sms' && /^imessage\s*\/\s*sms$/i.test(channel.label.trim())) {
+    return 'iMessage'
+  }
   if (channel.id === 'phone' && channel.label === 'Call Us') {
     return 'Call us'
+  }
+  if (channel.id === 'email' && channel.label === 'Email Support') {
+    return 'Email'
   }
   return channel.label
 }

@@ -378,3 +378,11 @@ test('product-item and waterfall-showcase schemas validate valid blocks and reje
   })
   assert.equal(badComparePrice.ok, false)
 })
+
+test('isSafeLpHref permits valid imessage: and mailto: contact links while rejecting malformed schemes', () => {
+  assert.equal(isSafeLpHref('imessage:+19298727151'), true)
+  assert.equal(isSafeLpHref('mailto:support@365d4u.com'), true)
+  assert.equal(isSafeLpHref('imessage:12345'), false)
+  assert.equal(isSafeLpHref('imessage:javascript:alert(1)'), false)
+  assert.equal(isSafeLpHref('javascript:alert(1)'), false)
+})

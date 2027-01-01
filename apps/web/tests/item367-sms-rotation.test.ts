@@ -97,7 +97,7 @@ describe('Item 367 Unit: Sticky-Cookie SMS Rotation Resolver, Distribution & San
     assert.equal(initial.id, 'sms_2')
     assert.equal(initial.phone, '+16173097363')
     assert.equal(initial.display, '+1 (617) 309-7363')
-    assert.equal(initial.href, 'sms:+16173097363')
+    assert.equal(initial.href, 'imessage:+16173097363')
     assert.equal(initial.isRotated, true)
     assert.equal(initial.shouldUpdatePin, false)
 
@@ -118,7 +118,7 @@ describe('Item 367 Unit: Sticky-Cookie SMS Rotation Resolver, Distribution & San
       seedCookie: '0',
     })
     assert.equal(afterChange.id, 'sms_2')
-    assert.equal(afterChange.href, 'sms:+16173097363')
+    assert.equal(afterChange.href, 'imessage:+16173097363')
     assert.equal(afterChange.shouldUpdatePin, false)
     assert.equal(afterChange.cookieDays, 45)
   })
@@ -137,7 +137,7 @@ describe('Item 367 Unit: Sticky-Cookie SMS Rotation Resolver, Distribution & San
     assert.equal(reassigned.id, 'sms_3')
     assert.equal(reassigned.phone, '+12125550199')
     assert.equal(reassigned.display, '+1 (212) 555-0199')
-    assert.equal(reassigned.href, 'sms:+12125550199')
+    assert.equal(reassigned.href, 'imessage:+12125550199')
     assert.equal(reassigned.isRotated, true)
     assert.equal(reassigned.shouldUpdatePin, true)
     assert.equal(reassigned.cookieDays, 14)
@@ -168,7 +168,7 @@ describe('Item 367 Unit: Sticky-Cookie SMS Rotation Resolver, Distribution & San
       assert.equal(resolved.id, DEFAULT_PRIMARY_SMS_CONTACT.id)
       assert.equal(resolved.phone, '+19298727151')
       assert.equal(resolved.display, '+1 (929) 872-7151')
-      assert.equal(resolved.href, 'sms:+19298727151')
+      assert.equal(resolved.href, 'imessage:+19298727151')
       assert.equal(resolved.isRotated, false)
       assert.equal(resolved.shouldUpdatePin, false)
     }
@@ -662,9 +662,9 @@ describe('Item 367 E2E: Middleware Seed Cookie, Sticky Rotation, Zero Hydration 
     // 1. Visit /contact -> zero hydration errors, updates to pinned sms_2 (+1 (617) 309-7363), sets _d4u_sms_pin=sms_2
     await page.goto('/contact', { waitUntil: 'networkidle' })
     await page.waitForFunction(() =>
-      Boolean(document.querySelector('main a[href="sms:+16173097363"]'))
+      Boolean(document.querySelector('main a[href="imessage:+16173097363"]'))
     )
-    const contactSmsText = await page.locator('main a[href="sms:+16173097363"]').textContent()
+    const contactSmsText = await page.locator('main a[href="imessage:+16173097363"]').textContent()
     assert.match(contactSmsText || '', /\+1 \(617\) 309-7363/)
 
     const cookiesAfterFirstVisit = await context.cookies(origin)
@@ -675,15 +675,15 @@ describe('Item 367 E2E: Middleware Seed Cookie, Sticky Rotation, Zero Hydration 
     await page.getByTestId('floating-contact-trigger').click()
     const widgetSms = page.getByTestId('floating-contact-channel-sms')
     await widgetSms.waitFor()
-    assert.equal(await widgetSms.getAttribute('href'), 'sms:+16173097363')
+    assert.equal(await widgetSms.getAttribute('href'), 'imessage:+16173097363')
     assert.match((await widgetSms.textContent()) || '', /\+1 \(617\) 309-7363/)
 
-    // Prevent native sms: navigation while still letting React's onClick handler fire TrackedContactLink!
+    // Prevent native imessage: navigation while still letting React's onClick handler fire TrackedContactLink!
     await page.evaluate(() => {
       document.addEventListener(
         'click',
         (event) => {
-          const anchor = (event.target as Element | null)?.closest('a[href^="sms:"]')
+          const anchor = (event.target as Element | null)?.closest('a[href^="imessage:"]')
           if (anchor) event.preventDefault()
         },
         false
@@ -694,11 +694,11 @@ describe('Item 367 E2E: Middleware Seed Cookie, Sticky Rotation, Zero Hydration 
     const contactEvent = trackingPosts.find(
       (ev) => ev.event_name === 'contact' && (ev.metadata as Record<string, unknown>)?.channel === 'sms'
     )
-    assert.ok(contactEvent, 'Clicking rotated SMS link must preserve TrackedContactLink contact tracking')
+    assert.ok(contactEvent, 'Clicking rotated iMessage link must preserve TrackedContactLink contact tracking')
 
     // 3. Hover Header Contact button -> opens popover and shows rotated sms_2 href!
     await page.locator('header button[aria-label="Contact 365D4U"]').hover()
-    await page.locator('header a[href="sms:+16173097363"]').waitFor()
+    await page.locator('header a[href="imessage:+16173097363"]').waitFor()
 
     // 4. Add a 4th number AND reorder config, clear sessionStorage cache, navigate to /custom365d -> STILL pinned to sms_2!
     overrideSmsApiResponse = {
@@ -714,10 +714,10 @@ describe('Item 367 E2E: Middleware Seed Cookie, Sticky Rotation, Zero Hydration 
     await page.evaluate((key) => window.sessionStorage.removeItem(key), SMS_ROTATION_SESSION_STORAGE_KEY)
     await page.goto('/custom365d', { waitUntil: 'networkidle' })
     await page.waitForFunction(() =>
-      document.querySelectorAll('main a[href="sms:+16173097363"]').length === 1
+      document.querySelectorAll('main a[href="imessage:+16173097363"]').length === 1
     )
     assert.equal(await page.locator('main details').count(), 0)
-    const pinned = page.locator('main #contact a[href="sms:+16173097363"]')
+    const pinned = page.locator('main #contact a[href="imessage:+16173097363"]')
     assert.match((await pinned.textContent()) || '', /\+1 \(617\) 309-7363/)
 
     // 5. Disable/remove sms_2 from config -> clear sessionStorage cache & reload -> seamlessly re-pins to active number!
@@ -729,7 +729,7 @@ describe('Item 367 E2E: Middleware Seed Cookie, Sticky Rotation, Zero Hydration 
     await page.evaluate((key) => window.sessionStorage.removeItem(key), SMS_ROTATION_SESSION_STORAGE_KEY)
     await page.reload({ waitUntil: 'networkidle' })
     await page.waitForFunction(() =>
-      document.querySelectorAll('main a[href="sms:+12125550199"]').length === 1
+      document.querySelectorAll('main a[href="imessage:+12125550199"]').length === 1
     )
     const cookiesAfterFailover = await context.cookies(origin)
     assert.equal(

@@ -49,7 +49,7 @@ export const DEFAULT_PRIMARY_SMS_CONTACT: Readonly<SmsContactValue> = Object.fre
   id: 'primary',
   phone: '+19298727151',
   display: '+1 (929) 872-7151',
-  href: 'sms:+19298727151',
+  href: 'imessage:+19298727151',
 })
 
 export const DEFAULT_FALLBACK_SMS_ROTATION_CONFIG: Readonly<PublicSmsRotationConfig> =
@@ -218,7 +218,7 @@ export function resolveStickySmsNumber(input: {
         id: pinned.id,
         phone: normalizedPhone,
         display: pinned.display || formatSmsPhoneDisplay(normalizedPhone),
-        href: `sms:${normalizedPhone}`,
+        href: `imessage:${normalizedPhone}`,
         isRotated: true,
         shouldUpdatePin: false,
         cookieDays,
@@ -241,7 +241,7 @@ export function resolveStickySmsNumber(input: {
     id: chosen.id,
     phone: normalizedPhone,
     display: chosen.display || formatSmsPhoneDisplay(normalizedPhone),
-    href: `sms:${normalizedPhone}`,
+    href: `imessage:${normalizedPhone}`,
     isRotated: true,
     shouldUpdatePin: true,
     cookieDays,

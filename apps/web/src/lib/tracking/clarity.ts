@@ -651,7 +651,7 @@ export function installPrivacyNavigationBoundaryGuard(
       if (anchor.hasAttribute?.('download')) return
 
       const rawHref = anchor.getAttribute?.('href')
-      if (!rawHref || rawHref.startsWith('#') || rawHref.startsWith('mailto:') || rawHref.startsWith('tel:')) {
+      if (!rawHref || /^(?:#|mailto:|tel:|sms:|imessage:)/i.test(rawHref)) {
         return
       }
 

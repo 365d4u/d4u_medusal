@@ -382,7 +382,7 @@ export function contactChannelForHref(href: string): ContactChannel | undefined 
   try {
     const { protocol, hostname } = new URL(href)
     if (protocol === 'mailto:') return 'email'
-    if (protocol === 'sms:') return 'sms'
+    if (protocol === 'sms:' || protocol === 'imessage:') return 'sms'
     if (protocol === 'tel:') return 'phone'
     if (protocol !== 'https:' && protocol !== 'http:') return
     const matches = (domain: string) => hostname === domain || hostname.endsWith('.' + domain)

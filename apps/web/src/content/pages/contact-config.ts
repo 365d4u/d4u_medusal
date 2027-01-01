@@ -26,14 +26,14 @@ const SUPPORT_EMAIL = 'support@365d4u.com'
 export const PROTECTED_CONTACT_CONFIG = Object.freeze({
   imessageSms: Object.freeze({
     id: 'sms' as const,
-    label: 'iMessage / SMS',
-    shortLabel: 'iMessage / SMS',
+    label: 'iMessage',
+    shortLabel: 'iMessage',
     displayValue: '+1 (929) 872-7151',
     e164: '+19298727151',
-    href: 'sms:+19298727151',
+    href: 'imessage:+19298727151',
     external: false,
     helper:
-      'Text our concierge via iMessage or SMS for custom quotes, sizing guidance, and order updates.',
+      'Message our concierge via iMessage for custom quotes, sizing guidance, and order updates.',
   }),
   whatsapp: Object.freeze({
     id: 'whatsapp' as const,
@@ -118,6 +118,7 @@ export const FLOATING_CONTACT_CHANNELS: readonly ContactChannelDefinition[] = [
   SITE_CONTACT_CONFIG.imessageSms,
   SITE_CONTACT_CONFIG.whatsapp,
   SITE_CONTACT_CONFIG.call,
+  SITE_CONTACT_CONFIG.email,
 ] as const
 
 export const FLOATING_CONTACT_SILENT_PREFIXES = [

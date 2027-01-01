@@ -151,3 +151,33 @@ test('a bad envelope never falls back to an environment token or suppresses a he
   expect((await adapters[0].deliver(fixture,identity)).error).toBe('Tracking key unavailable')
   expect((await adapters[1].deliver(fixture,identity)).status).toBe('skipped_dry_run')
 })
+
+test('Meta CAPI delivers web Contact for email and sms with matching event_id and custom_data channel/placement',async()=>{
+  const calls:any[] = []
+  const send:typeof fetch = async (_url,init)=>{
+    calls.push(JSON.parse(String(init?.body)))
+    return Response.json({events_received:1})
+  }
+  const meta = new MetaCapiTrackingAdapter(config,send)
+  for (const channel of ['email','sms'] as const) {
+    const event_id = `web_contact_${channel}_dedup_1`
+    const res = await meta.deliver({
+      event_name:'contact',event_id,event_time:new Date().toISOString(),source:'web',
+      order_type:null,payment_stage:null,currency:null,value_cents:null,items:[],
+      page_url:'https://www.365d4u.com/shop',
+      metadata:{channel,placement:'floating_contact_widget',page_type:'floating_contact_widget'},
+      attribution:{anonymous_id:'anon_visitor_1',last_touch:{fbp:'fb.1.1700000000000.123456',fbclid:'Abcd1234',captured_at:new Date().toISOString()}},
+      client:{client_ip_address:'192.0.2.4',client_user_agent:'Browser'},
+    },{})
+    expect(res.status).toBe('sent')
+    const wire = calls.at(-1).data[0]
+    expect(wire).toMatchObject({
+      event_name:'Contact',
+      event_id,
+      action_source:'website',
+      event_source_url:'https://www.365d4u.com/shop',
+      user_data:{external_id:hash('anon_visitor_1'),fbp:'fb.1.1700000000000.123456',client_ip_address:'192.0.2.4',client_user_agent:'Browser'},
+      custom_data:{content_category:channel,channel,placement:'floating_contact_widget',content_name:'floating_contact_widget'},
+    })
+  }
+})

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { TrackingClient, TrackingPayload } from '../../modules/tracking/service'
-import { freshMetaFbc, metaProductContentId, trackingUnixSeconds, type StandardTrackingEventName,
+import { freshMetaFbc, metaProductContentId, trackingMetadataValue, trackingUnixSeconds, type StandardTrackingEventName,
   type TrackingDeliveryMode, type TrackingMode } from '../../shared/contracts'
 import { visitorIp, visitorUserAgent } from '../../shared/contracts/tracking-client'
 import { isCrmInquiry, productionGates, retryAfter, storefrontOrigin, type Delivery, type Identity, type TrackingDestinationAdapter } from './adapter'
@@ -89,9 +89,18 @@ abstract class DirectCapi implements TrackingDestinationAdapter {
     const product = metaProductContentId(event.metadata.product_id)
     if (!content_ids.length && product) content_ids.push(product)
     const order_id = event.order_id || event.metadata.order_id || event.metadata.custom_order_id
+    const safeMetaField = (key: 'channel' | 'placement') => {
+      if (!event.metadata[key]) return undefined
+      try { return trackingMetadataValue(key,event.metadata[key]) } catch { return undefined }
+    }
+    const contactChannel = isMeta && event.event_name==='contact' ? safeMetaField('channel') : undefined
+    const contactPlacement = isMeta && (event.event_name==='contact' || event.event_name==='open_contact_widget')
+      ? safeMetaField('placement') : undefined
     const custom_data = {...(event.currency && {currency:event.currency}),
       ...(event.value_cents!=null && {value:isMeta ? event.value_cents/100 : (event.value_cents/100).toFixed(2)}),
-      ...(order_id && {order_id}),...(content_ids.length && {content_ids,content_type:'product'})}
+      ...(order_id && {order_id}),...(content_ids.length && {content_ids,content_type:'product'}),
+      ...(contactChannel && {content_category:contactChannel,channel:contactChannel}),
+      ...(contactPlacement && {placement:contactPlacement,...(event.event_name==='contact' && {content_name:contactPlacement})})}
     const event_source_url = eventSourceUrl(event,identity,storefrontOrigin(env.ANALYTICS_STOREFRONT_ORIGIN)?.origin)
     const data = [{event_name,event_time:trackingUnixSeconds(event.event_time),event_id:event.event_id,
       action_source:isMeta ? 'website' : 'web',event_source_url,user_data,custom_data}]

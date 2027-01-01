@@ -44,6 +44,9 @@ function ContactChannelIcon({ id }: { id: string }) {
 }
 
 function getContactCardLabel(id: string, configuredLabel: string): string {
+  if (id === 'sms' && /^imessage\s*\/\s*sms$/i.test(configuredLabel.trim())) {
+    return 'iMessage'
+  }
   if (id === 'whatsapp' && configuredLabel === 'WhatsApp') {
     return 'WhatsApp Concierge'
   }

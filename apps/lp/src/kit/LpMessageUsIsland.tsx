@@ -46,11 +46,12 @@ function resolveChannelItems(settings: ContactChannelsPublicSettings): ResolvedC
       const picked = pickPoolNumber(settings.channels.sms.numbers, SMS_PIN_COOKIE)
       const phone = picked ? normalizeContactPhone(picked.phone) : null
       if (picked && phone) {
+        const rawSmsLabel = settings.channels.sms.public_label || 'iMessage'
         items.push({
           id: 'sms',
-          label: settings.channels.sms.public_label || 'iMessage / SMS',
+          label: /^imessage\s*\/\s*sms$/i.test(rawSmsLabel.trim()) ? 'iMessage' : rawSmsLabel,
           displayValue: picked.display || formatContactPhoneDisplay(phone),
-          href: `sms:${phone}`,
+          href: `imessage:${phone}`,
           external: false,
           trackId: 'sms_cta',
         })
@@ -88,9 +89,10 @@ function resolveChannelItems(settings: ContactChannelsPublicSettings): ResolvedC
         })
       }
     } else if (id === 'email' && settings.channels.email?.address) {
+      const rawEmailLabel = settings.channels.email.public_label || 'Email'
       items.push({
         id: 'email',
-        label: settings.channels.email.public_label || 'Email Support',
+        label: rawEmailLabel === 'Email Support' ? 'Email' : rawEmailLabel,
         displayValue: settings.channels.email.address,
         href: `mailto:${settings.channels.email.address}`,
         external: false,

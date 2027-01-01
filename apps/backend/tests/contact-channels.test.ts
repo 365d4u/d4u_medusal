@@ -135,14 +135,15 @@ test('flat and wrapped legacy settings preserve exact active and inactive order,
     assert.ok(inheritedContactChannels(bad).adoption_warning)
 })
 
-test('defaults and saved v1 lists keep quick email and header WhatsApp off until selected', async t => {
+test('defaults enable quick email while keeping header WhatsApp off until selected', async t => {
   const { db, stored, audits } = await fixture(t)
   const { value } = await read()
-  assert.deepEqual(value.surfaces.quick, ['live_chat', 'sms', 'whatsapp', 'phone'])
+  assert.equal(value.sms.public_label, 'iMessage')
+  assert.deepEqual(value.surfaces.quick, ['live_chat', 'sms', 'whatsapp', 'phone', 'email'])
   assert.deepEqual(value.surfaces.header, ['email', 'sms', 'phone'])
   const { current } = await publicBodies()
   assert.ok(current.channels.email && current.channels.whatsapp)
-  assert.deepEqual(current.surfaces.quick, ['sms', 'whatsapp', 'phone'])
+  assert.deepEqual(current.surfaces.quick, ['sms', 'whatsapp', 'phone', 'email'])
   assert.deepEqual(current.surfaces.header, ['email', 'sms', 'phone'])
 
   value.crisp.enabled = true
@@ -346,7 +347,7 @@ test('disabled legacy pool is preserved privately, only approved SMS primary is 
   const { current, old } = await publicBodies()
   assert.equal(current.channels.sms, undefined)
   assert.equal(current.channels.whatsapp, undefined)
-  assert.deepEqual(current.surfaces.quick, ['live_chat','phone'])
+  assert.deepEqual(current.surfaces.quick, ['live_chat','phone','email'])
   assert.deepEqual(old.sms_rotation, off)
   assert.doesNotMatch(JSON.stringify({ current, old }), /447911123456|929|16173097363/)
 })

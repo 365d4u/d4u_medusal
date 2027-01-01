@@ -88,7 +88,7 @@ export const DEFAULT_CONTACT_CHANNELS_SETTINGS: ContactChannelsPrivateSettings =
   schema_version: 1,
   crisp: { enabled: false },
   sms: {
-    visible: true, public_label: 'iMessage / SMS',
+    visible: true, public_label: 'iMessage',
     pool: { enabled: false, cookie_days: 30, numbers: [{ ...PRIMARY_SMS_CONTACT, enabled: true }] },
   },
   whatsapp: {
@@ -107,7 +107,7 @@ export const DEFAULT_CONTACT_CHANNELS_SETTINGS: ContactChannelsPrivateSettings =
   },
   surfaces: {
     floating_enabled: true,
-    quick: ['live_chat', 'sms', 'whatsapp', 'phone'],
+    quick: ['live_chat', 'sms', 'whatsapp', 'phone', 'email'],
     header: ['email', 'sms', 'phone'],
     footer_social: [...CONTACT_SURFACE_CHANNELS.footer_social],
     contact: [...CONTACT_SURFACE_CHANNELS.contact],

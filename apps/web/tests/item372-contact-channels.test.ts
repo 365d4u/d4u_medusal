@@ -128,13 +128,13 @@ describe('Item 372 Unit: Public Validator, Unified BFF, Dual Sticky Pools & Sour
     assert.equal(parsedFailClosed.surfaces.quick.includes('live_chat'), false)
     assert.equal(parsedFailClosed.surfaces.contact.includes('live_chat'), false)
 
-    // Item 419: Fallback/default surfaces keep quick.email and header.whatsapp OFF, while parser accepts both when opted in
+    // Default/fallback surfaces now enable quick.email while keeping header.whatsapp opt-in
     assert.deepEqual(CONTACT_SURFACE_CHANNELS.quick, ['live_chat', 'sms', 'whatsapp', 'phone', 'email'])
     assert.deepEqual(CONTACT_SURFACE_CHANNELS.header, ['email', 'sms', 'phone', 'whatsapp'])
     const fallback = buildFallbackContactChannelsResponse()
-    assert.deepEqual(fallback.surfaces.quick, ['sms', 'whatsapp', 'phone'])
+    assert.deepEqual(fallback.surfaces.quick, ['sms', 'whatsapp', 'phone', 'email'])
     assert.deepEqual(fallback.surfaces.header, ['email', 'sms', 'phone'])
-    assert.deepEqual(DEFAULT_CONTACT_CHANNELS_VIEW.surfaces.quick, ['sms', 'whatsapp', 'phone'])
+    assert.deepEqual(DEFAULT_CONTACT_CHANNELS_VIEW.surfaces.quick, ['sms', 'whatsapp', 'phone', 'email'])
     assert.deepEqual(DEFAULT_CONTACT_CHANNELS_VIEW.surfaces.header, ['email', 'sms', 'phone'])
 
     const optedInPublic = makePublicSettings({
@@ -729,7 +729,7 @@ describe('Item 372 E2E: Production Storefront Unified Contact Channels, Dual Sti
       (href) => Boolean(document.querySelector(`main a[href="${href}"]`)),
       expectedWaHref
     )
-    assert.ok(await page.locator('main a[href="sms:+12125550111"]').count() >= 1)
+    assert.ok(await page.locator('main a[href="imessage:+12125550111"]').count() >= 1)
     assert.ok(await page.locator('main a[href="https://www.instagram.com/365d4u_live/"]').count() >= 1)
 
     // Single fetch per mount cycle: ONLY /shop/api/contact-channels (0 runtime-config, 0 sms-rotation)
@@ -805,7 +805,7 @@ describe('Item 372 E2E: Production Storefront Unified Contact Channels, Dual Sti
     })
     await mobilePage.goto('/contact', { waitUntil: 'networkidle' })
     const initialSmsHref = await mobilePage.locator('[data-testid="contact-page-card-sms"]').getAttribute('href')
-    assert.ok(initialSmsHref === 'sms:+19298727151' || initialSmsHref === 'sms:+12125550111')
+    assert.ok(initialSmsHref === 'imessage:+19298727151' || initialSmsHref === 'imessage:+12125550111')
     // Revalidate on same document with blocked cookies -> in-memory pin preserves exact same SMS number!
     await mobilePage.evaluate(() => window.dispatchEvent(new Event('focus')))
     await mobilePage.waitForTimeout(200)
@@ -1222,7 +1222,7 @@ describe('Item 372 E2E: Production Storefront Unified Contact Channels, Dual Sti
       'header_footer'
     )
     await expectSingleContact(
-      () => page.locator('header a[href="sms:+12125550111"]').click(),
+      () => page.locator('header a[href="imessage:+12125550111"]').click(),
       'sms',
       'header_footer'
     )
@@ -1325,7 +1325,7 @@ describe('Item 372 E2E: Production Storefront Unified Contact Channels, Dual Sti
       'header_footer'
     )
     await expectSingleContact(
-      () => page.locator('a[aria-label="SMS"][href="sms:+12125550111"]').click(),
+      () => page.locator('a[aria-label="SMS"][href="imessage:+12125550111"]').click(),
       'sms',
       'header_footer'
     )

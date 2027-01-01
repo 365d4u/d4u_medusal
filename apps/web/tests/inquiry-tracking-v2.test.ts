@@ -158,6 +158,12 @@ describe('Item 951 Stage 2: Contact target classification & StatementVideo / Tra
       channel: 'sms',
       target_type: 'direct_chat',
     })
+    assert.deepEqual(classifyContactLinkTarget({ href: 'imessage:+19298727151' }), {
+      event_name: 'inquiry_click',
+      action: 'click',
+      channel: 'sms',
+      target_type: 'direct_chat',
+    })
     assert.deepEqual(classifyContactLinkTarget({ href: 'https://wa.me/16173097363' }), {
       event_name: 'inquiry_click',
       action: 'click',
