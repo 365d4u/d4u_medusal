@@ -310,7 +310,7 @@ test('test send and retry are limited to known failures with safe inputs', async
   const dry = await http(admin.sendTest, 'POST', path, body)
   assert.equal(dry.status, 'dry_run')
   const failed = await http(admin.sendTest, 'POST', path, { ...body, dry_run: false })
-  assert.equal(failed.error_code, 'smtp_rejected')
+  assert.equal(failed.error_code, 'smtp_not_configured')
   const auth = await http(admin.sendTest, 'POST', path, {
     ...body,
     template_key: 'account_auth_code',
@@ -328,6 +328,12 @@ test('test send and retry are limited to known failures with safe inputs', async
     channel: 'email',
   })
   assert.equal(CommsLogs.parse(result).count, 4)
+  await db.query(`UPDATE d4u_comms_delivery_log SET error_message=$2,error_code=$2,recipient_masked=$2 WHERE id=$1`,
+    [failed.id, body.recipient])
+  const sanitized = await http(admin.deliveryLogs, 'GET', 'logs', {}, {}, ['email-log'], 200, { q: failed.id })
+  assert.equal(sanitized.logs[0].error_code, 'smtp_failed')
+  assert.equal(sanitized.logs[0].error_message, null)
+  assert.ok(!JSON.stringify(sanitized).includes(body.recipient))
   assert.ok(!JSON.stringify(result).includes(body.recipient))
   assert.ok((await http(admin.overview, 'GET', 'overview')).stats_7d.length)
 })
@@ -355,6 +361,11 @@ test('GET /logs merges legacy d4u_content_record email logs with masking and ded
   assert.equal(parsedPaid.count, 1)
   assert.equal(parsedPaid.logs[0].template_key, 'customer_processing_order')
   assert.equal(parsedPaid.logs[0].status, 'delivered')
+  await db.query(`UPDATE d4u_content_record SET payload=payload||$1::jsonb WHERE id='legacy_paid_1'`,
+    [{state:'failed',smtp_error:{code:'ESOCKET',command:'CONN',response:'private@example.test'}}])
+  const failure = await http(admin.deliveryLogs, 'GET', 'logs', {}, {}, ['email-log'], 200, { q: '7789' })
+  assert.equal(CommsLogs.parse(failure).logs[0].error_code, 'smtp_connect_jitter')
+  assert.doesNotMatch(JSON.stringify(failure), /private|ESOCKET|CONN/)
 })
 test('all nine live email send paths, default routing, per-scene overrides, disabling and isolated log failures', async (t) => {
   const messages = []

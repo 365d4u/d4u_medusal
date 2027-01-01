@@ -107,6 +107,33 @@ test('Queue configuration rejects legacy routing before connecting or claiming a
   assert.throws(() => customAmqpSender({ ...env, CUSTOM_ORDER_AMQP_URL: 'http://mq.test' }), /AMQPS/)
 })
 
+test('custom receipts use the mail retry budget and suppress ambiguous deliveries',async t=>{
+  const { pg,rt,draft,pay }=await fixture()
+  t.after(()=>pg.close())
+  const order=await draft({})
+  await pay(order.id,12345,'receipt')
+  await receiptOwners(pg)
+  let calls=0
+  const settings={env:{...env,CUSTOM_ORDER_AMQP_URL:''},createTransport:()=>({
+    use(){},close(){},async sendMail(){calls++;throw {code:'ESOCKET',command:'CONN'}},
+  })}
+  for (const seconds of [15,60,300,900,null]) {
+    await pg.exec("UPDATE d4u_custom_outbox_event SET next_retry_at=now() WHERE delivery_channel='customer_email'")
+    await dispatchPendingCustomOutboxEvents(rt,settings)
+    const [m]=(await pg.query<Row>("SELECT * FROM d4u_custom_outbox_event WHERE delivery_channel='customer_email'")).rows
+    assert.equal(m.status,seconds ? 'pending' : 'dead_letter')
+    if (seconds) assert.equal(+m.next_retry_at - +m.updated_at,seconds*1000)
+  }
+  assert.equal(calls,5)
+  await pg.exec("UPDATE d4u_custom_outbox_event SET status='pending',attempts=0 WHERE delivery_channel='customer_email'")
+  await dispatchPendingCustomOutboxEvents(rt,{...settings,createTransport:()=>({
+    close(){},async sendMail(){throw {code:'ESOCKET',command:'CONN'}},
+  })})
+  const [m]=(await pg.query<Row>("SELECT * FROM d4u_custom_outbox_event WHERE delivery_channel='customer_email'")).rows
+  assert.equal(m.status,'suppressed')
+  assert.equal(m.last_error,'SMTP_UNCONFIRMED')
+})
+
 test('Committed payment snapshots send escaped customer mail once and isolate failed MQ, failed webhook and admin replay', async t => {
   const { pg, rt, draft, pay } = await fixture()
   t.after(() => pg.close())
@@ -197,7 +224,7 @@ test('Card rollback creates no deliveries; a settled card produces one email wit
   await pg.query("UPDATE d4u_custom_outbox_event SET payload_json=payload_json-'paid_at' WHERE id=$1", [emails[0].id])
   const getEmail = async () => (await pg.query<Row>('SELECT * FROM d4u_custom_outbox_event WHERE id=$1', [emails[0].id])).rows[0]
   await pg.query('UPDATE d4u_custom_outbox_event SET max_attempts=1 WHERE id=$1', [emails[0].id])
-  const failure = { createTransport: () => ({ async sendMail() { return { accepted: [] } }, close() {} }) }
+  const failure = { createTransport: () => ({ async sendMail(mail:Row) { return { accepted: [], rejected: [mail.to.address] } }, close() {} }) }
   const disabled = { ...env, CUSTOM_ORDER_AMQP_QUEUE: '', CUSTOM_ORDER_EMAIL_ENABLED: 'false' }
   assert.equal(await dispatchPendingCustomOutboxEvents(rt, { env: disabled, ...failure }), 0)
   assert.equal(await dispatchPendingCustomOutboxEvents(rt, { env: { ...env, PAID_SMTP_USER: '', CUSTOM_ORDER_AMQP_QUEUE: '' }, ...failure }), 0)

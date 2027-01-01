@@ -32,6 +32,7 @@ import {
   parseAllowedLinkHosts,
   resolveLogRouteBadge,
   resolveSmsTestRoutePreview,
+  translateDeliveryErrorCode,
   translateTemplateName,
   type CommsDeliveryLogEntry,
   type InternalRecipientsRead,
@@ -575,6 +576,27 @@ test('SMS local preview & compliance detects GSM-7 vs UCS-2 segments, embedded p
     'sms_order_shipped'
   )
   assert.equal(missingTrack.missingTrackingUrl, true)
+})
+
+test('Email delivery reasons use business language for current and historical codes', () => {
+  for (const [code, reason] of Object.entries({
+    smtp_connect_jitter: '网络连接中断',
+    smtp_connect_timeout: '邮件服务响应超时',
+    smtp_temp_rejected: '邮件服务商暂时繁忙',
+    smtp_rejected_550: '拒收或已达到发信限额',
+    smtp_auth_failed: '发信邮箱认证异常',
+    smtp_not_configured: '发信通道尚未配置',
+    smtp_failed: '发信未完成',
+    DELIVERY_FAILED: '发信未完成',
+    smtp_unconfirmed: '请先核对发信记录',
+  })) {
+    const zh = translateDeliveryErrorCode(code, 'zh-CN')!
+    assert.ok(zh.includes(reason), zh)
+    assert.doesNotMatch(zh, /[A-Za-z_]|将自动重试/)
+    assert.doesNotMatch(translateDeliveryErrorCode(code, 'en')!, /smtp_|DELIVERY_FAILED/)
+  }
+  assert.equal(translateDeliveryErrorCode(null, 'zh-CN'), null)
+  assert.doesNotMatch(translateDeliveryErrorCode('ESOCKET private@example.test', 'zh-CN')!, /ESOCKET|private/)
 })
 
 test('Read-only local email preview & error formatting work cleanly in ZH and EN', () => {

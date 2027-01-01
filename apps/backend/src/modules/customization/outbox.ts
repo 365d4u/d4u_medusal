@@ -3,7 +3,8 @@ import { feishuSender } from '../../adapters/custom-outbox-feishu'
 import { safeRoutingPayload } from './crm'
 import { authoritativeOrder, internalAccess } from './order-authority'
 import { reviewNotification } from '../../lib/notification-scan'
-import { SmtpUnknown } from '../../lib/mail-outbox'
+import { mailAttemptLimit, mailCode, mailRetrySeconds } from '../../lib/mail-retry'
+import { smtpFailure, SmtpUnknown } from '../../lib/mail-outbox'
 import { createHmac, randomUUID } from 'node:crypto'
 import type { CustomDomainEventSink } from '../../adapters/medusa-customization-acl'
 import { customAmqpSender, amqpEvent } from '../../adapters/custom-outbox-amqp'
@@ -198,6 +199,14 @@ async function dispatchChannel(rt: DeliveryRuntime, channel: Target, limit: numb
   })
   await Promise.all(events.map(async event => {
     let error: string | null
+    let delay: number | null = Math.min(3600, 10 * 2 ** Math.min(event.attempts - 1, 9))
+    if (channel==='customer_email' && event.attempts>mailAttemptLimit) {
+      // Older receipts used the generic eight-attempt outbox budget.
+      await rt.transaction(tx=>tx.query(`UPDATE d4u_custom_outbox_event SET status='dead_letter',
+        attempts=attempts-1, locked_at=NULL,lock_token=NULL,updated_at=now()
+        WHERE id=$1 AND status='processing' AND lock_token=$2`,[event.id,token]))
+      return
+    }
     try {
       if (since!==null && channel==='customer_email' && event.payload_json && !event.payload_json.paid_at)
         event.payload_json=await receiptForDelivery(rt.reader,event)
@@ -215,15 +224,25 @@ async function dispatchChannel(rt: DeliveryRuntime, channel: Target, limit: numb
       const safeCodes = ['AMQP_UNROUTABLE','SMTP_INVALID_RECIPIENT','SMTP_RECIPIENT_REJECTED']
       error = cause instanceof SmtpUnknown ? 'SMTP_UNCONFIRMED'
         : cause instanceof Error && safeCodes.includes(cause.message) ? cause.message : 'DELIVERY_UNCONFIRMED'
+      if (channel==='customer_email') {
+        const failure=smtpFailure(cause)
+        const code=mailCode(failure?.smtp_error ?? {})
+        delay=mailRetrySeconds(code,event.attempts)
+        if (failure?.state==='rejected' && code!=='smtp_rejected_550') error=code
+      }
     }
-    await rt.transaction(tx => tx.query(`UPDATE d4u_custom_outbox_event SET
+    await rt.transaction(async tx => {
+      const {rows}=await tx.query(`UPDATE d4u_custom_outbox_event SET
       status=CASE WHEN $3::text IS NULL THEN 'delivered'
         WHEN $3='SMTP_UNCONFIRMED' OR starts_with($3,'SUPPRESS_') THEN 'suppressed'
-        WHEN $3 IN ('INVALID_OUTBOX_PAYLOAD','SMTP_INVALID_RECIPIENT') OR attempts >= max_attempts THEN 'dead_letter'
+        WHEN $3 IN ('INVALID_OUTBOX_PAYLOAD','SMTP_INVALID_RECIPIENT') OR attempts >= max_attempts OR $4::int IS NULL THEN 'dead_letter'
         ELSE 'pending' END,
       delivered_at=CASE WHEN $3::text IS NULL THEN now() END, last_error=$3, locked_at=NULL, lock_token=NULL,
-      next_retry_at=now()+$4::int * interval '1 second', updated_at=now()
-      WHERE id=$1 AND status='processing' AND lock_token=$2`, [event.id, token, error, Math.min(3600, 10 * 2 ** Math.min(event.attempts - 1, 9))]))
+      next_retry_at=now()+coalesce($4::int,0) * interval '1 second', updated_at=now()
+      WHERE id=$1 AND status='processing' AND lock_token=$2 RETURNING status,next_retry_at`, [event.id, token, error, delay])
+      if (channel==='customer_email' && rows[0]?.status==='pending')
+        await queueCustom(tx,event.id,channel,rows[0].next_retry_at)
+    })
   }))
   return events.length
 }

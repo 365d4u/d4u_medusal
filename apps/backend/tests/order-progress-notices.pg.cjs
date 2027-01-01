@@ -467,7 +467,25 @@ test('PG17 IAM order notice API, Graphile delivery and progress queue',async t=>
     const {medusa_customer_id,...item}=input
     const sent=await request(base,{...item,request_id:'track',send_email:true,send_live_chat:false})
     assert.equal((await pending()).status,'pending')
-    await dispatchStageMail(db,{outboxId:sent.email_delivery.id},submit)
+    const outboxId=sent.email_delivery.id
+    const {sendMail}=require('../src/lib/mail-outbox')
+    for (const seconds of [15,60,300,900]) {
+      const start=Date.now()
+      await dispatchStageMail(db,{outboxId},(mail,to)=>sendMail({use(){},async sendMail(){
+        throw {code:'ESOCKET',command:'CONN'}
+      }},mail,to))
+      const [attempt]=await sql(`SELECT o.status,o.next_retry_at,j.run_at,l.error_code,l.error_message
+        FROM d4u_stage_notice_email_outbox o JOIN d4u_comms_delivery_log l ON l.id=o.delivery_log_id
+        JOIN graphile_worker.jobs j ON j.key='stage_notice_email_dispatch:'||o.id WHERE o.id=$1`,[outboxId])
+      assert.equal(attempt.status,'queued')
+      assert.equal(attempt.error_code,'smtp_connect_jitter')
+      assert.equal(attempt.error_message,null)
+      assert.ok(+attempt.next_retry_at>=start+seconds*1000 && +attempt.next_retry_at<=Date.now()+seconds*1000)
+      assert.equal(+attempt.run_at,+attempt.next_retry_at)
+      assert.equal((await pending()).status,'pending')
+      await sql('UPDATE d4u_stage_notice_email_outbox SET next_retry_at=now() WHERE id=$1',[outboxId])
+    }
+    await dispatchStageMail(db,{outboxId},submit)
     assert.equal((await pending()).status,'notified')
     assert.match(results.at(-1).mail.text,/View Order Progress/)
     assert.ok(results.at(-1).mail.text.includes(links.get(calls.at(-1).idempotency_key).short_url))

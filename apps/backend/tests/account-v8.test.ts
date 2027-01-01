@@ -10,6 +10,7 @@ import { PGlite } from '@electric-sql/pglite'
 import { initializeCustomizationSchema } from '../src/modules/customization/schema-v1'
 import nodemailer, { type SMTPTransportOptions } from 'nodemailer'
 import { accountMailer, resetAccountEmailTransporterForTests } from '../src/adapters/account-email'
+import { AccountMailFailure } from '../src/modules/customer-account/errors'
 import { issueOtp } from '../src/modules/customer-account/otp'
 import { decode } from 'jsonwebtoken'
 import { accountFixture } from './account-fixture'
@@ -171,6 +172,24 @@ test('MFA blocks a verified reset before consuming the challenge, updating crede
   await service.refresh({refresh_token:original.refresh_token})
   await service.login({email,password:'Original123'})
   await service.reset({email,code,new_password:'Updated123'})
+})
+
+test('reset retries respect the OTP lifetime and never retry auth failure or missing acknowledgement',async t=>{
+  const { f,pg,row,queueReset } = await setup(t)
+  const { email } = f.users[0]
+  for (const reason of ['smtp_connect_timeout','smtp_auth_failed',null] as const) {
+    const service=accountService({...f.deps,mailer:()=>async()=>{ throw new AccountMailFailure(reason) }})
+    await pg.query("UPDATE d4u_customer_auth_otp SET created_at=now()-interval '2 minutes' WHERE purpose='password_reset'")
+    const {id}=await queueReset(email)
+    for (const seconds of reason==='smtp_connect_timeout' ? [15,60,300,null] : [null]) {
+      await pg.query('UPDATE d4u_customer_auth_mail_outbox SET next_retry_at=now() WHERE id=$1',[id])
+      assert.equal(await service.drainAuthMailOutbox(),1)
+      const m=await row('SELECT * FROM d4u_customer_auth_mail_outbox WHERE id=$1',[id])
+      assert.equal(m.status,seconds ? 'pending' : 'failed')
+      if (seconds) assert.equal(+m.next_retry_at - +m.updated_at,seconds*1000)
+      else assert.equal(m.payload_ciphertext,null)
+    }
+  }
 })
 
 test('durable outbox delivers outside checked-out connections, fences retries and erases terminal ciphertext',async t=>{

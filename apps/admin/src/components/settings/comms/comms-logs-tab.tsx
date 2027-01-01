@@ -542,7 +542,7 @@ export function CommsLogsTab({ canManage, refreshTick, onMutated }: CommsLogsTab
                                 )}
                             </div>
                             {friendlyError && (
-                              <div className="max-w-xs text-[11px] text-red-700 dark:text-red-400">
+                              <div className="max-w-xs whitespace-normal text-[11px] text-red-700 dark:text-red-400">
                                 {friendlyError}
                               </div>
                             )}

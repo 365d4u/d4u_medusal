@@ -474,10 +474,27 @@ export function formatCommsError(err: unknown, locale: AdminLocale): string {
         return isEn
           ? 'SMS carrier gateway is temporarily unavailable. Please try again shortly.'
           : '短信服务通道暂时不可用，请稍后重试。'
+      case 'smtp_connect_jitter':
+        return isEn ? 'Network connection interrupted. Check later delivery records.' : '网络连接中断，请留意后续发送记录。'
+      case 'smtp_connect_timeout':
+        return isEn ? 'Mail service timed out. Check later delivery records.' : '邮件服务响应超时，请留意后续发送记录。'
+      case 'smtp_temp_rejected':
+        return isEn ? 'Mail service temporarily busy. Check later delivery records.' : '邮件服务商暂时繁忙，请留意后续发送记录。'
+      case 'smtp_rejected_550':
+        return isEn ? 'Mail refused or sending limit reached.' : '邮件服务商拒收或已达到发信限额。'
+      case 'smtp_auth_failed':
+        return isEn ? 'Sender verification failed. Contact technical support.' : '发信邮箱认证异常，请联系技术人员排查。'
+      case 'smtp_not_configured':
+        return isEn ? 'Mail service is not set up yet.' : '发信通道尚未配置。'
+      case 'smtp_failed':
+      case 'DELIVERY_FAILED':
+        return isEn ? 'Email not sent. Check later delivery records for retries.' : '发信未完成，请稍后查看重试结果。'
       case 'smtp_rejected':
         return isEn
           ? 'The mail server rejected this delivery. Check the recipient address and mail settings.'
           : '发信服务器拒收了该邮件，请检查收件邮箱或发信配置。'
+      case 'SMTP_UNCONFIRMED':
+      case 'LEASE_EXPIRED':
       case 'smtp_unconfirmed':
         return isEn
           ? 'Mail delivery status could not be confirmed. Check mail server logs before resending.'

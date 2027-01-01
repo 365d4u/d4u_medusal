@@ -12,9 +12,9 @@ export const paidId = /^paid_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-
 export const paidPriority = (channel: string) =>
   channel==='customer_email' || channel==='queue' ? PRIORITY_CRITICAL : PRIORITY_HIGH
 
-async function queue(tx: PoolClient, id: string, channel: string) {
+export async function queuePaid(tx: PoolClient, id: string, channel: string, runAt?: Date) {
   await enqueueWebsiteJob(tx,PAID_TASK,{record_id:id},{
-    jobKey:'paid_notification:'+id,priority:paidPriority(channel),maxAttempts:3,
+    runAt,jobKey:'paid_notification:'+id,priority:paidPriority(channel),maxAttempts:3,
   })
 }
 
@@ -31,7 +31,7 @@ export async function savePaidRecord(db: Connection,key: string,envelope: Row) {
     return
   }
   await websiteTransaction(db,async tx=>{
-    if ((await insert(tx)).rows.length) await queue(tx,id,envelope.channel)
+    if ((await insert(tx)).rows.length) await queuePaid(tx,id,envelope.channel)
   })
 }
 
@@ -65,6 +65,6 @@ export async function repairPaidJobs(pool: Pool,environment: string) {
         AND NOT EXISTS (SELECT 1 FROM graphile_worker.jobs j WHERE j.key='paid_notification:'||r.id
           AND (j.locked_at IS NOT NULL OR j.attempts<j.max_attempts))
       ORDER BY r.created_at,r.id LIMIT 25 FOR UPDATE OF r SKIP LOCKED`,[prefix,paidId.source])
-    for (const row of rows) await queue(tx,row.id,row.channel)
+    for (const row of rows) await queuePaid(tx,row.id,row.channel)
   })
 }

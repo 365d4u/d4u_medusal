@@ -259,6 +259,6 @@ test('Custom mail validates the recipient before opening a transport and closes 
   const send = customEmailSender(env, create)!
   await assert.rejects(send('example', { ...receipt, recipient: 'bad\ncc:bad@example.test' }), /SMTP_INVALID_RECIPIENT/)
   assert.equal(create.mock.callCount(), 0)
-  await assert.rejects(send('example', receipt), /SMTP_RECIPIENT_REJECTED/)
+  await assert.rejects(send('example', receipt), /SMTP did not accept the notification recipient/)
   assert.equal(close.mock.callCount(), 1)
 })

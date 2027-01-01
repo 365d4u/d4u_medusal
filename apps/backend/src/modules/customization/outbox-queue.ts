@@ -13,11 +13,11 @@ export const deliveryId=new RegExp('^odel_'+uuid+'$')
 
 // Use the existing transaction connection, including the Medusa adapter's
 // bound query wrapper. Never check out a second client from the pool.
-export async function queueCustom(tx:Connection,id:string,channel:string) {
+export async function queueCustom(tx:Connection,id:string,channel:string,runAt?:Date) {
   if (!graphileCustom()) return
   if (!customId.test(id)) throw new Error('Invalid custom outbox ID')
   await enqueueWebsiteJob(tx,CUSTOM_TASK,{event_id:id},{
-    jobKey:'custom_outbox:'+id,maxAttempts:3,
+    runAt,jobKey:'custom_outbox:'+id,maxAttempts:3,
     priority:channel==='customer_email'?PRIORITY_CRITICAL:PRIORITY_HIGH,
   })
 }

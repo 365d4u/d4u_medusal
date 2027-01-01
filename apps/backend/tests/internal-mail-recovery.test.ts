@@ -133,7 +133,7 @@ test('redacted SMTP diagnostics persist; missing ACK and expired send never retr
   await assert.rejects(sendMail({sendMail:async()=>{throw {accepted:['a@test.com'],responseCode:451}}} as any,{},'a@test.com'),SmtpUnknown)
 })
 
-test('only one retry after an hour, including jobs scheduled under the earlier policy; queue keeps its own backoff',async t=>{
+test('transient rejection retries four times, honors next_at and keeps relay backoff separate',async t=>{
   const {pg,get}=await setup(t)
   const calls:Record<string,number>={email:0,queue:0}
   const drain=()=>drainMailOutbox(pg,{prefix:'paid-notification',environment:'test',verify:async()=>null,deliver:async p=>{
@@ -141,27 +141,28 @@ test('only one retry after an hour, including jobs scheduled under the earlier p
     if (p.channel==='queue') throw Error('queue failed')
     return sendMail({sendMail:async()=>{throw {responseCode:451,command:'RCPT TO'}}} as any,{},p.email)
   }})
-  const started=Date.now()
+  for (const [index,seconds] of [15,60,300,900,null].entries()) {
+    const started=Date.now()
+    await drain()
+    const record=await get()
+    assert.equal(record.attempts,index+1)
+    assert.equal(record.state,seconds ? 'retry' : 'failed')
+    if (seconds) assert.ok(Date.parse(record.next_at)>=started+seconds*1000 && Date.parse(record.next_at)<=Date.now()+seconds*1000)
+    else assert.equal(record.next_at,null)
+    await drain()
+    assert.equal(calls.email,index+1)
+    assert.equal(calls.queue,index+1)
+    await pg.exec(`UPDATE d4u_content_record SET payload=payload||jsonb_build_object('next_at',now()-interval '1 second')
+      WHERE key LIKE 'paid-notification:%'`)
+  }
   await drain()
-  const first=await get()
-  assert.equal(first.state,'retry')
-  assert.ok(Date.parse(first.next_at)>=started+3600000 && Date.parse(first.next_at)<=Date.now()+3600000)
-  const due=(minutes:number)=>pg.query(`UPDATE d4u_content_record SET updated_at=now()-$1::int*interval '1 minute',
-    payload=payload||jsonb_build_object('next_at',now()-interval '1 second') WHERE key LIKE 'paid-notification:%'`,[minutes])
-  await due(59);await drain()
-  assert.deepEqual(calls,{email:1,queue:2})
-  await due(61);await drain()
-  assert.deepEqual(calls,{email:2,queue:3})
-  assert.equal((await get()).state,'failed')
-  assert.equal((await get()).attempts,2)
-  assert.equal((await get()).next_at,null)
-  await due(120);await drain()
-  assert.equal(calls.email,2)
-  await pg.exec(`UPDATE d4u_content_record SET payload=payload||'{"state":"retry","attempts":3}' WHERE payload->>'channel'='email'`)
+  assert.deepEqual(calls,{email:5,queue:6})
+  // A stale job cannot force another send after exhaustion.
+  await pg.exec(`UPDATE d4u_content_record SET payload=payload||'{"state":"retry"}' WHERE payload->>'channel'='email'`)
   await drain()
-  assert.equal(calls.email,2)
+  assert.equal(calls.email,5)
   assert.equal((await get()).state,'failed')
-  assert.equal((await get()).attempts,3)
+  assert.equal((await get()).attempts,5)
 })
 
 test('only a verified missing internal payment can be claimed once; no queue or customer job is touched',async t=>{

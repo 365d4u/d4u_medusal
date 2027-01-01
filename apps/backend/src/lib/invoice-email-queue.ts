@@ -11,16 +11,16 @@ export const graphileInvoice = () => process.env.INVOICE_EMAIL_DELIVERY_ENGINE==
 const missingJob = `NOT EXISTS (SELECT 1 FROM graphile_worker.jobs j
   WHERE j.key='invoice_email:'||r.id AND (j.locked_at IS NOT NULL OR j.attempts<j.max_attempts))`
 
-async function queue(tx: PoolClient, id: string) {
+export async function queueInvoice(tx: PoolClient, id: string, runAt?: Date) {
   await enqueueWebsiteJob(tx,INVOICE_TASK,{record_id:id},{
-    priority:PRIORITY_HIGH,jobKey:'invoice_email:'+id,queueName:'invoice_email',maxAttempts:3,
+    runAt,priority:PRIORITY_HIGH,jobKey:'invoice_email:'+id,queueName:'invoice_email',maxAttempts:3,
   })
 }
 
 export async function queueInvoiceRecord(tx: PoolClient,id: string) {
   const result = await tx.query(`SELECT 1 FROM d4u_content_record r WHERE r.id=$1
     AND r.payload->>'state' IN ('pending','retry') AND ${missingJob}`,[id])
-  if (result.rowCount) await queue(tx,id)
+  if (result.rowCount) await queueInvoice(tx,id)
 }
 
 // SMTP retries belong to the ledger. Also recover expired leases through
@@ -33,6 +33,6 @@ export function repairInvoiceJobs(pool: Pool,environment: string) {
         AND r.payload->>'state' IN ('pending','retry','sending')
         AND ${mailDueSql} AND ${missingJob}
       ORDER BY r.created_at,r.id LIMIT 25 FOR UPDATE OF r SKIP LOCKED`,['invoice-mail:'+environment+':'])
-    for (const row of rows) await queue(tx,row.id)
+    for (const row of rows) await queueInvoice(tx,row.id)
   })
 }

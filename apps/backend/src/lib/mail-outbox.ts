@@ -1,17 +1,16 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { Readable } from 'node:stream'
 import type { Transporter } from 'nodemailer'
+import type { PoolClient } from 'pg'
 import type { Connection, Row } from '../modules/customization/store'
 import { validInvoiceEmail } from './invoice-note'
 import { websiteTransaction } from '../worker/enqueue'
 import { Quarantine, reviewNotification } from './notification-scan'
 import { paidSmtpSettings } from './paid-smtp'
-
-const mailAttemptLimit=2
-const mailRetryMs=60*60*1000
+import { mailAttemptLimit, mailCode, mailRetrySeconds } from './mail-retry'
 
 const codes=new Set(['EAUTH','EDNS','ECONNECTION','ETIMEDOUT','ESOCKET','ECONNRESET','ECONNREFUSED',
-  'EPIPE','EENVELOPE','EMESSAGE','ETLS','EPROTOCOL','EABORT','EAI_AGAIN','ENOTFOUND'])
+  'EPIPE','EENVELOPE','EMESSAGE','ETLS','EPROTOCOL','EABORT','EAI_AGAIN','ENOTFOUND','CONNECT_TIMEOUT','SOCKET_TIMEOUT','SMTP_NOT_SUBMITTED','SMTP_RECIPIENT_REJECTED'])
 const commands=new Set(['CONN','EHLO','HELO','STARTTLS','AUTH','AUTH LOGIN','AUTH PLAIN','MAIL FROM','RCPT TO','DATA','QUIT'])
 const timeouts=new Set(['CONNECT_TIMEOUT','GREETING_TIMEOUT','SOCKET_TIMEOUT','UPGRADE_TIMEOUT'])
 // Never serialize the exception, SMTP response, envelope or command arguments.
@@ -48,11 +47,12 @@ export async function sendMail(transport:Transporter,mail:Row,recipient:string) 
     const rejected=info.response_code!==null && info.response_code>=400 && info.command!=='QUIT' &&
       (info.body_read!==true || info.command==='DATA')
     const beforeData=info.body_read===false && !error?.response && !error?.responseCode &&
-      (!error?.command || info.command==='CONN') && ['ECONNECTION','ETIMEDOUT','ECONNRESET','EPIPE','ESOCKET','ECONNREFUSED'].includes(info.code)
+      (!error?.command || info.command==='CONN') && ['smtp_connect_jitter','smtp_connect_timeout'].includes(mailCode(info))
     if (!error?.accepted?.length) {
       if (beforeData || (info.body_read!==true && ['EAUTH','EDNS'].includes(info.code)))
         throw new SmtpRejected(info,'SMTP_NOT_SUBMITTED')
-      if (rejected) throw new SmtpRejected(info)
+      if (rejected || (info.body_read===false && !error?.responseCode &&
+          ['EENVELOPE','SMTP_RECIPIENT_REJECTED'].includes(info.code))) throw new SmtpRejected(info)
     }
     throw new SmtpUnknown('SMTP_UNCONFIRMED',info)
   }
@@ -68,6 +68,12 @@ export async function sendMail(transport:Transporter,mail:Row,recipient:string) 
 export function smtpFailure(error:unknown) {
   if (error instanceof SmtpUnknown) return {state:'uncertain',last_error:'SMTP_UNCONFIRMED',smtp_error:error.detail}
   if (error instanceof SmtpRejected) return {state:'rejected',last_error:error.message,smtp_error:error.detail}
+}
+
+export function smtpLogCode(error: unknown) {
+  const failure = smtpFailure(error)
+  if (!failure) return 'smtp_failed'
+  return failure.state === 'uncertain' ? 'smtp_unconfirmed' : mailCode(failure.smtp_error)
 }
 
 export async function sendOutboxMail(mail:Row,recipient:string) {
@@ -87,16 +93,15 @@ interface Options {
   environment:string
   invoice?:string
   recordId?:string
+  scheduleRetry?:(tx:PoolClient,id:string,channel:string,runAt:Date)=>Promise<void>
   verify:(payload:Row)=>Promise<string|null>
   deliver:(payload:Row)=>Promise<unknown>
   logger?:{warn(message:string):void}
 }
 
 // Shared by claim and repair so waiting copies and future retries cannot
-// crowd ready mail out of a bounded sweep. Old retries had a one-minute delay.
-export const mailDueSql = `CASE WHEN r.payload->>'state'='retry' AND r.payload->>'channel'<>'queue'
-    AND r.payload->>'attempts'='1' THEN r.updated_at <= now()-interval '1 hour' ELSE true END
-  AND CASE WHEN pg_input_is_valid(r.payload->>'next_at','timestamptz')
+// crowd ready mail out of a bounded sweep. Respect existing scheduled times.
+export const mailDueSql = `CASE WHEN pg_input_is_valid(r.payload->>'next_at','timestamptz')
     THEN (r.payload->>'next_at')::timestamptz<=now() OR NOT isfinite((r.payload->>'next_at')::timestamptz) ELSE true END
   AND (r.payload->>'channel' IS DISTINCT FROM 'admin_copy' OR p.id IS NULL OR
     p.payload->>'channel' IS DISTINCT FROM 'customer' OR p.payload->>'state' NOT IN ('pending','retry','sending'))`
@@ -135,7 +140,8 @@ export async function drainMailOutbox(db:Connection,options:Options) {
           p.message_id!==createHash('sha256').update(row.key).digest('hex') ||
           (p.channel!=='queue' && (!validInvoiceEmail(p.recipient??p.email??'') || !body?.subject || !body?.html)))
         throw new Quarantine('INVALID_ENVELOPE')
-      if (p.channel!=='queue' && row.attempts>=mailAttemptLimit) {
+      if (p.channel!=='queue' && (row.attempts>=mailAttemptLimit ||
+          (row.previous==='retry' && p.smtp_error && mailRetrySeconds(mailCode(p.smtp_error),row.attempts)===null))) {
         // A legacy retry can already have exhausted the new budget.
         patch={state:'failed',attempts:row.attempts,next_at:null}
       } else {
@@ -153,10 +159,10 @@ export async function drainMailOutbox(db:Connection,options:Options) {
       else if (failure?.state==='uncertain') patch=failure
       else {
         const queue=p.channel==='queue'
-        const exhausted=p.attempts>=(queue?6:mailAttemptLimit)
-        const delay=queue?30000*2**p.attempts:mailRetryMs
-        patch={last_error:'DELIVERY_FAILED',...failure,state:exhausted?'failed':'retry',
-          next_at:exhausted?null:new Date(Date.now()+delay).toISOString()}
+        const delay=queue ? (p.attempts>=6 ? null : 30*2**p.attempts)
+          : mailRetrySeconds(mailCode(failure?.smtp_error ?? {}),p.attempts)
+        patch={last_error:'DELIVERY_FAILED',...failure,state:delay===null?'failed':'retry',
+          next_at:delay===null?null:new Date(Date.now()+delay*1000).toISOString()}
       }
       if (patch.smtp_error) patch.smtp_error={...patch.smtp_error,at:new Date().toISOString(),
         elapsed_ms:Date.now()-started,attempt:row.previous==='sending'?row.attempts:p.attempts}
@@ -173,7 +179,16 @@ export async function drainMailOutbox(db:Connection,options:Options) {
       })
       continue
     }
-    const saved=await save(db)
+    // Publish the next attempt only if this lease won the write. The ledger
+    // remains authoritative if a duplicate job or a repair sweep runs early.
+    const schedule=options.scheduleRetry
+    const saved=schedule && options.recordId && p.channel!=='queue' && patch.state==='retry'
+      ? await websiteTransaction(db,async tx=>{
+          const result=await save(tx)
+          if (result.rows.length) await schedule(tx,row.id,p.channel,new Date(patch.next_at))
+          return result
+        })
+      : await save(db)
     if (saved.rows.length && patch.smtp_error) {
       const number=String(p.order_no??p.invoice_number??'')
       options.logger?.warn(JSON.stringify({event:'smtp_delivery',outbox:options.prefix,state:patch.state,

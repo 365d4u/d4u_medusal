@@ -22,7 +22,7 @@ import { configuredPaymentOptions } from "./payment-connections"
 import type { Pool } from 'pg'
 import type { Connection, Row } from '../modules/customization/store'
 import { websiteTransaction } from '../worker/enqueue'
-import { graphilePaid, paidId, repairPaidJobs, savePaidRecord } from './paid-notifications-queue'
+import { graphilePaid, paidId, queuePaid, repairPaidJobs, savePaidRecord } from './paid-notifications-queue'
 import { workerReaders } from './tracking/worker-readers'
 import { checkoutProducts, verifiedPaidEvent } from './website-order-alert'
 import { CUSTOMER_EMAIL_PROVIDERS, customerEmailCutoff, customerPaidEmailEligible, customerPaidRecipient, customerPaidEmail, customerPaidAttachment } from './customer-paid-email'
@@ -216,7 +216,7 @@ export async function consumePaidNotification(pool:Pool,recordId:string) {
 async function processPaidNotifications(pool:Pool,loadOrder:(id:string)=>Promise<Row>,
   logger?:{warn(message:string):void},recordId?:string) {
   const environment=notificationTargets().environment
-  return drainMailOutbox(pool,{prefix:'paid-notification',environment,logger,recordId,
+  return drainMailOutbox(pool,{prefix:'paid-notification',environment,logger,recordId,scheduleRetry:queuePaid,
     deliver:transmitNotification,verify:async p=>{
       if(p.channel===retryChannel) return prepareCustomerRetry(pool,p)
       if (['klarna_approved_email','klarna_failed_email','afterpay_approved_email','afterpay_failed_email'].includes(p.channel))

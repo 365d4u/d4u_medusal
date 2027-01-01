@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
 import { CommsLogQuery, CommsSmsLogRoute, CommsTestSend, SmsSuppressionQuery } from '../../shared/contracts/comms'
-import { sendOutboxMail, smtpFailure } from '../mail-outbox'
+import { mailCode, safeMailLogCode } from '../mail-retry'
+import { sendOutboxMail, smtpFailure, smtpLogCode } from '../mail-outbox'
 import { websiteTransaction } from '../../worker/enqueue'
 import { readTemplate } from './store'
 import { enqueueSms } from './sms/service'
@@ -15,7 +16,8 @@ const retryable = `status='failed' AND template_key<>'account_auth_code' AND met
  AND (meta_json->>'template_version')::int=coalesce(
    (SELECT version FROM d4u_comms_template t WHERE t.channel=d4u_comms_delivery_log.channel AND t.template_key=d4u_comms_delivery_log.template_key),0)
  AND NOT (meta_json ? 'retry_id') AND (channel='sms' AND error_code IN ('provider_unavailable','provider_not_configured')
- OR channel='email' AND is_test AND error_code='smtp_rejected')`
+ OR channel='email' AND is_test AND error_code IN ('smtp_rejected','smtp_connect_jitter','smtp_connect_timeout',
+   'smtp_temp_rejected','smtp_rejected_550','smtp_auth_failed','smtp_not_configured'))`
 const legacyEmailChannels =
   "('email','on_hold_email','customer_email','customer_installment_failed','klarna_approved_email','klarna_failed_email','afterpay_approved_email','afterpay_failed_email')"
 const legacyStatusExpr = `CASE coalesce(cr.payload#>>'{recovery,state}', cr.payload->>'state', 'sent')
@@ -55,13 +57,13 @@ export async function logs(db: Pool, query: unknown) {
     coalesce(cr.payload#>>'{recovery,message_id}',cr.payload->>'message_id') AS provider_message_id,
     ${legacyStatusExpr} AS status,
     CASE WHEN coalesce(cr.payload#>>'{recovery,state}',cr.payload->>'state','') IN ('failed','rejected','quarantined')
-      THEN 'smtp_rejected' ELSE NULL END AS error_code,
+      THEN 'smtp_failed' ELSE NULL END AS error_code,
     NULL::text AS error_message,
     NULL::int AS segment_count,
     false AS is_test,
     coalesce(cr.created_at,now()) AS created_at,
     coalesce(cr.updated_at,cr.created_at,now()) AS updated_at,
-    false AS can_retry, NULL::jsonb AS meta_json
+    false AS can_retry, coalesce(cr.payload#>'{recovery,smtp_error}',cr.payload->'smtp_error') AS meta_json
   FROM d4u_content_record cr
   WHERE cr.deleted_at IS NULL
     AND (cr.key LIKE 'invoice-mail:%' OR (cr.key LIKE 'paid-notification:%' AND cr.payload->>'channel' IN ${legacyEmailChannels}))
@@ -86,6 +88,7 @@ export async function logs(db: Pool, query: unknown) {
   const { rows } = await db.query(
     `${cte} SELECT id,channel,template_key,recipient,recipient_masked,order_no,provider,provider_message_id,status,
   error_code,error_message,segment_count,is_test,created_at,updated_at,can_retry,
+  CASE WHEN provider='smtp_legacy' AND status='failed' THEN meta_json END AS legacy_failure,
   CASE WHEN channel='sms' AND provider='crm_gateway' THEN jsonb_strip_nulls(jsonb_build_object(
     'via','crm_gateway','provider',meta_json->>'provider','primaryProvider',meta_json->>'primaryProvider',
     'fallbackReason',meta_json->>'fallbackReason'
@@ -96,12 +99,17 @@ export async function logs(db: Pool, query: unknown) {
   const {
     rows: [{ count }],
   } = await db.query(`${cte} SELECT count(*)::int AS count FROM all_logs ${where}`, args)
-  const sanitized = rows.map(({ recipient, recipient_masked, route, ...rest }) => {
+  const sanitized = rows.map(({ recipient, recipient_masked, route, legacy_failure, ...rest }) => {
     // Even an allowed key can contain arbitrary text in a historical row.
     const badge = route && CommsSmsLogRoute.safeParse(route)
     return {
       ...rest,
-      recipient_masked: recipient_masked ?? maskRecipient(String(recipient || '')),
+      recipient_masked: rest.channel === 'email' ? maskRecipient(String(recipient || ''))
+        : recipient_masked ?? maskRecipient(String(recipient || '')),
+      ...(rest.channel === 'email' && {
+        error_code: legacy_failure ? mailCode(legacy_failure) : safeMailLogCode(rest.error_code),
+        error_message: null,
+      }),
       ...(badge?.success && { meta_json: badge.data }),
     }
   })
@@ -157,7 +165,7 @@ export async function testSend(db: Pool, input: unknown, id = randomUUID()) {
   try {
     await sendOutboxMail({ ...message, messageId: '<' + id + '@365d4u.com>' }, m.recipient)
   } catch (e) {
-    error = smtpFailure(e)?.state === 'rejected' ? 'smtp_rejected' : 'smtp_unconfirmed'
+    error = smtpFailure(e)?.state === 'rejected' ? smtpLogCode(e) : 'smtp_unconfirmed'
   }
   const final = error ? 'failed' : 'sent'
   await db

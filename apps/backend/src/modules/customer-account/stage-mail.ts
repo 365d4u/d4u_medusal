@@ -10,6 +10,7 @@ import { maskRecipient } from '../../lib/comms/log'
 import { readTemplate } from '../../lib/comms/store'
 import { renderTemplate } from '../../lib/comms/registry'
 import { stageEmail } from '../../lib/comms/stage-email'
+import { mailAttemptLimit, mailCode, mailRetrySeconds, safeMailLogCode } from '../../lib/mail-retry'
 import { sendOutboxMail, smtpFailure } from '../../lib/mail-outbox'
 import { orderProgressNoticeTemplate } from '../../shared/contracts/comms'
 import type { Connection } from '../customization/store'
@@ -80,9 +81,9 @@ export async function retryMail(tx: Connection, id: string) {
   if (r?.status === 'uncertain') throw new AccountError(409, 'SMTP_UNCONFIRMED_CHECK_PROVIDER_BEFORE_RESENDING')
   if (r?.status !== 'failed') throw new AccountError(409, 'EMAIL_NOT_FAILED')
   await tx.query(
-    `UPDATE d4u_stage_notice_email_outbox SET status='queued',max_attempts=attempt_count+2,
+    `UPDATE d4u_stage_notice_email_outbox SET status='queued',max_attempts=attempt_count+$2,
     last_error=NULL,next_retry_at=now(),updated_at=now() WHERE id=$1`,
-    [id],
+    [id, mailAttemptLimit],
   )
   await queueMail(tx, id)
   return { id, status: 'queued' }
@@ -114,7 +115,7 @@ export async function dispatchStageMail(pool: Pool, payload: unknown, send = sen
         [id],
       )
       await tx.query(
-        "UPDATE d4u_comms_delivery_log SET status='failed',error_code='LEASE_EXPIRED',updated_at=now() WHERE id=$1",
+        "UPDATE d4u_comms_delivery_log SET status='failed',error_code='smtp_unconfirmed',updated_at=now() WHERE id=$1",
         [r.delivery_log_id],
       )
       return
@@ -146,6 +147,11 @@ export async function dispatchStageMail(pool: Pool, payload: unknown, send = sen
     error: string | null = null,
     provider: string | null = null,
     version: number | null = null
+  // Existing automatic batches used a two-attempt budget. Manual retries
+  // retain the cumulative counter but start their own bounded attempt window.
+  const limit = m.max_attempts === 2 ? mailAttemptLimit : m.max_attempts
+  const attempt = m.attempt_count + 1 - Math.max(0, limit - mailAttemptLimit)
+  let next: Date | null = null
   let submitting = false
   try {
     const t = await readTemplate(pool, 'email', orderProgressNoticeTemplate)
@@ -231,23 +237,25 @@ export async function dispatchStageMail(pool: Pool, payload: unknown, send = sen
       status = 'uncertain'
       error = 'SMTP_UNCONFIRMED'
     } else {
-      status = m.attempt_count + 1 >= m.max_attempts ? 'failed' : 'queued'
-      error = 'DELIVERY_FAILED'
+      const code = mailCode(failure?.smtp_error ?? {})
+      error = code
+      const delay = mailRetrySeconds(code, attempt)
+      if (delay !== null && m.attempt_count + 1 < limit) next = new Date(Date.now() + delay * 1000)
+      status = next ? 'queued' : 'failed'
     }
   }
   await websiteTransaction(pool, async (tx) => {
-    const next = status === 'queued' ? new Date(Date.now() + 3600000) : null
     const result = await tx.query(
       `UPDATE d4u_stage_notice_email_outbox SET status=$3,last_error=$4,provider_message_id=$5,
-      template_version=$6,next_retry_at=$7,lease_until=NULL,lock_token=NULL,updated_at=now(),
+      template_version=$6,next_retry_at=$7,max_attempts=$8,lease_until=NULL,lock_token=NULL,updated_at=now(),
       sealed_link_url=CASE WHEN $3 IN ('failed','queued') THEN sealed_link_url END,
       sent_at=CASE WHEN $3='sent' THEN now() END WHERE id=$1 AND lock_token=$2 AND status='sending'`,
-      [id, lock, status, error, provider, version, next],
+      [id, lock, status, error, provider, version, next, limit],
     )
     if (!result.rowCount) return
     await tx.query(
       `UPDATE d4u_comms_delivery_log SET status=$2,error_code=$3,provider_message_id=$4,updated_at=now() WHERE id=$1`,
-      [m.log, status === 'sent' ? 'sent' : status === 'cancelled' ? 'suppressed' : 'failed', error, provider],
+      [m.log, status === 'sent' ? 'sent' : status === 'cancelled' ? 'suppressed' : 'failed', safeMailLogCode(error), provider],
     )
     if (status === 'failed')
       await enqueueWebsiteJob(tx, stageTask, { outboxId: id }, { runAt: new Date(Date.now() + 604860000) })

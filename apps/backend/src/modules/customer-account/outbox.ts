@@ -4,11 +4,13 @@ import type { Connection } from '../customization/store'
 import type { AccountOtpPurpose } from '../../shared/contracts'
 import { expiryScheduler } from './expiry'
 import { open } from './cipher'
-import { AccountError } from './errors'
+import { mailAttemptLimit, mailRetrySeconds } from '../../lib/mail-retry'
+import { logMail } from '../../lib/comms/email'
+import { AccountMailFailure } from './errors'
 import type { OtpSender } from './otp'
 
 interface Delivery { id: string; email: string; purpose: AccountOtpPurpose; code: string }
-const unavailable = () => new AccountError(503,'EMAIL_DELIVERY_UNAVAILABLE')
+const unavailable = () => new AccountMailFailure(null)
 
 async function deliver(mailer: () => OtpSender, message: Delivery, deadline: number) {
   const remaining = deadline - Date.now()
@@ -16,6 +18,7 @@ async function deliver(mailer: () => OtpSender, message: Delivery, deadline: num
   let send: OtpSender
   try { send = mailer() }
   catch {
+    logMail('account_auth_code',message.email,'failed',undefined,undefined,'smtp_not_configured')
     console.warn({
       kind: message.purpose === 'login' ? 'login_otp' : message.purpose,
       error_code: 'ECONFIG', smtp_response_code: null, attempt: 1,
@@ -34,14 +37,20 @@ async function deliver(mailer: () => OtpSender, message: Delivery, deadline: num
   } finally { clearTimeout(timer) }
 }
 
-async function finish(tx: Connection, id: string, attempt: number, outcome: 'sent' | 'skipped' | 'failed') {
+async function finish(tx: Connection, id: string, attempt: number, outcome: 'sent' | 'skipped' | 'failed',
+  failure?: AccountMailFailure) {
+  // An OTP is valid for ten minutes. Never schedule a retry beyond its
+  // lifetime or keep the encrypted code after the last possible attempt.
+  const delay = failure ? (failure.retryCode && mailRetrySeconds(failure.retryCode, attempt)) : 5 * 2 ** (attempt - 1)
+  const retry = `purpose='password_reset' AND attempts<coalesce($5::int,max_attempts)
+    AND expires_at>now()+$4::int*interval '1 second'`
   const { rows } = await tx.query(`UPDATE d4u_customer_auth_mail_outbox SET
     status=CASE WHEN expires_at<=now() THEN 'expired' WHEN $3 <> 'failed' THEN $3
-      WHEN purpose='password_reset' AND attempts<max_attempts THEN 'pending' ELSE 'failed' END,
-    payload_ciphertext=CASE WHEN $3='failed' AND expires_at>now() AND purpose='password_reset' AND attempts<max_attempts THEN payload_ciphertext END,
+      WHEN ${retry} THEN 'pending' ELSE 'failed' END,
+    payload_ciphertext=CASE WHEN $3='failed' AND ${retry} THEN payload_ciphertext END,
     last_error_code=CASE WHEN $3='failed' THEN 'DELIVERY_UNAVAILABLE' END, sent_at=CASE WHEN $3='sent' AND expires_at>now() THEN now() END,
-    next_retry_at=now() + interval '5 seconds'*power(2,attempts-1), updated_at=now()
-    WHERE id=$1 AND status='sending' AND attempts=$2 RETURNING status`,[id,attempt,outcome])
+    max_attempts=coalesce($5::int,max_attempts), next_retry_at=now()+coalesce($4::int,0)*interval '1 second', updated_at=now()
+    WHERE id=$1 AND status='sending' AND attempts=$2 RETURNING status`,[id,attempt,outcome,delay,failure?.retryCode ? mailAttemptLimit : null])
   if (rows[0]?.status === 'failed') {
     // Preserve the reset cooldown even on terminal SMTP failure, matching a
     // skipped recipient. Synchronous sends still release failed challenges.
@@ -130,14 +139,17 @@ export async function drainAuthMailOutbox(db: AccountDatabase, secret: string, m
       FROM candidate c WHERE m.id=c.id RETURNING m.*`)).rows[0])
     if (!row) break
     let outcome: 'sent' | 'skipped' | 'failed' = 'failed'
+    let failure: AccountMailFailure | undefined
     try {
       if (await exists(row.email_normalized)) {
         const { code } = open<{code:string}>(secret,'mail:'+row.id,row.payload_ciphertext)
         await deliver(mailer,{ id: row.id, purpose: 'password_reset', email: row.email_normalized, code },Date.now()+20_000)
         outcome = 'sent'
       } else outcome = 'skipped'
-    } catch { /* The lease and attempt number fence concurrent dispatchers. */ }
-    await db.run(work => work.transaction(tx => finish(tx,row.id,row.attempts,outcome)))
+    } catch (error) {
+      if (error instanceof AccountMailFailure) failure = error
+    }
+    await db.run(work => work.transaction(tx => finish(tx,row.id,row.attempts,outcome,failure)))
     processed++
   }
   return processed

@@ -4,7 +4,8 @@ import type { Readable } from 'node:stream'
 import nodemailer from 'nodemailer'
 import { renderAccountEmail } from '../lib/account-email-template'
 import { accountSmtpSettings } from '../lib/paid-smtp'
-import { AccountError } from '../modules/customer-account/errors'
+import { mailCode } from '../lib/mail-retry'
+import { AccountError, AccountMailFailure } from '../modules/customer-account/errors'
 import type { OtpSender } from '../modules/customer-account/otp'
 import { registerShutdownHook } from '../lib/graceful-shutdown'
 
@@ -54,12 +55,12 @@ export function resetAccountEmailTransporterForTests() {
   retire()
 }
 
-const transient = new Set(['ECONNECTION', 'ESOCKET', 'ECONNRESET', 'EPIPE', 'ETIMEDOUT'])
+const transient = new Set(['ECONNECTION', 'ESOCKET', 'ECONNRESET', 'EPIPE', 'ETIMEDOUT', 'EAI_AGAIN', 'ENOTFOUND', 'ECONNREFUSED', 'CONNECT_TIMEOUT', 'SOCKET_TIMEOUT'])
 const safeCodes = new Set([...transient, 'EAUTH', 'ETLS', 'EDNS', 'EENVELOPE', 'EMESSAGE', 'EPROTOCOL', 'EABORT'])
 
 function classify(error: unknown, signal: AbortSignal, expired: boolean) {
   const err = error as {
-    code?: string; responseCode?: number; command?: string; message?: string
+    code?: string; responseCode?: number; command?: string; message?: string; timeoutType?: string
     accepted?: unknown[]; rejected?: unknown[]; response?: string
   } | null
   const code = expired ? 'ETIMEDOUT' : err?.code ||
@@ -67,7 +68,14 @@ function classify(error: unknown, signal: AbortSignal, expired: boolean) {
       err?.message === 'Connection closed unexpectedly' ? 'ECONNECTION' : 'UNKNOWN')
   const response = Number(err?.responseCode)
   const body = streams.get(signal)
+  const reason = mailCode({code, command: err?.command, response_code: response, timeout: err?.timeoutType})
+  const beforeData = !body || body.readableDidRead === false
+  const definite = !expired && !err?.accepted?.length && err?.command !== 'QUIT' && (
+    (response >= 400 && response < 600 && (beforeData || err?.command === 'DATA')) ||
+    (beforeData && !err?.response && !err?.responseCode && !err?.rejected?.length && (!err?.command || err.command === 'CONN'))
+  )
   return {
+    reason, definite,
     error_code: safeCodes.has(code) ? code : 'UNKNOWN',
     smtp_response_code: Number.isInteger(response) && response >= 100 && response < 600 ? response : null,
     retry: transient.has(code) && !expired && !err?.responseCode && !err?.response &&
@@ -117,14 +125,15 @@ export function accountMailer(): OtpSender {
         logMail(template,email,'sent')
         return
       } catch (error) {
-        logMail(template,email,'failed')
-        const { retry, ...failure } = classify(error, signal, signal.aborted || Date.now() >= deadline)
+        const { retry, reason, definite, ...failure } = classify(error, signal, signal.aborted || Date.now() >= deadline)
+        logMail(template,email,'failed',undefined,undefined,definite ? reason : 'smtp_unconfirmed')
         console.warn({
           kind: purpose === 'login' ? 'login_otp' : purpose === 'password_reset' ? 'password_reset' : 'set_password',
           ...failure, attempt,
           elapsed_ms: Date.now() - start, reused_pool: reused, timeout_budget_ms: budget,
         })
         // Password reset already has its own persisted retry schedule.
+        if (purpose === 'password_reset') throw new AccountMailFailure(definite ? reason : null)
         if (!pool || !retry || purpose !== 'login' || attempt !== 1 || deadline - Date.now() < 3500) throw unavailable()
         retire(pool)
       } finally {

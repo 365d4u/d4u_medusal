@@ -132,12 +132,18 @@ test('invoice outbox and P20 worker',async t=>{
     assert.deepEqual((await rows()).map(r=>r.state),['uncertain','suppressed'])
     assert.deepEqual(calls,[])
   })
-  await t.test('one hour backoff, orphan repair, customer before copy',async()=>{
+  await t.test('short backoff, orphan repair, customer before copy',async()=>{
     await reset()
     mode='connect'
-    await run()
+    const start=Date.now()
+    for(let i=0;i<2;i++)
+      await runOnce({pgPool:db,preset:runnerPreset(),taskList:websiteTasks(db),noHandleSignals:true})
     await scan()
-    assert.deepEqual(await jobs(),[])
+    const pending=await jobs()
+    assert.equal(pending.length,1)
+    assert.equal(pending[0].key,'invoice_email:'+(await rows())[0].id)
+    assert.ok(+pending[0].run_at>=start+15000 && +pending[0].run_at<=Date.now()+15000)
+    await sql('SELECT graphile_worker.remove_job($1)',[pending[0].key])
     assert.deepEqual((await rows()).map(r=>r.state),['retry','pending'])
     await sql(`UPDATE d4u_content_record SET updated_at=now()-interval '61 minutes',
       payload=payload||jsonb_build_object('next_at',now()-interval '1 minute') WHERE payload->>'state'='retry'`)
@@ -161,11 +167,12 @@ test('invoice outbox and P20 worker',async t=>{
     await run()
     assert.deepEqual(calls,[email,'zsc@365d4u.top'])
   })
-  await t.test('production entry registers invoice alone and drains on SIGTERM',async()=>{
+  await t.test('production entry registers invoice delivery and drains on SIGTERM',async()=>{
     // Only terminal rows exist. Verify actual task loading without live mail.
     const [{id}]=await rows()
     await sql("SELECT graphile_worker.add_job($1,$2)",[task,{record_id:id}])
-    const child=spawn(process.execPath,['.medusa/server/src/worker/index.js'],{env:{...process.env,NODE_ENV:'production'}})
+    const child=spawn(process.execPath,['.medusa/server/src/worker/index.js'],{env:{...process.env,NODE_ENV:'production',
+      TRACKING_DELIVERY_ENGINE:'graphile_worker',CUSTOM_ORDER_OUTBOX_DELIVERY_ENGINE:'graphile_worker'}})
     const closed=once(child,'close')
     let output=''
     child.stdout.on('data',chunk=>output+=chunk)

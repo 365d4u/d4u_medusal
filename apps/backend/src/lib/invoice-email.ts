@@ -1,6 +1,6 @@
 import type { Pool, PoolClient } from 'pg'
 import { websiteTransaction } from '../worker/enqueue'
-import { graphileInvoice, queueInvoiceRecord, repairInvoiceJobs } from './invoice-email-queue'
+import { graphileInvoice, queueInvoice, queueInvoiceRecord, repairInvoiceJobs } from './invoice-email-queue'
 import { authoritativeOrder, internalAccess } from '../modules/customization/order-authority'
 import { Quarantine, scanNotifications } from './notification-scan'
 import { deliverBusinessEmail } from './comms/email'
@@ -103,6 +103,7 @@ export async function consumeInvoiceEmail(pool:Pool,recordId:string){
 async function processInvoiceMail(pool:Pool,deliver:(p:any)=>Promise<unknown>,onlyInvoice?:string,logger?:any,recordId?:string){
   const settings=invoiceEmailSettings()
   return drainMailOutbox(pool,{prefix:'invoice-mail',environment:settings.environment!,recordId,invoice:onlyInvoice,logger,deliver,
+    scheduleRetry:(tx,id,_channel,runAt)=>queueInvoice(tx,id,runAt),
     verify:async p=>{
       const {rows:[r]}=await pool.query(`SELECT i.payload,o.email AS order_email FROM d4u_content_record i
         JOIN "order" o ON o.id=i.payload->>'order_id' AND o.deleted_at IS NULL WHERE i.key=$1 AND i.deleted_at IS NULL`,

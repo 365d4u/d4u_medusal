@@ -1,8 +1,9 @@
 import { database } from '../../modules/payment-shared/security'
 import type { InternalRecipients } from '../../shared/contracts/comms'
 import { defaultTemplate, renderTemplate, type EmailContent } from './registry'
-import { sendOutboxMail, SmtpUnknown } from '../mail-outbox'
+import { sendOutboxMail, smtpFailure, smtpLogCode, SmtpUnknown } from '../mail-outbox'
 import { formatCustomerTemplateOrderId } from '../customer-order-ref'
+import { mailCode, retrySchedule, safeMailLogCode, type MailCode } from '../mail-retry'
 import { maskRecipient } from './log'
 
 // Separate pool queries keep an optional comms read/write failure out of business transactions.
@@ -47,6 +48,7 @@ export function logMail(
   status: 'sent' | 'skipped' | 'failed',
   order?: string,
   messageId?: string,
+  errorCode: MailCode | 'smtp_unconfirmed' = 'smtp_failed',
 ) {
   // Only typed, non-content fields. Never persist SMTP errors, bodies, codes or links.
   const db = pool()
@@ -62,7 +64,7 @@ export function logMail(
         status,
         order,
         messageId,
-        status === 'failed' ? 'smtp_failed' : status === 'skipped' ? 'template_disabled' : null,
+        status === 'failed' ? safeMailLogCode(errorCode) : status === 'skipped' ? 'template_disabled' : null,
       ],
     )
   })().catch(() => {})
@@ -137,13 +139,23 @@ export async function deliverBusinessEmail(
         logMail(key, target, 'sent', order, mail.messageId)
         return receipt
       } catch (error) {
-        logMail(key, target, 'failed', order, mail.messageId)
+        logMail(key, target, 'failed', order, mail.messageId, smtpLogCode(error))
         throw error
       }
     }),
   )
-  // Never automatically repeat a group delivery that may have partially succeeded.
-  if (results.length > 1 && results.some((r) => r.status === 'rejected')) throw new SmtpUnknown('SMTP_UNCONFIRMED')
+  // A group can be retried only when every recipient was definitely rejected.
+  // The strictest rejection sets the group's budget, regardless of target order.
+  const failures = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected')
+  if (failures.length && results.length > 1) {
+    if (failures.length !== results.length) throw new SmtpUnknown()
+    const rejected = failures.map(({ reason }) => {
+      const failure = smtpFailure(reason)
+      if (failure?.state !== 'rejected') throw new SmtpUnknown()
+      return { reason, budget: retrySchedule(mailCode(failure.smtp_error)).length }
+    })
+    throw rejected.reduce((a, b) => a.budget <= b.budget ? a : b).reason
+  }
   const first = results[0]
   if (first.status === 'rejected') throw first.reason
   return first.value

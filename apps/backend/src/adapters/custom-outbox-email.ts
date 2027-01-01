@@ -4,7 +4,7 @@ import {
   amountCard, brandEmailLayout, brandFooterText, detailCard, emailButton, emailIntro,
   emailMoney, emailNote, paymentBadge, paymentConfirmed, secureEmailUrl,
 } from '../lib/brand-email-layout'
-import { SmtpUnknown } from '../lib/mail-outbox'
+import { sendMail, smtpLogCode } from '../lib/mail-outbox'
 import {
   formatCustomerOrderLabel,
   formatCustomerShippingBillNo,
@@ -148,16 +148,14 @@ export function customEmailSender(env: NodeJS.ProcessEnv = process.env, createTr
     if(!message)return 'SUPPRESS_TEMPLATE_DISABLED' as const
     const transport = createTransport(settings.options)
     try {
-      const result = await transport.sendMail({ ...message, from: settings.from, replyTo: settings.from.address,
-        to: { address: email.recipient }, messageId: '<' + id + '@' + new URL(origin).hostname + '>' })
-      if (!result.accepted?.some((value: string) => value.toLowerCase() === email.recipient.toLowerCase()))
-        throw new Error('SMTP_RECIPIENT_REJECTED')
+      await sendMail(transport, { ...message, from: settings.from, replyTo: settings.from.address,
+        to: { address: email.recipient }, messageId: '<' + id + '@' + new URL(origin).hostname + '>' }, email.recipient)
       logMail(template,email.recipient,'sent',order)
-    } catch (error:any) {
-      logMail(template,email.recipient,'failed',order)
-      if (error.message==='SMTP_RECIPIENT_REJECTED' || (error.responseCode>=400 && error.responseCode<600) ||
-          ['ECONNREFUSED','ENOTFOUND','EAI_AGAIN'].includes(error.code) || error.command==='CONN') throw error
-      throw new SmtpUnknown('SMTP_UNCONFIRMED')
-    } finally { transport.close() }
+    } catch (error) {
+      logMail(template,email.recipient,'failed',order,undefined,smtpLogCode(error))
+      throw error
+    } finally {
+      try { transport.close() } catch { console.warn('SMTP transport cleanup failed') }
+    }
   }
 }

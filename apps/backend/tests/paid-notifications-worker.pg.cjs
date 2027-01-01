@@ -237,24 +237,34 @@ test('paid notification ledger and worker',async t=>{
     assert.equal(sent.length,1)
     assert.deepEqual(await jobs(),[])
   })
-  await t.test('definite failure waits one hour and stops after two attempts',async()=>{
+  await t.test('connection retries keep the worker key, match ledger times and stop at five attempts',async()=>{
     await reset('customer_email')
     smtp='offline'
-    await run()
-    const pending=await record('customer_email')
-    assert.equal(pending.state,'retry')
-    assert.ok(Date.parse(pending.next_at)-Date.now()>3590000)
-    await sql(`UPDATE d4u_content_record SET payload=payload||jsonb_build_object('next_at',now())
-      WHERE payload->>'state'='retry'`)
-    await scan()
-    assert.deepEqual(await jobs(),[])
-    await due('customer_email')
-    await scan()
-    await run()
-    assert.equal((await record('customer_email')).state,'failed')
-    await scan()
-    assert.deepEqual(await jobs(),[])
-    assert.equal(sent.length,2)
+    const [{id}]=(await rows()).filter(r=>r.channel==='customer_email')
+    for (const [index,seconds] of [15,60,300,900,null].entries()) {
+      const start=Date.now()
+      await runOnce({pgPool:db,taskList:websiteTasks(db),preset:runnerPreset(),noHandleSignals:true})
+      const pending=await record('customer_email')
+      assert.equal(pending.attempts,index+1)
+      await scan()
+      if (seconds===null) {
+        assert.equal(pending.state,'failed')
+        assert.deepEqual(await jobs(),[])
+        break
+      }
+      assert.equal(pending.state,'retry')
+      const next=Date.parse(pending.next_at)
+      assert.ok(next>=start+seconds*1000 && next<=Date.now()+seconds*1000)
+      const scheduled=await sql('SELECT key,priority,run_at FROM graphile_worker.jobs')
+      assert.deepEqual(scheduled,[{key:'paid_notification:'+id,priority:10,run_at:new Date(next)}])
+      await due('customer_email')
+      if (index===0) {
+        await sql('SELECT graphile_worker.remove_job($1)',[scheduled[0].key])
+        await scan()
+        assert.equal((await jobs()).length,1)
+      } else await sql('UPDATE graphile_worker._private_jobs SET run_at=now() WHERE key=$1',[scheduled[0].key])
+    }
+    assert.equal(sent.length,5)
   })
   await t.test('relay requires routed and matching message_id, recovers, stops at six',async()=>{
     for (const recover of [true,false]) {
@@ -363,7 +373,8 @@ test('paid notification ledger and worker',async t=>{
     assert.ok((await rows()).every(r=>r.state==='sent'||r.state==='failed'))
     await sql('SELECT graphile_worker.add_job($1,$2)',[PAID_TASK,{record_id:id}])
     const child=spawn(process.execPath,['.medusa/server/src/worker/index.js'],{env:{
-      PATH:process.env.PATH,NODE_ENV:'production',DATABASE_URL:process.env.DATABASE_URL,
+      PATH:process.env.PATH,NODE_ENV:'production',
+      TRACKING_DELIVERY_ENGINE:'graphile_worker',CUSTOM_ORDER_OUTBOX_DELIVERY_ENGINE:'graphile_worker',DATABASE_URL:process.env.DATABASE_URL,
       BUSINESS_ENVIRONMENT:'test',STOREFRONT_URL:process.env.STOREFRONT_URL,PAID_NOTIFICATIONS_ENABLED:'true',
       PAID_NOTIFICATIONS_START_AT:process.env.PAID_NOTIFICATIONS_START_AT,PAID_NOTIFICATIONS_DELIVERY_ENGINE:'graphile_worker'}})
     const closed=once(child,'close')
