@@ -130,7 +130,7 @@ export const STEP2B1_FASTIFY_ROUTES: readonly FastifyRouteEntry[] = [
  * - /webhooks/tracking/crm-inquiry (1 entry / 1 endpoint; HMAC rawBody + gateway budget)
  * - /admin/catalog-cli/* pure PG content/ops subdomains (56 entries / 61 endpoints; isolated CLI auth + 426 version gate)
  *
- * Routes with genuine req.scope / Medusa module / Medusa customer-auth dependencies remain on Express:
+ * Routes deferred at Step 2B-2 (see later manifests for subsequent migrations):
  * - POST /admin/unified-orders (createUnifiedOrder -> genericLine -> scope.resolve('product'))
  * - PATCH /admin/unified-orders/:id/milestones (syncNativeMilestone -> Modules.INVENTORY/ORDER + Medusa workflows)
  * - POST /admin/tracking/dispatch & POST /admin/tracking/events/:id/replay (dispatcher(req.scope) -> Query graph & invoiceOrderSnapshot)
@@ -186,7 +186,7 @@ export const STEP2B2_FASTIFY_ROUTES: readonly FastifyRouteEntry[] = [
   { pattern: '/admin/marketing-hub/high-custom-pins/:scope/rollback', methods: ['POST'], corsScope: 'admin' },
   { pattern: '/admin/marketing-hub/high-custom-pins/:scope/validate', methods: ['POST'], corsScope: 'admin' },
 
-  // Admin: /admin/tracking/* pure PG routes (16 entries / 17 endpoints; dispatch, replay, feeds/* stay in Express)
+  // Admin: /admin/tracking/* pure PG routes (16 entries / 17 endpoints; dispatch, replay, feed refresh stay in Express)
   { pattern: '/admin/tracking/overview', methods: ['GET'], corsScope: 'admin' },
   { pattern: '/admin/tracking/events', methods: ['GET'], corsScope: 'admin' },
   { pattern: '/admin/tracking/events/:id', methods: ['GET'], corsScope: 'admin' },
@@ -259,13 +259,13 @@ export const STEP2B2_FASTIFY_ROUTES: readonly FastifyRouteEntry[] = [
   { pattern: '/admin/catalog-cli/reviews/media/prepare', methods: ['POST'], corsScope: 'admin' },
   { pattern: '/admin/catalog-cli/reviews/media/complete', methods: ['POST'], corsScope: 'admin' },
 
-  // landing/* pure PG subset (4 entries / 4 endpoints; validate, preview, :id/refresh stay in Express)
+  // landing/* pure PG subset (4 entries / 4 endpoints; preview, :id/refresh stay in Express)
   { pattern: '/admin/catalog-cli/landing/schema', methods: ['GET'], corsScope: 'admin' },
   { pattern: '/admin/catalog-cli/landing/:id/status', methods: ['GET'], corsScope: 'admin' },
   { pattern: '/admin/catalog-cli/landing/:id/revoke', methods: ['POST'], corsScope: 'admin' },
   { pattern: '/admin/catalog-cli/landing/:id', methods: ['GET'], corsScope: 'admin' },
 
-  // tracking/* pure PG subset (14 entries / 15 endpoints; replay & feeds/* stay in Express)
+  // tracking/* pure PG subset (14 entries / 15 endpoints; replay & feed refresh stay in Express)
   { pattern: '/admin/catalog-cli/tracking/attributions', methods: ['GET'], corsScope: 'admin' },
   { pattern: '/admin/catalog-cli/tracking/audit', methods: ['GET'], corsScope: 'admin' },
   { pattern: '/admin/catalog-cli/tracking/channels', methods: ['GET'], corsScope: 'admin' },
@@ -328,9 +328,47 @@ export const STEP4B_FASTIFY_ROUTES: readonly FastifyRouteEntry[] = [
   { pattern: '/internal/order-progress-links', methods: ['POST'] },
 ] as const
 
+// Step 5A-1. Public XML feeds deliberately have no Store key or CORS scope.
+export const STEP5A1_FASTIFY_ROUTES: readonly FastifyRouteEntry[] = [
+  { pattern: '/store/catalog/products', methods: ['GET'], corsScope: 'store' },
+  { pattern: '/store/catalog/products/:handle', methods: ['GET'], corsScope: 'store' },
+  { pattern: '/store/homepage-banners', methods: ['GET'], corsScope: 'store' },
+  { pattern: '/store/catalog/high-custom-pins', methods: ['GET'], corsScope: 'store' },
+  { pattern: '/store/category-pages/:id', methods: ['GET'], corsScope: 'store' },
+  { pattern: '/store/catalog-feed', methods: ['GET'], corsScope: 'store' },
+  { pattern: '/store/legacy', methods: ['GET'], corsScope: 'store' },
+  { pattern: '/feeds/:platform', methods: ['GET'] },
+  { pattern: '/store/feeds/:platform', methods: ['GET'], corsScope: 'store' },
+  { pattern: '/admin/tracking/feeds/status', methods: ['GET'], corsScope: 'admin' },
+  { pattern: '/admin/tracking/feeds/audit', methods: ['GET'], corsScope: 'admin' },
+  { pattern: '/admin/tracking/feeds/sample', methods: ['GET'], corsScope: 'admin' },
+  { pattern: '/admin/catalog-cli/tracking/feeds/status', methods: ['GET'], corsScope: 'admin' },
+  { pattern: '/admin/catalog-cli/tracking/feeds/audit', methods: ['GET'], corsScope: 'admin' },
+  { pattern: '/admin/catalog-cli/tracking/feeds/sample', methods: ['GET'], corsScope: 'admin' },
+  { pattern: '/admin/catalog-cli/whoami', methods: ['GET'], corsScope: 'admin' },
+  { pattern: '/admin/catalog-cli/taxonomy', methods: ['GET'], corsScope: 'admin' },
+  { pattern: '/admin/catalog-cli/storefront/config', methods: ['GET'], corsScope: 'admin' },
+  { pattern: '/admin/catalog-cli/catalog/list', methods: ['GET'], corsScope: 'admin' },
+  { pattern: '/admin/catalog-cli/catalog/products/:handle', methods: ['GET'], corsScope: 'admin' },
+  { pattern: '/admin/catalog-cli/products/list', methods: ['GET'], corsScope: 'admin' },
+  { pattern: '/admin/catalog-cli/products/status', methods: ['GET'], corsScope: 'admin' },
+  { pattern: '/admin/catalog-cli/categories/schema', methods: ['GET'], corsScope: 'admin' },
+  { pattern: '/admin/catalog-cli/categories/:handle/diff', methods: ['GET'], corsScope: 'admin' },
+  { pattern: '/admin/catalog-cli/categories/:handle/history', methods: ['GET'], corsScope: 'admin' },
+  { pattern: '/admin/catalog-cli/categories/:handle/page', methods: ['GET'], corsScope: 'admin' },
+  { pattern: '/admin/catalog-cli/categories/:handle/validate', methods: ['POST'], corsScope: 'admin' },
+  { pattern: '/admin/catalog-cli/landing/validate', methods: ['POST'], corsScope: 'admin' },
+  { pattern: '/admin/products/option-suggestions', methods: ['GET'], corsScope: 'admin' },
+  { pattern: '/admin/products/option-governance', methods: ['GET'], corsScope: 'admin' },
+  { pattern: '/admin/products/option-governance/products', methods: ['GET'], corsScope: 'admin' },
+  { pattern: '/admin/products/option-governance/merge/preview', methods: ['POST'], corsScope: 'admin' },
+  { pattern: '/admin/custom-orders/product-specs', methods: ['GET'], corsScope: 'admin' },
+  { pattern: '/admin/custom-orders/product-specs/:product_id', methods: ['GET'], corsScope: 'admin' },
+] as const
+
 /**
  * Complete deterministic manifest of all routes owned by the Fastify coprocess
- * (Step 2A + Step 2B-1 + Step 2B-2 + Step 4B). Only requests matching an entry here (and matching an
+ * (Step 2A + Step 2B-1 + Step 2B-2 + Step 4B + Step 5A-1). Only requests matching an entry here (and matching an
  * allowed method or CORS preflight for an allowed method) are dispatched to Fastify;
  * every other request passes untouched to Medusa's Express stack.
  */
@@ -339,6 +377,7 @@ export const FASTIFY_COPROCESS_ROUTES: readonly FastifyRouteEntry[] = [
   ...STEP2B1_FASTIFY_ROUTES,
   ...STEP2B2_FASTIFY_ROUTES,
   ...STEP4B_FASTIFY_ROUTES,
+  ...STEP5A1_FASTIFY_ROUTES,
 ] as const
 
 interface CompiledRoute {

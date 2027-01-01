@@ -1,3 +1,4 @@
+import { registerAdminProductsRoutes } from './products'
 import type { FastifyInstance, FastifyReply } from 'fastify'
 import { z } from 'zod'
 import { runPgTransaction } from '../../db/pg-reader'
@@ -299,6 +300,7 @@ export async function registerAdminRoutes(
   )
 
   // --- Step 2B-1 Pure PG Admin Core Domains ---
+  await app.register(registerAdminProductsRoutes)
   await registerAdminStaffAccessRoutes(app)
   await registerAdminCommsRoutes(app)
   await registerAdminCustomerRoutes(app)

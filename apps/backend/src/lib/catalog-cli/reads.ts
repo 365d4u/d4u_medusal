@@ -1,15 +1,18 @@
-import type { MedusaContainer } from '@medusajs/framework/types'
-import { ContainerRegistrationKeys, Modules } from '@medusajs/framework/utils'
+import { sharedPool } from '../../db/pool'
+import { catalogProductsPg, type CatalogProduct } from '../catalog/pg-catalog-reads'
+import { calculatePricesPg } from '../catalog/pg-pricing'
 import { customizationService } from '../../modules/customization/service'
 import {
   CATALOG_CLI_CHANNEL, storefrontProductVideoUrl, type CatalogCliStatusItem, type CatalogCliTaxonomyResponse, type CustomProductPricingSpec,
 } from '../../shared/contracts'
 import { catalogMediaFields } from '../storefront-catalog-media'
-import { bad, managementDb } from '../store-management'
-import { allowedSalesChannels, catalogRegion } from '../storefront-catalog-reads'
+import { bad } from '../store-management'
+import { catalogRegion } from '../storefront-catalog-reads'
 import { productQuoteContexts } from '../storefront-categories'
 import { pagination, type Query } from './content'
 import { quoteOnlyProduct, standardVariant } from '../storefront-pricing'
+
+type Scope = Parameters<typeof customizationService>[0]
 
 export function origins() {
   const env = process.env
@@ -20,28 +23,30 @@ export function origins() {
   }
 }
 
-export async function storefrontChannel(scope: MedusaContainer) {
-  const candidates = await scope.resolve(Modules.SALES_CHANNEL).listSalesChannels({ name: CATALOG_CLI_CHANNEL })
-  const ids = await allowedSalesChannels(managementDb(), candidates.filter(c => c.name === CATALOG_CLI_CHANNEL).map(c => c.id))
-  if (ids.length !== 1) throw bad('Expected one active ' + CATALOG_CLI_CHANNEL + ' sales channel')
-  return { id: ids[0], name: CATALOG_CLI_CHANNEL }
+export async function storefrontChannel(_scope?: Scope) {
+  const { rows } = await sharedPool().query<{id: string; name: string}>(`
+    SELECT id,name FROM sales_channel WHERE name=$1 AND deleted_at IS NULL AND NOT is_disabled LIMIT 2`,
+    [CATALOG_CLI_CHANNEL])
+  if (rows.length !== 1) throw bad('Expected one active ' + CATALOG_CLI_CHANNEL + ' sales channel')
+  return rows[0]
 }
 
-export async function taxonomy(scope: MedusaContainer): Promise<CatalogCliTaxonomyResponse> {
-  const products = scope.resolve(Modules.PRODUCT)
-  const [sales_channel, [store], categories, tags, collections] = await Promise.all([
-    storefrontChannel(scope), scope.resolve(Modules.STORE).listStores(),
-    products.listProductCategories({ is_active: true }, { take: null }),
-    products.listProductTags({}, { take: null }),
-    products.listProductCollections({}, { take: null }),
+export async function taxonomy(scope?: Scope): Promise<CatalogCliTaxonomyResponse> {
+  const db = sharedPool()
+  const [sales_channel, location, categories, tags, collections] = await Promise.all([
+    storefrontChannel(scope),
+    db.query(`SELECT l.id,l.name FROM store s
+      LEFT JOIN stock_location l ON l.id=s.default_location_id AND l.deleted_at IS NULL
+      WHERE s.deleted_at IS NULL ORDER BY s.created_at,s.id LIMIT 1`),
+    db.query('SELECT id,name,handle,parent_category_id FROM product_category WHERE deleted_at IS NULL AND is_active ORDER BY id'),
+    db.query('SELECT id,value FROM product_tag WHERE deleted_at IS NULL ORDER BY id'),
+    db.query('SELECT id,title,handle FROM product_collection WHERE deleted_at IS NULL ORDER BY id'),
   ])
-  if (!store?.default_location_id) throw bad('The store has no default stock location')
-  const { id, name } = await scope.resolve(Modules.STOCK_LOCATION).retrieveStockLocation(store.default_location_id)
+  const default_location = location.rows[0]
+  if (!default_location?.id) throw bad('The store has no default stock location')
   return {
-    sales_channel, default_location: { id, name },
-    categories: categories.map(({ id, name, handle, parent_category_id }) => ({ id, name, handle, parent_category_id: parent_category_id ?? null })),
-    tags: tags.map(({ id, value }) => ({ id, value })),
-    collections: collections.map(({ id, title, handle }) => ({ id, title, handle })),
+    sales_channel, default_location,
+    categories: categories.rows, tags: tags.rows, collections: collections.rows,
     fields: {
       categories: 'active handles', tags: 'tag values', collection: 'collection handle',
       price_usd: 'USD regular price', sale_price_usd: 'USD sale price below regular price',
@@ -54,36 +59,13 @@ export async function taxonomy(scope: MedusaContainer): Promise<CatalogCliTaxono
   }
 }
 
-export interface CatalogProduct {
-  id: string
-  handle: string
-  title: string
-  status: string
-  thumbnail?: string | null
-  categories?: { id: string; handle: string; name: string }[]
-  images: { id: string; url: string }[]
-  metadata?: Record<string, any> | null
-  options: { id: string; title: string; is_exclusive: boolean; values: { value: string }[] }[]
-  variants: {
-    id: string; title: string; sku?: string | null; metadata?: Record<string, any> | null
-    price_set?: { id: string }
-    inventory_items?: { inventory_item_id: string; required_quantity: number }[]
-  }[]
+export type { CatalogProduct } from '../catalog/pg-catalog-reads'
+
+export async function loadProducts(_scope: Scope, filters: { handle: string[] } | { id: string[] }, detail = false) {
+  return catalogProductsPg(sharedPool(), filters, detail)
 }
 
-export async function loadProducts(scope: MedusaContainer, filters: { handle: string[] } | { id: string[] }, detail = false) {
-  const { data } = await scope.resolve(ContainerRegistrationKeys.QUERY).graph({
-    entity: 'product', filters,
-    fields: [...(detail ? ['categories.id','categories.name','categories.handle'] : []), 'id','handle','title','status','metadata','thumbnail','images.id','images.url',
-      'options.id','options.title','options.is_exclusive','options.values.value',
-      'variants.id','variants.sku','variants.title','variants.metadata','variants.price_set.id',
-      'variants.options.value','variants.options.option_id',
-      'variants.inventory_items.inventory_item_id','variants.inventory_items.required_quantity'],
-  })
-  return data as unknown as CatalogProduct[]
-}
-
-export const customization = (scope: MedusaContainer) => customizationService(scope)
+export const customization = (scope: Scope) => customizationService(scope)
 
 export interface Snapshot {
   product: CatalogProduct
@@ -92,16 +74,15 @@ export interface Snapshot {
   item: CatalogCliStatusItem
 }
 
-export async function snapshots(scope: MedusaContainer, products: CatalogProduct[]): Promise<Snapshot[]> {
+export async function snapshots(scope: Scope, products: CatalogProduct[]): Promise<Snapshot[]> {
   if (!products.length) return []
   const ids = products.map(p => p.id)
   const priceSets = products.flatMap(p => p.variants.flatMap(v => v.price_set ? [v.price_set.id] : []))
-  const db = managementDb()
+  const db = sharedPool()
   const [specs, contexts, region] = await Promise.all([
     customization(scope).listProductSpecsByProductIds(ids), productQuoteContexts(db, ids), catalogRegion(db),
   ])
-  const prices = priceSets.length ? await scope.resolve(Modules.PRICING).calculatePrices({ id: priceSets },
-    { context: { currency_code: 'usd', ...(region && { region_id: region.id }) } }) : []
+  const prices = await calculatePricesPg(db, priceSets, { currency_code: 'usd', ...(region && { region_id: region.id }) })
   const usd = new Map(prices.map(p => [p.id, Number(p.calculated_amount)]))
   const { storefront_origin, admin_origin } = origins()
   const consoleBase = admin_origin + (process.env.STAFF_CONSOLE_BASE_PATH || '').replace(/\/$/, '')
@@ -129,7 +110,7 @@ export async function snapshots(scope: MedusaContainer, products: CatalogProduct
   })
 }
 
-export async function productDetail(scope: MedusaContainer, lookup: unknown) {
+export async function productDetail(scope: Scope, lookup: unknown) {
   if (typeof lookup !== 'string' || !lookup.trim()) throw bad('Expected product ID or handle')
   const byId = await loadProducts(scope, { id: [lookup] }, true)
   const products = byId.length ? byId : await loadProducts(scope, { handle: [lookup] }, true)
@@ -154,7 +135,7 @@ export async function productList(query: Query) {
   const { q = '', category = '', status = 'all' } = query
   if (typeof q !== 'string' || typeof category !== 'string' || typeof status !== 'string' ||
       !['all','draft','proposed','published','rejected'].includes(status)) throw bad('Invalid product filters')
-  const { rows } = await managementDb().query(`
+  const { rows } = await sharedPool().query(`
     WITH matches AS (
       SELECT p.id,p.title,p.handle,p.status,p.created_at FROM product p
       WHERE p.deleted_at IS NULL AND ($1 = 'all' OR p.status::text = $1)

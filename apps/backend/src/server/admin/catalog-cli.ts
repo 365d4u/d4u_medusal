@@ -2,7 +2,9 @@ import type { FastifyInstance } from 'fastify'
 import { catalogAccess, cliActor, requireCliStaffAuth } from '../../lib/catalog-cli/auth'
 import { bannerMediaRoute } from '../../lib/catalog-cli/banner-media'
 import { pinsRoute } from '../../lib/catalog-cli/high-custom-pins'
-import { contentRoute } from '../../lib/catalog-cli/http'
+import { categoryRoute } from '../../lib/catalog-cli/category'
+import { status, audit, sample } from '../../lib/catalog-feeds/http'
+import { catalogRoute, contentRoute } from '../../lib/catalog-cli/http'
 import { landingRoute } from '../../lib/catalog-cli/landing'
 import { storiesRoute } from '../../lib/catalog-cli/stories'
 import {
@@ -48,14 +50,14 @@ function bannersView(page: unknown) {
 
 /**
  * Isolated top-level Fastify plugin for pure-PG `/admin/catalog-cli/*` content & ops
- * subdomains (56 path entries / 61 method+path endpoints):
+ * subdomains plus the 16 Step 5A-1 reads and validation endpoints:
  * - `banners/*` (3 entries / 4 endpoints, incl. `banners/media/{prepare,complete}`)
  * - `stories/*` (11 entries / 12 endpoints)
  * - `high-custom-pins/*` (10 entries / 11 endpoints)
  * - `daily/*` (7 entries / 7 endpoints)
  * - `reviews/*` (7 entries / 8 endpoints)
- * - `landing/*` pure-PG subset (4 entries / 4 endpoints; `validate`/`preview`/`:id/refresh` stay in Express)
- * - `tracking/*` pure-PG subset (14 entries / 15 endpoints; `events/:id/replay` & `feeds/*` stay in Express)
+ * - `landing/*` pure-PG subset (5 entries / 5 endpoints; `preview`/`:id/refresh` stay in Express)
+ * - `tracking/*` pure-PG subset (17 entries / 18 endpoints; `events/:id/replay` & `feeds/refresh` stay in Express)
  *
  * Security isolation contract (1:1 with `instrumentation.ts` & `src/api/middlewares.ts`):
  * - NEVER wrapped by standard Admin `authenticateStaffIam` Cookie auth or Admin RBAC.
@@ -65,8 +67,7 @@ function bannersView(page: unknown) {
  * - Root `crmIntegrationAccess` blocks `X-D4U-Integration-Key`.
  * - Plugin `preHandler` runs `[requireCliStaffAuth, catalogAccess]` after body parsing
  *   so body-aware RBAC (e.g. `stories/:placement/prepend` with `publish: true`) works 1:1.
- * - Medusa commerce/pay/category subdomains (`products`, `catalog`, `categories`, `pay`,
- *   `media`, `taxonomy`, `storefront`, `whoami`) remain untouched on Express.
+ * - Product and category mutations, pay and media remain on Express.
  */
 export async function registerCatalogCliRoutes(app: FastifyInstance): Promise<void> {
   app.addHook('preHandler', async (request, reply) => {
@@ -80,6 +81,33 @@ export async function registerCatalogCliRoutes(app: FastifyInstance): Promise<vo
 
     const afterAccess = await runExpressMiddleware(catalogAccess, expressReq, expressRes)
     if (!afterAccess || reply.sent) return reply
+  })
+
+  for (const [path, handler] of [
+    ['whoami', catalogRoute('whoami')],
+    ['taxonomy', catalogRoute('taxonomy')],
+    ['storefront/config', landingRoute('config')],
+    ['catalog/list', landingRoute('list')],
+    ['catalog/products/:handle', landingRoute('product')],
+    ['products/list', catalogRoute('list')],
+    ['products/status', catalogRoute('status')],
+    ['categories/schema', categoryRoute('schema')],
+    ['categories/:handle/diff', categoryRoute('diff')],
+    ['categories/:handle/history', categoryRoute('history')],
+    ['categories/:handle/page', categoryRoute('page')],
+    ['tracking/feeds/status', status],
+    ['tracking/feeds/audit', audit],
+    ['tracking/feeds/sample', sample],
+  ] as const) {
+    app.get('/admin/catalog-cli/' + path, async (request, reply) => {
+      await runExpressHandler(handler, request, reply)
+    })
+  }
+  app.post('/admin/catalog-cli/categories/:handle/validate', { bodyLimit: 256 * 1024 }, async (request, reply) => {
+    await runExpressHandler(categoryRoute('validate'), request, reply)
+  })
+  app.post('/admin/catalog-cli/landing/validate', { bodyLimit: LANDING_BODY_LIMIT }, async (request, reply) => {
+    await runExpressHandler(landingRoute('validate'), request, reply)
   })
 
   // --- 1. banners/* (3 entries / 4 endpoints) ---
@@ -409,8 +437,7 @@ export async function registerCatalogCliRoutes(app: FastifyInstance): Promise<vo
   )
 
   // --- 6. landing/* pure PG subset (4 entries / 4 endpoints) ---
-  // Note: POST /landing/validate, POST /landing/preview, and POST /landing/:id/refresh
-  // call landingContext(scope) -> storefrontChannel(scope) (Modules.SALES_CHANNEL) and stay in Express.
+  // Preview and refresh still mutate state on Express.
   const landingSchema = landingRoute('schema')
   const landingGet = landingRoute('get')
   const landingStatus = landingRoute('status')
@@ -437,7 +464,7 @@ export async function registerCatalogCliRoutes(app: FastifyInstance): Promise<vo
   })
 
   // --- 7. tracking/* pure PG subset (14 entries / 15 endpoints) ---
-  // Note: POST /tracking/events/:id/replay & /tracking/feeds/* require req.scope and stay in Express.
+  // Tracking replay and feed refresh stay on Express.
   app.get('/admin/catalog-cli/tracking/attributions', async (request, reply) => {
     await runExpressHandler(attributions, request, reply)
   })

@@ -134,12 +134,27 @@ before(async () => {
 })
 after(() => pg.close())
 
-function setup(t: TestContext, active: { id: string; name: string }[] = []) {
+function setup(t: TestContext, active: { id: string; name: string }[] = [], catalog?: any) {
   const original = process.env
   process.env = { ...env }
   t.after(() => { process.env = original })
   const db = database(env.DATABASE_URL)
   t.mock.method(db, 'query', async (sql: string, params: any[]) => {
+    if (catalog) {
+      if (sql.includes("'inventory_items',ARRAY")) {
+        const filters = { [sql.includes('p.handle=ANY') ? 'handle' : 'id']: params[0] }
+        return { rows: catalog.query.graph({entity:'product', filters}).data }
+      }
+      if (sql.includes('FROM price p')) {
+        return { rows: catalog.pricing.calculatePrices({id:params[0]})
+          .filter(p => p.calculated_amount != null)
+          .map(p => ({price_set_id:p.id, id:p.id, amount:p.calculated_amount, currency_code:'usd'})) }
+      }
+      if (sql.includes('FROM store s')) return { rows: [{ id: 'loc', name: 'Warehouse' }] }
+      if (sql.startsWith('SELECT id,name,handle,parent_category_id')) return { rows: catalog.product.listProductCategories() }
+      if (sql.startsWith('SELECT id,value FROM product_tag')) return { rows: catalog.product.listProductTags() }
+      if (sql.startsWith('SELECT id,title,handle FROM product_collection')) return { rows: catalog.product.listProductCollections() }
+    }
     if (sql.includes('FROM sales_channel')) return { rows: active }
     if (sql.includes('FROM region ')) return { rows: [{ id: 'reg', currency_code: 'usd' }] }
     if (sql.includes('high_custom') && !sql.includes('d4u_high_custom_pin_')) return { rows: [] }
@@ -390,7 +405,6 @@ function catalog(t: TestContext) {
   const specs = new Map(), levels = new Map(), prices = new Map()
   const channel = { id: 'sc_1', name: '365D4U Storefront' }
   const active = [channel]
-  setup(t, active)
   function update(id: string, data: any) {
     const p = products.find(row => row.id === id)
     const metadata = { ...p.metadata, ...data.metadata }
@@ -451,9 +465,6 @@ function catalog(t: TestContext) {
       upsertProductSpec: (spec: any) => specs.set(spec.product_id, spec),
       listProductSpecsByProductIds: () => specs,
     },
-    sales_channel: { listSalesChannels: () => [channel] },
-    store: { listStores: () => [{ default_location_id: 'loc' }] },
-    stock_location: { retrieveStockLocation: (id: string) => ({ id, name: 'Warehouse' }) },
     fulfillment: { listShippingProfiles: () => [{ id: 'shipping' }] },
     inventory: { listInventoryLevels: () => Array.from(levels.values()) },
     pricing: {
@@ -466,6 +477,9 @@ function catalog(t: TestContext) {
         calculated_amount: lists.find(l => l.status === 'active')?.prices.find((p: any) => p.price_set_id === key)?.amount ?? prices.get(key) })),
     },
   }
+  // The write workflows in this fixture modify in-memory products. Keep the PG
+  // readers on the same fixture data; the SQL itself runs in step5a1.
+  setup(t, active, services)
   const scope = { resolve: (key: string) => services[key] }
   return { scope, products, lists, levels, prices, specs, logs, active,
     push: (data: unknown) => call('products/upsert', data, scope), live: (data: unknown) => call('products/publish', data, scope) }

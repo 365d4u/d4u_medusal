@@ -1,3 +1,4 @@
+import { appendVaryHeader } from './cors'
 import { STATUS_CODES, type ServerResponse } from 'node:http'
 import type { FastifyReply, FastifyRequest } from 'fastify'
 import type { PublishableKeyContext } from './publishable-key'
@@ -55,6 +56,8 @@ export interface ExpressBridgeResponse {
   status(code: number): ExpressBridgeResponse
   json(payload: unknown): ExpressBridgeResponse
   send(payload?: unknown): ExpressBridgeResponse
+  end(): ExpressBridgeResponse
+  vary(field: string): ExpressBridgeResponse
   sendStatus(code: number): ExpressBridgeResponse
   redirect(url: string): ExpressBridgeResponse
   redirect(status: number, url: string): ExpressBridgeResponse
@@ -339,6 +342,13 @@ export function createExpressResponse(reply: FastifyReply): ExpressBridgeRespons
         responded = true
         reply.code(pendingStatus).send(payload)
       }
+      return res
+    },
+    end() {
+      return res.send()
+    },
+    vary(field: string) {
+      appendVaryHeader(reply, field)
       return res
     },
     sendStatus(code: number) {

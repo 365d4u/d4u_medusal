@@ -1,5 +1,4 @@
 import type { AuthenticatedMedusaRequest, MedusaResponse } from '@medusajs/framework/http'
-import { Modules } from '@medusajs/framework/utils'
 import { previewCrossProductOptionMerge } from '../../../../../../lib/admin-option-governance'
 import { ProductOptionAdminError } from '../../../../../../lib/admin-product-options'
 import type { StaffGrant } from '../../../../../../lib/staff-access'
@@ -24,12 +23,8 @@ export async function POST(
     return res.sendStatus(403)
   }
 
-  const products = req.scope.resolve(Modules.PRODUCT)
   try {
-    const result = await previewCrossProductOptionMerge(
-      { products, scope: req.scope },
-      req.body
-    )
+    const result = await previewCrossProductOptionMerge({}, req.body)
     return res.status(200).json(result)
   } catch (err) {
     if (err instanceof ProductOptionAdminError) {

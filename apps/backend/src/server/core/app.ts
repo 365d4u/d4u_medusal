@@ -1,3 +1,4 @@
+import { publicFeed } from '../../lib/catalog-feeds/http'
 import Fastify, { type FastifyInstance } from 'fastify'
 import type { Pool } from 'pg'
 import { sharedPool } from '../../db/pool'
@@ -17,6 +18,7 @@ import {
   createExpressResponse,
   getExpressRequest,
   runExpressMiddleware,
+  runExpressHandler,
 } from './express-bridge'
 import { extractPathname } from './routes-manifest'
 import { registerSystemRoutes, type SystemRoutesOptions } from './system-routes'
@@ -109,8 +111,8 @@ export function buildFastifyApp(options: FastifyAppOptions = {}): FastifyInstanc
     logger: false,
     routerOptions: {
       ignoreTrailingSlash: true,
-      // accountAddressId and storeUnifiedOrderId accept up to 128 characters (router default is 100).
-      maxParamLength: 128,
+      // Catalog handles accept 255 characters. Domain validators enforce shorter IDs.
+      maxParamLength: 256,
     },
   })
 
@@ -229,6 +231,11 @@ export function buildFastifyApp(options: FastifyAppOptions = {}): FastifyInstanc
       type: errorType,
       message: error instanceof Error ? error.message : 'Invalid request',
     })
+  })
+
+  // Public XML feeds are outside the publishable-key boundary.
+  app.get('/feeds/:platform', async (request, reply) => {
+    await runExpressHandler(publicFeed, request, reply)
   })
 
   // Mount isolated domain plugins: System, Auth, Internal, Webhooks, Store, Admin,

@@ -361,8 +361,10 @@ test('legacy price sorting keeps quote and invalid prices stable at the end in b
   const items = ['12.50',50,'invalid',0,null,7,'  ','Infinity',false].map((price,i)=>({
     id:'p'+(i+1),variants:[],metadata:{total_sales:i===0 ? 7 : 0,legacy:{id:i+1,price}},
   }))
-  const scope = {resolve:()=>({listProducts:async()=>items,listContentRecords:async()=>[]})}
-  await pg.query("UPDATE product SET metadata=$1 WHERE id='p2'",[{catalog_cover_video:cover}])
+  const scope = {resolve:()=>({listContentRecords:async()=>[]})}
+  for (const {id,metadata} of items) {
+    await pg.query('UPDATE product SET metadata=$1 WHERE id=$2', [{...metadata,...(id==='p2' && {catalog_cover_video:cover})},id])
+  }
   for (const [orderby,priced] of [['price',[4,6,1]],['price-desc',[1,6,4]]] as const) {
     const res:any = {json:payload=>{res.body=payload}}
     await legacyRoute({scope,query:{action:'products',orderby}} as any,res)

@@ -1,3 +1,4 @@
+import { registerStoreCatalogRoutes } from './catalog'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import { sharedPool } from '../../db/pool'
@@ -266,6 +267,7 @@ export async function registerStoreRoutes(
       : reply.code(404).send({ code: 'CATALOG_CONTEXT_NOT_FOUND' })
   })
 
+  await app.register(registerStoreCatalogRoutes)
   await app.register(registerAccountRoutes)
   await app.register(registerCustomerRoutes)
   await app.register(registerReviewUploadRoutes)

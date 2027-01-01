@@ -17,6 +17,7 @@ const emptyScope = {} as any
 function native(rows:unknown[],env:NodeJS.ProcessEnv = {}) {
   const reader = createHighCustomPinsReader({...env,HIGH_CUSTOM_PINS_SOURCE:'native'})
   return (scope:any,channels:string[],category:string|null)=>reader({
+    catalogPricing:scope.catalogPricing,
     resolve:(key:string)=>key === 'highCustomPins' ? {store:async()=>rows,storeAllScopes:async()=>new Map([['all',rows]])} : scope.resolve(key),
   } as any,channels,category)
 }
@@ -237,6 +238,7 @@ async function fixture(t:TestContext) {
   const change = (action:Parameters<typeof service.change>[1],body:object = {})=>
     service.change('ring',action,body,'alice',async (_,result)=>{events.push(result)},{can_manage:true})
   const read = (category:string|null='ring')=>createHighCustomPinsReader({HIGH_CUSTOM_PINS_SOURCE:'native'})({
+    catalogPricing:scope.catalogPricing,
     resolve:(key:string)=>key === 'highCustomPins' ? service : scope.resolve(key),
   } as any,['A'],category)
   const publish = (scope:PinScope,items:object[])=>service.change(scope,'prepend',{items,publish:true},'alice',async()=>{})

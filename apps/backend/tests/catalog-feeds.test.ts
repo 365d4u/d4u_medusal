@@ -172,8 +172,8 @@ test('database projection, public conditional GET, IAM audit and restricted refr
   amounts.set('set-vp1',[300,500])
   amounts.set('set-vp12',[0,400])
   const logs:any[] = []
-  const scope = {resolve(name:string) {
-    if (name==='sales_channel') return {listSalesChannels:async ()=>[{id:'A',name:CATALOG_CLI_CHANNEL}]}
+  await pg.query("UPDATE sales_channel SET name=$1 WHERE id='A'",[CATALOG_CLI_CHANNEL])
+  const scope = {catalogPricing:pricing.catalogPricing,resolve(name:string) {
     if (name==='tracking') return {db:{query:async (sql,args)=>{
       assert.match(sql,/INSERT INTO public.d4u_staff_audit_log/)
       logs.push(JSON.parse(args[0]))

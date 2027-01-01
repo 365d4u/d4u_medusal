@@ -68,7 +68,7 @@ export async function catalogFixture(t, size: number, real = false) {
     INSERT INTO product_variant_price_set SELECT id,'set-'||id,null FROM product_variant;
     INSERT INTO price_set SELECT price_set_id,null FROM product_variant_price_set`)
   const amounts = new Map<string,[number,number]>()
-  const scope:any={resolve(name){
+  const scope:any={catalogPricing:(id,context)=>scope.resolve('pricing').calculatePrices({id},{context}),resolve(name){
     assert.equal(name,'pricing')
     return {calculatePrices:async ({id},context)=>{
       assert.deepEqual(context,{context:{region_id:'r',currency_code:'usd'}})

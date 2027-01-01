@@ -1,5 +1,5 @@
 import type { MedusaRequest, MedusaResponse } from "@medusajs/framework/http"
-import { Modules } from "@medusajs/framework/utils"
+import { legacyProductsPg } from '../../../lib/catalog/pg-catalog-reads'
 import { legacyContentService } from "../../../modules/legacy-content"
 
 import {legacyCategories} from '../../../lib/legacy-categories'
@@ -57,10 +57,9 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
     const {tree,bySlug} = await getCategories()
     return res.json(action === "category_tree_all" ? tree : bySlug.get(String(req.query.slug))?.children ?? [])
   }
-  const service = req.scope.resolve(Modules.PRODUCT)
   // The compatibility response always derives from native published Medusa products.
   if (!cachedCatalog || Date.now()-cachedAt > 30000) {
-    pendingCatalog ||= service.listProducts({ status: "published" }, { take: 2000, relations: ["variants"] })
+    pendingCatalog ||= legacyProductsPg(db)
       .then(products => products.filter(p => p.metadata?.legacy && !p.metadata.internal_only && p.handle!=='d4u-custom-jewelry-generic').map(p => {
         const legacy = p.metadata!.legacy as Record<string,unknown>
         return {...legacy,total_sales:legacy.total_sales ?? p.metadata!.total_sales,

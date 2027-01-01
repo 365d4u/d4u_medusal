@@ -1,12 +1,11 @@
 import { listProductSpecsByProductIds } from '../modules/customization/product-specs'
 import { favoriteCounts, legacyFavorites, popularity } from '../modules/legacy-content/product-favorites'
-import { Modules } from '@medusajs/framework/utils'
-import type { IPricingModuleService, MedusaContainer } from '@medusajs/framework/types'
+import { calculatePricesPg } from './catalog/pg-pricing'
 import type { Pool } from 'pg'
 import { saleHoldUsage } from '../modules/storefront-checkout/holds'
 import type { CatalogProductCard, CatalogProductDetail, CatalogProductsQuery, CatalogProductsResponse } from '../shared/contracts'
 import { highCustomPinMediaUrl, storefrontProductVideoUrl } from '../shared/contracts'
-import { managementDb } from './store-management'
+import { sharedPool } from '../db/pool'
 import type { HighCustomSelection } from './storefront-catalog-reads'
 import { catalogMediaFields } from './storefront-catalog-media'
 import { catalogRegion, hoverImages, priceBounds, productHeaders, productVariants, reviewBuckets, stockedVariants, variantCampaigns } from './storefront-catalog-reads'
@@ -153,7 +152,13 @@ async function saleCandidates(db: Pool, entries: Candidate[], live: boolean, cur
   return entries.filter(e=>eligible(e.product.metadata?.legacy?.seckill) || ids.has(e.id))
 }
 
-export async function catalogVariantBatch(scope: MedusaContainer, db: Pool, products: {id:string;metadata?:any}[],
+// Only an explicitly injected reader can override PG. A production request
+// scope (including an Express fallback container) never resolves a module here.
+type CatalogScope = object | undefined
+type PricingReader = (ids: string[], context: { region_id: string; currency_code: string }) =>
+  Promise<{ id: string; calculated_amount: number; original_amount: number | null }[]>
+
+export async function catalogVariantBatch(scope: CatalogScope, db: Pool, products: {id:string;metadata?:any}[],
   channels: string[], region: Region, projection:'store'|'feed'='store') {
   const byProduct = new Map(products.map(p=>[p.id,p]))
   const rows = await productVariants(db,products.map(p=>p.id),projection)
@@ -170,9 +175,11 @@ export async function catalogVariantBatch(scope: MedusaContainer, db: Pool, prod
     const own = v.metadata?.catalog_pricing?.sale ?? v.metadata?.sale
     if ((campaign ?? own)?.enabled && (priceAmount(campaign?.total) != null || priceAmount(own?.total) != null)) limited.add(v.product_id)
   }
+  const context = { region_id: region.id, currency_code: region.currency_code }
+  const injected = (scope as { catalogPricing?: PricingReader } | undefined)?.catalogPricing
   // Quota membership depends on the SKU and campaign, not the price result.
   const [prices,stock,holds] = await Promise.all([
-    priceSets.length ? scope.resolve<IPricingModuleService>(Modules.PRICING).calculatePrices({id:priceSets},{context:{region_id:region.id,currency_code:region.currency_code}}) : [],
+    priceSets.length ? (injected ? injected(priceSets, context) : calculatePricesPg(db, priceSets, context)) : [],
     stockedVariants(db,managed,channels),
     limited.size ? saleHoldUsage(db,Array.from(limited)) : [],
   ])
@@ -181,14 +188,14 @@ export async function catalogVariantBatch(scope: MedusaContainer, db: Pool, prod
   return {grouped,stock,holds,rows}
 }
 
-async function hydrateBatch(scope: MedusaContainer, db: Pool, entries: Candidate[], channels: string[], region: Region, now: number, detail = false) {
+async function hydrateBatch(scope: CatalogScope, db: Pool, entries: Candidate[], channels: string[], region: Region, now: number, detail = false) {
   const {grouped,stock,holds} = await catalogVariantBatch(scope,db,entries.map(e=>e.product),channels,region)
   for (const e of entries) {
     e.card = productCard(e,grouped.get(e.id) ?? [],holds.filter(h=>h.product_id===e.id),region.currency_code,now,stock,detail)
   }
 }
 
-async function hydrate(scope: MedusaContainer, db: Pool, entries: Candidate[], channels: string[], region: Region, now: number) {
+async function hydrate(scope: CatalogScope, db: Pool, entries: Candidate[], channels: string[], region: Region, now: number) {
   entries = entries.filter(e=>{
     if (!quoteOnlyProduct(e.product)) return true
     e.card = productCard(e,[],[],region.currency_code,now)
@@ -241,7 +248,7 @@ async function attachProductSpecs(db: Pool, entries: Candidate[]) {
 }
 
 type CatalogRead = CatalogProductsResponse & {pinScopes?:Map<string,Set<string>>}
-export async function highCustomProductCards(scope: MedusaContainer, channels: string[], pins: HighCustomSelection): Promise<Pick<CatalogRead,'products'|'pinScopes'>> {
+export async function highCustomProductCards(scope: CatalogScope, channels: string[], pins: HighCustomSelection): Promise<Pick<CatalogRead,'products'|'pinScopes'>> {
   const limit = pins.ids.length + pins.handles.length
   if (!limit) return {products:[]}
   const result = await readCatalog(scope,channels,{limit,offset:0},{...pins,includePinScopes:pins.category === null})
@@ -249,8 +256,8 @@ export async function highCustomProductCards(scope: MedusaContainer, channels: s
   return result
 }
 
-async function readCatalog(scope: MedusaContainer, channels: string[], input: CatalogProductsQuery, pins?: HighCustomSelection): Promise<CatalogRead | null> {
-  const db = managementDb()
+async function readCatalog(scope: CatalogScope, channels: string[], input: CatalogProductsQuery, pins?: HighCustomSelection): Promise<CatalogRead | null> {
+  const db = sharedPool()
   const [region,headers] = await Promise.all([
     catalogRegion(db,input.region_id),
     productHeaders(db,channels,input,pins),
@@ -303,7 +310,7 @@ async function readCatalog(scope: MedusaContainer, channels: string[], input: Ca
 
 export class CatalogPricesChanged extends Error {}
 
-// Native pricing uses its own module connection. Compare every visible row
+// Batches can use different pooled connections. Compare every visible row
 // version (including inserts, hard deletes and rule/list edits) on both sides
 // of the read. A max(updated_at) stamp would miss overlapping transactions.
 async function pricingRevision(db: Pool) {
@@ -313,9 +320,9 @@ async function pricingRevision(db: Pool) {
   return JSON.stringify(row.revision)
 }
 
-export async function storefrontCatalog(scope: MedusaContainer, channels: string[], input: CatalogProductsQuery) {
+export async function storefrontCatalog(scope: CatalogScope, channels: string[], input: CatalogProductsQuery) {
   if (input.feed || (input.sort !== 'price' && input.sort !== 'price-desc')) return readCatalog(scope,channels,input)
-  const db = managementDb()
+  const db = sharedPool()
   let before = await pricingRevision(db)
   for (let attempt=0; attempt<2; attempt++) {
     const result = await readCatalog(scope,channels,input)
@@ -326,7 +333,7 @@ export async function storefrontCatalog(scope: MedusaContainer, channels: string
   throw new CatalogPricesChanged()
 }
 
-export async function detailCard(scope: MedusaContainer, db: Pool, header: any, channels: string[], region: Region) {
+export async function detailCard(scope: CatalogScope, db: Pool, header: any, channels: string[], region: Region) {
   // The detail images already have hoverImages' rank/id order. productCard
   // selects the first non-empty, non-cover URL before gallery normalization.
   const entry = candidate({...header,region_id:region.id,images:header.images.map(url=>({url}))})

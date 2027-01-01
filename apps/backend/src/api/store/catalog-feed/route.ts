@@ -10,7 +10,7 @@ export async function GET(req: MedusaStoreRequest, res: MedusaResponse) {
     const feed = await storefrontCatalogFeed(req.scope,channels)
     return feed ? res.json(feed) : res.status(404).json({code:'CATALOG_CONTEXT_NOT_FOUND'})
   } catch {
-    req.scope.resolve('logger').error('Catalog feed unavailable')
+    (req.scope?.resolve('logger') ?? console).error('Catalog feed unavailable')
     return res.status(503).json({code:'CATALOG_FEED_UNAVAILABLE'})
   }
 }

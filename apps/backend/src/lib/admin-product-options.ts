@@ -1,3 +1,5 @@
+import { optionPagePg } from './catalog/pg-catalog-reads'
+import { sharedPool } from '../db/pool'
 import type { IProductModuleService, MedusaContainer, ProductDTO } from '@medusajs/framework/types'
 import {
   createAndLinkProductOptionsToProductWorkflow,
@@ -65,7 +67,7 @@ type ProductOptionSyncService = Pick<IProductModuleService, 'retrieveProduct'>
  * and selects the cleanest canonical spelling per group.
  */
 export async function listProductOptionSuggestions(
-  productsService: ProductOptionListService,
+  productsService: ProductOptionListService | undefined,
   rawTitle: string,
   options: { limit?: number; library?: ProductOptionLibraryDocument | null } = {}
 ): Promise<ProductOptionSuggestionsResponse> {
@@ -91,7 +93,7 @@ export async function listProductOptionSuggestions(
 
   let skip = 0
   for (let page = 0; page < MAX_SUGGESTION_PAGES; page++) {
-    const [batch, totalCount] = await productsService.listAndCountProducts(
+    const [batch, totalCount] = productsService ? await productsService.listAndCountProducts(
       {},
       {
         select: ['id', 'handle', 'metadata'],
@@ -99,7 +101,7 @@ export async function listProductOptionSuggestions(
         skip,
         take: SUGGESTION_PAGE_SIZE,
       }
-    )
+    ) : await optionPagePg(sharedPool(), skip, SUGGESTION_PAGE_SIZE)
 
     for (const product of batch) {
       if (!product?.id) continue

@@ -1,5 +1,6 @@
+import { mergeCandidatesPg, type MergeProduct } from './catalog/pg-catalog-reads'
 import { createHash } from 'node:crypto'
-import type { IProductModuleService, MedusaContainer, ProductDTO } from '@medusajs/framework/types'
+import type { IProductModuleService, MedusaContainer } from '@medusajs/framework/types'
 import type { Pool, PoolClient } from 'pg'
 import {
   DEFAULT_GENERIC_CUSTOM_JEWELRY_SKU,
@@ -820,7 +821,7 @@ async function queryCandidateProductIdsForMerge(
 }
 
 interface MergePlanItem {
-  product: ProductDTO
+  product: MergeProduct
   optionId: string
   optionTitle: string
   matchedFromValues: string[]
@@ -908,7 +909,7 @@ function normalizeAndValidateMergeInputs(params: {
 }
 
 function evaluateProductForMerge(
-  product: ProductDTO,
+  product: MergeProduct,
   params: {
     normalizedTitle: string
     fromValues: readonly string[]
@@ -1132,8 +1133,10 @@ function evaluateProductForMerge(
   }
 }
 
+type PreviewDeps = CrossProductMergeDeps | Pick<CrossProductMergeDeps, 'db' | 'findCandidateProductIds' | 'readLibrary'>
+
 async function computeCrossProductMergePlan(
-  deps: CrossProductMergeDeps,
+  deps: PreviewDeps,
   rawInput: {
     title: string
     from_values: string[]
@@ -1151,14 +1154,20 @@ async function computeCrossProductMergePlan(
   const eligible: MergePlanItem[] = []
   const skipped: ProductOptionMergeSkippedProduct[] = []
 
+  // Preview reads all candidates in one snapshot. Apply keeps its original
+  // native retrieval inside the write-side lock.
+  const batch = 'products' in deps ? [] : await mergeCandidatesPg(db, candidateIds)
+  const byId = new Map(batch.map(p => [p.id, p]))
   for (const productId of candidateIds) {
-    let product: ProductDTO | null = null
-    try {
-      product = await deps.products.retrieveProduct(productId, {
-        relations: ['options', 'options.values', 'variants', 'variants.options', 'variants.options.option'],
-      })
-    } catch {
-      product = null
+    let product = byId.get(productId)
+    if ('products' in deps) {
+      try {
+        product = await deps.products.retrieveProduct(productId, {
+          relations: ['options', 'options.values', 'variants', 'variants.options', 'variants.options.option'],
+        })
+      } catch {
+        continue
+      }
     }
     if (!product) continue
 
@@ -1250,7 +1259,7 @@ async function computeCrossProductMergePlan(
 }
 
 export async function previewCrossProductOptionMerge(
-  deps: CrossProductMergeDeps,
+  deps: PreviewDeps,
   rawBody: unknown
 ): Promise<ProductOptionMergePreviewResponse> {
   const parsed = ProductOptionMergePreviewRequestSchema.safeParse(rawBody)
