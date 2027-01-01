@@ -1,13 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { Pool } from 'pg'
 
 import {
+  buildD4uInvoiceOrderSnapshot,
   d4uInvoicePaymentState,
   findD4uInvoiceById,
   formatCentsToMajor,
@@ -32,6 +33,8 @@ import type { Observation, Psp } from '../src/modules/unified-payment/types'
 import { installmentFacts, invoiceSettledFact } from '../src/modules/unified-payment/payment-fact'
 import { oceanFinality } from '../src/modules/payment-shared/ocean-finality'
 import { recordEvidence } from '../src/modules/payment-shared/evidence'
+import { fundsSchema } from '../src/modules/payment-shared/schema'
+import { receiptContact } from '../src/modules/payment-shared/payment-contact'
 import { denyAutomaticRefund } from '../src/modules/payment-shared/refund-guard'
 import { enqueueInvoiceHolds, holdStillActive } from '../src/lib/invoice-hold-email'
 import { reconcilePaidNotificationsWorker } from '../src/lib/paid-notifications'
@@ -368,22 +371,6 @@ async function seedBaseSchema(pool: Pool) {
       updated_at timestamptz NOT NULL DEFAULT now(),
       PRIMARY KEY (business_env, target_type, target_id)
     );
-    CREATE TABLE public.d4u_payment_gateway_evidence (
-      id bigserial PRIMARY KEY,
-      business_env text NOT NULL,
-      gateway_family text NOT NULL,
-      psp_transaction_id text NOT NULL,
-      target_type text NOT NULL,
-      target_ref text NOT NULL,
-      session_id text NOT NULL,
-      amount_minor bigint NOT NULL,
-      currency_code text NOT NULL,
-      allocation_status text NOT NULL,
-      note text,
-      created_at timestamptz NOT NULL DEFAULT now(),
-      updated_at timestamptz NOT NULL DEFAULT now(),
-      UNIQUE (business_env, gateway_family, psp_transaction_id)
-    );
     CREATE TABLE public.d4u_payment_contact (
       business_env text NOT NULL,
       session_id text NOT NULL,
@@ -395,18 +382,6 @@ async function seedBaseSchema(pool: Pool) {
       contact_json jsonb NOT NULL,
       created_at timestamptz NOT NULL DEFAULT now(),
       PRIMARY KEY (business_env, session_id)
-    );
-    CREATE TABLE public.d4u_payment_refund_guard (
-      id text PRIMARY KEY,
-      business_env text NOT NULL,
-      capture_id text,
-      request_key text,
-      session_id text,
-      amount_minor bigint,
-      currency_code text,
-      status text,
-      psp_refund_id text,
-      updated_at timestamptz NOT NULL DEFAULT now()
     );
 
     -- Customer account, unified orders & notification tables
@@ -591,6 +566,10 @@ async function seedBaseSchema(pool: Pool) {
       id text PRIMARY KEY, is_disabled boolean DEFAULT false, deleted_at timestamptz
     );
   `)
+  // Install exact production fundsSchema (d4u_payment_gateway_evidence has NO id column; P0-1)
+  for (const ddl of fundsSchema) {
+    await pool.query(ddl)
+  }
 }
 
 const sampleContact = {
@@ -747,11 +726,44 @@ test('Step 3A adversarial integration suite on isolated PG17', async t => {
     )
     assert.deepEqual(tables.rows[0], { inv: true, item: true, ref: true, seq: true })
 
-    // Now seed full schema in mainPool and run migrations so FKs + d4u_invoice_audit.invoice_id install
+    // Now seed full schema in mainPool (with production fundsSchema: NO id column on d4u_payment_gateway_evidence)
     await seedBaseSchema(mainPool)
+
+    // P0-1 check: confirm d4u_payment_gateway_evidence matches production schema (no id column)
+    const evIdCol = await mainPool.query(
+      `SELECT attname FROM pg_attribute WHERE attrelid = to_regclass('public.d4u_payment_gateway_evidence') AND attname = 'id' AND attnum > 0 AND NOT attisdropped`,
+    )
+    assert.equal(evIdCol.rows.length, 0, 'd4u_payment_gateway_evidence must match production fundsSchema without id column')
+
+    // P0-5 check: run migration SQL inside a dry-run transaction and verify ZERO lock on active d4u_invoice_audit
+    const migrationSql = readFileSync(join(MIGRATIONS_DIR, '20270101095500_invoice_create_tables.sql'), 'utf8')
+    const lockClient = await mainPool.connect()
+    try {
+      await lockClient.query('BEGIN')
+      await lockClient.query(migrationSql)
+      const { rows: auditLocks } = await lockClient.query(
+        `SELECT mode FROM pg_locks
+          WHERE pid = pg_backend_pid() AND relation = to_regclass('public.d4u_invoice_audit')`,
+      )
+      assert.equal(auditLocks.length, 0, `Migration must acquire ZERO locks on active d4u_invoice_audit, got: ${JSON.stringify(auditLocks)}`)
+      const { rows: fkStatus } = await lockClient.query(
+        `SELECT conname, convalidated FROM pg_constraint
+          WHERE conname IN ('fk_d4u_invoice_target_order','fk_d4u_invoice_paid_intent')
+          ORDER BY conname`,
+      )
+      assert.deepEqual(fkStatus, [
+        { conname: 'fk_d4u_invoice_paid_intent', convalidated: false },
+        { conname: 'fk_d4u_invoice_target_order', convalidated: false },
+      ])
+      await lockClient.query('ROLLBACK')
+    } finally {
+      lockClient.release()
+    }
+
     const mainApplied = await runMigrations(mainPool, { dir: MIGRATIONS_DIR })
     assert.ok(mainApplied.includes('20270101095500'))
     await assertMigrationsCurrent(mainPool, { dir: MIGRATIONS_DIR })
+    assert.deepEqual(await runMigrations(mainPool, { dir: MIGRATIONS_DIR }), [])
 
     const fks = await mainPool.query(
       `SELECT conname FROM pg_constraint WHERE conname IN ('fk_d4u_invoice_target_order','fk_d4u_invoice_paid_intent') ORDER BY conname`,
@@ -760,7 +772,7 @@ test('Step 3A adversarial integration suite on isolated PG17', async t => {
     const auditCol = await mainPool.query(
       `SELECT attname FROM pg_attribute WHERE attrelid = to_regclass('public.d4u_invoice_audit') AND attname = 'invoice_id'`,
     )
-    assert.equal(auditCol.rows.length, 1)
+    assert.equal(auditCol.rows.length, 0, 'Migration must not ALTER active d4u_invoice_audit')
   })
 
   // 2. Fixed-point decimal parsing & Step 3A write mode default
@@ -885,16 +897,35 @@ test('Step 3A adversarial integration suite on isolated PG17', async t => {
     const unifiedTok = invoiceUnifiedToken(rec)
     const compatKey = invoiceCompatKey(rec.token)
 
-    // P0-02: Misconfigure UNIFIED_PAYMENT_INVOICE_ENABLED=false!
+    // P0-2: Misconfigure UNIFIED_PAYMENT_INVOICE_ENABLED=false!
     process.env.UNIFIED_PAYMENT_INVOICE_ENABLED = 'false'
 
-    // Capabilities endpoint must still report invoice=true while an unpaid d4u_invoice exists!
-    let capBody: any
-    await getCapabilities({} as any, {
+    // Global capabilities (no ?number) and legacy Medusa invoice (?number=200101) MUST report invoice=false
+    // so legacy Medusa invoices & rollback-created invoices never get misrouted to unified 404!
+    let capGlobal: any
+    await getCapabilities({ query: {} } as any, {
       setHeader() {},
-      json(body: any) { capBody = body; return this },
+      json(body: any) { capGlobal = body; return this },
     } as any)
-    assert.equal(capBody.invoice, true, 'capabilities must keep invoice=true while unpaid d4u_invoice exists')
+    assert.equal(capGlobal.invoice, false, 'global capabilities must stay false when flag is false')
+    assert.equal(capGlobal.force_invoice, undefined)
+
+    let capLegacy: any
+    await getCapabilities({ query: { number: '200101' } } as any, {
+      setHeader() {},
+      json(body: any) { capLegacy = body; return this },
+    } as any)
+    assert.equal(capLegacy.invoice, false, 'legacy Medusa invoice must stay on legacy path when flag is false')
+    assert.equal(capLegacy.force_invoice, undefined)
+
+    // Per-invoice capabilities for d4u_invoice #200201 MUST report invoice=true & force_invoice=true!
+    let capD4uUnpaid: any
+    await getCapabilities({ query: { number: '200201' } } as any, {
+      setHeader() {},
+      json(body: any) { capD4uUnpaid = body; return this },
+    } as any)
+    assert.equal(capD4uUnpaid.invoice, true, 'd4u_invoice capabilities must force invoice=true')
+    assert.equal(capD4uUnpaid.force_invoice, true)
 
     let nextInspect: Observation = {
       kind: 'captured',
@@ -941,10 +972,15 @@ test('Step 3A adversarial integration suite on isolated PG17', async t => {
     assert.equal(q2.display_ref, '200201')
     assert.equal(q2.invoice?.payment_path, `/pay/${unifiedTok}`)
 
-    // Legacy Medusa invoice 200101 is still disabled when UNIFIED_PAYMENT_INVOICE_ENABLED=false
+    // Legacy Medusa invoice 200101 is still disabled on unified core when UNIFIED_PAYMENT_INVOICE_ENABLED=false
     await assert.rejects(
       () => core.resolve({ version: 1, target: { kind: 'legacy_invoice', number: '200101', key: invoiceCompatKey(legacyToken) } }),
       (e: any) => e?.status === 404,
+    )
+    // Wrong key for d4u_invoice 200201 is STILL strictly rejected
+    await assert.rejects(
+      () => core.resolve({ version: 1, target: { kind: 'legacy_invoice', number: '200201', key: 'wc_order_wrongkeywrongkey' } }),
+      (e: any) => e?.status === 404 || e?.status === 403 || e?.type === 'not_found',
     )
 
     // Create intent and capture/fulfill on d4u_invoice with ZERO Medusa calls!
@@ -1011,12 +1047,24 @@ test('Step 3A adversarial integration suite on isolated PG17', async t => {
     assert.equal(links[0].delta_cents, '55000')
 
     const auditRows = await mainPool.query(
-      `SELECT operation, invoice_id, event_key FROM public.d4u_invoice_audit WHERE invoice_number = '200201'`,
+      `SELECT operation, event_key, after_value->>'id' AS inv_id FROM public.d4u_invoice_audit WHERE invoice_number = '200201'`,
     )
     assert.equal(auditRows.rows.length, 1)
     assert.equal(auditRows.rows[0].operation, 'PAYMENT_CAPTURED')
-    assert.equal(auditRows.rows[0].invoice_id, rec.id)
+    assert.equal(auditRows.rows[0].inv_id, rec.id)
     assert.equal(auditRows.rows[0].event_key, 'invoice-paid:' + created.ref)
+
+    // P0-2 (paid d4u_invoice): even AFTER #200201 is paid and UNIFIED_PAYMENT_INVOICE_ENABLED=false,
+    // capabilities?number=200201 MUST still return force_invoice=true so /payit/200201/irt_... keeps working!
+    process.env.UNIFIED_PAYMENT_INVOICE_ENABLED = 'false'
+    let capD4uPaid: any
+    await getCapabilities({ query: { number: '200201' } } as any, {
+      setHeader() {},
+      json(body: any) { capD4uPaid = body; return this },
+    } as any)
+    assert.equal(capD4uPaid.invoice, true)
+    assert.equal(capD4uPaid.force_invoice, true)
+    process.env.UNIFIED_PAYMENT_INVOICE_ENABLED = 'true'
   })
 
   // 5. 4-way concurrency race + cross-channel double debit conflict protection
@@ -1480,6 +1528,60 @@ test('Step 3A adversarial integration suite on isolated PG17', async t => {
     const falsePositives = anomBody.anomalies.filter((a: any) => a.status === 'allocated_invoice_unsettled')
     assert.equal(falsePositives.length, 0, `Unexpected allocated_invoice_unsettled false positives: ${JSON.stringify(falsePositives)}`)
 
+    // P0-4 negative check: if d4u_payment_intent.status='settled' + allocated evidence exists BUT d4u_invoice
+    // is still unpaid/captured_cents=0, anomalies MUST detect it as allocated_invoice_unsettled (0 silent omission)!
+    const driftInv = await seedD4uInvoice(mainPool, {
+      displayId: 200210,
+      amountCents: 18000,
+      origin: 'manual',
+      createdBy: 'staff_alice',
+      title: 'Drift Check Invoice',
+    })
+    await mainPool.query(
+      `INSERT INTO d4u_payment_intent (
+         id, business_env, intent_no, target_type, target_id, target_display_ref, target_revision,
+         resource_keys, plan_json, payer_email, channel, provider_id, status, amount_cents, currency_code,
+         idempotency_key, request_fingerprint, return_token_hash, return_until, capability_hash, expires_at,
+         provider_payment_id, captured_at, settled_at
+       ) VALUES (
+         'upi_drift_200210', $1, 'd4u_pi_drift_200210', 'invoice', $2, '200210', $3,
+         ARRAY['invoice:' || $2], '{}'::jsonb, 'drift@example.com', 'paypal', 'pp_paypal_paypal',
+         'settled', 18000, 'usd', 'idem_drift_200210', $3, $3, now() + interval '1 hour', $3, now() + interval '1 hour',
+         'PP_DRIFT_200210', now(), now()
+       )`,
+      [TEST_ENV, driftInv.id, 'a'.repeat(64)],
+    )
+    await recordEvidence(mainPool, {
+      family: 'paypal',
+      id: 'PP_DRIFT_200210',
+      targetType: 'invoice',
+      targetRef: driftInv.id,
+      session: 'd4u_pi_drift_200210',
+      amount: 18000n,
+      currency: 'usd',
+    })
+    let driftAnomBody: any
+    await getAnomalies(
+      {
+        auth_context: { actor_type: 'user', actor_id: 'admin_1' },
+        staff_grant: superGrant,
+        query: { limit: '50', offset: '0' },
+      } as any,
+      {
+        setHeader() {},
+        status() { return this },
+        json(b: any) { driftAnomBody = b; return this },
+      } as any,
+    )
+    assert.ok(
+      driftAnomBody.anomalies.some((a: any) => a.status === 'allocated_invoice_unsettled' && a.target_ref === driftInv.id),
+      'P0-4: unsettled d4u_invoice with settled intent + allocated evidence MUST be flagged as allocated_invoice_unsettled',
+    )
+    // Clean up synthetic drift rows
+    await mainPool.query(`DELETE FROM d4u_payment_gateway_evidence WHERE psp_transaction_id = 'PP_DRIFT_200210'`)
+    await mainPool.query(`DELETE FROM d4u_payment_intent WHERE id = 'upi_drift_200210'`)
+    await mainPool.query(`UPDATE public.d4u_invoice SET deleted_at = now() WHERE id = $1`, [driftInv.id])
+
     // Customer account pending() includes unpaid targeted d4u_invoice (P1-06)
     await seedD4uInvoice(mainPool, {
       displayId: 200207,
@@ -1577,6 +1679,18 @@ test('Step 3A adversarial integration suite on isolated PG17', async t => {
       }),
     )), /exceeds/i)
 
+    // Hardening: order-linked d4u_invoice (#200205 -> ORD_STEP3A_1) MUST be rejected by standalone manual refund
+    const linkedInv = await invoiceRecord('200205')
+    await assert.rejects(() => accountDatabase(mainPool).run(w => w.transaction(tx =>
+      recordD4uInvoiceManualRefundPg(tx, {
+        invoiceId: linkedInv.order_id,
+        idempotencyKey: 'manref-linked-200205',
+        amountCents: 100,
+        refundChannel: 'offline_paypal',
+        recordedBy: 'finance_bob',
+      }),
+    )), /linked to an order|allocated to an order/i)
+
     // paymentBillDetail reflects standalone manual refunds
     const superGrant = { enabled: true, super_admin: true, pages: ['invoices', 'orders', 'custom-orders'], create_invoices: true, manage_payment_limit: true }
     const det = await paymentBillDetail({ sources: ['medusa_invoice'], grant: superGrant as any }, { source: 'medusa_invoice', ref: '200202' })
@@ -1611,5 +1725,103 @@ test('Step 3A adversarial integration suite on isolated PG17', async t => {
 
     // Refuses voiding a paid d4u_invoice
     await assert.rejects(() => invoiceAction(zeroMedusaScope, '200205', 'staff_alice', 'void'))
+  })
+
+  // 12. P0-3: Editing recipient_email on d4u_invoice during awaiting_customer freezes owner_email so capture settles cleanly
+  await t.test('12. P0-3: in-flight updateInvoiceContact email edit freezes metadata_json.owner_email and never triggers manual_review_required', async () => {
+    // CRM/Woo Mobile invoice starts with empty recipient_email ('')
+    const inv = await seedD4uInvoice(mainPool, {
+      displayId: 200209,
+      amountCents: 24500,
+      origin: 'crm',
+      createdBy: 'api:crm',
+      recipientEmail: '',
+      title: 'CRM Mid-Checkout Email Edit Ring',
+    })
+    const tok = invoiceUnifiedToken({ display_id: inv.displayId, token: inv.token })
+    const fakePsp: Psp = {
+      async channels() { return ['ocean_card'] },
+      async config() { return { version: 1 } },
+      async start(i) {
+        return {
+          session: { id: 'OC_SESS_200209', provider: 'ocean_card' } as any,
+          action: { type: 'redirect_url', url: 'https://ocean.example/pay/200209', provider_order_id: 'OC_SESS_200209' } as any,
+        }
+      },
+      async inspect() {
+        // Gateway webhook/poll after real PSP debit: capture already occurred on PSP
+        return {
+          kind: 'captured',
+          capture: {
+            provider_payment_id: 'OC_CAP_200209',
+            captured_amount_cents: 24500,
+            currency_code: 'usd',
+            payment_method: 'Credit Card',
+            captured_at: '2027-01-01T10:35:00.000Z',
+          },
+        }
+      },
+    }
+    const core = new UnifiedPaymentCore({
+      pool: mainPool,
+      secret: TEST_SECRET,
+      gateway: fakePsp,
+      adapter: () => new InvoiceAdapter(zeroMedusaScope, mainPool),
+      publish: async () => {},
+    })
+    const q = await core.resolve({ version: 1, target: { kind: 'invoice', token: tok } })
+    const created = await core.create(
+      {
+        version: 1,
+        target: { kind: 'invoice', token: tok },
+        channel: 'ocean_card',
+        platform: 'web',
+        amount_cents: 24500,
+        currency_code: 'usd',
+        target_revision: q.target_revision,
+        contact: sampleContact,
+      },
+      'idem-step3a-200209-01',
+    )
+    assert.equal(created.status, 'awaiting_customer')
+
+    // Staff adds a recipient email while customer is completing 3DS on gateway
+    const liveRec = await invoiceRecord('200209')
+    const edited = await updateInvoiceContact(zeroMedusaScope, liveRec, {
+      email: 'late-added@example.com',
+      note: 'Added customer email mid-checkout',
+      contact_version: 0,
+    }, 'staff_alice')
+    assert.equal(edited.invoice.invoice_email, 'late-added@example.com')
+
+    const frozenRow = await findD4uInvoiceById(mainPool, inv.id)
+    assert.equal(frozenRow?.email, 'late-added@example.com')
+    assert.equal(frozenRow?.metadata_json?.owner_email, '', 'original empty owner_email must be frozen in metadata_json')
+
+    // Gateway capture webhook arrives: MUST settle cleanly (0 manual_review_required, 0 TARGET_AMOUNT_CHANGED)!
+    const { rows: [intentRow] } = await mainPool.query(
+      `SELECT intent_no, gateway_order_no FROM d4u_payment_intent WHERE id = $1`,
+      [created.ref],
+    )
+    const settled = await core.handleOceanWebhook({
+      provider: 'ocean_card',
+      body: {
+        order_number: intentRow.gateway_order_no ?? intentRow.intent_no,
+        payment_id: 'OC_CAP_200209',
+        payment_status: '1',
+      },
+    } as any)
+    assert.equal(settled.status, 'settled')
+
+    const paidInv = await findD4uInvoiceById(mainPool, inv.id)
+    assert.equal(paidInv?.status, 'paid')
+    assert.equal(paidInv?.captured_cents, 24500)
+    assert.equal(paidInv?.email, 'late-added@example.com')
+    assert.equal(paidInv?.payer_email, 'payer@example.com')
+
+    // receiptContact must NOT throw OWNER_CHANGED
+    const orderSnap = await buildD4uInvoiceOrderSnapshot(mainPool, paidInv!)
+    const rc = await receiptContact(mainPool, orderSnap)
+    assert.equal(rc?.order?.email, 'payer@example.com')
   })
 })

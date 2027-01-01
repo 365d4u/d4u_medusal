@@ -10,5 +10,5 @@ export async function POST(
   context: { params: Promise<{ number: string; key: string }> }
 ): Promise<Response> {
   const { number, key } = await context.params
-  return handleLegacyInvoiceRedirect(request, { number, key }, { unified: await unifiedInvoiceEnabled() })
+  return handleLegacyInvoiceRedirect(request, { number, key }, { unified: await unifiedInvoiceEnabled({ number }) })
 }

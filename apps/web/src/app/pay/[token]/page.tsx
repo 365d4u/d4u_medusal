@@ -36,7 +36,7 @@ export default async function PayTokenPage({
 }) {
   const { token } = await params
   if (isUnifiedInvoiceToken(token)) {
-    if (await unifiedInvoiceEnabled()) return <UnifiedInvoiceCheckoutClient key={token} token={token} />
+    if (await unifiedInvoiceEnabled({ token })) return <UnifiedInvoiceCheckoutClient key={token} token={token} />
     const resolvedQuery = await searchParams
     const rawReturn = resolvedQuery?.payment_return
     const initialPaymentReturn = Array.isArray(rawReturn)

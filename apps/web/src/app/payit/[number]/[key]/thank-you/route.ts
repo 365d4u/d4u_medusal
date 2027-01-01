@@ -11,6 +11,6 @@ export async function GET(
   const { number, key } = await context.params
   return handleLegacyInvoiceThankYou(
     { number, key },
-    { unified: await unifiedInvoiceEnabled() }
+    { unified: await unifiedInvoiceEnabled({ number }) }
   )
 }

@@ -1,6 +1,8 @@
 -- Step 3A: Native PostgreSQL invoice ledger (integer cents, zero Medusa dependency)
--- Strictly additive & idempotent: zero DROP TABLE, zero DROP TRIGGER.
+-- Strictly additive & idempotent: zero DROP TABLE, zero DROP TRIGGER, zero lock on active d4u_invoice_audit.
 -- All money fields are stored in integer minor units (USD cents).
+
+SET LOCAL lock_timeout = '5s';
 
 CREATE SEQUENCE IF NOT EXISTS public.order_display_id_seq START WITH 210000 INCREMENT BY 1;
 
@@ -92,21 +94,22 @@ CREATE TABLE IF NOT EXISTS public.d4u_invoice (
   CHECK (paid_intent_id IS NULL OR captured_cents > 0)
 );
 
--- Conditional foreign keys so empty-DB sql:migrate smoke succeeds while full schemas enforce FK integrity.
+-- Conditional NOT VALID foreign keys so empty-DB sql:migrate smoke succeeds while full schemas
+-- enforce FK integrity on all new rows with short metadata locks (bounded by lock_timeout = 5s).
 DO $$
 BEGIN
   IF to_regclass('public.d4u_order') IS NOT NULL
      AND NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_d4u_invoice_target_order') THEN
     ALTER TABLE public.d4u_invoice
       ADD CONSTRAINT fk_d4u_invoice_target_order
-      FOREIGN KEY (target_order_id) REFERENCES public.d4u_order(id) ON DELETE RESTRICT;
+      FOREIGN KEY (target_order_id) REFERENCES public.d4u_order(id) ON DELETE RESTRICT NOT VALID;
   END IF;
 
   IF to_regclass('public.d4u_payment_intent') IS NOT NULL
      AND NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_d4u_invoice_paid_intent') THEN
     ALTER TABLE public.d4u_invoice
       ADD CONSTRAINT fk_d4u_invoice_paid_intent
-      FOREIGN KEY (paid_intent_id) REFERENCES public.d4u_payment_intent(id) ON DELETE RESTRICT;
+      FOREIGN KEY (paid_intent_id) REFERENCES public.d4u_payment_intent(id) ON DELETE RESTRICT NOT VALID;
   END IF;
 END $$;
 
@@ -185,15 +188,3 @@ CREATE TABLE IF NOT EXISTS public.d4u_invoice_refund (
 
 CREATE INDEX IF NOT EXISTS idx_d4u_invoice_refund_invoice
   ON public.d4u_invoice_refund (invoice_id, refunded_at DESC, id DESC);
-
--- Ensure audit table supports optional invoice_id lookup alongside invoice_number when provisioned
-DO $$
-BEGIN
-  IF to_regclass('public.d4u_invoice_audit') IS NOT NULL THEN
-    ALTER TABLE public.d4u_invoice_audit
-      ADD COLUMN IF NOT EXISTS invoice_id text;
-    CREATE INDEX IF NOT EXISTS idx_d4u_invoice_audit_invoice_id
-      ON public.d4u_invoice_audit (invoice_id, occurred_at DESC, id DESC)
-      WHERE invoice_id IS NOT NULL;
-  END IF;
-END $$;

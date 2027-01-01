@@ -14,6 +14,6 @@ export const metadata: Metadata = {
 export default async function InvoiceReceiptPage({ params }: { params: Promise<{ token: string }> }) {
   const { token } = await params
   if (!isUnifiedInvoiceToken(token)) notFound()
-  if (await unifiedInvoiceEnabled()) return <UnifiedInvoiceCheckoutClient key={token} token={token} receiptMode />
+  if (await unifiedInvoiceEnabled({ token })) return <UnifiedInvoiceCheckoutClient key={token} token={token} receiptMode />
   return <InvoiceCheckoutClient key={token} token={token} receiptMode />
 }

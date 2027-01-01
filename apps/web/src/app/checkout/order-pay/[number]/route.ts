@@ -13,7 +13,7 @@ export async function GET(
   return handleLegacyInvoiceRedirect(
     request,
     { number, key },
-    { unified: await unifiedInvoiceEnabled() }
+    { unified: await unifiedInvoiceEnabled({ number }) }
   )
 }
 

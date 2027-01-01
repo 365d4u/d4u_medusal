@@ -455,29 +455,31 @@ export async function findD4uInvoiceByRequestKey(
 export async function hasD4uInvoiceByDisplayId(
   db: Connection,
   displayId: string | number,
+  env = businessEnvironment(),
 ): Promise<boolean> {
   const num = String(displayId)
   if (!/^[1-9]\d{0,17}$/.test(num)) return false
   if (!await hasD4uInvoiceTable(db)) return false
   const { rows } = await db.query(
-    `SELECT 1 FROM public.d4u_invoice WHERE display_id = $1::bigint AND deleted_at IS NULL LIMIT 1`,
-    [num],
+    `SELECT 1 FROM public.d4u_invoice
+      WHERE display_id = $1::bigint AND business_env = $2 AND deleted_at IS NULL
+      LIMIT 1`,
+    [num, env],
   )
   return rows.length > 0
 }
 
-export async function hasAnyUnfinishedD4uInvoice(
-  db: Connection,
-  env = businessEnvironment(),
-): Promise<boolean> {
-  if (!await hasD4uInvoiceTable(db)) return false
-  const { rows } = await db.query(
-    `SELECT 1 FROM public.d4u_invoice
-      WHERE business_env = $1 AND deleted_at IS NULL AND status IN ('unpaid')
-      LIMIT 1`,
-    [env],
-  )
-  return rows.length > 0
+/**
+ * Resolve the immutable payment owner_email for a d4u_invoice.
+ * Once a payment attempt begins, editing recipient_email freezes the original
+ * owner_email in metadata_json.owner_email so in-flight captures never fail check().
+ */
+export function effectiveD4uInvoiceOwnerEmail(
+  record: Pick<D4uInvoiceRecord, 'email' | 'metadata_json'>,
+): string {
+  return typeof record.metadata_json?.owner_email === 'string'
+    ? record.metadata_json.owner_email
+    : record.email
 }
 
 // Explicit field allowlist + PAN redaction matching scripts/sql/invoice-audit.sql
@@ -714,7 +716,7 @@ export async function buildD4uInvoiceOrderSnapshot(
     updated_at: record.updated_at,
     customer_id: record.owner_id,
     email: (paid && record.payer_email) ? record.payer_email : record.email,
-    owner_email: record.email,
+    owner_email: effectiveD4uInvoiceOwnerEmail(record),
     currency_code: record.currency_code,
     total: record.amount,
     metadata,
@@ -766,6 +768,26 @@ export async function updateD4uInvoiceContactPg(
   if (Number(live.contact_version) !== input.contact_version) {
     throw new InvoicePgError('CONTACT_VERSION_CONFLICT', 'Invoice details changed in another page. Refresh before saving.', 400)
   }
+  let freezeOwnerEmail: string | null = null
+  if (input.email !== live.recipient_email && typeof live.metadata_json?.owner_email !== 'string') {
+    const env = businessEnvironment()
+    const hasUnified = await hasUnifiedPayments(tx)
+    const { rows: [attempt] } = await tx.query<{ exists: boolean }>(
+      `SELECT (
+         EXISTS (
+           SELECT 1 FROM d4u_payment_contact
+            WHERE business_env = $1 AND target_type = 'invoice' AND target_id = $2
+         )${hasUnified ? ` OR EXISTS (
+           SELECT 1 FROM d4u_payment_intent
+            WHERE business_env = $1 AND target_type = 'invoice' AND target_id = $2
+         )` : ''}
+       ) AS exists`,
+      [env, live.payment_target_id],
+    )
+    if (attempt?.exists) {
+      freezeOwnerEmail = live.recipient_email
+    }
+  }
   const emailEnabled = process.env.INVOICE_EMAIL_ENABLED === 'true'
   const { rows: [updated] } = await tx.query<D4uInvoiceRow>(
     `UPDATE public.d4u_invoice
@@ -776,11 +798,16 @@ export async function updateD4uInvoiceContactPg(
             contact_version = contact_version + 1,
             contact_updated_by = $5,
             contact_updated_at = now(),
+            metadata_json = CASE
+              WHEN $7::text IS NOT NULL
+                THEN coalesce(metadata_json, '{}'::jsonb) || jsonb_build_object('owner_email', $7::text)
+              ELSE metadata_json
+            END,
             version = version + 1,
             updated_at = now()
       WHERE id = $1 AND contact_version = $6 AND status = 'unpaid' AND deleted_at IS NULL
       RETURNING *`,
-    [record.id, input.email, input.note, emailEnabled, actor, input.contact_version],
+    [record.id, input.email, input.note, emailEnabled, actor, input.contact_version, freezeOwnerEmail],
   )
   if (!updated) {
     throw new InvoicePgError('CONTACT_VERSION_CONFLICT', 'Invoice details changed in another page. Refresh before saving.', 409)
@@ -980,12 +1007,49 @@ export async function recordD4uInvoiceManualRefundPg(
     throw new InvoicePgError('INVALID_REFUND_INPUT', 'Refund channel and recordedBy are required.', 400)
   }
 
+  const { rows: [probe] } = await tx.query<{ payment_target_id: string }>(
+    `SELECT payment_target_id FROM public.d4u_invoice
+      WHERE id = $1 AND business_env = $2 AND deleted_at IS NULL`,
+    [input.invoiceId, env],
+  )
+  if (!probe) throw new InvoicePgError('INVOICE_NOT_FOUND', 'Invoice not found.', 404)
+  await lockTarget(tx, [invoiceKey(probe.payment_target_id)])
+
   const { rows: [live] } = await tx.query<D4uInvoiceRow>(
     `SELECT * FROM public.d4u_invoice WHERE id = $1 AND business_env = $2 AND deleted_at IS NULL FOR UPDATE`,
     [input.invoiceId, env],
   )
-  if (!live) throw new InvoicePgError('INVOICE_NOT_FOUND', 'Invoice not found.', 404)
-  await lockTarget(tx, [invoiceKey(live.payment_target_id)])
+  if (!live || live.payment_target_id !== probe.payment_target_id) {
+    throw new InvoicePgError('INVOICE_NOT_FOUND', 'Invoice not found.', 404)
+  }
+  if (live.target_order_id) {
+    throw new InvoicePgError(
+      'INVOICE_LINKED_TO_ORDER',
+      'Invoices linked to an order must record manual refunds through the order center.',
+      409,
+    )
+  }
+  const { rows: [linkTable] } = await tx.query<{ ready: boolean }>(
+    "SELECT to_regclass('public.d4u_order_payment_link') IS NOT NULL AS ready",
+  )
+  if (linkTable?.ready) {
+    const { rows: orderLinks } = await tx.query(
+      `SELECT 1 FROM public.d4u_order_payment_link
+        WHERE business_env = $1 AND source_kind = 'invoice' AND source_ref = $2
+          AND target_kind = 'order'
+        GROUP BY order_id
+       HAVING coalesce(sum(delta_cents), 0) > 0
+        LIMIT 1`,
+      [env, live.id],
+    )
+    if (orderLinks.length) {
+      throw new InvoicePgError(
+        'INVOICE_ALLOCATED_TO_ORDER',
+        'Invoices allocated to an order must record manual refunds through the order center.',
+        409,
+      )
+    }
+  }
 
   const { rows: [existing] } = await tx.query<D4uInvoiceRefundRow>(
     `SELECT id, business_env, invoice_id, idempotency_key, amount_cents::text,

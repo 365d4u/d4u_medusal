@@ -98,7 +98,7 @@ export async function middleware(request: NextRequest) {
     if (!payit || (request.method !== 'GET' && request.method !== 'HEAD')) {
       return NextResponse.next({ request: { headers } })
     }
-    const unified = await unifiedInvoiceEnabled()
+    const unified = await unifiedInvoiceEnabled({ number: payit[1] })
     const paymentPath = await resolveLegacyInvoicePath({ number: payit[1], key: payit[2] }, { unified })
     if (typeof paymentPath !== 'string') return paymentPath
     // Short receipt links must stay short-lived. The existing inv_ rewrite

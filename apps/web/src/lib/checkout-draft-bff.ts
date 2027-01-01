@@ -737,7 +737,10 @@ function validRev(rev: unknown): rev is number {
 
 // An anonymous status read only. Do not forward browser credentials, call
 // payment/complete, or allow a client-supplied status to unlock a draft.
-type DraftOptions = BffRuntimeOptions & { unifiedInvoiceEnabled?: () => Promise<boolean>; unifiedCardEnabled?: () => Promise<boolean> }
+type DraftOptions = BffRuntimeOptions & {
+  unifiedInvoiceEnabled?: (options?: { number?: string; token?: string }) => Promise<boolean>
+  unifiedCardEnabled?: () => Promise<boolean>
+}
 async function checkPayable(
   kind: CheckoutDraftKind,
   target: string,
@@ -758,7 +761,9 @@ async function checkPayable(
   const upstream = resolveBffUpstreamConfig(options.env)
   if (!upstream.ok) return 'error'
   const { backendUrl, publishableKey } = upstream.config
-  const unified = kind === 'invoice' ? await options.unifiedInvoiceEnabled?.() : await options.unifiedCardEnabled?.()
+  const unified = kind === 'invoice'
+    ? await options.unifiedInvoiceEnabled?.({ token: target })
+    : await options.unifiedCardEnabled?.()
   const locator = kind === 'deposit' ? { kind: 'self_serve_deposit', handle: target.slice(37), deposit_ref: target.slice(0, 36) }
     : { kind: kind === 'card' ? 'payment_card' : 'invoice', token: target }
   if (unified && kind === 'deposit' && !/^[a-f0-9-]{36}_.+$/.test(target)) return 'terminal'

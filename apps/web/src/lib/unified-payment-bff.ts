@@ -2,7 +2,7 @@ import {
   unifiedConfirmSchema, unifiedCreateSchema, unifiedPaymentIntentResponseSchema,
   unifiedResolveResponseSchema, unifiedResolveSchema,
 } from '@d4u/contracts/unified-payment'
-import { isUnifiedInvoiceToken } from '@d4u/contracts/invoice-token'
+import { isUnifiedInvoiceToken, parseUnifiedInvoiceDisplayId } from '@d4u/contracts/invoice-token'
 import { buildCookieTimestamps, buildSetSignedCookieHeader, completedReturnCleanup, handleCheckoutStatusGet, readSignedCartCookie,
   RECEIPT_COOKIE_MAX_AGE_SECONDS, RECEIPT_COOKIE_NAME, resolveCookieSigningSecret } from './cart-checkout-bff.ts'
 import { purchaseSignals } from './tracking/types.ts'
@@ -11,8 +11,39 @@ import {
   fetchAnonymousPayment, INVOICE_PRIVACY_HEADERS, paymentVisitorHeaders, type InvoiceBffOptions,
 } from './invoice-bff.ts'
 
-// Backend owns the rollout. A web-only switch can veto it, never turn on a disabled backend.
-export const unifiedInvoiceEnabled = (options: InvoiceBffOptions = {}) => enabled('invoice', options)
+export type UnifiedInvoiceOptions = InvoiceBffOptions & {
+  number?: string
+  token?: string
+}
+
+// Backend owns the rollout. A web-only switch can veto it, never turn on a disabled backend,
+// except when the backend reports force_invoice=true for a native d4u_invoice target (P0-02).
+export async function unifiedInvoiceEnabled(options: UnifiedInvoiceOptions = {}) {
+  const env = options.env ?? process.env
+  const rawNumber = typeof options.number === 'string' ? options.number.trim() : ''
+  const parsedFromToken = !rawNumber && typeof options.token === 'string'
+    ? parseUnifiedInvoiceDisplayId(options.token)
+    : null
+  const displayId = /^[1-9]\d{0,17}$/.test(rawNumber)
+    ? rawNumber
+    : parsedFromToken !== null
+      ? String(parsedFromToken)
+      : null
+
+  if (displayId) {
+    const result = await fetchAnonymousPayment(
+      `/store/payments/capabilities?number=${encodeURIComponent(displayId)}`,
+      { method: 'GET' },
+      { timeoutMs: 2500, ...options },
+    )
+    if (!result.ok || result.status !== 200 || result.data.version !== 1) return false
+    if (result.data.force_invoice === true) return true
+    if (env.UNIFIED_PAYMENT_INVOICE_ENABLED === 'false') return false
+    return result.data.invoice === true
+  }
+
+  return enabled('invoice', options)
+}
 export const unifiedCardEnabled = (options: InvoiceBffOptions = {}) => enabled('card', options)
 
 export const unifiedCartEnabled = (options: InvoiceBffOptions = {}) => enabled('cart', options)
@@ -78,8 +109,14 @@ export async function proxyUnifiedPayment(request: Request, parts: string[], opt
         if (!authenticated && target.kind === 'custom_order') return failure(401, 'AUTH_REQUIRED')
       }
       else if (target.kind === 'custom_order') return failure(404, 'PAYMENT_NOT_FOUND')
-      const canEnter = cart ? unifiedCartEnabled : target.kind === 'invoice' || target.kind === 'legacy_invoice' ? unifiedInvoiceEnabled : unifiedCardEnabled
-      if (!await canEnter(options)) return failure(409, 'PAYMENT_DISABLED')
+      const allowed = cart
+        ? await unifiedCartEnabled(options)
+        : target.kind === 'invoice'
+          ? await unifiedInvoiceEnabled({ ...options, token: target.token })
+          : target.kind === 'legacy_invoice'
+            ? await unifiedInvoiceEnabled({ ...options, number: target.number })
+            : await unifiedCardEnabled(options)
+      if (!allowed) return failure(409, 'PAYMENT_DISABLED')
       body = parsed.data
       if (path === 'intents') {
         const key = request.headers.get('idempotency-key') ?? ''

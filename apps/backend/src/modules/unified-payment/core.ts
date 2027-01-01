@@ -90,7 +90,7 @@ export class UnifiedPaymentCore {
       const displayId = target.kind === 'legacy_invoice'
         ? target.number
         : parseUnifiedInvoiceDisplayId(target.token)
-      if (displayId !== null && await hasD4uInvoiceByDisplayId(this.ctx.pool, displayId)) {
+      if (displayId !== null && await hasD4uInvoiceByDisplayId(this.ctx.pool, displayId, this.env)) {
         return true
       }
     }

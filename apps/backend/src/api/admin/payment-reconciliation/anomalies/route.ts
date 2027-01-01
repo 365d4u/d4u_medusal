@@ -22,12 +22,6 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
           AND di.status IN ('paid','refunded') AND lower(di.currency_code)=e.currency_code
           AND di.captured_cents>=di.amount_cents AND di.captured_cents>=e.amount_minor)`
     : ''
-  const directUpiSettledExclusion = uSchema.installed && uSchema.hasIntentNo
-    ? `AND NOT EXISTS (SELECT 1 FROM d4u_payment_intent u
-        WHERE u.business_env=e.business_env AND u.target_type='invoice' AND u.target_id=e.target_ref
-          AND u.intent_no=e.session_id AND u.status='settled'
-          AND u.amount_cents>=e.amount_minor AND lower(u.currency_code)=e.currency_code)`
-    : ''
   const hasUpi = uSchema.installed && (uSchema.hasIntentNo || uSchema.hasGatewayOrderNo)
   const gwExpr = uSchema.hasGatewayOrderNo ? 'u.gateway_order_no' : 'NULL::text'
   const intentExpr = uSchema.hasIntentNo ? 'u.intent_no' : 'NULL::text'
@@ -58,7 +52,6 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
           WHERE l.order_id=e.target_ref AND l.deleted_at IS NULL AND lower(pc.currency_code)=e.currency_code
             AND pc.captured_amount>=pc.amount AND pc.captured_amount*100>=e.amount_minor)
         ${d4uSettledExclusion}
-        ${directUpiSettledExclusion}
       UNION ALL
       SELECT 'capture','paypal',r.payload->>'capture',coalesce(e.target_type,'paypal'),coalesce(e.target_ref,r.payload->>'resource'),
         coalesce(e.session_id,r.payload->>'session'),e.amount_minor,e.currency_code,'external_review',r.payload->>'event',NULL,r.updated_at

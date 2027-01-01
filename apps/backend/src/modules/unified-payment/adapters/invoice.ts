@@ -7,6 +7,7 @@ import {
   buildD4uInvoiceOrderSnapshot,
   d4uInvoicePaymentState,
   d4uInvoiceReceiptPayment,
+  effectiveD4uInvoiceOwnerEmail,
   findD4uInvoiceById,
   isD4uInvoiceRecord,
   recordInvoiceAudit,
@@ -90,7 +91,7 @@ export class InvoiceAdapter implements FulfillmentAdapter {
       cents,
       currency: live.currency_code,
       customer: live.owner_id,
-      owner: live.email || null,
+      owner: effectiveD4uInvoiceOwnerEmail(live) || null,
       resources: [invoiceKey(live.payment_target_id)],
       items: installmentItems(snapshot),
       paid: !['unpaid', 'failed'].includes(status),
@@ -223,7 +224,7 @@ export class InvoiceAdapter implements FulfillmentAdapter {
 
       const gatewayFamily = liveIntent.channel === 'paypal' ? 'paypal' : 'ocean'
       const { rows: evRows } = await tx.query(
-        `SELECT id, psp_transaction_id, gateway_family, amount_minor, currency_code, allocation_status
+        `SELECT 1
            FROM d4u_payment_gateway_evidence
           WHERE business_env = $1 AND session_id = $2 AND psp_transaction_id = $3
             AND target_type = 'invoice' AND target_ref = $4 AND gateway_family = $5
