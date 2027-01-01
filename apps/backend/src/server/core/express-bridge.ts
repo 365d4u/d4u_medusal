@@ -236,7 +236,13 @@ export function getExpressRequest(request: FastifyRequest): ExpressBridgeRequest
       return request.raw.socket
     },
     get query() {
-      return (request.query ?? {}) as Record<string, unknown>
+      // fast-querystring uses a custom prototype. Keep a plain record on the
+      // request so repeated reads see middleware writes and replacement queries.
+      const query = request.query as Record<string, unknown> | null | undefined
+      if (query != null && Object.getPrototypeOf(query) === Object.prototype) return query
+      const plain = { ...query }
+      request.query = plain
+      return plain
     },
     get params() {
       return (request.params ?? {}) as Record<string, unknown>

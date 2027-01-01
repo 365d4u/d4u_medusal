@@ -23,9 +23,6 @@ export async function registerStoreCatalogRoutes(app: FastifyInstance) {
     ['/store/feeds/:platform', publicFeed],
   ] as const) {
     app.get(path, async (request, reply) => {
-      // fast-querystring uses a custom prototype. The shared catalog contract
-      // accepts only plain records and must still reject arrays/unknown fields.
-      request.query = { ...(request.query as Record<string, unknown>) }
       await runExpressHandler(handler, request, reply)
     })
   }

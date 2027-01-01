@@ -10,6 +10,7 @@ import { activeSharedPoolCount, closeSharedPools, sharedPool } from '../src/db/p
 import { catalogProductsPg } from '../src/lib/catalog/pg-catalog-reads'
 import { calculatePricesPg } from '../src/lib/catalog/pg-pricing'
 import { createFastifyCoprocess } from '../src/server/core/coprocess'
+import { getExpressRequest } from '../src/server/core/express-bridge'
 import { createRouteMatcher, FASTIFY_COPROCESS_ROUTES, STEP5A1_FASTIFY_ROUTES } from '../src/server/core/routes-manifest'
 import { auditQueue } from '../src/modules/staff-iam/audit-queue'
 import { iamConfig } from '../src/modules/staff-iam/config'
@@ -302,6 +303,27 @@ async function fixture(t: TestContext) {
   return {...await listen(t),pg,queries,admin,version,cli,audit}
 }
 
+test('the bridge keeps query values and subsequent writes on a plain object', () => {
+  const nested = { values: ['one', 'two'] }
+  const query = Object.assign(Object.create({ inherited: true }), { nested, repeated: ['a', 'b'] })
+  const request = { raw: {}, headers: {}, query } as Parameters<typeof getExpressRequest>[0]
+  const read = () => getExpressRequest(request).query
+  assert.equal(Object.getPrototypeOf(read()), Object.prototype)
+  assert.deepEqual(read(), { nested, repeated: ['a', 'b'] })
+  assert.equal(read().nested, nested)
+  read().extra = 'written'
+  assert.equal(read().extra, 'written')
+  const explicit = { platform: 'meta' }
+  request.query = explicit
+  assert.equal(read(), explicit)
+  for (const empty of [null, undefined]) {
+    request.query = empty
+    assert.deepEqual(read(), {})
+    read().limit = '1'
+    assert.equal(read().limit, '1')
+  }
+})
+
 test('real Store, public feeds, CLI and staff HTTP contracts on shared PG', async t => {
   const {request,pg,queries,admin,version,cli,audit} = await fixture(t)
   const key = {'x-publishable-api-key':'pk',origin:'https://shop.test'}
@@ -406,6 +428,27 @@ test('real Store, public feeds, CLI and staff HTTP contracts on shared PG', asyn
       if (/\b(insert into|update |delete from)\b/i.test(sql)) assert.match(sql,/d4u_staff_.*audit/i)
     }
   })
+  for (const [prefix,headers] of [['',{}],['/store',key]] as const) {
+    const path = prefix+'/feeds/meta.xml?include_custom=1'
+    await t.test(path,async () => {
+      const xml = await request(path,headers)
+      assert.equal(xml.status,200)
+      assert.match(await xml.text(),/25\.35/)
+      assert.deepEqual(await json(path+'&include_custom=0',headers,undefined,400),{code:'INVALID_FEED_INPUT'})
+    })
+  }
+  for (const [prefix,headers] of [['/admin',admin],['/admin/catalog-cli',cli]] as const) {
+    for (const action of ['audit','sample']) {
+      const path = prefix+'/tracking/feeds/'+action+'?platform=meta&include_custom=1&limit=1'
+      await t.test(path,async () => {
+        const data = await json(path,headers)
+        assert.equal(data.platform,'meta')
+        assert.equal(data.include_custom,true)
+        if (action==='audit') assert.equal(data.limit,1)
+        else assert.ok(data.items.length<=1)
+      })
+    }
+  }
   await t.test('product grants, merge preview, custom-order read grants, cents and CRM rejection',async () => {
     const specs = '/admin/custom-orders/product-specs'
     const paths = ['/admin/products/option-suggestions?title=Color','/admin/products/option-governance',
