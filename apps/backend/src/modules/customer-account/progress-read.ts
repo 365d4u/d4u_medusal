@@ -4,7 +4,7 @@ import { flowTransitionCapabilities } from '../../lib/flow-transition-guards'
 import { CustomizationError, type Connection } from '../customization/store'
 import { sha256 } from '../payment-shared/security'
 import { studioMedia } from './flow-order-staging-projection'
-import { visibleOrderMediaBatch } from './order-stage-media'
+import { customerOrderMediaBatch, visibleOrderMediaBatch } from './order-stage-media'
 import { resolveOrderRoot, type CustomerRoot } from './customer-root'
 import { assertSameOwner, verifyNativeUpgrade, billingOwner, currentCharge, remainingCents, matchNumbers, issuedProgressOrders, manualProgressOrders, progressOwner, type ProgressOrder } from './progress-owner'
 import { computeUnifiedOrderStageThresholds, mapStudioStageToThresholdStageNo, progressMilestoneLabels, orderProgressFocusStages, isProgressOrderNumber, studioStages, type AdminOrderProgressSearchResponse, type OrderProgressFocusStage, type AdminOrderProgressListRequest,
@@ -110,6 +110,10 @@ export function display(order:ProgressOrder) {
   }
 }
 export async function mediaGroups(db:Connection,orders:Pick<ProgressOrder,'order_id'>[]) {
+  return groupMedia(orders,await visibleOrderMediaBatch(db,orders.map(o=>o.order_id)))
+}
+
+function groupMedia(orders:Pick<ProgressOrder,'order_id'>[],files:Awaited<ReturnType<typeof visibleOrderMediaBatch>>) {
   type StageMedia={kind:OrderProgressFocusStage;at:number;version_no:number;stage_version_id:string|null;preview_url:string|null}
   const latest=new Map<string,StageMedia>()
   const stages=new Map<string,StageMedia>()
@@ -117,7 +121,6 @@ export async function mediaGroups(db:Connection,orders:Pick<ProgressOrder,'order
   const groups=new Map(orders.map(o=>[o.order_id,orderProgressFocusStages.map(kind=>({
     kind,media:[] as OrderProgressTrackItem['media_groups'][number]['media'],
   }))]))
-  const files=await visibleOrderMediaBatch(db,[...groups.keys()])
   const timestamp=(file:typeof files[number])=>new Date(file.captured_at??file.snapshot_at).getTime()
   // Staff uploads have no captured_at. Keep their newest files in the capped public galleries.
   for (const row of files.sort((a,b)=>timestamp(a)-timestamp(b))) {
@@ -170,11 +173,12 @@ export async function resolveProgressLink(db:Connection,token:string):Promise<Or
   try {
     const orders = await currentOrders(db,link,rows)
     repriceProgressItems(rows,orders)
-    const {groups,latest}=await mediaGroups(db,[...orders.values()])
+    const {files,previewUrl}=await customerOrderMediaBatch(db,[...orders.keys()])
+    const {groups,latest}=groupMedia([...orders.values()],files)
     const payments = flowTransitionCapabilities().order_progress_payment_enabled
     const items:OrderProgressTrackItem[] = rows.map(row=>{
       const order = orders.get(row.order_id)!
-      const item = projection(row,order)
+      const item = projection(row,{...order,preview_url:previewUrl(row.order_id,order.preview_url)})
       const standard=order.fulfillment_mode==='standard'
       return {...item,...(standard && {fulfillment_mode:order.fulfillment_mode,order_status:standardStatus(order),
           shipping_carrier:order.shipping_carrier,tracking_number:order.tracking_number,milestone_label:null,

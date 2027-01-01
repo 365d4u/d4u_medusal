@@ -20,7 +20,7 @@ import type { AccountWork } from './database'
 import { AccountError } from './errors'
 import { cleanNativeCustomer, nativeWebsiteOrder } from './native-order-owner'
 import { storeOrderVisibility } from './order-visibility'
-import { ownedOrderMedia } from './order-stage-media'
+import { customerOrderMediaBatch } from './order-stage-media'
 import { studioMedia } from './flow-order-staging-projection'
 
 type Audience = { preview:false } | { preview:true, modes:UnifiedFulfillmentMode[] }
@@ -219,29 +219,29 @@ async function detail(db:Connection,r:Row,root:CustomerRoot|null,preview:boolean
   const stage_media:Record<StoreMediaStage,StoreStageMedia[]>={
     sketch:[],cad:[],production:[],finished:[],
   }
-  // Project from visible files only. Even the existence of a draft revision stays private.
-  const buckets = new Map<string,Map<number,StoreStageMedia[]>>()
-  for (const m of await ownedOrderMedia(db,r.id)) {
+  const {files,previewUrl}=await customerOrderMediaBatch(db,[r.id])
+  const buckets = new Map<string,StoreStageMedia[]>()
+  for (const m of files) {
     const parsed=studioMedia(m.media_url)
     if (!parsed || parsed.type!==m.media_type) continue
-    const media={...parsed,version_no:m.version_no}
-    const versions=buckets.get(m.gallery_kind) ?? new Map<number,StoreStageMedia[]>()
-    const items=versions.get(m.version_no) ?? []
+    // The legacy wire format uses v1 when no revision has been assigned.
+    const media={...parsed,version_no:m.version_no ?? 1}
+    const items=buckets.get(m.gallery_kind) ?? []
     items.push(media)
-    versions.set(m.version_no,items)
-    buckets.set(m.gallery_kind,versions)
+    buckets.set(m.gallery_kind,items)
     switch (m.gallery_kind) {
       case 'sketch': case 'cad': stage_media[m.gallery_kind].push(media); break
       case 'wax': case 'casting': case 'polish': case 'production': stage_media.production.push(media); break
       case 'finished': case 'additional': stage_media.finished.push(media)
     }
   }
-  const group=(bucket:StoreStageMediaGroup['bucket']):StoreStageMediaGroup=>({
-    bucket,max_items_per_version:stageMediaLimit(bucket),
-    versions:Array.from(buckets.get(bucket) ?? [],([version_no,media])=>({version_no,media}))
-      .sort((a,b)=>b.version_no-a.version_no),
-  })
-  return {...base,...extras,stage_media,stage_media_groups:ORDER_STAGE_MEDIA_BUCKETS.map(group)}
+  const group=(bucket:StoreStageMediaGroup['bucket']):StoreStageMediaGroup=>{
+    const media=buckets.get(bucket)
+    return {bucket,max_items_per_version:stageMediaLimit(bucket),
+      versions:media ? [{version_no:media[0].version_no,media}] : []}
+  }
+  return {...base,...extras,preview_url:cover(previewUrl(r.id,r.preview_url)),
+    stage_media,stage_media_groups:ORDER_STAGE_MEDIA_BUCKETS.map(group)}
 }
 
 export async function readStoreOrders(work:AccountWork,id:string,email:string|null,audience:Audience,

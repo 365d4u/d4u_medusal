@@ -58,6 +58,33 @@ async function ownedOrderMediaBatch(db:Connection,ids:string[],includeHidden:boo
   return rows
 }
 
+// Only customer reads collapse history. Rank after the visibility and ownership checks:
+// a hidden or unrelated revision must never displace the last published gallery.
+export async function customerOrderMediaBatch(db:Connection,ids:string[]) {
+  const {rows} = await db.query<OwnedMedia & {order_id:string,selected:boolean}>(`WITH files AS (
+      SELECT * FROM public.d4u_order_stage_media WHERE order_id=ANY($1::text[]) AND is_visible
+    ), ${ownedMediaCtes}, ranked AS (
+      SELECT m.*,dense_rank() OVER (
+        PARTITION BY m.order_id,m.gallery_kind
+        ORDER BY m.version_no DESC NULLS LAST,v.created_at DESC NULLS LAST,m.stage_version_id DESC NULLS LAST
+      )=1 AS selected
+      FROM owned m LEFT JOIN public.d4u_order_stage_version v
+        ON v.id=m.stage_version_id AND v.order_id=m.order_id AND v.stage_bucket=m.gallery_kind
+    )
+    SELECT r.* FROM ranked r
+    WHERE selected OR media_url=(SELECT preview_url FROM public.d4u_order WHERE id=r.order_id)
+    ORDER BY order_id,gallery_kind,captured_at NULLS FIRST,sort_order,id`,[ids])
+  const files=rows.filter(m=>m.selected)
+  // A separate product cover stays intact. Replace only a superseded stage image.
+  function previewUrl(orderId:string,url:string|null) {
+    if (!url) return null
+    const old=rows.find(m=>!m.selected && m.order_id===orderId && m.media_url===url)
+    if (!old) return url
+    return files.find(m=>m.order_id===orderId && m.gallery_kind===old.gallery_kind && m.media_type==='image')?.media_url ?? null
+  }
+  return {files,previewUrl}
+}
+
 export async function listOrderStageMediaGroups(db:Connection,order:StageMediaOrder & {id:string},
   files?:OwnedMedia[]):Promise<OrderStageMediaGroup[]> {
   const media = files ?? await ownedOrderMedia(db,order.id,true)

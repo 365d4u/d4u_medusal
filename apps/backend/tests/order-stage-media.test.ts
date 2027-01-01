@@ -1,3 +1,4 @@
+import { seedSketchVersions } from './stage-media-fixture'
 import assert from 'node:assert/strict'
 import { realpath } from 'node:fs/promises'
 import test from 'node:test'
@@ -7,7 +8,8 @@ import { allowsStaffRequest } from '../src/lib/staff-access'
 import { signStageUpload, verifyStageUpload } from '../src/lib/order-stage-media-upload'
 import { accountDatabase } from '../src/modules/customer-account/database'
 import { commitOrderStageMedia, createOrderStageMediaVersion } from '../src/modules/customer-account/order-stage-media-actions'
-import { mirrorOrderMedia } from '../src/modules/customer-account/order-stage-media'
+import { PGlite } from '@electric-sql/pglite'
+import { customerOrderMediaBatch, mirrorOrderMedia } from '../src/modules/customer-account/order-stage-media'
 import { commitPdsMedia, planPdsMedia } from '../src/modules/customer-account/pds-order-media'
 import { Migration20261224052305 } from '../src/modules/customer-account/migrations/Migration20261224052305'
 import {
@@ -33,6 +35,28 @@ const prepare = (bucket:OrderStageMediaBucket,version=1)=>({...target(bucket,ver
 const head = (result:OrderStageMediaPresignResponse)=>({
   ContentType:result.headers['Content-Type'],ContentLength:101,CacheControl:DIRECT_UPLOAD_CACHE_CONTROL,
   ChecksumSHA256:new URL(result.upload_url).searchParams.get('x-amz-checksum-sha256')!,
+})
+
+test('customer media isolates orders, keeps unversioned galleries and resolves equal revision numbers',async t=>{
+  const db=new PGlite()
+  t.after(()=>db.close())
+  // Looser historical data than today's NOT NULL and unique version constraints allow.
+  await db.exec(`CREATE TABLE d4u_order(id text,order_no text,preview_url text);
+    CREATE TABLE d4u_flow_order_staging(id text,flow_product_no text);
+    CREATE TABLE d4u_order_source(order_id text,source_system text,source_key text,legacy_order_no text);
+    CREATE TABLE d4u_order_stage_version(id text,order_id text,stage_bucket text,version_no int,created_at timestamptz);
+    CREATE TABLE d4u_order_stage_media(id text,order_id text,gallery_kind text,version_no int,stage_version_id text,
+      is_visible bool,source_system text DEFAULT 'website_admin',order_no text,legacy_staging_id text,
+      media_type text,media_role text,media_url text,crop_index int,sort_order int,captured_at timestamptz,
+      snapshot_at timestamptz,uploaded_by text);
+    INSERT INTO d4u_order VALUES ('a','CD1',null),('b','CD2',null);
+    INSERT INTO d4u_order_stage_version VALUES ('z','a','cad',2,'2026-12-29'),('a','a','cad',2,'2026-12-30');
+    INSERT INTO d4u_order_stage_media(id,order_id,gallery_kind,version_no,stage_version_id,is_visible) VALUES
+      ('old','a','cad',2,'z',true),('new1','a','cad',2,'a',true),('new2','a','cad',2,'a',true),
+      ('hidden','a','cad',2,'a',false),('mixed','a','cad',null,null,true),
+      ('legacy1','b','cad',null,null,true),('legacy2','b','cad',null,null,true),('draft','b','cad',3,null,false)`)
+  const {files}=await customerOrderMediaBatch(db,['a','b'])
+  assert.deepEqual(files.map(m=>m.id),['new1','new2','legacy1','legacy2'])
 })
 
 test('IAM allows only the permitted methods and paths for order staff',()=>{
@@ -510,5 +534,13 @@ if (process.env.STAGE_MEDIA_TEST_PG_DIR) test('PG17 version history, IAM and sta
     // Soft-deleted order returns 404
     await pg.query("UPDATE d4u_order SET deleted_at=now() WHERE id=$1",[id])
     assert.equal((await batchPatch({stage_bucket:'sketch',version_no:1,is_visible:true},404)).code,'ORDER_NOT_FOUND')
+  })
+  await t.test('admin detail retains both visible sketch revisions and all nine images',async()=>{
+    await pg.query(`INSERT INTO d4u_order(id,order_no,origin,status,title)
+      VALUES ('history','CD1694','website_admin','active','Ring')`)
+    await seedSketchVersions(pg,'history')
+    const {order}=await api('/history',200)
+    assert.equal(order.stage_media.length,9)
+    assert.deepEqual(order.stage_media_groups[0].versions.map((v:any)=>[v.version_no,v.media.length]),[[2,5],[1,4]])
   })
 })

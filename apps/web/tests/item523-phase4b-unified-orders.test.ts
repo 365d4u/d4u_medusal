@@ -467,7 +467,27 @@ test('standard and bespoke orders share five galleries, flat fallback and previe
   }
 })
 
-test('standard orders show published stage versions without bespoke steps or payments', () => {
+test('bespoke gallery renders the five latest images and falls back when that revision is empty', () => {
+  const versions = [1, 2].map(version_no => ({
+    version_no,
+    media: Array.from({ length: version_no === 1 ? 4 : 5 }, (_, i) => ({
+      type: 'image' as const, url: `https://img.3654u.top/sketch-${version_no}-${i}.jpg`, version_no,
+    })),
+  }))
+  const order = makeBespokeDetail({ stage_media_groups: [{ bucket: 'sketch', versions }] })
+  const html = renderDetail(order)
+  assert.match(html, /1 \/ 5/)
+  assert.match(html, /sketch-2-0.jpg/)
+  assert.match(html, /sketch-2-4.jpg/)
+  assert.doesNotMatch(html, /sketch-1-|unified-media-version|· v\d/)
+  versions[1].media = []
+  const fallback = renderDetail(order)
+  assert.match(fallback, /1 \/ 4/)
+  assert.match(fallback, /sketch-1-0.jpg/)
+  assert.doesNotMatch(fallback, /sketch-2-/)
+})
+
+test('standard orders show the latest published stage media without bespoke steps or payments', () => {
   const order = makeStandardDetail({
     stage_media_groups: [{
       bucket: 'finished',
@@ -485,7 +505,7 @@ test('standard orders show published stage versions without bespoke steps or pay
   assert.match(html, /unified-standard-stage-media/)
   assert.match(html, /Finished Piece/)
   assert.match(html, /finished-v2.jpg/)
-  assert.match(html, /unified-media-version-tab-finished-v1/)
+  assert.doesNotMatch(html, /unified-media-version|finished-v1|· v\d/)
   assert.match(html, /unified-media-group-cad/)
   assert.doesNotMatch(html, /unified-bespoke|unified-media-group-(sketch|wax|casting)|Deposit/)
   assert.match(html, /Studio Photos/)
@@ -495,7 +515,7 @@ test('standard orders show published stage versions without bespoke steps or pay
     const display = projectUnifiedOrderDisplay(mixed, { readOnlyPreview })
     assert.equal(display.showStageMedia, true)
     assert.deepEqual(display.stageMediaGroups.map(g => g.label), ['3D Design', 'Finished Piece'])
-    assert.deepEqual(display.stageMediaGroups[0].versions.map(v => v.versionNo), [2, 1])
+    assert.deepEqual(display.stageMediaGroups[0].media, [{ type: 'image', url: 'https://img.3654u.top/finished-v2.jpg' }])
     assert.equal(display.showMilestones || display.showThresholds || display.showBespokeProgress, false)
   }
 })

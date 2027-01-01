@@ -266,29 +266,17 @@ export interface UnifiedOrderMilestoneStep {
   state: 'completed' | 'current' | 'upcoming'
 }
 
-export interface UnifiedOrderStageMediaVersion {
-  versionNo: number
-  media: StudioMedia[]
-}
-
 export interface UnifiedOrderStageMediaGroup {
   stage: OrderStageMediaBucket | StoreMediaStage
   label: string
-  /** Published versions sorted newest-first (descending versionNo). */
-  versions: UnifiedOrderStageMediaVersion[]
-  /** Media of the default (latest) version. */
   media: StudioMedia[]
 }
 
-export function resolveSelectedStageMediaVersion(
-  group: UnifiedOrderStageMediaGroup,
-  selectedVersionNo?: number | null
-): UnifiedOrderStageMediaVersion {
-  if (typeof selectedVersionNo === 'number') {
-    const matched = group.versions.find((v) => v.versionNo === selectedVersionNo)
-    if (matched) return matched
-  }
-  return group.versions[0]
+// Older servers may send a flat gallery with optional revision numbers.
+function latestFlatMedia(items: StoreUnifiedOrderDetail['stage_media'][StoreMediaStage]) {
+  const latest = items.reduce((max, item) =>
+    Number.isSafeInteger(item?.version_no) ? Math.max(max, item.version_no ?? 0) : max, 0)
+  return latest ? items.filter(item => item?.version_no === latest) : items
 }
 
 export interface UnifiedOrderDisplayLineItem {
@@ -507,7 +495,7 @@ export function sanitizeUnifiedOrderForPreview(
   const stageMedia = {} as Record<StoreMediaStage, StudioMedia[]>
   for (const stage of storeMediaStages) {
     const items = Array.isArray(order.stage_media?.[stage]) ? order.stage_media[stage] : []
-    stageMedia[stage] = items
+    stageMedia[stage] = latestFlatMedia(items)
       .map((item) => {
         const safeUrl = toSafePreviewMediaUrl(item.url)
         return safeUrl ? { type: item.type, url: safeUrl } : null
@@ -584,12 +572,11 @@ export function projectUnifiedOrderDisplay(
 
   // Prefer versioned 5-bucket stage_media_groups when present; strip any non-public fields.
   if (Array.isArray(order.stage_media_groups)) {
-    const byBucket = new Map<OrderStageMediaBucket, UnifiedOrderStageMediaVersion[]>()
+    const byBucket = new Map<OrderStageMediaBucket, { versionNo: number; media: StudioMedia[] }>()
     for (const rawGroup of order.stage_media_groups) {
       if (!rawGroup || !(ORDER_STAGE_MEDIA_BUCKETS as readonly string[]).includes(rawGroup.bucket)) {
         continue
       }
-      const versions: UnifiedOrderStageMediaVersion[] = []
       if (Array.isArray(rawGroup.versions)) {
         for (const rawVer of rawGroup.versions) {
           if (
@@ -613,25 +600,20 @@ export function projectUnifiedOrderDisplay(
             }
             cleanMedia.push({ type: item.type, url: item.url })
           }
-          if (cleanMedia.length > 0) {
-            versions.push({ versionNo: rawVer.version_no, media: cleanMedia })
+          if (cleanMedia.length && rawVer.version_no > (byBucket.get(rawGroup.bucket)?.versionNo ?? 0)) {
+            byBucket.set(rawGroup.bucket, { versionNo: rawVer.version_no, media: cleanMedia })
           }
         }
-      }
-      versions.sort((a, b) => b.versionNo - a.versionNo)
-      if (versions.length > 0) {
-        byBucket.set(rawGroup.bucket, versions)
       }
     }
 
     for (const bucket of ORDER_STAGE_MEDIA_BUCKETS) {
-      const versions = byBucket.get(bucket)
-      if (versions && versions.length > 0) {
+      const latest = byBucket.get(bucket)
+      if (latest) {
         stageMediaGroups.push({
           stage: bucket,
           label: UNIFIED_STAGE_MEDIA_BUCKET_LABELS[bucket],
-          versions,
-          media: versions[0].media,
+          media: latest.media,
         })
       }
     }
@@ -641,7 +623,7 @@ export function projectUnifiedOrderDisplay(
   if (stageMediaGroups.length === 0) {
     for (const stage of storeMediaStages) {
       const rawList = Array.isArray(order.stage_media?.[stage]) ? order.stage_media[stage] : []
-      const media: StudioMedia[] = rawList
+      const media: StudioMedia[] = latestFlatMedia(rawList)
         .filter(
           (item) =>
             Boolean(item) &&
@@ -654,7 +636,6 @@ export function projectUnifiedOrderDisplay(
         stageMediaGroups.push({
           stage,
           label: UNIFIED_MEDIA_STAGE_LABELS[stage],
-          versions: [{ versionNo: 1, media }],
           media,
         })
       }

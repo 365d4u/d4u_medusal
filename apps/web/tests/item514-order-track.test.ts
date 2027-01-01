@@ -119,7 +119,9 @@ const MULTI_ITEMS: OrderProgressTrackItem[] = [
     media_groups: [
       {
         kind: 'sketch',
-        media: [{ type: 'image', url: 'https://img.3654u.top/track/sketch-1.jpg' }],
+        media: Array.from({ length: 5 }, (_, i) => ({
+          type: 'image' as const, url: `https://img.3654u.top/track/sketch-1-${i + 1}.jpg`,
+        })),
       },
     ],
   },
@@ -1179,6 +1181,20 @@ describe('Item 514 Upgrade Stage 2: /track/[token], /api/track/confirm & /pay/[t
     await context?.close()
     context = null
     page = null
+  })
+
+  it('uses the same five published images for the stage count, hero and lightbox', async () => {
+    await page!.goto(`/track/${MULTI_TOKEN}`, { waitUntil: 'networkidle' })
+    const gallery = page!.getByTestId('track-gallery-focus')
+    assert.match(await gallery.getByTestId('track-gallery-toggle-sketch').innerText(), /5 items/)
+    assert.equal(await gallery.getByTestId('studio-stage-counter').innerText(), '1 / 5')
+    const hero = gallery.getByTestId('studio-stage-hero-image')
+    assert.equal(await hero.getAttribute('src'), 'https://img.3654u.top/track/sketch-1-1.jpg')
+    await gallery.getByTestId('studio-stage-thumb-4').click()
+    assert.equal(await hero.getAttribute('src'), 'https://img.3654u.top/track/sketch-1-5.jpg')
+    await gallery.getByTestId('studio-stage-hero-trigger').click()
+    assert.equal(await page!.getByTestId('studio-lightbox-counter').innerText(), '5 / 5')
+    assert.doesNotMatch(await page!.getByRole('dialog').innerText(), /\bv\d+\b/i)
   })
 
   it('shows standard stage photos, video, shipping and contact without studio milestones', async () => {

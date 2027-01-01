@@ -1,3 +1,4 @@
+import { seedSketchVersions } from './stage-media-fixture'
 import { projectProgressCard } from '../src/modules/customer-account/paid-order-projection'
 import { disabledRefund, historicalRefund } from './historical-refund-fixture'
 import assert from 'node:assert/strict'
@@ -291,6 +292,22 @@ test('order progress issuance, anonymous projection, revocation and two-dimensio
       {kind:'sketch',media:[image('flat.png')]},{kind:'cad',media:[image('cad.png'),image('crop.jpg')]},
       {kind:'wax',media:[image('wax.png')]},{kind:'casting',media:[{type:'video',url:cdn+'cast.mp4'}]},{kind:'finished',media:[]},
     ],
+  })
+  await t.test('track shows one visible sketch revision, falls back and keeps independent CAD media',async()=>{
+    await seedSketchVersions(db,id)
+    for (const version of [2,1]) {
+      if (version===1) await db.query(`UPDATE d4u_order_stage_media SET is_visible=false
+        WHERE order_id=$1 AND gallery_kind='sketch' AND version_no=2`,[id])
+      const current=(await (await track(token,'192.0.2.123')).json()).items[0]
+      const expected=Array.from({length:version+3},(_,i)=>image(`sketch-${version}-${i+1}.jpg`))
+      assert.deepEqual(current.media_groups[0].media,expected)
+      assert.deepEqual(current.media_groups[1],piece.media_groups[1])
+      assert.equal(current.thumbnail_url,expected[0].url)
+      assert.doesNotMatch(JSON.stringify(current),/version_no|stage_version_id|revision_note|flat.png/)
+    }
+    await db.query("DELETE FROM d4u_order_stage_media WHERE order_id=$1 AND stage_version_id IS NOT NULL",[id])
+    await db.query("DELETE FROM d4u_order_stage_version WHERE order_id=$1",[id])
+    await db.query("UPDATE d4u_order SET preview_url=$2 WHERE id=$1",[id,cdn+'cover.png'])
   })
   assert.equal((await post(confirmPath,{token,mode:'all',extra:'x'.repeat(2048)})).status,413)
   const free=await post(confirmPath,{token,mode:'all',amount_cents:999})

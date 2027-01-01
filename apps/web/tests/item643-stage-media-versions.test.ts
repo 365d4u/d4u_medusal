@@ -8,7 +8,6 @@ import type { StoreUnifiedOrderDetail } from '../src/lib/account-api.ts'
 import { sanitizePreviewPayloadMedia } from '../src/lib/preview-orders-bff.ts'
 import {
   projectUnifiedOrderDisplay,
-  resolveSelectedStageMediaVersion,
   sanitizeUnifiedOrderForPreview,
 } from '../src/lib/store-unified-orders-ui.ts'
 
@@ -63,7 +62,7 @@ function makeBespokeOrder(
   }
 }
 
-test('storefront prefers 5-bucket stage_media_groups, defaults to latest version, supports switching versions, and hides empty buckets', () => {
+test('storefront prefers 5-bucket stage_media_groups, shows only the latest nonempty version, and hides empty buckets', () => {
   const order = makeBespokeOrder({
     stage_media_groups: [
       {
@@ -143,32 +142,9 @@ test('storefront prefers 5-bucket stage_media_groups, defaults to latest version
     ]
   )
 
-  // Sketch defaults to latest version (v2) with 2 images, and can switch to v1
   const sketchGroup = display.stageMediaGroups[0]
-  assert.deepEqual(
-    sketchGroup.versions.map((v) => v.versionNo),
-    [2, 1]
-  )
-  assert.equal(sketchGroup.media.length, 2)
-  assert.equal(
-    sketchGroup.media[0].url,
-    'https://img.3654u.top/c365/order-media/stages/sketch/202612/v2a.webp'
-  )
-
-  const defaultSelected = resolveSelectedStageMediaVersion(sketchGroup, undefined)
-  assert.equal(defaultSelected.versionNo, 2)
-  assert.equal(defaultSelected.media.length, 2)
-
-  const switchedV1 = resolveSelectedStageMediaVersion(sketchGroup, 1)
-  assert.equal(switchedV1.versionNo, 1)
-  assert.equal(switchedV1.media.length, 1)
-  assert.equal(
-    switchedV1.media[0].url,
-    'https://img.3654u.top/c365/order-media/stages/sketch/202612/v1.webp'
-  )
-
-  // Unknown version falls back to latest (v2)
-  assert.equal(resolveSelectedStageMediaVersion(sketchGroup, 99).versionNo, 2)
+  assert.deepEqual(sketchGroup.media.map(item => item.url.split('/').pop()), ['v2a.webp', 'v2b.webp'])
+  assert.doesNotMatch(JSON.stringify(sketchGroup), /v1.webp|version/i)
 
   // Ensure zero internal staff fields leak onto projected media/versions
   const serialized = JSON.stringify(display.stageMediaGroups)
@@ -192,8 +168,15 @@ test('storefront falls back cleanly to legacy flat stage_media when stage_media_
     display.stageMediaGroups.map((g) => g.stage),
     ['sketch', 'production', 'finished']
   )
-  assert.equal(display.stageMediaGroups[0].versions.length, 1)
-  assert.equal(display.stageMediaGroups[0].versions[0].versionNo, 1)
+  assert.deepEqual(display.stageMediaGroups[0].media, legacyOrder.stage_media.sketch)
+
+  const sketch = legacyOrder.stage_media.sketch
+  sketch.push({ type: 'image', url: 'https://img.3654u.top/current.jpg', version_no: 2 },
+    { type: 'image', url: 'https://img.3654u.top/earlier.jpg', version_no: 1 })
+  for (const readOnlyPreview of [true, false]) {
+    assert.deepEqual(projectUnifiedOrderDisplay(legacyOrder, { readOnlyPreview }).stageMediaGroups[0].media,
+      [{ type: 'image', url: 'https://img.3654u.top/current.jpg' }])
+  }
 })
 
 test('read-only preview sanitizes untrusted URLs and strips internal fields inside stage_media_groups', () => {
@@ -266,7 +249,7 @@ test('read-only preview sanitizes untrusted URLs and strips internal fields insi
   }
 })
 
-test('UnifiedOrderDetailView renders multi-version selector with solid surfaces and zero internal staff fields', () => {
+test('UnifiedOrderDetailView keeps solid surfaces and hides revision controls and staff fields', () => {
   const src = readFileSync(
     path.join(WEB_SRC, 'components/account/UnifiedOrderDetailView.tsx'),
     'utf8'
@@ -275,9 +258,7 @@ test('UnifiedOrderDetailView renders multi-version selector with solid surfaces 
   assert.equal(forbiddenBackdropRe.test(src), false)
   assert.equal(/\bR2\b|预签名|\bpresign\b|\bCanvas\b|mediabunny|\bcroper\b/i.test(src), false)
   assert.equal(/revision_note|created_by|uploaded_by|is_visible/.test(src), false)
-  assert.equal(src.includes('unified-media-version-tabs-'), true)
-  assert.equal(src.includes('unified-media-version-tab-'), true)
-  assert.equal(src.includes('resolveSelectedStageMediaVersion'), true)
+  assert.doesNotMatch(src, /unified-media-version-tab|versionNo|version_no/)
   assert.equal(src.includes('aspect-[4/5]'), true)
 
   const mediaSrc = readFileSync(

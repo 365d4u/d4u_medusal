@@ -1,7 +1,6 @@
 'use client'
 
 import { formatStorefrontCarrier } from '@/lib/storefront-carrier'
-import { useState } from 'react'
 import Link from 'next/link'
 import { ArrowUpRight, CreditCard, Package, Truck, Wallet } from 'lucide-react'
 import type { StoreUnifiedOrderDetail } from '@/lib/account-api'
@@ -9,7 +8,6 @@ import {
   formatBigIntMinorMoney,
   formatUnifiedOrderStatusBadge,
   projectUnifiedOrderDisplay,
-  resolveSelectedStageMediaVersion,
 } from '@/lib/store-unified-orders-ui'
 import { Badge } from '@/components/ui/Badge'
 import { StudioMediaPreview, StudioStageGallery } from './StudioOrderMedia'
@@ -37,7 +35,6 @@ export function UnifiedOrderDetailView({
   readOnlyPreview = false,
   compact = false,
 }: UnifiedOrderDetailViewProps) {
-  const [selectedMediaVersions, setSelectedMediaVersions] = useState<Record<string, number>>({})
   const display = projectUnifiedOrderDisplay(order, { readOnlyPreview })
   const carrier = formatStorefrontCarrier(order.shipping_carrier)
   const hasShipping = Boolean(carrier || order.tracking_number || order.shipping_at || order.delivered_at)
@@ -243,7 +240,7 @@ export function UnifiedOrderDetailView({
         </section>
       ) : null}
 
-      {/* Published media, newest version first */}
+      {/* Latest published media per stage */}
       {display.showStageMedia ? (
         <section
           data-testid={`unified-${order.fulfillment_mode}-stage-media`}
@@ -257,68 +254,23 @@ export function UnifiedOrderDetailView({
               Photos and videos will appear here when the studio shares an update.
             </p>
           ) : null}
-          {display.stageMediaGroups.map((group) => {
-            const selectionKey = `${order.id}:${group.stage}`
-            const activeVersion = resolveSelectedStageMediaVersion(
-              group,
-              selectedMediaVersions[selectionKey]
-            )
-            const hasMultipleVersions = group.versions.length > 1
-            return (
-              <div
-                key={group.stage}
-                data-testid={`unified-media-group-${group.stage}`}
-                className="space-y-2.5"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="text-xs font-semibold uppercase tracking-[0.08em] text-[#595959]">
-                    {group.label}
-                  </h3>
-                  {hasMultipleVersions ? (
-                    <div
-                      data-testid={`unified-media-version-tabs-${group.stage}`}
-                      className="flex flex-wrap items-center gap-1.5"
-                    >
-                      {group.versions.map((ver) => {
-                        const isSelected = ver.versionNo === activeVersion.versionNo
-                        return (
-                          <button
-                            key={ver.versionNo}
-                            type="button"
-                            aria-pressed={isSelected}
-                            data-testid={`unified-media-version-tab-${group.stage}-v${ver.versionNo}`}
-                            onClick={() =>
-                              setSelectedMediaVersions((prev) => ({
-                                ...prev,
-                                [selectionKey]: ver.versionNo,
-                              }))
-                            }
-                            className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tabular-nums transition-colors cursor-pointer ${
-                              isSelected
-                                ? 'border-[#0B0B0B] bg-[#0B0B0B] text-white'
-                                : 'border-[#E5E2DC] bg-white text-[#595959] hover:border-[#0B0B0B] hover:text-[#0B0B0B]'
-                            }`}
-                          >
-                            v{ver.versionNo}
-                          </button>
-                        )
-                      })}
-                    </div>
-                  ) : null}
-                </div>
-                <StudioStageGallery
-                  key={`${group.stage}-v${activeVersion.versionNo}`}
-                  media={activeVersion.media}
-                  label={
-                    hasMultipleVersions
-                      ? `${group.label} · v${activeVersion.versionNo}`
-                      : group.label
-                  }
-                  stageClassName="aspect-[4/5] min-h-[340px] sm:min-h-[560px]"
-                />
-              </div>
-            )
-          })}
+          {display.stageMediaGroups.map((group) => (
+            <div
+              key={group.stage}
+              data-testid={`unified-media-group-${group.stage}`}
+              className="space-y-2.5"
+            >
+              <h3 className="text-xs font-semibold uppercase tracking-[0.08em] text-[#595959]">
+                {group.label}
+              </h3>
+              <StudioStageGallery
+                key={group.media[0].url}
+                media={group.media}
+                label={group.label}
+                stageClassName="aspect-[4/5] min-h-[340px] sm:min-h-[560px]"
+              />
+            </div>
+          ))}
         </section>
       ) : null}
 
