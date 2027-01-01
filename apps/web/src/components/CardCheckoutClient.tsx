@@ -3078,7 +3078,9 @@ function LegacyCardCheckoutClient({
 
   const unifiedMethods: UnifiedPaymentOptionItem[] = availableChannels.map((channel) => ({
     id: channel.id,
-    label: CARD_CHANNEL_META[channel.id].label,
+    label:
+      card.payment_policy?.labels?.[channel.id]?.trim() ||
+      CARD_CHANNEL_META[channel.id].label,
     logoProvider: CARD_CHANNEL_META[channel.id].logoProvider,
     isCard: channel.id === 'ocean_card',
     isApplePay: channel.id === 'ocean_applepay',

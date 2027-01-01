@@ -8,6 +8,7 @@ import {
   CUSTOM_ORDER_ROLES,
   EMAIL_LOG_STATES,
   KNOWN_PAYMENT_METHOD_IDS,
+  PAYMENT_METHOD_DISPLAY_META,
   STAFF_PAGE_IDS,
   TRACKING_ADAPTERS,
   TRACKING_ADAPTER_CARD_STATUSES,
@@ -415,45 +416,64 @@ test('Phase 3 Store Settings & Email Log: P0-3 website validation, P1-8 extra fi
   assert.equal(validateTopAds([{ text: '<script>alert(1)</script>', link_url: '' }], 'en').ok, false)
   assert.equal(validateTopAds([{ text: 'Promo', link_url: 'https://external.invalid/x' }], 'en').ok, false)
 
-  // P2-1: Payment settings must include all 3 known methods exactly once
-  const allThree = KNOWN_PAYMENT_METHOD_IDS.map((id, i) => ({
+  // P2-1: Payment settings must include all 5 known methods exactly once
+  assert.equal(KNOWN_PAYMENT_METHOD_IDS.length, 5)
+  assert.deepEqual([...KNOWN_PAYMENT_METHOD_IDS], [
+    'pp_paypal_paypal',
+    'pp_oceanpayment_oceanpayment',
+    'pp_oceanpayment-applepay_oceanpayment',
+    'pp_oceanpayment-klarna_oceanpayment',
+    'pp_oceanpayment-afterpay_oceanpayment',
+  ])
+  for (const id of KNOWN_PAYMENT_METHOD_IDS) {
+    const meta = PAYMENT_METHOD_DISPLAY_META[id]
+    assert.ok(meta && meta.nameZh && meta.nameEn && meta.scopeZh && meta.scopeEn)
+    assert.equal(meta.nameZh.includes('pp_') || meta.nameEn.includes('pp_'), false)
+    assert.equal(/medusa/i.test(`${meta.nameZh} ${meta.nameEn} ${meta.scopeZh} ${meta.scopeEn}`), false)
+  }
+
+  const allFive = KNOWN_PAYMENT_METHOD_IDS.map((id, i) => ({
     id,
     label: `Method ${i + 1}`,
     enabled: i === 0,
   }))
-  assert.equal(
-    validateStorePaymentSettings({
-      revision: 1,
-      methods: allThree,
-      ocean: { enabled: true, threshold: 1500, currency: 'usd' },
-    }).ok,
-    true
-  )
+  const okWithoutOcean = validateStorePaymentSettings({
+    revision: 1,
+    methods: allFive,
+  })
+  assert.equal(okWithoutOcean.ok, true)
+  if (okWithoutOcean.ok) {
+    assert.deepEqual(okWithoutOcean.normalized.ocean, {
+      enabled: false,
+      threshold: 1000,
+      currency: 'usd',
+    })
+  }
   // P2: 80 'A's + trailing space trims to exact 80 chars in BOTH validation and normalized payload
   const eightyPlusSpace = `${'A'.repeat(80)} `
   const trimmedCheck = validateStorePaymentSettings({
     revision: 1,
     methods: [
-      { ...allThree[0], label: eightyPlusSpace },
-      allThree[1],
-      allThree[2],
+      { ...allFive[0], label: eightyPlusSpace },
+      ...allFive.slice(1),
     ],
-    ocean: { enabled: true, threshold: 1500, currency: 'usd' },
+    ocean: { enabled: true, threshold: 1500, currency: 'USD' },
   })
   assert.equal(trimmedCheck.ok, true)
   if (trimmedCheck.ok) {
     assert.equal(trimmedCheck.normalized.methods[0].label.length, 80)
     assert.equal(trimmedCheck.normalized.methods[0].label, 'A'.repeat(80))
+    assert.equal(trimmedCheck.normalized.ocean?.enabled, false)
+    assert.equal(trimmedCheck.normalized.ocean?.currency, 'usd')
     assert.deepEqual(
       trimmedCheck.normalized,
       normalizeStorePaymentSettings({
         revision: 1,
         methods: [
-          { ...allThree[0], label: eightyPlusSpace },
-          allThree[1],
-          allThree[2],
+          { ...allFive[0], label: eightyPlusSpace },
+          ...allFive.slice(1),
         ],
-        ocean: { enabled: true, threshold: 1500, currency: 'usd' },
+        ocean: { enabled: true, threshold: 1500, currency: 'USD' },
       })
     )
   }
@@ -461,27 +481,26 @@ test('Phase 3 Store Settings & Email Log: P0-3 website validation, P1-8 extra fi
     validateStorePaymentSettings({
       revision: 1,
       methods: [
-        { ...allThree[0], label: 'A'.repeat(81) },
-        allThree[1],
-        allThree[2],
+        { ...allFive[0], label: 'A'.repeat(81) },
+        ...allFive.slice(1),
       ],
-      ocean: { enabled: true, threshold: 1500, currency: 'usd' },
+      ocean: { enabled: false, threshold: 1500, currency: 'usd' },
     }).ok,
     false
   )
   assert.equal(
     validateStorePaymentSettings({
       revision: 1,
-      methods: [allThree[2]], // Only 1 method -> rejected!
-      ocean: { enabled: true, threshold: 1500, currency: 'usd' },
+      methods: allFive.slice(0, 3), // Legacy 3-method payload missing Klarna/Afterpay -> rejected
+      ocean: { enabled: false, threshold: 1500, currency: 'usd' },
     }).ok,
     false
   )
   assert.equal(
     validateStorePaymentSettings({
       revision: 1,
-      methods: allThree.map(m => ({ ...m, enabled: false })),
-      ocean: { enabled: true, threshold: 1500, currency: 'usd' },
+      methods: allFive.map(m => ({ ...m, enabled: false })),
+      ocean: { enabled: false, threshold: 1500, currency: 'usd' },
     }).ok,
     false
   )

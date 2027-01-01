@@ -1,13 +1,20 @@
 import { REVIEW_SOURCE_PLATFORMS, reviewSourcePlatform } from '../shared/contracts/content-cli'
+import {
+  STORE_PAYMENT_METHODS,
+  isStorePaymentMethodId,
+  storePaymentMethodById,
+  type StorePaymentMethodAvailabilityMap,
+} from '../shared/contracts/payment-methods'
 import { oceanPolicy } from './payment-policy'
 import {randomUUID} from 'node:crypto'
 import type { PoolClient } from 'pg'
-import { availablePlans, installmentProvider } from '../modules/oceanpayment/installments'
+import { availablePlans, installmentProvider, planCredentials, plans } from '../modules/oceanpayment/installments'
+import { hasOceanCredentials } from '../modules/oceanpayment/protocol'
 import {MedusaError} from '@medusajs/framework/utils'
 import {database} from '../modules/payment-shared/security'
 import { contentRecord, managementAudit, managementDb, upsertContent } from './content-record-store'
 import {publicMediaLocation} from './media-storage'
-import {paymentConnections,connectionAvailability} from './payment-connections'
+import {paymentConnections,connectionAvailability,type Connections} from './payment-connections'
 export { contentRecord, managementAudit, managementDb, upsertContent } from './content-record-store'
 export const bad=(message:string)=>new MedusaError(MedusaError.Types.INVALID_DATA,message)
 export async function withContentLocks<T>(keys:readonly string[],work:(client:PoolClient)=>Promise<T>){
@@ -28,25 +35,154 @@ export async function editContent(key:string,actor:string,edit:(value:any,client
   return after
  })
 }
-export const PAYMENT_METHODS=[{id:'pp_oceanpayment-applepay_oceanpayment',label:'ApplePay Payment'},{id:'pp_oceanpayment_oceanpayment',label:'Debit or Credit Card Payment'},{id:'pp_paypal_paypal',label:'PayPal'}]
+export const PAYMENT_METHODS = STORE_PAYMENT_METHODS.map(({ id, defaultLabel }) => ({
+  id,
+  label: defaultLabel,
+}))
+function normalizeStoredPaymentMethods(rawMethods: unknown) {
+  const normalized: Array<{ id: string; label: string; enabled: boolean }> = []
+  const seen = new Set<string>()
+  if (Array.isArray(rawMethods)) {
+    for (const item of rawMethods) {
+      if (!item || typeof item !== 'object') continue
+      const rec = item as { id?: unknown; label?: unknown; enabled?: unknown }
+      if (!isStorePaymentMethodId(rec.id) || seen.has(rec.id)) continue
+      seen.add(rec.id)
+      const def = storePaymentMethodById(rec.id)!
+      const label = typeof rec.label === 'string' && rec.label.trim() ? rec.label.trim() : def.defaultLabel
+      normalized.push({ id: rec.id, label, enabled: rec.enabled !== false })
+    }
+  }
+  // Legacy settings:payments rows contain only the original 3 methods.
+  // Automatically append missing Klarna/Afterpay with enabled: true so live checkout
+  // remains gated by env flags + terminal credentials with zero migration or disruption.
+  for (const def of STORE_PAYMENT_METHODS) {
+    if (!seen.has(def.id)) {
+      normalized.push({ id: def.id, label: def.defaultLabel, enabled: true })
+    }
+  }
+  return normalized
+}
+export function paymentMethodAvailability(
+  connections: Connections,
+  env: NodeJS.ProcessEnv = process.env
+): StorePaymentMethodAvailabilityMap {
+  const paypalReady =
+    connections.paypal.enabled &&
+    [connections.paypal.client_id, connections.paypal.client_secret, connections.paypal.webhook_id].every(
+      (value) => !!value?.trim()
+    )
+  const oceanCredsReady = hasOceanCredentials(
+    connections.ocean.account,
+    connections.ocean.terminal,
+    connections.ocean.secure_code
+  )
+  const oceanPublicKeyReady = !!connections.ocean.public_key?.trim()
+  const appleCredsReady = hasOceanCredentials(
+    connections.ocean.account,
+    connections.applepay.terminal,
+    connections.applepay.secure_code
+  )
+
+  const planAvailability = (method: 'Klarna' | 'Afterpay') => {
+    const plan = plans.find((p) => p.method === method)!
+    if (!connections.ocean.enabled) {
+      return {
+        gateway_ready: false,
+        status: 'ocean_disabled' as const,
+        reason_zh: '需先开启 Oceanpayment 网关',
+        reason_en: 'Enable Oceanpayment gateway first',
+      }
+    }
+    const environment = connections.ocean.environment
+    if (environment !== 'production' && environment !== 'sandbox') {
+      return {
+        gateway_ready: false,
+        status: 'credentials_incomplete' as const,
+        reason_zh: '网关凭据未就绪',
+        reason_en: 'Gateway environment invalid',
+      }
+    }
+    if (env['OCEAN_' + plan.method.toUpperCase() + '_ENABLED'] !== 'true') {
+      return {
+        gateway_ready: false,
+        status: 'env_disabled' as const,
+        reason_zh: '需开启环境变量与分期终端',
+        reason_en: 'Enable env flag & installment terminal',
+      }
+    }
+    try {
+      planCredentials(plan, env, environment)
+      return {
+        gateway_ready: true,
+        status: 'ready' as const,
+        reason_zh: '通道已就绪',
+        reason_en: 'Gateway ready',
+      }
+    } catch {
+      return {
+        gateway_ready: false,
+        status: 'terminal_missing' as const,
+        reason_zh: '需开启环境变量与分期终端',
+        reason_en: 'Missing installment terminal credentials',
+      }
+    }
+  }
+
+  return {
+    pp_paypal_paypal: paypalReady
+      ? { gateway_ready: true, status: 'ready', reason_zh: '通道已就绪', reason_en: 'Gateway ready' }
+      : !connections.paypal.enabled
+        ? { gateway_ready: false, status: 'gateway_disabled', reason_zh: '网关凭据未就绪', reason_en: 'Gateway disabled in credentials' }
+        : { gateway_ready: false, status: 'credentials_incomplete', reason_zh: '网关凭据未就绪', reason_en: 'Gateway credentials incomplete' },
+    pp_oceanpayment_oceanpayment: !connections.ocean.enabled
+      ? { gateway_ready: false, status: 'gateway_disabled', reason_zh: '网关凭据未就绪', reason_en: 'Gateway disabled in credentials' }
+      : !oceanCredsReady
+        ? { gateway_ready: false, status: 'credentials_incomplete', reason_zh: '网关凭据未就绪', reason_en: 'Gateway credentials incomplete' }
+        : !oceanPublicKeyReady
+          ? { gateway_ready: false, status: 'public_key_missing', reason_zh: '网关凭据未就绪（缺少公钥）', reason_en: 'Missing Ocean public key' }
+          : { gateway_ready: true, status: 'ready', reason_zh: '通道已就绪', reason_en: 'Gateway ready' },
+    'pp_oceanpayment-applepay_oceanpayment': !connections.applepay.enabled
+      ? { gateway_ready: false, status: 'gateway_disabled', reason_zh: '网关凭据未就绪', reason_en: 'Gateway disabled in credentials' }
+      : !appleCredsReady
+        ? { gateway_ready: false, status: 'credentials_incomplete', reason_zh: '网关凭据未就绪', reason_en: 'Gateway credentials incomplete' }
+        : { gateway_ready: true, status: 'ready', reason_zh: '通道已就绪', reason_en: 'Gateway ready' },
+    'pp_oceanpayment-klarna_oceanpayment': planAvailability('Klarna'),
+    'pp_oceanpayment-afterpay_oceanpayment': planAvailability('Afterpay'),
+  }
+}
 export async function paymentSettings(url?:string){
  const saved=await contentRecord('settings:payments',url?database(url):undefined)
- if(saved)return {...saved,ocean:{...oceanPolicy(),...saved.ocean,enabled:false}}
+ if(saved)return {...saved,methods:normalizeStoredPaymentMethods(saved.methods),ocean:{...oceanPolicy(),...saved.ocean,enabled:false}}
  return {revision:0,methods:PAYMENT_METHODS.map(p=>({...p,enabled:true})),ocean:oceanPolicy()}
 }
 export async function checkoutPaymentSettings(url?:string, connectionSnapshot=paymentConnections(url)){
  const [settings,connections]=await Promise.all([paymentSettings(url),connectionSnapshot])
- const available=connectionAvailability(connections)
- const methods=settings.methods.map((method:any)=>({...method,enabled:method.enabled&&available[method.id]===true}))
- return {...settings,methods:[...methods,...availablePlans(connections.ocean)],ocean_sandbox:connections.ocean.environment!=='production',
+ const available=connectionAvailability(connections) as Record<string, boolean>
+ const planReadySet=new Set(availablePlans(connections.ocean).map(p=>p.id))
+ const methods=settings.methods.map((method:any)=>({
+  ...method,
+  enabled:method.enabled===true && (installmentProvider(method.id)
+   ? planReadySet.has(method.id)
+   : available[method.id]===true),
+ }))
+ return {...settings,methods,ocean_sandbox:connections.ocean.environment!=='production',
    applepay_enabled:connections.applepay.enabled,applepay_hosted:process.env.OCEAN_APPLEPAY_MODE==='hosted'}
 }
 export function validatePaymentSettings(input:any){
- if(!Array.isArray(input.methods)||input.methods.length!==3||new Set(input.methods.map((m:any)=>m.id)).size!==3)throw bad('Include each payment method once.')
- const methods=input.methods.map((m:any)=>{if(!PAYMENT_METHODS.some(p=>p.id===m.id)||typeof m.enabled!=='boolean'||!String(m.label||'').trim()||String(m.label).length>80)throw bad('Invalid payment method.');return {id:m.id,label:String(m.label).trim(),enabled:m.enabled}})
+ if(!input||typeof input!=='object')throw bad('Invalid payment settings.')
+ if(!Array.isArray(input.methods)||input.methods.length!==PAYMENT_METHODS.length||new Set(input.methods.map((m:any)=>m?.id)).size!==PAYMENT_METHODS.length)throw bad('Include each payment method once.')
+ const methods=input.methods.map((m:any)=>{
+  const label=String(m?.label||'').trim()
+  if(!m||!isStorePaymentMethodId(m.id)||typeof m.enabled!=='boolean'||!label||label.length>80)throw bad('Invalid payment method.')
+  return {id:m.id,label,enabled:m.enabled}
+ })
  if(!methods.some((m:any)=>m.enabled))throw bad('Keep at least one payment method enabled.')
- const threshold=Number(input.ocean?.threshold)
- if(!Number.isFinite(threshold)||threshold<=0||threshold>1000000||typeof input.ocean?.enabled!=='boolean')throw bad('Enter a valid Oceanpayment limit.')
+ let threshold=oceanPolicy().threshold
+ if(input.ocean!==undefined){
+  threshold=Number(input.ocean?.threshold)
+  if(!Number.isFinite(threshold)||threshold<=0||threshold>1000000||typeof input.ocean?.enabled!=='boolean')throw bad('Enter a valid Oceanpayment limit.')
+ }
  return {methods,ocean:{enabled:false,threshold,currency:'usd'}}
 }
 export async function assertMethodEnabled(provider:string,url?:string){

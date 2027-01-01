@@ -279,6 +279,10 @@ export type PaymentCardChannel = 'paypal_ppcp' | 'ocean_card' | 'ocean_applepay'
 
 export interface PaymentCardPolicy {
   methods: Record<PaymentCardChannel, { enabled: boolean }>
+  /** Configured storefront display order from settings:payments. Optional for older servers. */
+  order?: PaymentCardChannel[]
+  /** Configured storefront customer-facing labels from settings:payments. Optional for older servers. */
+  labels?: Partial<Record<PaymentCardChannel, string>>
   /** Missing on older servers. Never preload an iframe without an explicit capability. */
   ocean_embedded?: { enabled: boolean; applepay_enabled: boolean; sandbox: boolean }
   applepay_hosted: boolean

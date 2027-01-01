@@ -437,10 +437,83 @@ export interface RecordIntegrityResult {
 // ============================================================================
 
 export const KNOWN_PAYMENT_METHOD_IDS = [
-  'pp_oceanpayment-applepay_oceanpayment',
-  'pp_oceanpayment_oceanpayment',
   'pp_paypal_paypal',
+  'pp_oceanpayment_oceanpayment',
+  'pp_oceanpayment-applepay_oceanpayment',
+  'pp_oceanpayment-klarna_oceanpayment',
+  'pp_oceanpayment-afterpay_oceanpayment',
 ] as const
+
+export type KnownPaymentMethodId = (typeof KNOWN_PAYMENT_METHOD_IDS)[number]
+
+export interface StorePaymentMethodDisplayMeta {
+  nameZh: string
+  nameEn: string
+  scopeZh: string
+  scopeEn: string
+  defaultLabel: string
+}
+
+export const PAYMENT_METHOD_DISPLAY_META: Record<
+  KnownPaymentMethodId,
+  StorePaymentMethodDisplayMeta
+> = {
+  pp_paypal_paypal: {
+    nameZh: 'PayPal',
+    nameEn: 'PayPal',
+    scopeZh: '全球可用 · 常用支付',
+    scopeEn: 'Global · Standard',
+    defaultLabel: 'PayPal',
+  },
+  pp_oceanpayment_oceanpayment: {
+    nameZh: '信用卡或借记卡',
+    nameEn: 'Credit or Debit Card',
+    scopeZh: '全球可用 · Visa / Mastercard / Amex 等',
+    scopeEn: 'Global · Visa / Mastercard / Amex',
+    defaultLabel: 'Debit or Credit Card Payment',
+  },
+  'pp_oceanpayment-applepay_oceanpayment': {
+    nameZh: 'Apple Pay',
+    nameEn: 'Apple Pay',
+    scopeZh: '快捷支付 · 支持 Apple 设备',
+    scopeEn: 'Express · Compatible Apple devices',
+    defaultLabel: 'Apple Pay',
+  },
+  'pp_oceanpayment-klarna_oceanpayment': {
+    nameZh: 'Klarna 分期',
+    nameEn: 'Klarna Installments',
+    scopeZh: '仅限美国地区 & USD 订单',
+    scopeEn: 'US & USD orders only',
+    defaultLabel: 'Pay with Klarna',
+  },
+  'pp_oceanpayment-afterpay_oceanpayment': {
+    nameZh: 'Afterpay 分期',
+    nameEn: 'Afterpay Installments',
+    scopeZh: '仅限美国地区 & USD 订单',
+    scopeEn: 'US & USD orders only',
+    defaultLabel: 'Afterpay',
+  },
+}
+
+export type StorePaymentMethodAvailabilityStatus =
+  | 'ready'
+  | 'gateway_disabled'
+  | 'credentials_incomplete'
+  | 'public_key_missing'
+  | 'ocean_disabled'
+  | 'env_disabled'
+  | 'terminal_missing'
+
+export interface StorePaymentMethodAvailability {
+  gateway_ready: boolean
+  status: StorePaymentMethodAvailabilityStatus
+  reason_zh: string
+  reason_en: string
+}
+
+export type StorePaymentMethodAvailabilityMap = Partial<
+  Record<string, StorePaymentMethodAvailability>
+>
 
 export interface StorePaymentMethod {
   id: string
@@ -451,11 +524,17 @@ export interface StorePaymentMethod {
 export interface StorePaymentSettings {
   revision: number
   methods: StorePaymentMethod[]
-  ocean: {
+  ocean?: {
     enabled: boolean
     threshold: number
     currency: string
   }
+}
+
+export interface StorePaymentSettingsResponse {
+  settings: StorePaymentSettings
+  environment?: string
+  availability?: StorePaymentMethodAvailabilityMap
 }
 
 export interface RedactedPaymentConnections {
@@ -1455,10 +1534,10 @@ export const phase3Api = {
   },
 
   // ---- Store Management ----
-  getPaymentSettings(signal?: AbortSignal): Promise<{ settings: StorePaymentSettings; environment?: string }> {
+  getPaymentSettings(signal?: AbortSignal): Promise<StorePaymentSettingsResponse> {
     return phase3Request('/api/admin/store-management/payments', { signal })
   },
-  savePaymentSettings(body: StorePaymentSettings): Promise<{ settings: StorePaymentSettings }> {
+  savePaymentSettings(body: StorePaymentSettings): Promise<StorePaymentSettingsResponse> {
     return phase3Request('/api/admin/store-management/payments', {
       method: 'POST',
       body: normalizeStorePaymentSettings(body),
@@ -2524,12 +2603,17 @@ export function validateTopAds(
 }
 
 /**
- * Normalizes checkout payment settings (trimming method labels & normalizing threshold/currency)
+ * Normalizes checkout payment settings (trimming method labels & preserving backward-compatible ocean defaults)
  * so validation and POST submission ALWAYS operate on the exact same canonical value (P2).
  */
 export function normalizeStorePaymentSettings(
   settings: StorePaymentSettings
 ): StorePaymentSettings {
+  const rawThreshold = Number(settings.ocean?.threshold)
+  const threshold =
+    Number.isFinite(rawThreshold) && rawThreshold > 0 && rawThreshold <= 1_000_000
+      ? rawThreshold
+      : 1000
   return {
     ...settings,
     methods: Array.isArray(settings.methods)
@@ -2538,23 +2622,17 @@ export function normalizeStorePaymentSettings(
           label: typeof method.label === 'string' ? method.label.trim() : '',
         }))
       : [],
-    ocean: settings.ocean
-      ? {
-          ...settings.ocean,
-          threshold: Number(settings.ocean.threshold),
-          currency:
-            typeof settings.ocean.currency === 'string' && settings.ocean.currency.trim()
-              ? settings.ocean.currency.trim().toUpperCase()
-              : 'USD',
-        }
-      : settings.ocean,
+    ocean: {
+      enabled: false,
+      threshold,
+      currency: 'usd',
+    },
   }
 }
 
 /**
  * Validates checkout payment settings strictly matching backend `validatePaymentSettings` (P2-1):
- * must contain all 3 known payment methods exactly once, at least one enabled, trimmed labels 1-80 chars,
- * and Oceanpayment threshold > 0 and <= 1,000,000.
+ * must contain all 5 known payment methods exactly once, at least one enabled, trimmed labels 1-80 chars.
  * Returns the exact normalized settings object for submission so validation & POST never diverge.
  */
 export function validateStorePaymentSettings(
@@ -2572,8 +2650,8 @@ export function validateStorePaymentSettings(
     return {
       ok: false,
       error: isEn
-        ? 'Payment settings must include each of the 3 known payment methods exactly once.'
-        : '支付配置必须完整包含 3 种已知支付方式且不可重复。',
+        ? 'Payment settings must include each of the 5 payment methods exactly once.'
+        : '支付配置必须完整包含全部 5 种支付方式且不可重复。',
     }
   }
   if (!normalized.methods.some(m => m.enabled)) {
@@ -2588,20 +2666,6 @@ export function validateStorePaymentSettings(
         ok: false,
         error: isEn ? 'Payment method label must be 1-80 characters.' : '支付方式名称需为 1–80 个字符。',
       }
-    }
-  }
-  const threshold = Number(normalized.ocean?.threshold)
-  if (
-    typeof normalized.ocean?.enabled !== 'boolean' ||
-    !Number.isFinite(threshold) ||
-    threshold <= 0 ||
-    threshold > 1_000_000
-  ) {
-    return {
-      ok: false,
-      error: isEn
-        ? 'Oceanpayment threshold must be between $0.01 and $1,000,000.'
-        : 'Oceanpayment 单笔限额需在 $0.01 至 $1,000,000 之间。',
     }
   }
   return { ok: true, normalized }

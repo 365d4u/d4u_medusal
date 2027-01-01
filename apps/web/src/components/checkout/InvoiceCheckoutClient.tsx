@@ -944,11 +944,12 @@ export function UnifiedCheckout({ token, receiptMode = false, cardTarget }: {
   const unifiedMethods: UnifiedPaymentOptionItem[] = availableMethods.map((method) => {
     const plan = installmentMethod(method.id)
     const isCard = method.id === cardProvider
-    const label = isCard
+    const fallbackLabel = isCard
       ? 'Debit or Credit Card Payment'
       : plan === 'Klarna'
         ? 'Pay with Klarna'
         : plan ?? (method.id === 'pp_paypal_paypal' ? 'PayPal' : 'Apple Pay')
+    const label = quote?.channel_labels?.[method.channel]?.trim() || fallbackLabel
     const detailNote = plan
       ? 'Continue to ' + plan + ' to view your payment options.'
       : method.id === 'pp_paypal_paypal'

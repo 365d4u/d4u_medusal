@@ -500,11 +500,20 @@ function createStrictPhase3MockMedusa() {
   let paymentSettings = {
     revision: 1,
     methods: [
-      { id: 'pp_oceanpayment-applepay_oceanpayment', label: 'ApplePay Payment', enabled: true },
-      { id: 'pp_oceanpayment_oceanpayment', label: 'Debit or Credit Card Payment', enabled: true },
       { id: 'pp_paypal_paypal', label: 'PayPal', enabled: true },
+      { id: 'pp_oceanpayment_oceanpayment', label: 'Debit or Credit Card Payment', enabled: true },
+      { id: 'pp_oceanpayment-applepay_oceanpayment', label: 'Apple Pay', enabled: true },
+      { id: 'pp_oceanpayment-klarna_oceanpayment', label: 'Pay with Klarna', enabled: true },
+      { id: 'pp_oceanpayment-afterpay_oceanpayment', label: 'Afterpay', enabled: true },
     ],
-    ocean: { enabled: true, threshold: 1000, currency: 'usd' },
+    ocean: { enabled: false, threshold: 1000, currency: 'usd' },
+  }
+  const paymentAvailability = {
+    pp_paypal_paypal: { gateway_ready: true, status: 'ready', reason_zh: '通道已就绪', reason_en: 'Gateway ready' },
+    pp_oceanpayment_oceanpayment: { gateway_ready: true, status: 'ready', reason_zh: '通道已就绪', reason_en: 'Gateway ready' },
+    'pp_oceanpayment-applepay_oceanpayment': { gateway_ready: true, status: 'ready', reason_zh: '通道已就绪', reason_en: 'Gateway ready' },
+    'pp_oceanpayment-klarna_oceanpayment': { gateway_ready: false, status: 'env_disabled', reason_zh: '需开启环境变量与分期终端', reason_en: 'Enable env flag & installment terminal' },
+    'pp_oceanpayment-afterpay_oceanpayment': { gateway_ready: false, status: 'env_disabled', reason_zh: '需开启环境变量与分期终端', reason_en: 'Enable env flag & installment terminal' },
   }
 
   const paymentConnections = {
@@ -1339,7 +1348,7 @@ function createStrictPhase3MockMedusa() {
     }
 
     if (pathname === '/admin/store-management/payments' && method === 'GET') {
-      return sendJson(200, { settings: paymentSettings, environment: 'staging' })
+      return sendJson(200, { settings: paymentSettings, environment: 'staging', availability: paymentAvailability })
     }
 
     if (pathname === '/admin/store-management/payments' && method === 'POST') {
@@ -1360,7 +1369,7 @@ function createStrictPhase3MockMedusa() {
         ocean: (body.ocean as typeof paymentSettings.ocean) || paymentSettings.ocean,
         revision: paymentSettings.revision + 1,
       }
-      return sendJson(200, { settings: paymentSettings })
+      return sendJson(200, { settings: paymentSettings, availability: paymentAvailability })
     }
 
     if (pathname === '/admin/store-management/payment-connections' && method === 'GET') {

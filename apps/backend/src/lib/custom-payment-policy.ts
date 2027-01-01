@@ -1,4 +1,4 @@
-import type { PaymentCardChannel, PaymentCardPolicy } from '../shared/contracts'
+import { STORE_PAYMENT_METHODS, storePaymentMethodById, type PaymentCardChannel, type PaymentCardPolicy } from '../shared/contracts'
 import { plans } from '../modules/oceanpayment/installments'
 import { hasOceanCredentials } from '../modules/oceanpayment/protocol'
 import { paymentConnections, type Connections } from './payment-connections'
@@ -32,7 +32,7 @@ export async function paymentCardPolicy(): Promise<PaymentCardPolicy> {
   return (await paymentPolicySnapshot()).card
 }
 
-function cardPolicy(settings: Awaited<ReturnType<typeof checkoutPaymentSettings>>, connections: Connections): PaymentCardPolicy {
+export function cardPolicy(settings: Awaited<ReturnType<typeof checkoutPaymentSettings>>, connections: Connections): PaymentCardPolicy {
   // checkoutPaymentSettings already gates plans on the connection, flags and their
   // own credentials. Environment defaults for the other methods can be partial.
   const { paypal, ocean, applepay } = connections
@@ -41,6 +41,19 @@ function cardPolicy(settings: Awaited<ReturnType<typeof checkoutPaymentSettings>
   })
   const card = method('ocean_card', ocean.enabled && hasOceanCredentials(ocean.account, ocean.terminal, ocean.secure_code))
   const apple = method('ocean_applepay', applepay.enabled && hasOceanCredentials(ocean.account, applepay.terminal, applepay.secure_code))
+  const order: PaymentCardChannel[] = []
+  const labels: Partial<Record<PaymentCardChannel, string>> = {}
+  for (const entry of settings.methods) {
+    const def = storePaymentMethodById(entry.id)
+    if (!def) continue
+    if (!order.includes(def.cardProvider)) order.push(def.cardProvider)
+    const label = typeof entry.label === 'string' ? entry.label.trim() : ''
+    if (label) labels[def.cardProvider] = label
+  }
+  for (const def of STORE_PAYMENT_METHODS) {
+    if (!order.includes(def.cardProvider)) order.push(def.cardProvider)
+    if (!labels[def.cardProvider]) labels[def.cardProvider] = def.defaultLabel
+  }
   return {
     methods: {
       paypal_ppcp: method('paypal_ppcp', paypal.enabled && completePaypal(paypal)),
@@ -49,6 +62,8 @@ function cardPolicy(settings: Awaited<ReturnType<typeof checkoutPaymentSettings>
       klarna: method('klarna', ocean.enabled),
       afterpay: method('afterpay', ocean.enabled),
     },
+    order,
+    labels,
     ocean_embedded: {
       enabled: card.enabled && canEmbedOcean('ocean_card', connections),
       applepay_enabled: apple.enabled && canEmbedOcean('ocean_applepay', connections),

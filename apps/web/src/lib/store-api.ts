@@ -53,6 +53,10 @@ export type CustomProvider =
 
 export interface PaymentCardPolicy {
   methods: Record<PaymentCardChannel, { enabled: boolean }>
+  /** Configured storefront display order from settings:payments. Optional for older servers. */
+  order?: PaymentCardChannel[]
+  /** Configured customer-facing display names from settings:payments. Optional for older servers. */
+  labels?: Partial<Record<PaymentCardChannel, string>>
   /** Missing on older servers. Never preload an iframe without an explicit capability. */
   ocean_embedded?: {
     enabled: boolean
@@ -1050,6 +1054,25 @@ export function isOceanProvider(provider: CustomProvider): boolean {
   )
 }
 
+const DEFAULT_CARD_CHANNEL_ORDER: readonly PaymentCardChannel[] = [
+  'paypal_ppcp',
+  'ocean_card',
+  'ocean_applepay',
+  'klarna',
+  'afterpay',
+]
+
+export function resolvePaymentCardChannelLabel(
+  policy: PaymentCardPolicy | null | undefined,
+  channel: PaymentCardChannel,
+  fallback: string
+): string {
+  const configured = policy?.labels?.[channel]
+  return typeof configured === 'string' && configured.trim()
+    ? configured.trim()
+    : fallback
+}
+
 export function resolvePaymentCardChannels(params: {
   policy?: PaymentCardPolicy | null
   currencyCode?: string
@@ -1095,25 +1118,32 @@ export function resolvePaymentCardChannels(params: {
     )
   }
 
-  const channels: ResolvedCardChannel[] = []
+  const orderedChannels: PaymentCardChannel[] = []
+  for (const ch of policy?.order ?? []) {
+    if (
+      DEFAULT_CARD_CHANNEL_ORDER.includes(ch) &&
+      !orderedChannels.includes(ch)
+    ) {
+      orderedChannels.push(ch)
+    }
+  }
+  for (const ch of DEFAULT_CARD_CHANNEL_ORDER) {
+    if (!orderedChannels.includes(ch)) {
+      orderedChannels.push(ch)
+    }
+  }
 
-  if (methodEnabled('paypal_ppcp')) {
-    channels.push({ id: 'paypal_ppcp', blocked: false })
-  }
-  if (methodEnabled('ocean_card')) {
-    channels.push({ id: 'ocean_card', blocked: false })
-  }
-  if (
-    methodEnabled('ocean_applepay') &&
-    (applePayHosted || applePaySupported)
-  ) {
-    channels.push({ id: 'ocean_applepay', blocked: false })
-  }
-  if (installmentEligible('klarna')) {
-    channels.push({ id: 'klarna', blocked: false })
-  }
-  if (installmentEligible('afterpay')) {
-    channels.push({ id: 'afterpay', blocked: false })
+  const channels: ResolvedCardChannel[] = []
+  for (const ch of orderedChannels) {
+    if (ch === 'paypal_ppcp' || ch === 'ocean_card') {
+      if (methodEnabled(ch)) channels.push({ id: ch, blocked: false })
+    } else if (ch === 'ocean_applepay') {
+      if (methodEnabled(ch) && (applePayHosted || applePaySupported)) {
+        channels.push({ id: ch, blocked: false })
+      }
+    } else if (ch === 'klarna' || ch === 'afterpay') {
+      if (installmentEligible(ch)) channels.push({ id: ch, blocked: false })
+    }
   }
 
   return channels

@@ -5,7 +5,12 @@ import {PGlite} from '@electric-sql/pglite'
 import {mergeMetadata} from '@medusajs/framework/utils'
 import {SAME_PRODUCT_VIDEO_ERROR,validateNativeProductVideos} from '../src/lib/admin-product-video'
 import {database} from '../src/modules/payment-shared/security'
-import {PAYMENT_METHODS,validatePaymentSettings,assertMethodEnabled,publicReviews,resolveReviewProductContext,validateReview,reviewImport,validateCommentThreads,validateWebsiteContent,validAdminMediaUrl} from '../src/lib/store-management'
+import {PAYMENT_METHODS,checkoutPaymentSettings,paymentMethodAvailability,paymentSettings,validatePaymentSettings,assertMethodEnabled,publicReviews,resolveReviewProductContext,validateReview,reviewImport,validateCommentThreads,validateWebsiteContent,validAdminMediaUrl} from '../src/lib/store-management'
+import {cardPolicy} from '../src/lib/custom-payment-policy'
+import {environmentConnections} from '../src/lib/payment-connections'
+import {UnifiedPspGateway} from '../src/modules/unified-payment/gateway'
+import {UnifiedPaymentCore} from '../src/modules/unified-payment/core'
+import type {Quote} from '../src/modules/unified-payment/types'
 import {GET as getManagement,POST as saveManagement} from '../src/api/admin/store-management/[section]/route'
 import {isSemiFullPaymentOnly} from '../src/lib/catalog-pricing'
 import {assertCatalogSession} from '../src/lib/catalog-checkout'
@@ -54,11 +59,184 @@ async function productFixture(t:TestContext,url:string,id:string,metadata:Record
  return {pg,service:{retrieveProduct,updateProducts}}
 }
 test('Payment settings require unique known providers, valid limits and at least one enabled method',()=>{
+ assert.equal(PAYMENT_METHODS.length,5)
  const value={methods:PAYMENT_METHODS.map(m=>({...m,enabled:true})),ocean:{enabled:true,threshold:1000}}
- assert.equal(validatePaymentSettings(value).ocean.threshold,1000)
+ const validated=validatePaymentSettings(value)
+ assert.equal(validated.ocean.threshold,1000)
+ assert.equal(validated.ocean.enabled,false)
+ // Omitting deprecated ocean block defaults safely
+ const withoutOcean=validatePaymentSettings({methods:PAYMENT_METHODS.map(m=>({...m,enabled:true}))})
+ assert.deepEqual(withoutOcean.ocean,{enabled:false,threshold:1000,currency:'usd'})
  assert.throws(()=>validatePaymentSettings({...value,methods:value.methods.map(m=>({...m,enabled:false}))}))
- assert.throws(()=>validatePaymentSettings({...value,methods:[value.methods[0],value.methods[0],value.methods[1]]}))
+ assert.throws(()=>validatePaymentSettings({...value,methods:value.methods.slice(0,3)}))
+ assert.throws(()=>validatePaymentSettings({...value,methods:[value.methods[0],value.methods[0],...value.methods.slice(2)]}))
  assert.throws(()=>validatePaymentSettings({...value,ocean:{enabled:true,threshold:-1}}))
+})
+test('Legacy 3-method settings auto-fill Klarna/Afterpay, gate on env+credentials, enforce admin disable, and propagate order+labels to policy and unified resolve',async t=>{
+ const url='postgres://payment-alignment-fixture'
+ const prevEnv={...process.env}
+ t.after(()=>{
+  for(const key of Object.keys(process.env))if(!(key in prevEnv))delete process.env[key]
+  Object.assign(process.env,prevEnv)
+ })
+ process.env.DATABASE_URL=url
+ process.env.BUSINESS_ENVIRONMENT='production'
+ process.env.OCEAN_APPLEPAY_MODE='hosted'
+ process.env.PAYPAL_ENABLED='true'
+ process.env.PAYPAL_ENVIRONMENT='production'
+ process.env.PAYPAL_CLIENT_ID='pp_client_secret_test_id'
+ process.env.PAYPAL_CLIENT_SECRET='super_secret_paypal_value'
+ process.env.PAYPAL_WEBHOOK_ID='wh_123'
+ process.env.OCEAN_ENABLED='true'
+ process.env.OCEAN_ENVIRONMENT='production'
+ process.env.OCEAN_ACCOUNT='100001'
+ process.env.OCEAN_TERMINAL='10000101'
+ process.env.OCEAN_SECURE_CODE='super_secret_ocean_code'
+ process.env.OCEAN_PUBLIC_KEY='pk_ocean_embed_key'
+ process.env.APPLEPAY_ENABLED='true'
+ process.env.OCEAN_APPLEPAY_TERMINAL='10000102'
+ process.env.OCEAN_APPLEPAY_SECURE_CODE='super_secret_apple_code'
+ process.env.OCEAN_KLARNA_ENABLED='true'
+ process.env.OCEAN_KLARNA_ACCOUNT='100001'
+ process.env.OCEAN_KLARNA_TERMINAL='10000103'
+ process.env.OCEAN_KLARNA_SECURE_CODE='super_secret_klarna_code'
+ process.env.OCEAN_AFTERPAY_ENABLED='false'
+ delete process.env.OCEAN_AFTERPAY_ACCOUNT
+ delete process.env.OCEAN_AFTERPAY_TERMINAL
+ delete process.env.OCEAN_AFTERPAY_SECURE_CODE
+ delete process.env.WOO_AFTERPAY_ACCOUNT
+ delete process.env.WOO_AFTERPAY_TERMINAL
+ delete process.env.WOO_AFTERPAY_SECURE_CODE
+ process.env.UNIFIED_PAYMENT_INVOICE_ENABLED='true'
+
+ // 1. Legacy 3-item DB record auto-fills Klarna & Afterpay with enabled: true
+ let storedSettings:any={
+  revision:4,
+  methods:[
+   {id:'pp_oceanpayment-applepay_oceanpayment',label:'Apple Pay Express',enabled:true},
+   {id:'pp_oceanpayment_oceanpayment',label:'Card Checkout',enabled:true},
+   {id:'pp_paypal_paypal',label:'PayPal Fast',enabled:true},
+  ],
+  ocean:{enabled:true,threshold:1500,currency:'usd'},
+ }
+ t.mock.method(database(url),'query',async(_sql:string,params?:unknown[])=>{
+  if(params?.[0]==='settings:payments')return {rows:[{payload:storedSettings}]}
+  return {rows:[]}
+ })
+
+ const loaded=await paymentSettings(url)
+ assert.equal(loaded.revision,4)
+ assert.equal(loaded.ocean.enabled,false)
+ assert.deepEqual(loaded.methods.map((m:any)=>m.id),[
+  'pp_oceanpayment-applepay_oceanpayment',
+  'pp_oceanpayment_oceanpayment',
+  'pp_paypal_paypal',
+  'pp_oceanpayment-klarna_oceanpayment',
+  'pp_oceanpayment-afterpay_oceanpayment',
+ ])
+ assert.equal(loaded.methods[3].enabled,true)
+ assert.equal(loaded.methods[3].label,'Pay with Klarna')
+ assert.equal(loaded.methods[4].enabled,true)
+ assert.equal(loaded.methods[4].label,'Afterpay')
+
+ // 2. Env disabled hides Afterpay even though settings:payments has enabled: true; Klarna is enabled
+ const checkout1=await checkoutPaymentSettings(url)
+ const map1=new Map<string,any>(checkout1.methods.map((m:any)=>[m.id,m]))
+ assert.equal(map1.get('pp_oceanpayment-klarna_oceanpayment')?.enabled,true)
+ assert.equal(map1.get('pp_oceanpayment-afterpay_oceanpayment')?.enabled,false)
+
+ // 3. Admin GET /admin/store-management/payments returns availability without leaking secrets
+ const res={setHeader(){},json:(v:any)=>v} as any
+ const adminGet=await getManagement({params:{section:'payments'},query:{}} as any,res) as any
+ assert.equal(adminGet.settings.methods.length,5)
+ assert.equal(adminGet.availability['pp_paypal_paypal'].gateway_ready,true)
+ assert.equal(adminGet.availability['pp_oceanpayment-klarna_oceanpayment'].gateway_ready,true)
+ assert.equal(adminGet.availability['pp_oceanpayment-afterpay_oceanpayment'].gateway_ready,false)
+ assert.equal(adminGet.availability['pp_oceanpayment-afterpay_oceanpayment'].status,'env_disabled')
+ const serialized=JSON.stringify(adminGet)
+ for(const secret of ['super_secret_paypal_value','super_secret_ocean_code','super_secret_apple_code','super_secret_klarna_code']){
+  assert.equal(serialized.includes(secret),false)
+ }
+
+ // 4. Admin disables Klarna & reorders/renames remaining methods -> backend hard-blocks Klarna and propagates order + labels
+ process.env.OCEAN_AFTERPAY_ENABLED='true'
+ process.env.OCEAN_AFTERPAY_ACCOUNT='100001'
+ process.env.OCEAN_AFTERPAY_TERMINAL='10000104'
+ process.env.OCEAN_AFTERPAY_SECURE_CODE='super_secret_afterpay_code'
+ storedSettings={
+  revision:5,
+  methods:[
+   {id:'pp_oceanpayment-afterpay_oceanpayment',label:'Afterpay 4x',enabled:true},
+   {id:'pp_oceanpayment_oceanpayment',label:'Credit / Debit Card',enabled:true},
+   {id:'pp_paypal_paypal',label:'PayPal Wallet',enabled:true},
+   {id:'pp_oceanpayment-klarna_oceanpayment',label:'Klarna Flex',enabled:false},
+   {id:'pp_oceanpayment-applepay_oceanpayment',label:'Apple Pay Instant',enabled:true},
+  ],
+  ocean:{enabled:false,threshold:1000,currency:'usd'},
+ }
+
+ // Klarna disabled in admin settings -> hard rejected even when env & terminal credentials are ready
+ await assert.rejects(()=>assertMethodEnabled('pp_oceanpayment-klarna_oceanpayment',url),/no longer available/)
+ // Afterpay enabled in both admin settings and env -> allowed
+ await assertMethodEnabled('pp_oceanpayment-afterpay_oceanpayment',url)
+
+ // /store/payment-policy & cardPolicy reflect custom order + labels + Klarna off
+ const checkout2=await checkoutPaymentSettings(url)
+ assert.deepEqual(checkout2.methods.map((m:any)=>({id:m.id,label:m.label,enabled:m.enabled})),[
+  {id:'pp_oceanpayment-afterpay_oceanpayment',label:'Afterpay 4x',enabled:true},
+  {id:'pp_oceanpayment_oceanpayment',label:'Credit / Debit Card',enabled:true},
+  {id:'pp_paypal_paypal',label:'PayPal Wallet',enabled:true},
+  {id:'pp_oceanpayment-klarna_oceanpayment',label:'Klarna Flex',enabled:false},
+  {id:'pp_oceanpayment-applepay_oceanpayment',label:'Apple Pay Instant',enabled:true},
+ ])
+
+ const conns=environmentConnections(process.env)
+ const cp=cardPolicy(checkout2,conns)
+ assert.deepEqual(cp.order,['afterpay','ocean_card','paypal_ppcp','klarna','ocean_applepay'])
+ assert.deepEqual(cp.labels,{
+  afterpay:'Afterpay 4x',
+  ocean_card:'Credit / Debit Card',
+  paypal_ppcp:'PayPal Wallet',
+  klarna:'Klarna Flex',
+  ocean_applepay:'Apple Pay Instant',
+ })
+ assert.equal(cp.methods.klarna.enabled,false)
+ assert.equal(cp.methods.afterpay.enabled,true)
+
+ // UnifiedPspGateway & UnifiedPaymentCore.resolve() preserve order and emit channel_labels
+ const gateway=new UnifiedPspGateway()
+ const quote:Quote={
+  type:'invoice',id:'ord_inv_1',display:'100501',revision:'b'.repeat(64),cents:25000,currency:'usd',
+  resources:['invoice:ord_inv_1'],plan:{},market:{shipping_country:'us',billing_country:'us'},
+ }
+ const resolved=await gateway.resolveChannels(quote)
+ assert.deepEqual(resolved.channels,['afterpay','ocean_card','paypal','applepay_hosted'])
+ assert.deepEqual(resolved.channel_labels,{
+  afterpay:'Afterpay 4x',
+  ocean_card:'Credit / Debit Card',
+  paypal:'PayPal Wallet',
+  applepay_hosted:'Apple Pay Instant',
+ })
+
+ const fakePool={query:async()=>({rows:[]})} as any
+ const core=new UnifiedPaymentCore({
+  pool:fakePool,secret:'unit-secret',gateway,
+  adapter:()=>({resolve:async()=>quote,validate:async()=>{},fulfill:async()=>({display:'100501'})}),
+  publish:async()=>{},
+ })
+ const coreResolved=await core.resolve({version:1,target:{kind:'invoice',token:'inv_'+'a'.repeat(43)}})
+ assert.deepEqual(coreResolved.channels,['afterpay','ocean_card','paypal','applepay_hosted'])
+ assert.deepEqual(coreResolved.channel_labels,{
+  afterpay:'Afterpay 4x',
+  ocean_card:'Credit / Debit Card',
+  paypal:'PayPal Wallet',
+  applepay_hosted:'Apple Pay Instant',
+ })
+
+ // Availability helper reflects missing public key cleanly
+ const noPubKey=paymentMethodAvailability({...conns,ocean:{...conns.ocean,public_key:''}},process.env)
+ assert.equal(noPubKey['pp_oceanpayment_oceanpayment'].gateway_ready,false)
+ assert.equal(noPubKey['pp_oceanpayment_oceanpayment'].status,'public_key_missing')
 })
 test('Disabled payment methods are denied by server policy, independent of browser labels',async t=>{
  const url='postgres://settings-fixture'

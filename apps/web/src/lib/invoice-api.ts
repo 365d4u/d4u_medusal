@@ -317,10 +317,12 @@ export function resolveInvoicePaymentMethods(
     const id = m.id as InvoiceProviderId
     if (m.enabled !== true) continue
 
+    const customLabel = typeof m.label === 'string' ? m.label.trim() : ''
+
     const plan = installmentMethod(id)
     if (plan) {
       if (!installmentMarket(billingCountry, invoice.currency_code)) continue
-      out.push({ id, label: m.label || plan, available: true,
+      out.push({ id, label: customLabel || (plan === 'Klarna' ? 'Pay with Klarna' : plan), available: true,
         subtitle: 'Pay in installments · Subject to approval' })
       continue
     }
@@ -330,7 +332,7 @@ export function resolveInvoicePaymentMethods(
       if (!appleEnabledByStore || (!hosted && !applePaySupported)) continue
       out.push({
         id,
-        label: hosted ? 'Apple Pay' : m.label || 'Apple Pay',
+        label: customLabel || 'Apple Pay',
         subtitle: hosted ? 'Requires a compatible Apple device'
           : 'Express biometric checkout on Safari & Apple devices',
         available: true,
@@ -342,7 +344,7 @@ export function resolveInvoicePaymentMethods(
     if (id === 'pp_oceanpayment_oceanpayment') {
       out.push({
         id,
-        label: m.label || 'Credit or Debit Card',
+        label: customLabel || 'Debit or Credit Card Payment',
         subtitle: 'Visa, Mastercard, American Express · Secure embedded card entry',
         available: true,
       })
@@ -351,7 +353,7 @@ export function resolveInvoicePaymentMethods(
 
     out.push({
       id: 'pp_paypal_paypal',
-      label: m.label || 'PayPal',
+      label: customLabel || 'PayPal',
       subtitle: 'Pay via PayPal.',
       available: true,
     })

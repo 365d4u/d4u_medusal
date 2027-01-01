@@ -574,7 +574,7 @@ describe('Item 301 Playwright Chromium E2E: Footer 13 badges & /pay/[token] paym
     assert.equal(await page.locator('footer').count(), 1)
     assert.equal(await page.getByTestId('invoice-total-due').innerText(), '$650.00')
     for (const id of installmentIds) assert.equal(await page.getByTestId('invoice-method-' + id).count(), 0)
-    const card = page.getByRole('radio', { name: 'Debit or Credit Card Payment' })
+    const card = page.getByRole('radio', { name: 'Credit or Debit Card' })
     await card.click()
     await page.getByRole('button', { name: 'Pay Securely' }).waitFor()
     assert.ok(await card.isChecked())

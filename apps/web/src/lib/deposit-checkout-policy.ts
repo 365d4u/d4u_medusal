@@ -29,23 +29,53 @@ function isObjectRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value))
 }
 
+const PROVIDER_ID_TO_CARD_CHANNEL: Record<string, PaymentCardChannel> = {
+  pp_paypal_paypal: 'paypal_ppcp',
+  pp_oceanpayment_oceanpayment: 'ocean_card',
+  'pp_oceanpayment-applepay_oceanpayment': 'ocean_applepay',
+  'pp_oceanpayment-klarna_oceanpayment': 'klarna',
+  'pp_oceanpayment-afterpay_oceanpayment': 'afterpay',
+}
+
+const KNOWN_CARD_CHANNELS: readonly PaymentCardChannel[] = [
+  'paypal_ppcp',
+  'ocean_card',
+  'ocean_applepay',
+  'klarna',
+  'afterpay',
+]
+
 function normalizeCardPolicyObject(
   candidate: Record<string, unknown>
 ): PaymentCardPolicy | null {
   if (!isObjectRecord(candidate.methods)) return null
   const methodsRec = candidate.methods
-  const channels: PaymentCardChannel[] = [
-    'paypal_ppcp',
-    'ocean_card',
-    'ocean_applepay',
-    'klarna',
-    'afterpay',
-  ]
   const methods = {} as Record<PaymentCardChannel, { enabled: boolean }>
-  for (const ch of channels) {
+  for (const ch of KNOWN_CARD_CHANNELS) {
     const entry = methodsRec[ch]
     methods[ch] = {
       enabled: isObjectRecord(entry) && entry.enabled === true,
+    }
+  }
+  const order: PaymentCardChannel[] = []
+  if (Array.isArray(candidate.order)) {
+    for (const item of candidate.order) {
+      if (
+        typeof item === 'string' &&
+        (KNOWN_CARD_CHANNELS as readonly string[]).includes(item) &&
+        !order.includes(item as PaymentCardChannel)
+      ) {
+        order.push(item as PaymentCardChannel)
+      }
+    }
+  }
+  const labels: Partial<Record<PaymentCardChannel, string>> = {}
+  if (isObjectRecord(candidate.labels)) {
+    for (const ch of KNOWN_CARD_CHANNELS) {
+      const val = candidate.labels[ch]
+      if (typeof val === 'string' && val.trim()) {
+        labels[ch] = val.trim()
+      }
     }
   }
   const oceanRec = isObjectRecord(candidate.ocean) ? candidate.ocean : {}
@@ -58,6 +88,8 @@ function normalizeCardPolicyObject(
 
   return {
     methods,
+    ...(order.length ? { order } : {}),
+    ...(Object.keys(labels).length ? { labels } : {}),
     ...(embeddedRec
       ? {
           ocean_embedded: {
@@ -106,14 +138,23 @@ export function deriveDepositCardPolicy(raw: unknown): PaymentCardPolicy | null 
   if (!Array.isArray(raw.methods)) return null
 
   const enabledMethodIds = new Set<string>()
+  const order: PaymentCardChannel[] = []
+  const labels: Partial<Record<PaymentCardChannel, string>> = {}
   for (const entry of raw.methods) {
-    if (
-      isObjectRecord(entry) &&
-      typeof entry.id === 'string' &&
-      entry.enabled === true
-    ) {
+    if (!isObjectRecord(entry) || typeof entry.id !== 'string') continue
+    if (entry.enabled === true) {
       enabledMethodIds.add(entry.id)
     }
+    const ch = PROVIDER_ID_TO_CARD_CHANNEL[entry.id]
+    if (ch) {
+      if (!order.includes(ch)) order.push(ch)
+      if (typeof entry.label === 'string' && entry.label.trim()) {
+        labels[ch] = entry.label.trim()
+      }
+    }
+  }
+  for (const ch of KNOWN_CARD_CHANNELS) {
+    if (!order.includes(ch)) order.push(ch)
   }
 
   const oceanSandbox = raw.ocean_sandbox !== false
@@ -142,6 +183,8 @@ export function deriveDepositCardPolicy(raw: unknown): PaymentCardPolicy | null 
       klarna: { enabled: klarnaEnabled },
       afterpay: { enabled: afterpayEnabled },
     },
+    order,
+    ...(Object.keys(labels).length ? { labels } : {}),
     ocean_embedded: {
       enabled: cardEnabled && embedded?.enabled === true,
       applepay_enabled: applePayEnabled && !applePayHosted && embedded?.applepay_enabled === true,

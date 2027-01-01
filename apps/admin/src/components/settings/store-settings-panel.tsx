@@ -41,13 +41,16 @@ import {
   translateWebsiteSectionKey,
   validateBlockedWords,
   validateLivestreamSettings,
+  PAYMENT_METHOD_DISPLAY_META,
   validateStorePaymentSettings,
   validateTopAds,
   validateWebsiteRecord,
+  type KnownPaymentMethodId,
   type LivestreamSettings,
   type PaymentConnectionsResponse,
   type RedactedPaymentConnections,
   type ReviewModerationSettings,
+  type StorePaymentMethodAvailabilityMap,
   type StorePaymentSettings,
   type TopAdItem,
   type WebsiteContentRecord,
@@ -196,6 +199,8 @@ export function StoreSettingsPanel() {
   const [paymentsActionError, setPaymentsActionError] = React.useState<string | null>(null)
   const [payments, setPayments] = React.useState<StorePaymentSettings | null>(null)
   const [paymentsSaved, setPaymentsSaved] = React.useState<StorePaymentSettings | null>(null)
+  const [paymentsAvailability, setPaymentsAvailability] =
+    React.useState<StorePaymentMethodAvailabilityMap | null>(null)
   const [paymentsEnv, setPaymentsEnv] = React.useState<string | undefined>()
   const [paymentsDirty, setPaymentsDirty] = React.useState(false)
   const [paymentsSaving, setPaymentsSaving] = React.useState(false)
@@ -335,6 +340,7 @@ export function StoreSettingsPanel() {
       if (seq !== paymentsSeqRef.current) return
       setPayments(structuredClone(res.settings))
       setPaymentsSaved(structuredClone(res.settings))
+      setPaymentsAvailability(res.availability ?? null)
       setPaymentsEnv(res.environment)
       setPaymentsDirty(false)
       setPaymentsStatus('loaded')
@@ -628,8 +634,11 @@ export function StoreSettingsPanel() {
       const res = await phase3Api.savePaymentSettings(normalizedPayments)
       setPayments(structuredClone(res.settings))
       setPaymentsSaved(structuredClone(res.settings))
+      if (res.availability) {
+        setPaymentsAvailability(res.availability)
+      }
       setPaymentsDirty(false)
-      toast.success(t('支付方式与限额策略已保存', 'Payment settings saved'))
+      toast.success(t('支付方式配置已保存', 'Payment settings saved'))
     } catch (err) {
       setPaymentsActionError(formatPhase3Error(err, localeRef.current))
     } finally {
@@ -808,7 +817,7 @@ export function StoreSettingsPanel() {
         {(
           [
             { id: 'website', icon: Megaphone, zh: '顶栏公告与官网配置', en: 'Top Ads & Website' },
-            { id: 'payments', icon: CreditCard, zh: '支付方式与限额', en: 'Payments & Limits' },
+            { id: 'payments', icon: CreditCard, zh: '支付方式配置', en: 'Payments' },
             { id: 'connections', icon: Shield, zh: '支付网关凭据', en: 'Gateway Credentials' },
             { id: 'moderation', icon: MessageSquare, zh: '评价默认审核策略', en: 'Review Moderation' },
           ] as const
@@ -1496,7 +1505,7 @@ export function StoreSettingsPanel() {
         </div>
       )}
 
-      {/* Sub-section 2: Payment Methods & Oceanpayment Limit */}
+      {/* Sub-section 2: Payment Methods */}
       {section === 'payments' && (
         <div className="space-y-4" data-testid="store-section-payments">
           {!canWritePayments && (
@@ -1552,10 +1561,10 @@ export function StoreSettingsPanel() {
               <CardHeader className="pb-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <CardTitle className="text-base">
-                    {t('结账支付方式与排序', 'Checkout Payment Methods')}
+                    {t('支付方式配置', 'Payment Methods')}
                   </CardTitle>
                   {paymentsEnv && (
-                    <Badge variant="outline" className="font-mono">
+                    <Badge variant="outline">
                       {paymentsEnv}
                     </Badge>
                   )}
@@ -1566,151 +1575,142 @@ export function StoreSettingsPanel() {
                   <Table>
                     <TableHeader>
                       <TableRow>
-                        <TableHead className="w-[140px]">{t('状态', 'Status')}</TableHead>
-                        <TableHead>{t('展示名称', 'Display Label')}</TableHead>
-                        <TableHead className="text-right w-[150px]">{t('排序', 'Order')}</TableHead>
+                        <TableHead className="w-[128px]">{t('启用开关', 'Status')}</TableHead>
+                        <TableHead className="min-w-[260px]">{t('支付方式与通道状态', 'Payment Method & Readiness')}</TableHead>
+                        <TableHead>{t('客户侧展示名称（英文）', 'Customer Display Name (EN)')}</TableHead>
+                        <TableHead className="text-right w-[112px]">{t('排序', 'Order')}</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {payments.methods.map((m, idx) => (
-                        <TableRow key={m.id}>
-                          <TableCell>
-                            <label className="flex items-center gap-2 cursor-pointer">
-                              <Checkbox
-                                checked={m.enabled}
-                                disabled={!canWritePayments || paymentsSaving}
-                                onCheckedChange={checked => {
-                                  setPayments(prev =>
-                                    prev
-                                      ? {
-                                          ...prev,
-                                          methods: prev.methods.map((item, j) =>
-                                            j === idx ? { ...item, enabled: checked === true } : item
-                                          ),
-                                        }
-                                      : prev
-                                  )
-                                  setPaymentsDirty(true)
-                                }}
-                              />
-                              <Badge variant={m.enabled ? 'success' : 'muted'}>
-                                {m.enabled ? t('启用', 'On') : t('关闭', 'Off')}
-                              </Badge>
-                            </label>
-                          </TableCell>
-                          <TableCell>
-                            <div className="space-y-1 max-w-md">
-                              <Input
-                                value={m.label}
-                                disabled={!canWritePayments || paymentsSaving}
-                                onChange={e => {
-                                  const val = e.target.value
-                                  setPayments(prev =>
-                                    prev
-                                      ? {
-                                          ...prev,
-                                          methods: prev.methods.map((item, j) =>
-                                            j === idx ? { ...item, label: val } : item
-                                          ),
-                                        }
-                                      : prev
-                                  )
-                                  setPaymentsDirty(true)
-                                }}
-                              />
-                              <div className="font-mono text-[11px] text-muted-foreground">{m.id}</div>
-                            </div>
-                          </TableCell>
-                          <TableCell className="text-right whitespace-nowrap">
-                            <div className="inline-flex items-center gap-1">
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="outline"
-                                disabled={!canWritePayments || idx === 0 || paymentsSaving}
-                                onClick={() => {
-                                  setPayments(prev => {
-                                    if (!prev) return prev
-                                    const methods = [...prev.methods]
-                                    ;[methods[idx - 1], methods[idx]] = [methods[idx], methods[idx - 1]]
-                                    return { ...prev, methods }
-                                  })
-                                  setPaymentsDirty(true)
-                                }}
-                              >
-                                <ArrowUp className="h-3.5 w-3.5" />
-                              </Button>
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="outline"
-                                disabled={
-                                  !canWritePayments || idx === payments.methods.length - 1 || paymentsSaving
-                                }
-                                onClick={() => {
-                                  setPayments(prev => {
-                                    if (!prev) return prev
-                                    const methods = [...prev.methods]
-                                    ;[methods[idx + 1], methods[idx]] = [methods[idx], methods[idx + 1]]
-                                    return { ...prev, methods }
-                                  })
-                                  setPaymentsDirty(true)
-                                }}
-                              >
-                                <ArrowDown className="h-3.5 w-3.5" />
-                              </Button>
-                            </div>
-                          </TableCell>
-                        </TableRow>
-                      ))}
+                      {payments.methods.map((m, idx) => {
+                        const meta = PAYMENT_METHOD_DISPLAY_META[m.id as KnownPaymentMethodId]
+                        const readiness = paymentsAvailability?.[m.id]
+                        return (
+                          <TableRow key={m.id} data-testid={`store-payment-row-${idx}`}>
+                            <TableCell>
+                              <label className="flex items-center gap-2 cursor-pointer">
+                                <Checkbox
+                                  checked={m.enabled}
+                                  disabled={!canWritePayments || paymentsSaving}
+                                  onCheckedChange={checked => {
+                                    setPayments(prev =>
+                                      prev
+                                        ? {
+                                            ...prev,
+                                            methods: prev.methods.map((item, j) =>
+                                              j === idx ? { ...item, enabled: checked === true } : item
+                                            ),
+                                          }
+                                        : prev
+                                    )
+                                    setPaymentsDirty(true)
+                                  }}
+                                />
+                                <Badge variant={m.enabled ? 'success' : 'muted'}>
+                                  {m.enabled ? t('启用', 'On') : t('关闭', 'Off')}
+                                </Badge>
+                              </label>
+                            </TableCell>
+                            <TableCell>
+                              <div className="space-y-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="text-sm font-medium text-foreground">
+                                    {meta ? t(meta.nameZh, meta.nameEn) : m.label}
+                                  </span>
+                                  {readiness && (
+                                    <Badge
+                                      variant={readiness.gateway_ready ? 'success' : 'outline'}
+                                      className={
+                                        readiness.gateway_ready
+                                          ? undefined
+                                          : 'text-muted-foreground border-border bg-muted/40'
+                                      }
+                                    >
+                                      {locale === 'en' ? readiness.reason_en : readiness.reason_zh}
+                                    </Badge>
+                                  )}
+                                </div>
+                                {meta && (
+                                  <div className="text-xs text-muted-foreground">
+                                    {t(meta.scopeZh, meta.scopeEn)}
+                                  </div>
+                                )}
+                              </div>
+                            </TableCell>
+                            <TableCell>
+                              <div className="max-w-md">
+                                <Input
+                                  value={m.label}
+                                  aria-label={
+                                    meta
+                                      ? t(`${meta.nameZh} 客户侧展示名称`, `${meta.nameEn} display name`)
+                                      : t('客户侧展示名称', 'Display name')
+                                  }
+                                  disabled={!canWritePayments || paymentsSaving}
+                                  onChange={e => {
+                                    const val = e.target.value
+                                    setPayments(prev =>
+                                      prev
+                                        ? {
+                                            ...prev,
+                                            methods: prev.methods.map((item, j) =>
+                                              j === idx ? { ...item, label: val } : item
+                                            ),
+                                          }
+                                        : prev
+                                    )
+                                    setPaymentsDirty(true)
+                                  }}
+                                />
+                              </div>
+                            </TableCell>
+                            <TableCell className="text-right whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1">
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  aria-label={t('上移', 'Move up')}
+                                  disabled={!canWritePayments || idx === 0 || paymentsSaving}
+                                  onClick={() => {
+                                    setPayments(prev => {
+                                      if (!prev) return prev
+                                      const methods = [...prev.methods]
+                                      ;[methods[idx - 1], methods[idx]] = [methods[idx], methods[idx - 1]]
+                                      return { ...prev, methods }
+                                    })
+                                    setPaymentsDirty(true)
+                                  }}
+                                >
+                                  <ArrowUp className="h-3.5 w-3.5" />
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  aria-label={t('下移', 'Move down')}
+                                  disabled={
+                                    !canWritePayments || idx === payments.methods.length - 1 || paymentsSaving
+                                  }
+                                  onClick={() => {
+                                    setPayments(prev => {
+                                      if (!prev) return prev
+                                      const methods = [...prev.methods]
+                                      ;[methods[idx + 1], methods[idx]] = [methods[idx], methods[idx + 1]]
+                                      return { ...prev, methods }
+                                    })
+                                    setPaymentsDirty(true)
+                                  }}
+                                >
+                                  <ArrowDown className="h-3.5 w-3.5" />
+                                </Button>
+                              </div>
+                            </TableCell>
+                          </TableRow>
+                        )
+                      })}
                     </TableBody>
                   </Table>
-                </div>
-
-                <Separator />
-
-                {/* Oceanpayment Limit */}
-                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                  <div className="space-y-2">
-                    <div className="text-sm font-medium text-foreground">
-                      {t('Oceanpayment 单笔金额限制', 'Oceanpayment Order Limit')}
-                    </div>
-                    <label className="flex items-center gap-2.5 text-xs cursor-pointer">
-                      <Checkbox
-                        checked={payments.ocean.enabled}
-                        disabled={!canWritePayments || paymentsSaving}
-                        onCheckedChange={checked => {
-                          setPayments(prev =>
-                            prev ? { ...prev, ocean: { ...prev.ocean, enabled: checked === true } } : prev
-                          )
-                          setPaymentsDirty(true)
-                        }}
-                      />
-                      <span>{t('启用单笔限额风控拦截', 'Enforce single-order amount cap')}</span>
-                    </label>
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="ocean-threshold-usd" className="text-xs text-muted-foreground">
-                      {t('限额阈值（USD）', 'Threshold (USD)')}
-                    </Label>
-                    <Input
-                      id="ocean-threshold-usd"
-                      type="number"
-                      min="0.01"
-                      step="0.01"
-                      disabled={!canWritePayments || paymentsSaving}
-                      value={payments.ocean.threshold}
-                      className="max-w-xs tabular-nums"
-                      onChange={e => {
-                        setPayments(prev =>
-                          prev
-                            ? { ...prev, ocean: { ...prev.ocean, threshold: Number(e.target.value) } }
-                            : prev
-                        )
-                        setPaymentsDirty(true)
-                      }}
-                    />
-                  </div>
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-4">

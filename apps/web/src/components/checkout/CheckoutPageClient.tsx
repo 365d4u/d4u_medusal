@@ -1193,25 +1193,16 @@ export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof us
   const billingCountry = (sameAsShipping ? shipping : billing).country_code
   const enabledPaymentMethods = useMemo(() => {
     if (!paymentPolicy) return []
-    const order = [
-      'pp_paypal_paypal',
-      'pp_oceanpayment_oceanpayment',
-      'pp_oceanpayment-applepay_oceanpayment',
-      'pp_oceanpayment-klarna_oceanpayment',
-      'pp_oceanpayment-afterpay_oceanpayment',
-    ]
-    return paymentPolicy.methods
-      .filter((method) => {
-        if (!method.enabled) return false
-        if (installmentMethod(method.id)) {
-          return installmentMarket(billingCountry, cart?.currency_code)
-        }
-        if (method.id === 'pp_oceanpayment-applepay_oceanpayment') {
-          return paymentPolicy.applepay_enabled && (paymentPolicy.applepay_hosted || applePaySupported)
-        }
-        return true
-      })
-      .sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id))
+    return paymentPolicy.methods.filter((method) => {
+      if (!method.enabled) return false
+      if (installmentMethod(method.id)) {
+        return installmentMarket(billingCountry, cart?.currency_code)
+      }
+      if (method.id === 'pp_oceanpayment-applepay_oceanpayment') {
+        return paymentPolicy.applepay_enabled && (paymentPolicy.applepay_hosted || applePaySupported)
+      }
+      return true
+    })
   }, [paymentPolicy, applePaySupported, billingCountry, cart?.currency_code])
 
   useEffect(() => {
@@ -2513,17 +2504,18 @@ export function CheckoutPageClient({ unified }: { unified?: ReturnType<typeof us
     const paypal = method.id === 'pp_paypal_paypal'
     const isCard = method.id === 'pp_oceanpayment_oceanpayment'
     const apple = method.id === 'pp_oceanpayment-applepay_oceanpayment'
+    const fallbackLabel = paypal
+      ? 'PayPal'
+      : isCard
+        ? 'Debit or Credit Card Payment'
+        : apple
+          ? 'Apple Pay'
+          : plan === 'Klarna'
+            ? 'Pay with Klarna'
+            : plan ?? method.id
     return {
       id: method.id,
-      label: paypal
-        ? 'PayPal'
-        : isCard
-          ? 'Debit or Credit Card Payment'
-          : apple
-            ? 'Apple Pay'
-            : plan === 'Klarna'
-              ? 'Pay with Klarna'
-              : plan ?? method.label,
+      label: method.label?.trim() || fallbackLabel,
       logoProvider: method.id,
       isCard,
       isApplePay: apple,

@@ -8,7 +8,7 @@ import {isSemiFullPaymentOnly} from '../../../../lib/catalog-pricing'
 import {normalizeHomepage} from '../../../../lib/homepage-banners'
 import {readHomepageSettings} from '../../../../lib/homepage-settings'
 import {ContactChannelsError,readAdminContactChannels,saveContactChannels,saveHomepageSettings,websiteVersion} from '../../../../lib/contact-channels'
-import {bad,contentRecord,editContent,managementDb,paymentSettings,resolveReviewProductContext,validatePaymentSettings,validateReview,validateCommentThreads,reviewImport,reviewOptions,validateReviewOptions,validateWebsiteContent,WEBSITE_CONTENT} from '../../../../lib/store-management'
+import {bad,contentRecord,editContent,managementDb,paymentMethodAvailability,paymentSettings,resolveReviewProductContext,validatePaymentSettings,validateReview,validateCommentThreads,reviewImport,reviewOptions,validateReviewOptions,validateWebsiteContent,WEBSITE_CONTENT} from '../../../../lib/store-management'
 import {probeMediaDimensions} from '../../../../lib/media-dimensions'
 import {productMediaPatch} from '../../../../lib/product-media-dimensions'
 import {adminProductVideo,assertDistinctProductVideos} from '../../../../lib/admin-product-video'
@@ -36,7 +36,10 @@ export async function GET(req:MedusaRequest,res:MedusaResponse){
  }
  if(section==='contact-channels')return settingsResponse(res,readAdminContactChannels)
  res.setHeader('Cache-Control','private, no-store')
- if(section==='payments')return res.json({settings:await paymentSettings(),environment:process.env.BUSINESS_ENVIRONMENT})
+ if(section==='payments'){
+  const [settings,connections]=await Promise.all([paymentSettings(),paymentConnections()])
+  return res.json({settings,environment:process.env.BUSINESS_ENVIRONMENT,availability:paymentMethodAvailability(connections)})
+ }
  if(section==='payment-connections')return res.json({connections:redactConnections(await paymentConnections()),can_edit:await hasFinanceAccess(req),webhooks:{paypal:(process.env.PUBLIC_BACKEND_URL||'').replace(/\/$/,'')+'/hooks/payment/paypal_paypal',ocean:(process.env.PUBLIC_BACKEND_URL||'').replace(/\/$/,'')+'/webhooks/oceanpayment'},storefront_url:process.env.STOREFRONT_URL||''})
  if(section==='website'){
   const records=await Promise.all(WEBSITE_CONTENT.map(async key=>{
@@ -93,7 +96,11 @@ export async function POST(req:MedusaRequest,res:MedusaResponse){
  }
  if(section==='payments'||section==='payment-policy'){
   const settings=validatePaymentSettings(body)
-  return res.json({settings:await editContent('settings:payments',actor(req),old=>{if(Number(body.revision)!==Number(old?.revision||0))throw bad('Settings changed. Refresh before saving.');return {...settings,revision:Number(old?.revision||0)+1}})})
+  const [saved,connections]=await Promise.all([
+   editContent('settings:payments',actor(req),old=>{if(Number(body.revision)!==Number(old?.revision||0))throw bad('Settings changed. Refresh before saving.');return {...settings,revision:Number(old?.revision||0)+1}}),
+   paymentConnections(),
+  ])
+  return res.json({settings:saved,availability:paymentMethodAvailability(connections)})
  }
  if(section==='website'){
   if(!WEBSITE_CONTENT.includes(body.key))throw bad('Unsupported website section.')

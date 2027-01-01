@@ -43,6 +43,7 @@ import {
   buildSafeReturnPath,
   clearCardPaymentAttempt,
   describeStoreError,
+  fetchStorePaymentPolicy,
   getOrCreateCardPaymentAttempt,
   hashBillingAddress,
   isAllowedPaypalEndpoint,
@@ -58,10 +59,12 @@ import {
   type BillingValidationErrors,
   type CustomerOrderDetailResponse,
   type CustomProvider,
+  type PaymentCardPolicy,
   type PaymentMode,
   type PublicArtifact,
   type PublicCustomOrder,
 } from '@/lib/store-api'
+import { deriveDepositCardPolicy } from '@/lib/deposit-checkout-policy'
 import {
   AccountShell,
   type AccountShellContext,
@@ -215,6 +218,7 @@ export function OrderDetailContent({
   const [preset, setPreset] = useState<PresetChoice>('next_milestone')
   const [customAmountInput, setCustomAmountInput] = useState('')
   const [provider, setProvider] = useState<CustomProvider>('paypal_ppcp')
+  const [paymentPolicy, setPaymentPolicy] = useState<PaymentCardPolicy | null>(null)
   const [billing, setBilling] = useState<BillingAddressInput>(DEFAULT_BILLING)
   const [billingErrors, setBillingErrors] = useState<BillingValidationErrors>({})
   const inMemoryAttempts = useRef(new Map<string, MemoryPaymentAttempt>())
@@ -393,6 +397,21 @@ export function OrderDetailContent({
     },
     [isPreview, orderId, previewFetchImpl, readCtx, redirectToLogin]
   )
+
+  useEffect(() => {
+    let active = true
+    void fetchStorePaymentPolicy(previewFetchImpl)
+      .then((raw) => {
+        if (!active) return
+        setPaymentPolicy(deriveDepositCardPolicy(raw))
+      })
+      .catch(() => {
+        // Degrade gracefully without blocking order detail rendering.
+      })
+    return () => {
+      active = false
+    }
+  }, [previewFetchImpl])
 
   useEffect(() => {
     activeCustomerIdRef.current = customer.id
@@ -2014,6 +2033,8 @@ export function OrderDetailContent({
                         setPaymentError(null)
                         setBillingErrors({})
                       }}
+                      paymentPolicy={paymentPolicy}
+                      currencyCode={detail.order.currency_code}
                       billingAddress={billing}
                       onChangeBillingAddress={(next) => {
                         setBilling(next)

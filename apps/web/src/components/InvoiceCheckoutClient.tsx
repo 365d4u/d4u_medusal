@@ -389,9 +389,7 @@ export function InvoiceCheckoutClient({
   const availableMethods = useMemo(
     () =>
       invoice
-        ? resolveInvoicePaymentMethods(invoice, applePaySupported, billingCountry).sort(
-            (a, b) => methodOrder.indexOf(a.id) - methodOrder.indexOf(b.id)
-          )
+        ? resolveInvoicePaymentMethods(invoice, applePaySupported, billingCountry)
         : [],
     [invoice, applePaySupported, billingCountry]
   )
@@ -1572,11 +1570,12 @@ export function InvoiceCheckoutClient({
   const unifiedMethods: UnifiedPaymentOptionItem[] = availableMethods.map((method) => {
     const plan = installmentMethod(method.id)
     const isCard = method.id === cardProvider
-    const label = isCard
+    const fallbackLabel = isCard
       ? 'Debit or Credit Card Payment'
       : plan === 'Klarna'
         ? 'Pay with Klarna'
         : plan ?? (method.id === 'pp_paypal_paypal' ? 'PayPal' : 'Apple Pay')
+    const label = method.label?.trim() || fallbackLabel
     const detailNote = plan
       ? 'Continue to ' + plan + ' to view your payment options.'
       : method.id === 'pp_paypal_paypal'

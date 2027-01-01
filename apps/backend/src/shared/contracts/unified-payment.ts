@@ -171,9 +171,18 @@ export const unifiedCardSummarySchema=z.object({
   }).nullish(),
 })
 export type UnifiedCardSummary=z.infer<typeof unifiedCardSummarySchema>
+export const unifiedChannelLabelsSchema = z.strictObject({
+  paypal: z.string().min(1).max(80).optional(),
+  ocean_card: z.string().min(1).max(80).optional(),
+  applepay_hosted: z.string().min(1).max(80).optional(),
+  klarna: z.string().min(1).max(80).optional(),
+  afterpay: z.string().min(1).max(80).optional(),
+})
+export type UnifiedChannelLabels = z.infer<typeof unifiedChannelLabelsSchema>
 export const unifiedResolveResponseSchema = z.strictObject({
   version:z.literal(1),target_type:unifiedTargetTypeSchema,target_revision:z.string(),display_ref:z.string(),
   amount_cents:paymentCentsSchema,currency_code:paymentCurrencySchema,channels:z.array(unifiedPaymentChannelSchema),
+  channel_labels:unifiedChannelLabelsSchema.optional(),
   current:unifiedPaymentIntentResponseSchema.nullable(),card:unifiedCardSummarySchema.optional(),invoice:unifiedInvoiceSummarySchema.optional(),
 })
 export type UnifiedResolveResponse = z.infer<typeof unifiedResolveResponseSchema>

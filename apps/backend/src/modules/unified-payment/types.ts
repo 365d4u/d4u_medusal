@@ -1,6 +1,6 @@
 import type { StartTrace } from '../payment-shared/start-trace'
 import type { GatewayNotification, GatewaySession, VerifiedCapture } from '../../adapters/custom-payment-gateway'
-import type { UnifiedCreate, UnifiedResolve, UnifiedInvoiceSummary, UnifiedCardSummary, UnifiedIntentStatus, UnifiedPaymentChannel, UnifiedTargetType,
+import type { UnifiedCreate, UnifiedResolve, UnifiedInvoiceSummary, UnifiedCardSummary, UnifiedChannelLabels, UnifiedIntentStatus, UnifiedPaymentChannel, UnifiedTargetType,
   UnifiedPaymentNextAction, UnifiedPaymentIntentResponse } from '../../shared/contracts'
 import type { Connection, Row } from '../customization/store'
 import type { installmentItems } from '../oceanpayment/installments'
@@ -43,6 +43,8 @@ export type Observation =
   | {kind:'captured'; capture:VerifiedCapture}
 export interface Psp {
   channels(q:Quote):Promise<UnifiedPaymentChannel[]>
+  channelLabels?():Promise<UnifiedChannelLabels>
+  resolveChannels?(q:Quote):Promise<{channels:UnifiedPaymentChannel[];channel_labels?:UnifiedChannelLabels}>
   config(channel:UnifiedPaymentChannel):Promise<{version:number;environmentSnapshot?:unknown}>
   start(i:Intent,q:Quote,token:string,trace?:StartTrace):Promise<{session:GatewaySession;action:UnifiedPaymentNextAction}>
   inspect(i:Intent,opts:{notice?:GatewayNotification;onTradeObserved?:()=>void;beforeCapture?:()=>Promise<void>;close?:boolean}):Promise<Observation>

@@ -91,8 +91,20 @@ export class UnifiedPaymentCore {
     }
     const row=await current(this.ctx.pool,q)
     if (row && !same(row,q)) throw new PaymentError('PAYMENT_IN_PROGRESS')
+    const resolvedChannels=q.paid||row&&!retryable(row)
+      ? {channels:[] as Awaited<ReturnType<Psp['channels']>>,channel_labels:undefined}
+      : this.ctx.gateway.resolveChannels
+        ? await this.ctx.gateway.resolveChannels(q)
+        : {
+            channels:await this.ctx.gateway.channels(q),
+            channel_labels:this.ctx.gateway.channelLabels ? await this.ctx.gateway.channelLabels() : undefined,
+          }
+    const labels=resolvedChannels.channel_labels && Object.keys(resolvedChannels.channel_labels).length
+      ? resolvedChannels.channel_labels
+      : undefined
     return unifiedResolveResponseSchema.parse({version:1,target_type:q.type,target_revision:q.revision,display_ref:q.display,
-      amount_cents:q.cents,currency_code:q.currency,channels:q.paid||row&&!retryable(row)?[]:await this.ctx.gateway.channels(q),
+      amount_cents:q.cents,currency_code:q.currency,channels:resolvedChannels.channels,
+      ...(labels && {channel_labels:labels}),
       ...(q.card && {card:q.card}),...(q.invoice && {invoice:q.invoice}),current:row?this.view(row):null})
   }
   async create(r:UnifiedCreate,key:string):Promise<UnifiedPaymentIntentResponse> {

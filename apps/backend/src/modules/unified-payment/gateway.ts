@@ -2,8 +2,8 @@ import type { InspectTrace } from '../oceanpayment/order-api'
 import type { StartTrace } from '../payment-shared/start-trace'
 import { createCustomPaymentGateway, type PaymentIntent } from '../../adapters/custom-payment-gateway'
 import { checkoutProviderId, paymentCardPolicy } from '../../lib/custom-payment-policy'
-import { formatCentsToMajorString, unifiedPaymentChannelSchema, unifiedPaymentNextActionSchema,
-  type UnifiedPaymentChannel } from '../../shared/contracts'
+import { formatCentsToMajorString, storePaymentMethodByCardProvider, unifiedPaymentChannelSchema, unifiedPaymentNextActionSchema,
+  type PaymentCardPolicy, type UnifiedChannelLabels, type UnifiedPaymentChannel } from '../../shared/contracts'
 import { CustomizationError } from '../customization/store'
 import type { Observation as LegacyObservation } from '../customization/card-recovery'
 import { isOceanAdjustment, isPayPalAdjustment } from '../payment-shared/external-notices'
@@ -42,10 +42,44 @@ export function gatewayInput(i:Intent):PaymentIntent {
 
 export class UnifiedPspGateway implements Psp {
   constructor(private ip?:string, private client=createCustomPaymentGateway()) {}
+  private orderedChannels(policy:PaymentCardPolicy):UnifiedPaymentChannel[] {
+    const ordered:UnifiedPaymentChannel[]=[]
+    for (const cardProvider of policy.order??[]) {
+      const ch=storePaymentMethodByCardProvider(cardProvider)?.channel
+      if (ch && !ordered.includes(ch)) ordered.push(ch)
+    }
+    for (const ch of unifiedPaymentChannelSchema.options) {
+      if (!ordered.includes(ch)) ordered.push(ch)
+    }
+    return ordered
+  }
+  private filterChannels(q:Quote,policy:PaymentCardPolicy):UnifiedPaymentChannel[] {
+    return this.orderedChannels(policy).filter(ch=>eligible(q,ch) && policy.methods[provider(ch)].enabled &&
+      (ch!=='ocean_card'||policy.ocean_embedded?.enabled))
+  }
+  private mapLabels(policy:PaymentCardPolicy,channels?:readonly UnifiedPaymentChannel[]):UnifiedChannelLabels {
+    const result:UnifiedChannelLabels={}
+    const list=channels ?? this.orderedChannels(policy)
+    for (const ch of list) {
+      const raw=policy.labels?.[provider(ch)]
+      const label=typeof raw==='string'?raw.trim().slice(0,80):''
+      if (label) result[ch]=label
+    }
+    return result
+  }
   async channels(q:Quote) {
     const policy=await paymentCardPolicy()
-    return unifiedPaymentChannelSchema.options.filter(ch=>eligible(q,ch) && policy.methods[provider(ch)].enabled &&
-      (ch!=='ocean_card'||policy.ocean_embedded?.enabled))
+    return this.filterChannels(q,policy)
+  }
+  async channelLabels() {
+    const policy=await paymentCardPolicy()
+    return this.mapLabels(policy)
+  }
+  async resolveChannels(q:Quote) {
+    const policy=await paymentCardPolicy()
+    const channels=this.filterChannels(q,policy)
+    const channel_labels=channels.length?this.mapLabels(policy,channels):undefined
+    return {channels,...(channel_labels && Object.keys(channel_labels).length ? {channel_labels} : {})}
   }
   config(ch:UnifiedPaymentChannel) {return this.client.lockConfig(provider(ch))}
   async start(i:Intent,q:Quote,token:string,trace?:StartTrace) {

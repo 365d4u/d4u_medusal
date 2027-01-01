@@ -229,11 +229,18 @@ export function PaymentMethodSelector({
     },
   }
 
-  const methods = resolvedChannels.map((channel) => ({
-    id: channel.id,
-    blocked: channel.blocked,
-    ...channelMeta[channel.id],
-  }))
+  const methods = resolvedChannels.map((channel) => {
+    const meta = channelMeta[channel.id]
+    const configuredLabel = paymentPolicy?.labels?.[channel.id]?.trim()
+    return {
+      id: channel.id,
+      blocked: channel.blocked,
+      ...meta,
+      ...(configuredLabel
+        ? { title: configuredLabel, checkoutTitle: configuredLabel }
+        : {}),
+    }
+  })
 
   const hasSelectableMethod = methods.some((m) => !m.blocked)
   const selectedMethodIsAvailable = methods.some(
