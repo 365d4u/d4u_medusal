@@ -180,7 +180,7 @@ export function CategoryPageRenderer({
     >
       <HighCustomHotStoriesRail
         videos={stories}
-        heading="Hot"
+        heading="Trending Now"
         headingLevel="h2"
       />
     </div>

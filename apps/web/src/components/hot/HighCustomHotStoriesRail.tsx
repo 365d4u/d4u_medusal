@@ -34,11 +34,11 @@ export interface HighCustomHotStoriesRailProps {
 export function HighCustomHotStoriesRail({
   videos = HOT_STORY_VIDEOS,
   eyebrow,
-  heading = 'Hot',
+  heading = 'Trending Now',
   headingLevel = 'h1',
   headerVariant = 'default',
   headerAction,
-  ariaLabel = 'Hot custom jewelry videos',
+  ariaLabel = 'Trending custom jewelry videos',
   sectionTestId = 'high-custom-hot-section',
   onStoryOpenChange,
 }: HighCustomHotStoriesRailProps = {}) {

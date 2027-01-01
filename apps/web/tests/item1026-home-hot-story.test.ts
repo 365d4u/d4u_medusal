@@ -222,11 +222,12 @@ describe('Item 1026: Homepage Fresh Drops replaced with /custom Hot Stories', ()
     assert.ok(homeHtml.includes('data-testid="hot-story-card"'))
     assert.equal(homeHtml.includes('border-b border-[#ECE9E2]'), false)
 
-    // /custom default rendering stays 100% intact (h1 "Hot", no eyebrow, no View All link)
+    // /custom default rendering stays 100% intact (h1 "Trending Now", no eyebrow, no View All link)
     const customHtml = renderToStaticMarkup(
       React.createElement(HighCustomHotStoriesRail, { videos: sample })
     )
-    assert.ok(customHtml.includes('<h1 id="hc-hot-title" class="hc-heading">Hot</h1>'))
+    assert.ok(customHtml.includes('<h1 id="hc-hot-title" class="hc-heading">Trending Now</h1>'))
+    assert.ok(customHtml.includes('aria-label="Trending custom jewelry videos"'))
     assert.equal(customHtml.includes('hc-eyebrow'), false)
     assert.equal(customHtml.includes('View All'), false)
 

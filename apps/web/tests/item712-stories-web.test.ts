@@ -427,6 +427,8 @@ describe('Item 712 Lane B1: Dynamic Storefront Stories API, Revalidation, Dual P
     )
     assert.deepEqual(renderedIds, ['hot-05', 'custom-alpha', 'hot-40'])
     assert.ok(dynamicHtml.includes('class="hc-stories-scope"'))
+    assert.ok(dynamicHtml.includes('<h1 id="hc-hot-title" class="hc-heading">Trending Now</h1>'))
+    assert.ok(dynamicHtml.includes('aria-label="Trending custom jewelry videos"'))
 
     // 2. Published empty list: rail renders literally empty markup (hidden, no fallback)
     const emptyHtml = renderToStaticMarkup(
@@ -677,7 +679,8 @@ describe('Item 712 Lane B1: Dynamic Storefront Stories API, Revalidation, Dual P
       ['live-story-1', 'live-story-2']
     )
     assert.equal((liveHtml.match(/<h1\b/g) ?? []).length, 1, 'Page must keep a single <h1>')
-    assert.ok(liveHtml.includes('<h2 id="high-custom-hot-section-title" class="hc-heading">Hot</h2>'))
+    assert.ok(liveHtml.includes('<h2 id="high-custom-hot-section-title" class="hc-heading">Trending Now</h2>'))
+    assert.ok(liveHtml.includes('aria-label="Trending custom jewelry videos"'))
 
     // 2. high-custom with hero_banner at index 0: renders hero before stories rail
     const heroHtml = renderToStaticMarkup(
