@@ -32,6 +32,10 @@ import {
   verifyChatNoticeCode,
 } from '@/lib/account-api'
 import {
+  ImagePreprocessError,
+  preprocessImageForDirectUpload,
+} from '@/lib/browser-image-preprocess'
+import {
   readChatNoticeGuest,
   type NoticeHandoffPayload,
 } from '@/lib/chat-notice'
@@ -602,7 +606,7 @@ function NoticeGuestChatSessionBody({
   const mountedRef = useRef(true)
   const lastEventIdRef = useRef<string | null>(null)
   const mediaUrlCacheRef = useRef<Map<string, ChatMediaPlaybackUrlResult>>(new Map())
-  const pendingFilesRef = useRef<Map<string, File>>(new Map())
+  const pendingFilesRef = useRef(new Map<string, { file: File; controller: AbortController }>())
   const scrollerRef = useRef<HTMLDivElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
@@ -622,6 +626,7 @@ function NoticeGuestChatSessionBody({
       }
     }
     previewUrlsRef.current.clear()
+    for (const { controller } of pendingFilesRef.current.values()) controller.abort()
     pendingFilesRef.current.clear()
   }, [])
 
@@ -996,13 +1001,11 @@ function NoticeGuestChatSessionBody({
   }, [handleTerminalError, hasMore, loadingOlder, messages])
 
   const uploadSingleFile = useCallback(
-    async (
-      localId: string,
-      file: File,
-      mimeType: LiveChatPendingUpload['mimeType']
-    ) => {
+    async ({ localId, mimeType, mediaType }: LiveChatPendingUpload) => {
       const manager = managerRef.current
-      if (!manager) return
+      const pending = pendingFilesRef.current.get(localId)
+      if (!manager || !pending) return
+      const { file, controller: { signal } } = pending
 
       setPendingUploads((prev) =>
         prev.map((u) =>
@@ -1013,24 +1016,36 @@ function NoticeGuestChatSessionBody({
       )
 
       try {
+        const processed = mediaType === 'image'
+          ? await preprocessImageForDirectUpload(file)
+          : null
+        if (signal.aborted) return
+
+        const blob = processed?.blob ?? file
+        const metadata = {
+          mimeType: processed?.contentType ?? mimeType,
+          fileName: processed?.filename ?? (file.name || 'attachment'),
+          sizeBytes: blob.size,
+        }
         const prepared = await prepareNoticeGuestUpload(manager, {
-          mime_type: mimeType,
-          file_name: file.name || 'attachment',
-          size_bytes: file.size,
-        })
-        if (!mountedRef.current) return
+          mime_type: metadata.mimeType,
+          file_name: metadata.fileName,
+          size_bytes: metadata.sizeBytes,
+        }, signal)
+        if (signal.aborted) return
 
         setPendingUploads((prev) =>
           prev.map((u) =>
             u.localId === localId
-              ? { ...u, status: 'uploading', uploadId: prepared.uploadId, progress: 10 }
+              ? { ...u, ...metadata, status: 'uploading', uploadId: prepared.uploadId, progress: 10 }
               : u
           )
         )
 
-        await uploadBlobToPresignedUrl(prepared.putUrl, prepared.headers, file, {
+        await uploadBlobToPresignedUrl(prepared.putUrl, prepared.headers, blob, {
+          signal,
           onProgress: (percent) => {
-            if (!mountedRef.current) return
+            if (signal.aborted) return
             setPendingUploads((prev) =>
               prev.map((u) =>
                 u.localId === localId ? { ...u, progress: percent } : u
@@ -1038,7 +1053,7 @@ function NoticeGuestChatSessionBody({
             )
           },
         })
-        if (!mountedRef.current) return
+        if (signal.aborted) return
 
         setPendingUploads((prev) =>
           prev.map((u) =>
@@ -1048,8 +1063,8 @@ function NoticeGuestChatSessionBody({
           )
         )
 
-        await completeNoticeGuestUpload(manager, prepared.uploadId)
-        if (!mountedRef.current) return
+        await completeNoticeGuestUpload(manager, prepared.uploadId, signal)
+        if (signal.aborted) return
 
         setPendingUploads((prev) =>
           prev.map((u) =>
@@ -1059,12 +1074,16 @@ function NoticeGuestChatSessionBody({
           )
         )
       } catch (err) {
-        if (!mountedRef.current) return
+        if (signal.aborted) return
         if (handleTerminalError(err)) return
+        const error = err instanceof ImagePreprocessError
+          ? err.code === 'FILE_TOO_LARGE' ? 'Photos must be 10 MB or smaller.' : err.message
+          : mapNoticeGuestUiError(err)
+        if (err instanceof ImagePreprocessError) setComposerError(error)
         setPendingUploads((prev) =>
           prev.map((u) =>
             u.localId === localId
-              ? { ...u, status: 'error', error: mapNoticeGuestUiError(err) }
+              ? { ...u, status: 'error', error }
               : u
           )
         )
@@ -1073,7 +1092,7 @@ function NoticeGuestChatSessionBody({
     [handleTerminalError]
   )
 
-  const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
     const fileList = event.target.files
     if (!fileList || fileList.length === 0) return
     const incomingFiles = Array.from(fileList)
@@ -1109,7 +1128,7 @@ function NoticeGuestChatSessionBody({
       const localId = createClientMessageId()
       const previewUrl = URL.createObjectURL(item.file)
       previewUrlsRef.current.add(previewUrl)
-      pendingFilesRef.current.set(localId, item.file)
+      pendingFilesRef.current.set(localId, { file: item.file, controller: new AbortController() })
       return {
         localId,
         fileName: item.file.name || 'attachment',
@@ -1123,16 +1142,14 @@ function NoticeGuestChatSessionBody({
     })
 
     setPendingUploads((prev) => [...prev, ...created])
-    for (let i = 0; i < created.length; i += 1) {
-      void uploadSingleFile(
-        created[i]!.localId,
-        sizeChecked[i]!.file,
-        sizeChecked[i]!.mimeType
-      )
+    // Keep selection order and avoid decoding several full-resolution photos at once.
+    for (const item of created) {
+      await uploadSingleFile(item)
     }
   }
 
   const removePendingUpload = (localId: string) => {
+    pendingFilesRef.current.get(localId)?.controller.abort()
     pendingFilesRef.current.delete(localId)
     setPendingUploads((prev) => {
       const match = prev.find((u) => u.localId === localId)
@@ -1599,10 +1616,7 @@ function NoticeGuestChatSessionBody({
                       <button
                         type="button"
                         onClick={() => {
-                          const file = pendingFilesRef.current.get(item.localId)
-                          if (file) {
-                            void uploadSingleFile(item.localId, file, item.mimeType)
-                          }
+                          void uploadSingleFile(item)
                         }}
                         className="font-medium text-[#b42318] underline underline-offset-2 cursor-pointer"
                       >

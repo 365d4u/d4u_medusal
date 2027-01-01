@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { test } from 'node:test'
+import ts from 'typescript'
+import { preprocessImageForDirectUpload } from '../src/lib/browser-image-preprocess.ts'
 import { GET as getNoticeGuest } from '../src/app/account/api/chat-notice/[token]/guest/route.ts'
 import { POST as postNoticeGuestSession } from '../src/app/account/api/chat-notice/[token]/guest-session/route.ts'
 import {
@@ -812,4 +814,64 @@ test('NoticeLiveChatDrawer batch multi-anchor support preserves all 2–5 cards 
   assert.doesNotMatch(drawerSource, /msg\.cards\?\.map/)
   assert.doesNotMatch(drawerSource, /\/v1\/chat\/messages/)
   assert.doesNotMatch(drawerSource, /backdrop-blur/)
+})
+
+test('guest uploads sign and PUT optimized photos, preserve GIF/video bytes and respect cancellation', async () => {
+  // Exercise the drawer callback without rendering the session, transcript or SSE hooks.
+  const drawer = readFileSync('src/components/live-chat/NoticeLiveChatDrawer.tsx', 'utf8')
+  const callback = drawer.slice(drawer.indexOf('const uploadSingleFile'), drawer.indexOf('const handleFileChange'))
+  const { outputText } = ts.transpileModule(callback, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  })
+  const photo = new File(['original photo'], 'photo.jpg', { type: 'image/jpeg' })
+  const webp = new Blob(['small'], { type: 'image/webp' })
+  const gif = new File(['GIF89a'], 'motion.gif', { type: 'image/gif' })
+  const video = new File(['mp4'], 'clip.mp4', { type: 'video/mp4' })
+
+  for (const file of [photo, gif, video]) {
+    const controller = new AbortController()
+    const calls: unknown[] = []
+    const bindings = {
+      useCallback: (fn: unknown) => fn,
+      managerRef: { current: {} },
+      pendingFilesRef: { current: new Map([['local', { file, controller }]]) },
+      setPendingUploads: () => {},
+      handleTerminalError: (err: unknown) => { throw err },
+      preprocessImageForDirectUpload: async (input: File) => {
+        calls.push('process')
+        assert.equal(input, file)
+        if (input === gif) return preprocessImageForDirectUpload(input)
+        return { blob: webp, contentType: webp.type, filename: 'photo.webp', sizeBytes: webp.size }
+      },
+      prepareNoticeGuestUpload: async (_manager: unknown, metadata: unknown) => {
+        calls.push(metadata)
+        return { putUrl: 'signed', headers: {}, uploadId: 'upload' }
+      },
+      uploadBlobToPresignedUrl: async (url: string, _headers: unknown, body: Blob) => {
+        assert.equal(body, file === photo ? webp : file)
+        calls.push(url)
+      },
+      completeNoticeGuestUpload: async (_manager: unknown, id: string) => calls.push(id),
+    }
+    const upload = new Function(...Object.keys(bindings), outputText + '\nreturn uploadSingleFile')(
+      ...Object.values(bindings)
+    )
+    const item = { localId: 'local', mimeType: file.type, mediaType: file === video ? 'video' : 'image' }
+    await upload(item)
+    const expected = file === photo ? webp : file
+    assert.deepEqual(calls, [
+      ...(file === video ? [] : ['process']),
+      { mime_type: expected.type, file_name: file === photo ? 'photo.webp' : file.name, size_bytes: expected.size },
+      'signed',
+      'upload',
+    ])
+
+    if (file === photo) {
+      calls.length = 0
+      const pending = upload(item)
+      controller.abort()
+      await pending
+      assert.deepEqual(calls, ['process'])
+    }
+  }
 })
