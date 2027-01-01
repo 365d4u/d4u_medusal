@@ -10,6 +10,8 @@ import { trackingDispatcher } from '../lib/tracking/dispatcher'
 import { workerReaders } from '../lib/tracking/worker-readers'
 import { graphileTracking, TRACKING_TASK } from '../lib/tracking/queue'
 import { workerCronTasks } from './cron'
+import { task as reviewTask, type Media } from '../lib/review-media/queue'
+import { optimizeReview } from '../lib/review-media/optimize'
 
 // Comms is hot-configured in PostgreSQL. Register independently of the legacy
 // engine switches so existing task-specific runners keep their original scope.
@@ -26,6 +28,10 @@ export function commsTasks(db:Pool):TaskList {
 
 export function websiteTasks(db: Pool, tracking?: ReturnType<typeof trackingDispatcher>): TaskList {
   const tasks: TaskList = pdsTasks(db)
+  tasks[reviewTask] = async payload => {
+    try { await optimizeReview(db, payload as Media) }
+    catch { throw Error('Review media optimization failed') }
+  }
   tasks[stageTask]=async payload=>{
     try { await dispatchStageMail(db,payload) } catch { throw Error('Stage mail dispatch failed') }
   }

@@ -1,5 +1,7 @@
 import { allowedUrl, bodyLimit, chatVideoLimit, fresh, limits, sign, validJob, verify } from '../container/policy.mjs'
 import { chatFailed, outputKey, type ChatSource } from './chat-video.ts'
+import { reviewInputLimit, reviewOutputLimit } from '../container/policy.mjs'
+import { reviewExtension, reviewKey, reviewKind, reviewOutput, reviewPrefix, type ReviewSource } from './review-media.ts'
 
 export interface Settings {
   MEDIA_PROCESSOR_HMAC_SECRET?: string
@@ -82,8 +84,58 @@ function allowedPrefix(env:Settings, prefix:string) {
 }
 
 export type PoolName = 'live' | 'backfill'
-type Jobs = (slot: number | null, id: string, job?: (Target & {filename:string;download_url:string}) | ChatSource,
+type Jobs = (slot: number | null, id: string, job?: (Target & {filename:string;download_url:string}) | ChatSource | ReviewSource,
   receipt?: unknown, channel?: 'chat-video' | 'jobs', pool?: PoolName) => Promise<Response>
+
+function reviewsEnabled(env: Settings) {
+  return env.POC_ONLY === 'false' && env.ALLOWED_KEY_PREFIXES.split(',').includes(reviewPrefix)
+}
+
+async function reviewRequest(env: Settings, data: { source_key?: unknown }, probe: boolean, jobs: Jobs) {
+  const key = data.source_key
+  if (!reviewsEnabled(env) || Object.keys(data).length !== 1 || typeof key !== 'string' ||
+    !(reviewExtension(key) || (probe && reviewOutput.test(key)))) return error(400, 'invalid_request')
+  const head = await env.MEDIA_BUCKET.head(key)
+  if (!head) return error(404, 'not_found')
+  const source = { source_key: key, size: head.size, etag: head.etag,
+    mime: head.httpMetadata?.contentType?.split(';')[0].trim().toLowerCase() || '' }
+  if (probe) return Response.json(source)
+  if (source.size > reviewInputLimit) return error(413, 'invalid_request')
+  if (!reviewKind(source)) return error(400, 'invalid_request')
+  return jobs(null, crypto.randomUUID(), source, undefined, 'jobs', 'backfill')
+}
+
+async function storeReview(env: Settings, artifact: Response) {
+  let failure: ErrorCode = 'metadata_invalid'
+  try {
+    const source: ReviewSource = JSON.parse(decodeURIComponent(artifact.headers.get('X-Job-Review')!))
+    const kind = reviewKind(source)
+    if (!reviewsEnabled(env) || !kind || artifact.status !== 200 || !artifact.body) throw Error()
+    const info = metadata(artifact.headers, kind, reviewInputLimit)
+    if (info.source_bytes !== source.size || info.bytes > reviewOutputLimit ||
+      (kind === 'video' && (!info.duration_ms || info.width % 2 || info.height % 2))) throw Error()
+    const key = await reviewKey(source.source_key, info.sha256, info.ext)
+    const bucket = env.MEDIA_BUCKET
+    failure = 'r2_head_failed'
+    if ((await bucket.head(source.source_key))?.etag !== source.etag) throw Error()
+    if (!await bucket.head(key)) {
+      failure = 'r2_put_failed'
+      await putStream(bucket, key, artifact.body, info.bytes, {
+        onlyIf: new Headers({ 'If-None-Match': '*' }), sha256: info.sha256,
+        customMetadata: { sha256: info.sha256 },
+        httpMetadata: { contentType: info.content_type, cacheControl: 'public, max-age=31536000, immutable' }
+      })
+    }
+    failure = 'r2_head_failed'
+    const stored = await bucket.head(key)
+    if (stored?.size !== info.bytes || stored.httpMetadata?.contentType !== info.content_type ||
+      stored.customMetadata?.sha256 !== info.sha256) throw Error()
+    return Response.json({ ...info, source, r2_key: key })
+  } catch { return error(502, failure) }
+  finally {
+    if (artifact.body && !artifact.body.locked) await artifact.body.cancel().catch(() => {})
+  }
+}
 
 async function submitChat(bucket: R2Bucket, jobs: Jobs, source_r2_key: string) {
   let source
@@ -138,7 +190,8 @@ export async function route(request: Request, env: Settings, send: (req: Request
   const chatPost = request.method === 'POST' && path === '/chat-video/jobs'
   const chatPoll = request.method === 'GET' && /^\/chat-video\/jobs\/([0-2])\/([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/.exec(path)
   const poll = chatPoll || (request.method === 'GET' && /^\/jobs\/([0-9]|1[0-5])\/([a-f0-9-]{36})$/.exec(path))
-  if (!poll && !chatPost && (request.method !== 'POST' || !['/jobs','/process', '/poc/cleanup'].includes(path))) return error(404, 'not_found')
+  const reviewPost = request.method === 'POST' && ['/review-media/head', '/review-media/jobs'].includes(path)
+  if (!poll && !chatPost && !reviewPost && (request.method !== 'POST' || !['/jobs','/process', '/poc/cleanup'].includes(path))) return error(404, 'not_found')
   const secret = env.MEDIA_PROCESSOR_HMAC_SECRET
   if (!secret) return error(503, 'secret_missing')
   const ts = request.headers.get('X-Timestamp')
@@ -167,18 +220,21 @@ export async function route(request: Request, env: Settings, send: (req: Request
   let failure: ErrorCode = 'container_fetch_failed'
   let response: Response | undefined
   try {
+    if (reviewPost) return await reviewRequest(env, data, path === '/review-media/head', jobs!)
     if (poll) {
       const slot = Number(poll[1]), job_id = poll[2]
       const artifact = await jobs!(slot,job_id)
       if (artifact.headers.get('X-Job-Artifact')!=='1') return artifact
+      const review = artifact.headers.has('X-Job-Review')
       const target:Target & {start:number} = JSON.parse(artifact.headers.get('X-Job-Target') || '{}')
-      if (!stages.includes(target.stage) || !allowedPrefix(env,target.key_prefix) ||
+      if (!review && (!stages.includes(target.stage) || !allowedPrefix(env,target.key_prefix) ||
         !['image','video'].includes(target.media_kind) || !Number.isSafeInteger(target.max_bytes) ||
-        !Number.isSafeInteger(target.start)) {
+        !Number.isSafeInteger(target.start))) {
         await artifact.body?.cancel()
         return error(502,'metadata_invalid')
       }
-      const stored = await storeArtifact(env,artifact,target,target.start,target.start)
+      const stored = review ? await storeReview(env, artifact)
+        : await storeArtifact(env,artifact,target,target.start,target.start)
       if (!stored.ok) return stored
       const receipt = {ok:true,job_id,slot,status:'completed',result:await stored.json()}
       // R2 already committed. A lost acknowledgement can be retried via HEAD.

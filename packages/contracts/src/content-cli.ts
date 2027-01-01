@@ -106,8 +106,12 @@ function iso(value: unknown, key: string, dateOnly = false) {
 
 export const isContentVideo = (value: string) => /\.(mp4|mov)$/i.test(value)
 
+export const optimizedReviewUrl = (value: string) =>
+  /^https:\/\/img\.3654u\.top\/c365\/review-media-opt\/([a-f0-9]{2})\/\1[a-f0-9]{62}\.(?:webp|mp4)$/.test(value)
+
 // No credentials, query strings, escaped separators, pending uploads or private paths.
 export function contentMediaUrl(value: string) {
+  if (optimizedReviewUrl(value)) return true
   return /^https:\/\/(?:img\.3654u\.top\/(?:test_)?c365\/medusa|img\.365d4u\.com)\/(?:[\w.-]+\/)*[\w.-]+\.(?:jpe?g|webp|gif|png|mp4)$/i.test(value)
     && !/\/(?:\.{1,2}|pending-(?:media|video)|medusa-private)\//i.test(value)
 }

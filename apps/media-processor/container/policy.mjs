@@ -1,6 +1,8 @@
 export const limits = { image: 50 * 1024 ** 2, video: 500 * 1024 ** 2 }
 export const bodyLimit = 16384
 export const chatVideoLimit = 52_428_800
+export const reviewInputLimit = 120 * 1024 ** 2
+export const reviewOutputLimit = 25 * 1024 ** 2
 
 export function allowedUrl(raw, extra = '') {
   if (typeof raw !== 'string' || !/^https:\/\//i.test(raw) || /[\s\\#]/.test(raw)) return false

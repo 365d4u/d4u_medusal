@@ -4,6 +4,7 @@ import { database, sha256 } from '../../../modules/payment-shared/security'
 import { allowGuestReview, allowNewsletter, feedbackActor } from '../../../lib/feedback-access'
 import { accountEmail, AccountInputError } from '../../../shared/contracts/account'
 import { validReviewMedia } from '../../../lib/media-storage'
+import { scheduleReviewVideos } from '../../../lib/review-media/queue'
 import { bad, contentRecord, reviewOptions } from '../../../lib/store-management'
 
 function guestReviewEmail(value: unknown) {
@@ -135,5 +136,6 @@ export async function POST(req: MedusaStoreRequest, res: MedusaResponse) {
   } finally {
     client.release()
   }
+  if (!product) scheduleReviewVideos(db, review.media)
   return res.json({ success:true, review_id:id, status:review.status, requires_approval:requiresApproval })
 }

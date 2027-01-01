@@ -10,6 +10,7 @@ import {readHomepageSettings} from '../../../../lib/homepage-settings'
 import {ContactChannelsError,readAdminContactChannels,saveContactChannels,saveHomepageSettings,websiteVersion} from '../../../../lib/contact-channels'
 import {bad,contentRecord,editContent,managementDb,paymentMethodAvailability,paymentSettings,resolveReviewProductContext,validatePaymentSettings,validateReview,validateCommentThreads,reviewImport,reviewOptions,validateReviewOptions,validateWebsiteContent,WEBSITE_CONTENT} from '../../../../lib/store-management'
 import {probeMediaDimensions} from '../../../../lib/media-dimensions'
+import {scheduleReviewVideos} from '../../../../lib/review-media/queue'
 import {productMediaPatch} from '../../../../lib/product-media-dimensions'
 import {adminProductVideo,assertDistinctProductVideos} from '../../../../lib/admin-product-video'
 const actor=(req:any)=>req.auth_context.actor_id
@@ -156,6 +157,7 @@ export async function POST(req:MedusaRequest,res:MedusaResponse){
        AND d4u_content_record.payload->>'submission_mode' IS DISTINCT FROM 'guest'`,['review_private_'+randomUUID(),'review-private:'+section+':'+validated[i].id,JSON.stringify({review_id:validated[i].id,email:emails[i]})])
    return {...old,reviews,revision:Number(old?.revision||0)+1,total:reviews.length}
   })
+  if(section==='reviews')scheduleReviewVideos(managementDb(),validated.flatMap(r=>r.media))
   return res.json({success:true,revision:result.revision})
  }
  if(section==='product-attributes'){

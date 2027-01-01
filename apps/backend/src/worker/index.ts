@@ -4,6 +4,7 @@ import { closePaymentPools } from '../modules/payment-shared/security'
 import { websiteCron } from './cron'
 import { commsTasks, websiteTasks } from './registry'
 import { log, runnerPreset, workerOptions } from './runtime'
+import { runReviewBackfill } from './review-media-opt-backfill'
 
 const shutdownLogger = {
   info() {},
@@ -73,7 +74,11 @@ export async function startWebsiteWorker() {
   }
 }
 
-if (require.main===module) startWebsiteWorker().catch(()=>{
-  log('worker_failed','error')
-  process.exitCode = 1
-})
+if (require.main === module) {
+  const backfill = process.argv[2] === 'review-media-opt-backfill'
+  const main = backfill ? runReviewBackfill(process.argv.slice(3)) : startWebsiteWorker()
+  main.catch(() => {
+    log(backfill ? 'review_media_backfill_failed' : 'worker_failed', 'error')
+    process.exitCode = 1
+  })
+}

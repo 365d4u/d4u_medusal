@@ -35,14 +35,22 @@ if (require.main === module) {
   assert(!existsSync('.medusa'))
   assert(!existsSync('node_modules/@medusajs'))
   assert(!existsSync('node_modules/ioredis'))
+  assert(!existsSync('node_modules/fastify'))
   const migrations = bundledMigrations()
   assert.ok(migrations.length >= 1, 'Expected at least one bundled SQL migration')
   const baselineOnly = isBaselineOnly(migrations)
   const expectedPending = migrations.map((m) => m.version).join(', ')
 
+  const scan = spawnSync(process.execPath, ['--require', __filename, 'dist/worker/index.js',
+    'review-media-opt-backfill', '--dry-run'], {
+    encoding: 'utf8', timeout: 15000, env: { DATABASE_URL: 'postgres://localhost:1/unused', PENDING: 'no' },
+  })
+  assert.equal(scan.status, 0, scan.stderr + scan.stdout)
+  assert.deepEqual(JSON.parse(scan.stdout), {dryRun:true,total:0,videos:0,images:0,bytes:0,pending:[],failed:[]})
+
   for (const entry of ['index', 'migrate']) {
     const path = 'dist/worker/' + entry + '.js'
-    assert.doesNotMatch(readFileSync(path, 'utf8'), /@medusajs\/|\.medusa\/server|\bioredis\b/)
+    assert.doesNotMatch(readFileSync(path, 'utf8'), /@medusajs\/|\.medusa\/server|\bioredis\b|\bfastify\b/)
     const cases = [
       { mode: 'yes', expectStatus: 1, match: new RegExp(`pending: ${expectedPending}`) },
       { mode: 'no', expectStatus: 0, match: entry === 'index' ? /"event":"started"/ : /"event":"migrated"/ },
@@ -84,6 +92,7 @@ if (require.main === module) {
         rows: bundledMigrations().map(({ version, checksum_sha256 }) => ({ version, checksum_sha256 })),
       }
     }
+    if (sql.startsWith('SELECT key,payload FROM d4u_content_record')) return { rows: [] }
     assert.match(sql, /d4u_comms_delivery_log/)
     return { rows: [{ installed: true }] }
   }
@@ -96,7 +105,7 @@ if (require.main === module) {
         export async function runMigrations() {}
         export async function run({taskList, preset}) {
           if (!preset.plugins?.some(p => p.name === 'WebsiteExplicitMigrations')) throw Error('Missing migration guard')
-          for (const task of ['comms.send_sms', 'tracking.deliver_outbox_event', 'invoice.send_email',
+          for (const task of ['review_media_optimize', 'comms.send_sms', 'tracking.deliver_outbox_event', 'invoice.send_email',
               'paid_notifications.deliver', 'custom_outbox.deliver_event', 'order_center.deliver_event']) {
             if (!taskList[task]) throw Error('Missing task ' + task)
           }

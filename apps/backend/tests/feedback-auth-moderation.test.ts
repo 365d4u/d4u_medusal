@@ -89,7 +89,7 @@ async function fixture(t: TestContext) {
     INSERT INTO customer VALUES ('c1','owner@example.com',' Ann ',' Lee ',null),
       ('c2','other@example.com',null,null,null),('gone','gone@example.com','Gone',null,now()),
       ('bad','invalid','Bad',null,null),('limited','limited@example.com','Tester',null,null);
-    CREATE TABLE product(id text,metadata jsonb,status text,deleted_at timestamptz);
+    CREATE TABLE product(id text,metadata jsonb,status text,deleted_at timestamptz,title text,handle text,thumbnail text);
     INSERT INTO product VALUES ('prod','{"legacy":{"id":42}}','published',null);
     CREATE TABLE d4u_content_record(id text PRIMARY KEY,key text,payload jsonb,
       created_at timestamptz,updated_at timestamptz,deleted_at timestamptz);

@@ -1,5 +1,5 @@
 import type { LocalFileServiceOptions, S3FileServiceOptions } from '@medusajs/framework/types'
-import { contentMediaUrl } from '../shared/contracts/content-cli'
+import { contentMediaUrl, optimizedReviewUrl } from '../shared/contracts/content-cli'
 import { cosFileOptions } from './cos-media'
 
 const publicOrigin = 'https://img.3654u.top'
@@ -156,8 +156,8 @@ export function validCliMedia(url: string, env = process.env) {
   if (!contentMediaUrl(url)) return false
   if (url.startsWith('https://img.365d4u.com/')) return true
   try {
-    const { fileUrl, prefix } = r2Location(env)
-    return url.startsWith(fileUrl + '/' + prefix)
+    const { fileUrl, prefix, stage } = r2Location(env)
+    return url.startsWith(fileUrl + '/' + prefix) || (stage === 'production' && optimizedReviewUrl(url))
   } catch {
     return false
   }
@@ -167,6 +167,8 @@ export function validReviewMedia(media: { type?: unknown; url?: unknown } | unde
   if (!media || (media.type !== 'image' && media.type !== 'video') || typeof media.url !== 'string') return false
   try {
     const { fileUrl, prefix } = publicMediaLocation(env)
+    if (env.BUSINESS_ENVIRONMENT === 'production' && optimizedReviewUrl(media.url))
+      return media.type === (media.url.endsWith('.mp4') ? 'video' : 'image')
     const base = fileUrl + '/' + prefix
     if (!media.url.startsWith(base)) return false
     const filename = media.url.slice(base.length)

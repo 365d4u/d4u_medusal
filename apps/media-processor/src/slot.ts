@@ -1,8 +1,9 @@
 import { chatVideoLimit, sign } from '../container/policy.mjs'
 import { chatFailed, outputKey, type ChatSource } from './chat-video.ts'
 import type { PoolName, Settings, Target } from './router.ts'
+import { reviewExtension, reviewKind, type ReviewSource } from './review-media.ts'
 
-type Active = (Target | ChatSource) & { id:string; start:number; touched:number }
+type Active = (Target | ChatSource | ReviewSource) & { id:string; start:number; touched:number }
 const busy = () => Response.json({ok:false,code:'slots_busy'}, {status:429})
 const expired = () => Response.json({ok:false,code:'job_missing'}, {status:404})
 const ttl = 600000
@@ -46,18 +47,23 @@ export class Slot {
     })])
   }
 
-  async startChat(id: string, source: ChatSource) {
-    const { source_r2_key, size, etag } = source
-    if (!outputKey(source_r2_key) || !Number.isSafeInteger(size) || size < 1 || size > chatVideoLimit)
+  async startUpload(id: string, source: ChatSource | ReviewSource) {
+    const { size, etag } = source
+    const review = 'source_key' in source
+    const key = review ? source.source_key : source.source_r2_key
+    if (review ? !reviewKind(source) : !outputKey(key) || !Number.isSafeInteger(size) || size < 1 || size > chatVideoLimit)
       return chatFailed('invalid_source', false, 400)
     // Read only after reserving a slot. Pin the object version checked by the outer Worker.
-    const object = await this.env.CHAT_MEDIA_BUCKET.get(source_r2_key, { onlyIf: { etagMatches: etag } })
+    const bucket = review ? this.env.MEDIA_BUCKET : this.env.CHAT_MEDIA_BUCKET
+    const object = await bucket.get(key, { onlyIf: { etagMatches: etag } })
     if (!object) return chatFailed('source_missing', false, 404)
     if (!('body' in object)) return chatFailed('source_changed', true, 409)
     try {
       if (object.size !== size) return chatFailed('source_changed', true, 409)
       // The signed path binds this single-use upload to the job and its exact length.
-      const reply = await this.call('POST', '/chat-video/' + id + '/' + size, '', object.body)
+      const path = review ? '/review-media/' + id + '/' + size + '/' + reviewExtension(key)
+        : '/chat-video/' + id + '/' + size
+      const reply = await this.call('POST', path, '', object.body)
       if (reply.status === 202 || reply.status === 429) return reply
       return chatFailed('start_failed', true, 502)
     } finally {
@@ -108,7 +114,7 @@ export class Slot {
       } finally { this.pending=false }
     }
     if (req.method === 'POST') {
-      const job = await req.json<(Target & {download_url:string;filename:string}) | ChatSource>()
+      const job = await req.json<(Target & {download_url:string;filename:string}) | ChatSource | ReviewSource>()
       if (chat !== ('source_r2_key' in job)) return missing()
       if (occupied()) return busy()
       const start = Date.now()
@@ -123,11 +129,10 @@ export class Slot {
       // Reserve in memory while starting. Persist only a confirmed job.
       this.pending = true
       try {
-        let target: Target | ChatSource, res: Response
-        if ('source_r2_key' in job) {
-          const {source_r2_key,size,etag} = job
-          target = {source_r2_key,size,etag}
-          res = await this.startChat(id,target)
+        let target: Target | ChatSource | ReviewSource, res: Response
+        if ('source_r2_key' in job || 'source_key' in job) {
+          target = job
+          res = await this.startUpload(id,target)
         } else {
           const {stage,key_prefix,media_kind,max_bytes,download_url,filename} = job
           target = {stage,key_prefix,media_kind,max_bytes}
@@ -180,6 +185,9 @@ export class Slot {
       if ('source_r2_key' in current) {
         headers.set('X-Chat-Source', current.source_r2_key)
         headers.set('X-Chat-Size', String(current.size))
+      } else if ('source_key' in current) {
+        const {source_key, size, etag, mime} = current
+        headers.set('X-Job-Review', encodeURIComponent(JSON.stringify({source_key,size,etag,mime})))
       } else {
         const {stage,key_prefix,media_kind,max_bytes,start} = current
         headers.set('X-Job-Target',JSON.stringify({stage,key_prefix,media_kind,max_bytes,start}))

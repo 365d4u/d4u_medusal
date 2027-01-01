@@ -16,7 +16,7 @@
   ],
   "vars": {
     "PUBLIC_CDN_BASE": "https://img.3654u.top",
-    "ALLOWED_KEY_PREFIXES": "c365/order-media,c365/order-media-poc",
+    "ALLOWED_KEY_PREFIXES": "c365/order-media,c365/order-media-poc,c365/review-media-opt",
     "POC_ONLY": "false"
   }
 }

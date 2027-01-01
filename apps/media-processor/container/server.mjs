@@ -5,11 +5,11 @@ import { join, extname } from 'node:path'
 import { tmpdir } from 'node:os'
 import { pipeline } from 'node:stream/promises'
 import { pathToFileURL } from 'node:url'
-import { bodyLimit, chatVideoLimit, fresh, verify, validJob } from './policy.mjs'
+import { bodyLimit, chatVideoLimit, reviewInputLimit, fresh, verify, validJob } from './policy.mjs'
 import { download, failure } from './download.mjs'
 import { transcode } from './transcode.mjs'
 
-async function receiveChat(req, file, expected, signal) {
+async function receiveUpload(req, file, expected, signal) {
   let bytes = 0
   await pipeline(async function* () {
     for await (const chunk of req.iterator({ destroyOnReturn: false })) {
@@ -34,7 +34,13 @@ export function createProcessor({ secret = process.env.INTERNAL_SECRET, hosts = 
     const count = state.upload?.bytes ?? await download(job, source, hosts, signal, open)
     state.phase = 'transcoding'
     const downloaded = Date.now()
-    const result = await transcode(dir, source, job.media_kind, signal)
+    let result
+    try {
+      result = await transcode(dir, source, job.media_kind, signal, state.upload?.review)
+    } finally {
+      // Async jobs retain only the artifact until acknowledgement or TTL.
+      if (state.upload?.review) await rm(source, { force: true })
+    }
     return { output: result.output, headers: {
       'Content-Type': job.media_kind + '/' + result.ext, 'Content-Length': result.bytes,
       'X-Media-Sha256': result.sha, 'X-Media-Ext': result.ext,
@@ -74,7 +80,8 @@ export function createProcessor({ secret = process.env.INTERNAL_SECRET, hosts = 
     let dir, acquired = false
     try {
       const sync = req.method === 'POST' && req.url === '/transcode'
-      const upload = req.method === 'POST' && /^\/chat-video\/([a-f0-9-]{36})\/([1-9]\d{0,8})$/.exec(req.url)
+      const review = req.method === 'POST' && /^\/review-media\/([a-f0-9-]{36})\/([1-9]\d{0,8})\/(mp4|mov|jpg|jpeg|webp|png)$/.exec(req.url)
+      const upload = review || (req.method === 'POST' && /^\/chat-video\/([a-f0-9-]{36})\/([1-9]\d{0,8})$/.exec(req.url))
       const asyncPost = upload || (req.method === 'POST' && req.url === '/jobs')
       const match = /^\/jobs\/([a-f0-9-]{36})(\/artifact)?$/.exec(req.url)
       if (!sync && !asyncPost && !match) throw failure(404)
@@ -111,17 +118,18 @@ export function createProcessor({ secret = process.env.INTERNAL_SECRET, hosts = 
         return await stream(state.artifact, res)
       }
       if (busy) throw failure(429)
-      const job = upload ? { job_id: upload[1], filename: 'chat.mp4', media_kind: 'video',
-        max_bytes: chatVideoLimit } : JSON.parse(body)
+      const job = upload ? { job_id: upload[1], filename: review ? 'review.' + review[3] : 'chat.mp4',
+        media_kind: review && !['mp4','mov'].includes(review[3]) ? 'image' : 'video',
+        max_bytes: review ? reviewInputLimit : chatVideoLimit } : JSON.parse(body)
       if (asyncPost && !/^[a-f0-9-]{36}$/.test(job.job_id)) throw failure(400)
-      if (!validJob(job)) throw failure(400)
-      if (upload && Number(upload[2]) > chatVideoLimit) throw failure(413)
+      if (!review && !validJob(job)) throw failure(400)
+      if (upload && Number(upload[2]) > job.max_bytes) throw failure(413)
       busy = acquired = true
       dir = await mkdtemp(join(root, 'media-'))
       let received
       if (upload) {
-        received = { bytes: Number(upload[2]), start: Date.now() }
-        await receiveChat(req, join(dir, 'source.mp4'), received.bytes,
+        received = { bytes: Number(upload[2]), start: Date.now(), review: !!review }
+        await receiveUpload(req, join(dir, 'source' + extname(job.filename)), received.bytes,
           AbortSignal.any([abort.signal, AbortSignal.timeout(120000)]))
       }
       if (!asyncPost) {

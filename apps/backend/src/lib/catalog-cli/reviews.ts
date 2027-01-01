@@ -5,6 +5,8 @@ import {
 } from '../../shared/contracts'
 import { bad, contentRecord, validateReview, validateReviewOptions, reviewOptions } from '../store-management'
 import { validCliMedia } from '../media-storage'
+import { managementDb } from '../content-record-store'
+import { scheduleReviewVideos } from '../review-media/queue'
 import { changeContent, list, lookup, queryIds, saveContent, type Actor, type Query } from './content'
 import { origins } from './reads'
 
@@ -75,7 +77,7 @@ export async function reviews(action: string, actor: Actor, body: unknown, query
   if (action === 'upsert') {
     const { reviewer_email, media, id, source_id, ...fields } = validateReviewManifest(body, false)
     if (media?.some(url => !validCliMedia(url))) throw bad('Expected store media in the current environment')
-    return changeContent([key], actor, 'reviews.upsert', async db => {
+    const result = await changeContent([key], actor, 'reviews.upsert', async db => {
       const doc = await contentRecord(key, db)
       const rows: Review[] = doc?.reviews ?? []
       // Reserve both aliases. A source slug must never retarget another review by ID.
@@ -105,6 +107,8 @@ export async function reviews(action: string, actor: Actor, body: unknown, query
       await saveContent(db, key, { ...doc, reviews: rows, total: rows.length, revision })
       return { changed: [reviewId], result: { ...summary(item, revision), action: prior ? 'updated' : 'created', public_url } }
     })
+    if (media) scheduleReviewVideos(managementDb(), media.map(url => ({ type: isContentVideo(url) ? 'video' : 'image', url })))
+    return result
   }
 
   if (action !== 'moderate') throw bad('Unknown review action')

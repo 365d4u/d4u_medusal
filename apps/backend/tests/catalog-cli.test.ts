@@ -100,7 +100,8 @@ before(async () => {
   await pg.exec(`CREATE TABLE d4u_content_record (id text PRIMARY KEY, key text, payload jsonb,
     created_at timestamptz, updated_at timestamptz, deleted_at timestamptz);
     CREATE UNIQUE INDEX active_content ON d4u_content_record(key) WHERE deleted_at IS NULL`)
-  await pg.exec('CREATE TABLE "user"(id text PRIMARY KEY,email text,metadata jsonb,deleted_at timestamptz)')
+  await pg.exec(`CREATE TABLE "user"(id text PRIMARY KEY,email text,metadata jsonb,deleted_at timestamptz,
+    first_name text,last_name text,avatar_url text,created_at timestamptz,updated_at timestamptz)`)
   for (const Migration of [Initial, Lifetime, Console, Directory]) {
     const migration = new Migration(null!, null!)
     await migration.up()
@@ -199,13 +200,8 @@ test('catalog rejects old or missing versions before IAM and reports the configu
 test('CLI PKCE login, single-use handoff, local inherited RBAC, session isolation and logout', async t => {
   setup(t)
   const client = iamClient(config)
-  const scope = { resolve: () => ({
-    async createUsers({ email }: any) {
-      await pg.query('INSERT INTO "user"(id,email) VALUES ($1,$2)', ['staff-1',email])
-      return { id: 'staff-1' }
-    },
-    async updateUsers() {},
-  }) }
+  const scope = { resolve: () => assert.fail('IAM uses the local PG user table') }
+  const staffId = 'user_iam_' + sha256(JSON.stringify([config.issuer,'feishu','app','open-employee']))
   let challenge = ''
   t.mock.method(client, 'discover', async () => ({ authorization_endpoint: 'https://iam.test/authorize' }))
   t.mock.method(client, 'exchange', async (code: string, verifier: string) => {
@@ -254,7 +250,7 @@ test('CLI PKCE login, single-use handoff, local inherited RBAC, session isolatio
   assert.deepEqual(pair.map(x => x.status).sort(), ['approved','expired'])
   const { access_token: token, user, expires_at } = pair.find(x => x.status === 'approved')
   assert.ok(Date.parse(expires_at) > Date.now())
-  assert.deepEqual(user, { user_id: 'staff-1', open_id: 'open-employee', name: 'Lin', department_names: ['Catalog'],
+  assert.deepEqual(user, { user_id: staffId, open_id: 'open-employee', name: 'Lin', department_names: ['Catalog'],
     is_super_admin: false, permissions: ['orders','products','catalog-read'], cli_domains: ['catalog','daily'] })
   assert.equal(await validateSession(config, token, false, true), null)
   const me = () => call('whoami', {}, {}, token)

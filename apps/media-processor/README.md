@@ -50,6 +50,27 @@ GET /health 只返回服务名和 ok。POST /process 及 /poc/cleanup 使用 UTF
 图片处理与离线管线一致。JPG/PNG/WebP 直接 cwebp，最长边 2400，q=85、m=4，不另做 EXIF 旋转。失败或其他图片格式经 FFmpeg 首帧 PNG 回退。容器使用 `standard-3`（2 vCPU、8 GiB 内存、16 GB 磁盘）。视频取第一路视频和可选第一路音频，使用 libx264 的 `veryfast` 预设加快编码，保留 CRF 24、yuv420p、1080×1920 内等比偶数缩放、AAC 128k、faststart。不同平台的编解码器版本可能影响字节哈希。
 Workers Builds 的 POC 配置请将 Production branch 设为 `365d4u/media-processor-cf-step1`，Root directory 设为 `apps/media-processor`，并关闭 Preview builds。
 
+## Customer Say 公开媒体（Item 1175）
+
+先发布本目录的 Worker 和容器，确认 `POC_ONLY=false` 且 `ALLOWED_KEY_PREFIXES` 含 `c365/review-media-opt`。再一起发 backend 165 和 worker 69。无需新增 SQL 迁移，保留订单使用的 `MEDIA_PROCESSOR_KEY_PREFIX`。69 使用现有 `MEDIA_PROCESSOR_URL` 和 `MEDIA_PROCESSOR_HMAC_SECRET`。前台、运营台和 CLI 提交评价后异步入队视频，队列不可用时保留评价并记录警告，可用回填补投。
+
+签名沿用上述规则。`POST /review-media/head` 和 `POST /review-media/jobs` 只接受 `{"source_key":"judgeme/example.mov"}`。前者只读 R2 元数据，后者固定使用回填槽位 3–15，通过 R2 绑定按 ETag 流式传入容器。用 `GET /jobs/{slot}/{job_id}` 轮询。就绪后，Worker 校验源版本，将产物流式写入独立不可变路径并复查 R2 HEAD。文件名为源键、LF 和产物 SHA-256 小写十六进制串拼接后的 SHA-256，避免两个原件编码后相同导致回滚歧义。容器清理源文件，仅保留产物到确认或 10 分钟过期。单件输入上限 120 MiB，输出上限 25 MiB。
+
+在 69 当前版本的 `apps/backend` 目录以现有 worker 身份和环境运行。命令与服务共用入口，执行完即退出。建议先试投 5 条视频，检查映射、播放和作业错误后再批量执行。
+
+```sh
+node dist/worker/index.js review-media-opt-backfill --dry-run
+node dist/worker/index.js review-media-opt-backfill --enqueue --only videos --limit 5
+node dist/worker/index.js review-media-opt-backfill --enqueue --only all
+node dist/worker/index.js review-media-opt-backfill --rollback --all --dry-run
+node dist/worker/index.js review-media-opt-backfill --rollback --url 'https://img.3654u.top/judgeme/example.mov'
+node dist/worker/index.js review-media-opt-backfill --rollback --all
+```
+
+`--only` 可选 `videos`、`images`、`all`。扫描按原 URL 去重，全部 MOV、超过 2 MiB 的 MP4、超过 500 KiB 的 JPEG/PNG/WebP 进入候选。检查输出的 `failed` 列表，含未识别的历史路径、超限或读取失败的对象，出现这类条目时命令退出码为 1。队列 `review_media_optimize` 以优先级 90 串行运行。视频先用短边 720、CRF 26，超过 10 MiB 时重试短边 540、CRF 30。图片自动纠正方向并等比缩至长边最多 1600 像素，WebP 质量 82。
+
+映射键为 `reviews:media-opt-map`。失败可重试，未缩小的同格式视频和图片记为 `skipped_not_smaller`，MOV 成功转为 MP4 后允许变大。回滚只改仍匹配优化 URL 的评价媒体，并把已选映射标为 `rolled_back`，自动任务会跳过。回滚不取消尚未生成映射的任务，全量还原前应先确认该队列已排空。所有操作都保留 R2 原件和产物。
+
 ## Live Chat 私密视频
 
 `POST /chat-video/jobs` 只收单字段 JSON，例如 `{"source_r2_key":"live-chat-private/user_1/12345678-1234-1234-1234-123456789abc.mov"}`。签名沿用上述规则。调用服务需先核实客户对源文件的权限。owner 仅限 1 至 128 个英文字母、数字、下划线或连字符，UUID 使用小写十六进制，扩展名仅限 mp4、mov、webm。文件需为 1 字节至 50 MiB。源对象缺失返回 404，大小超限返回 413，读取时版本已变化返回 409。

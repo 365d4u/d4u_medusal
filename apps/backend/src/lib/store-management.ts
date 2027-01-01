@@ -14,6 +14,7 @@ import {MedusaError} from '@medusajs/framework/utils'
 import {database} from '../modules/payment-shared/security'
 import { contentRecord, managementAudit, managementDb, upsertContent } from './content-record-store'
 import {publicMediaLocation} from './media-storage'
+import {optimizedReviewUrl} from '../shared/contracts/content-cli'
 import {paymentConnections,connectionAvailability,type Connections} from './payment-connections'
 export { contentRecord, managementAudit, managementDb, upsertContent } from './content-record-store'
 export const bad=(message:string)=>new MedusaError(MedusaError.Types.INVALID_DATA,message)
@@ -207,6 +208,7 @@ export function validAdminMediaUrl(value: unknown, env: NodeJS.ProcessEnv = proc
   }
   // Files already uploaded to this environment's R2 remain editable during a COS rollback.
   const {fileUrl, prefix} = publicMediaLocation({...env, MEDUSA_MEDIA_PROVIDER: 'r2'})
+  if (env.BUSINESS_ENVIRONMENT === 'production' && optimizedReviewUrl(value)) return true
   const base = fileUrl + '/' + prefix
   if (url.origin !== fileUrl || !value.startsWith(base) || /[?#]/.test(value)) return false
   return value.slice(base.length).split('/').every(segment => {

@@ -25,7 +25,9 @@ export class RecycleBinError extends Error {
 async function json(stage:MediaHttpError['stage'], base:string, path:string, headers:Record<string,string>, body?:string) {
   const url = new URL(path,base)
   if (url.protocol!=='https:' || url.username || url.password) throw Error('Invalid endpoint')
-  const res = await fetch(url,{method:body?'POST':'GET',body,redirect:'error',signal:AbortSignal.timeout(30000),
+  // Review submission streams up to 120 MiB inside Cloudflare before the 202.
+  const timeout = path === '/review-media/jobs' ? 135000 : 30000
+  const res = await fetch(url,{method:body?'POST':'GET',body,redirect:'error',signal:AbortSignal.timeout(timeout),
     headers:{...headers,'Content-Type':'application/json'}})
   if (!res.ok) {
     if (stage==='pds_download' && res.status===403) {
@@ -49,7 +51,7 @@ export async function processor(path:string, data?:object) {
   const body = data ? JSON.stringify(data) : ''
   const ts = String(Math.floor(Date.now()/1000))
   const sig = createHmac('sha256',key).update([ts,data?'POST':'GET',path,body].join('\n')).digest('hex')
-  return json(data && path==='/jobs'?'cf_submit':'cf_poll',process.env.MEDIA_PROCESSOR_URL!,path,{'X-Timestamp':ts,'X-Signature':sig},body || undefined)
+  return json(data && path.endsWith('/jobs')?'cf_submit':'cf_poll',process.env.MEDIA_PROCESSOR_URL!,path,{'X-Timestamp':ts,'X-Signature':sig},body || undefined)
 }
 
 type RecentFile = {
