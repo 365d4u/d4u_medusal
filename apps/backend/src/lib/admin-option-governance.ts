@@ -1,6 +1,5 @@
 import { mergeCandidatesPg, type MergeProduct } from './catalog/pg-catalog-reads'
 import { createHash } from 'node:crypto'
-import type { IProductModuleService, MedusaContainer } from '@medusajs/framework/types'
 import type { Pool, PoolClient } from 'pg'
 import {
   DEFAULT_GENERIC_CUSTOM_JEWELRY_SKU,
@@ -37,8 +36,8 @@ import {
 import {
   ProductOptionAdminError,
   syncProductOptionAndVariants,
-  type ProductOptionWorkflowFlows,
 } from './admin-product-options'
+import { catalogLocks } from './catalog/pg-product-writes'
 import { internalProduct } from './admin-product-status'
 import { managementAudit, managementDb, upsertContent, withContentLocks } from './store-management'
 
@@ -846,13 +845,12 @@ interface ComputedMergePlan {
 
 export interface CrossProductMergeDeps {
   db?: Pool
-  products: Pick<IProductModuleService, 'retrieveProduct'>
-  scope: MedusaContainer
-  flows?: Partial<ProductOptionWorkflowFlows>
+  candidates?: (ids: string[]) => Promise<MergeProduct[]>
+  sync?: typeof syncProductOptionAndVariants
   findCandidateProductIds?: (normalizedTitle: string, fromValues: readonly string[]) => Promise<string[]>
   readLibrary?: () => Promise<StoredOptionLibraryRecord>
   libraryPersistence?: OptionLibraryPersistenceDeps
-  withMergeLock?: <T>(work: () => Promise<T>) => Promise<T>
+  withMergeLock?: <T>(work: (client?: PoolClient) => Promise<T>) => Promise<T>
   auditMerge?: (actor: string, details: Record<string, unknown>) => Promise<void>
 }
 
@@ -1074,11 +1072,8 @@ function evaluateProductForMerge(
       resultingCombinations.set(signature, bucket)
     }
 
-    const origSig = pairs
-      .map(p => `${p.optionId}=${p.value}`)
-      .sort()
-      .join('&')
-    variantSignatures.push(`${variant.id}:${rawVariantTitle}:${origSig}`)
+    const origSig = pairs.map(p => JSON.stringify([p.optionId,p.value])).sort()
+    variantSignatures.push(JSON.stringify([variant.id,rawVariantTitle,origSig]))
   }
 
   // Detect variant combination collision (never delete variants automatically)
@@ -1107,10 +1102,7 @@ function evaluateProductForMerge(
     }
   }
 
-  const optionValSig = existingValues
-    .map(v => `${v.id}:${v.value}`)
-    .sort()
-    .join(',')
+  const optionValSig = existingValues.map(v => JSON.stringify([v.id,v.value])).sort()
   variantSignatures.sort()
   const snapshotSignature = createHash('sha256')
     .update(JSON.stringify([product.id, targetOption.id, targetOption.title, optionValSig, variantSignatures]))
@@ -1133,7 +1125,7 @@ function evaluateProductForMerge(
   }
 }
 
-type PreviewDeps = CrossProductMergeDeps | Pick<CrossProductMergeDeps, 'db' | 'findCandidateProductIds' | 'readLibrary'>
+type PreviewDeps = CrossProductMergeDeps
 
 async function computeCrossProductMergePlan(
   deps: PreviewDeps,
@@ -1143,10 +1135,10 @@ async function computeCrossProductMergePlan(
     to_value: string
     sync_variant_titles: boolean
     add_to_library: boolean
-  }
+  },
+  db: Queryable = deps.db ?? managementDb()
 ): Promise<ComputedMergePlan> {
   const normalized = normalizeAndValidateMergeInputs(rawInput)
-  const db = deps.db ?? managementDb()
   const candidateIds = deps.findCandidateProductIds
     ? await deps.findCandidateProductIds(normalized.normalizedTitle, normalized.fromValues)
     : await queryCandidateProductIdsForMerge(db, normalized.normalizedTitle, normalized.fromValues)
@@ -1154,21 +1146,10 @@ async function computeCrossProductMergePlan(
   const eligible: MergePlanItem[] = []
   const skipped: ProductOptionMergeSkippedProduct[] = []
 
-  // Preview reads all candidates in one snapshot. Apply keeps its original
-  // native retrieval inside the write-side lock.
-  const batch = 'products' in deps ? [] : await mergeCandidatesPg(db, candidateIds)
+  const batch = deps.candidates ? await deps.candidates(candidateIds) : await mergeCandidatesPg(db, candidateIds)
   const byId = new Map(batch.map(p => [p.id, p]))
   for (const productId of candidateIds) {
-    let product = byId.get(productId)
-    if ('products' in deps) {
-      try {
-        product = await deps.products.retrieveProduct(productId, {
-          relations: ['options', 'options.values', 'variants', 'variants.options', 'variants.options.option'],
-        })
-      } catch {
-        continue
-      }
-    }
+    const product = byId.get(productId)
     if (!product) continue
 
     const evaluated = evaluateProductForMerge(product, {
@@ -1275,7 +1256,21 @@ export async function previewCrossProductOptionMerge(
   return plan.preview
 }
 
-async function withGlobalOptionMergeLock<T>(db: Pool, work: () => Promise<T>): Promise<T> {
+// Hold the session lock across independent commits. Reusing its connection
+// also prevents a merge from waiting on itself when PG_RAW_POOL_MAX=1.
+async function mergeTransaction<T>(client: PoolClient, work: (client: PoolClient) => Promise<T>) {
+  await client.query('BEGIN')
+  try {
+    const result = await work(client)
+    await client.query('COMMIT')
+    return result
+  } catch (error) {
+    await client.query('ROLLBACK')
+    throw error
+  }
+}
+
+async function withGlobalOptionMergeLock<T>(db: Pool, work: (client?: PoolClient) => Promise<T>): Promise<T> {
   const client = await db.connect()
   let locked = false
   try {
@@ -1291,18 +1286,19 @@ async function withGlobalOptionMergeLock<T>(db: Pool, work: () => Promise<T>): P
         '当前有另一项全店规格批量合并正在执行，请稍后再试。'
       )
     }
-    return await work()
+    return await work(client)
   } finally {
+    let discard = false
     if (locked) {
       try {
         await client.query('SELECT pg_advisory_unlock(hashtext($1))', [
           PRODUCT_OPTION_MERGE_LOCK_KEY,
         ])
       } catch {
-        // Ignore unlock errors on dead connection; PG releases session locks automatically
+        discard = true
       }
     }
-    client.release()
+    client.release(discard)
   }
 }
 
@@ -1430,10 +1426,13 @@ export async function applyCrossProductOptionMerge(
   const db = deps.db ?? managementDb()
   const runUnderLock = deps.withMergeLock
     ? deps.withMergeLock
-    : <T>(work: () => Promise<T>) => withGlobalOptionMergeLock(db, work)
+    : <T>(work: (client?: PoolClient) => Promise<T>) => withGlobalOptionMergeLock(db, work)
 
-  return runUnderLock(async () => {
-    const plan = await computeCrossProductMergePlan(deps, parsed.data)
+  return runUnderLock(async client => {
+    const plan = await computeCrossProductMergePlan(deps, parsed.data, client ?? db)
+    const sync: typeof syncProductOptionAndVariants = deps.sync ?? (params => client
+      ? mergeTransaction(client, tx => syncProductOptionAndVariants(params, tx))
+      : syncProductOptionAndVariants(params))
     if (plan.preview.preview_token !== parsed.data.preview_token) {
       throw new ProductOptionAdminError(
         409,
@@ -1465,24 +1464,24 @@ export async function applyCrossProductOptionMerge(
     // Sequentially execute per-product atomic sync (never one giant cross-product transaction)
     for (const item of plan.eligible) {
       try {
-        const synced = await syncProductOptionAndVariants(
-          {
-            products: deps.products,
-            scope: deps.scope,
-            flows: deps.flows,
+        const synced = await sync({
+          productId: item.product.id,
+          optionId: item.optionId,
+          body: {
+            title: item.optionTitle,
+            values: item.desiredValues,
+            renames: item.renames,
+            sync_variant_titles: plan.syncVariantTitles,
           },
-          {
-            productId: item.product.id,
-            optionId: item.optionId,
-            body: {
-              title: item.optionTitle,
-              values: item.desiredValues,
-              renames: item.renames,
-              sync_variant_titles: plan.syncVariantTitles,
-            },
-            syncVariantTitles: plan.syncVariantTitles,
-          }
-        )
+          verify(product) {
+            const fresh = evaluateProductForMerge(product, {
+              normalizedTitle: normalizeOptionTitleKey(plan.title), fromValues: plan.fromValues,
+              toValue: plan.toValue, syncVariantTitles: plan.syncVariantTitles,
+            })
+            if (fresh.kind !== 'eligible' || fresh.plan.snapshotSignature !== item.snapshotSignature)
+              throw new ProductOptionAdminError(409,'MERGE_PREVIEW_STALE','预览后商品规格已发生变化，请重新预览。')
+          },
+        })
         updatedProductCount += 1
         updatedVariantCount += synced.updated_variant_count
         updatedVariantTitleCount += synced.updated_variant_title_count
@@ -1498,7 +1497,7 @@ export async function applyCrossProductOptionMerge(
         failedProductCount += 1
         const code = err instanceof ProductOptionAdminError ? err.code : 'SYNC_FAILED'
         const message =
-          err instanceof Error ? err.message : '同步该商品规格时发生异常，已保留原状。'
+          err instanceof ProductOptionAdminError ? err.message : '同步该商品规格时发生异常，已保留原状。'
         results.push({
           product_id: item.product.id,
           product_title: item.product.title || item.product.id,
@@ -1522,7 +1521,12 @@ export async function applyCrossProductOptionMerge(
           fromValues: plan.fromValues,
         },
         actor,
-        deps.libraryPersistence
+        deps.libraryPersistence ?? (client ? {
+          withLock: (keys,work) => mergeTransaction(client, async tx => {
+            await catalogLocks(tx,[...keys])
+            return work(tx)
+          }),
+        } : undefined)
       )
       libraryUpdated = true
       libraryRevision = savedLib.revision
@@ -1545,7 +1549,7 @@ export async function applyCrossProductOptionMerge(
       await deps.auditMerge(actor, auditSummary)
     } else {
       try {
-        await managementAudit(db, actor, 'product-option-merge', { from_values: plan.fromValues }, auditSummary)
+        await managementAudit(client ?? db, actor, 'product-option-merge', { from_values: plan.fromValues }, auditSummary)
       } catch {
         // Best-effort audit record; staffAudit middleware also logs the request
       }

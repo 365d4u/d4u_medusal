@@ -1,11 +1,9 @@
-import { optionPagePg } from './catalog/pg-catalog-reads'
+import { optionPagePg, mergeCandidatesPg, type MergeProduct } from './catalog/pg-catalog-reads'
+import type { Connection } from '../modules/customization/store'
+import { runPgTransaction } from '../db/pg-reader'
+import { lockProduct, CatalogConflict } from './catalog/pg-product-writes'
+import { applyOptionChanges } from './catalog/pg-option-writes'
 import { sharedPool } from '../db/pool'
-import type { IProductModuleService, MedusaContainer, ProductDTO } from '@medusajs/framework/types'
-import {
-  createAndLinkProductOptionsToProductWorkflow,
-  updateProductOptionsWorkflow,
-  updateProductVariantsWorkflow,
-} from '@medusajs/medusa/core-flows'
 import {
   findNormalizedDuplicateOptionValues,
   normalizeOptionTitleKey,
@@ -46,20 +44,13 @@ export class ProductOptionAdminError extends Error {
   }
 }
 
-export interface ProductOptionWorkflowFlows {
-  createAndLinkProductOptionsToProductWorkflow: typeof createAndLinkProductOptionsToProductWorkflow
-  updateProductVariantsWorkflow: typeof updateProductVariantsWorkflow
-  updateProductOptionsWorkflow: typeof updateProductOptionsWorkflow
+type ProductOptionListService = {
+  listAndCountProducts(filter: object, options: object): Promise<[Array<{
+    id: string
+    handle?: string
+    options?: { title: string; values?: { value: string }[] }[]
+  }>, number]>
 }
-
-export const defaultProductOptionFlows: ProductOptionWorkflowFlows = {
-  createAndLinkProductOptionsToProductWorkflow,
-  updateProductVariantsWorkflow,
-  updateProductOptionsWorkflow,
-}
-
-type ProductOptionListService = Pick<IProductModuleService, 'listAndCountProducts'>
-type ProductOptionSyncService = Pick<IProductModuleService, 'retrieveProduct'>
 
 /**
  * Aggregates store-wide option values for options whose title matches `rawTitle`
@@ -371,7 +362,7 @@ function parseSyncPayload(rawBody: unknown): ParsedSyncPayload {
 }
 
 function extractVariantOptionPairs(
-  variant: NonNullable<ProductDTO['variants']>[number],
+  variant: NonNullable<MergeProduct['variants']>[number],
   optionsById: ReadonlyMap<string, { id: string; title: string }>,
   optionsByTitleLower: ReadonlyMap<string, { id: string; title: string }>
 ): Array<{ optionId: string; optionTitle: string; value: string }> {
@@ -391,48 +382,41 @@ function extractVariantOptionPairs(
   return out
 }
 
-export async function syncProductOptionAndVariants(
-  deps: {
-    products: ProductOptionSyncService
-    scope: MedusaContainer
-    flows?: Partial<ProductOptionWorkflowFlows>
-  },
-  params: {
-    productId: string
-    optionId: string
-    body: unknown
-    syncVariantTitles?: boolean
-  }
-): Promise<{
-  product: ProductDTO
-  updated_variant_count: number
-  updated_variant_title_count: number
-  applied_renames: ProductOptionValueRename[]
-}> {
-  const { productId, optionId, body } = params
+interface OptionSyncParams {
+  productId: string
+  optionId: string
+  body: unknown
+  syncVariantTitles?: boolean
+  verify?: (product: MergeProduct) => void
+}
+
+export async function syncProductOptionAndVariants(params: OptionSyncParams, tx?: Connection) {
+  const {productId,optionId} = params
   if (!PRODUCT_ID_RE.test(productId) || !OPTION_ID_RE.test(optionId)) {
     throw new ProductOptionAdminError(400, 'INVALID_RESOURCE_ID', '商品或规格选项 ID 格式无效。')
   }
-
-  const parsed = parseSyncPayload(body)
-  const shouldSyncVariantTitles =
-    params.syncVariantTitles !== undefined ? params.syncVariantTitles : parsed.syncVariantTitles
-  const flows: ProductOptionWorkflowFlows = {
-    ...defaultProductOptionFlows,
-    ...deps.flows,
+  const parsed = parseSyncPayload(params.body)
+  async function save(db: Connection) {
+    await lockProduct(db,productId)
+    const [product] = await mergeCandidatesPg(db,[productId])
+    if (!product) throw new ProductOptionAdminError(404, 'PRODUCT_NOT_FOUND', '商品不存在。')
+    params.verify?.(product)
+    const {change,...summary} = planOptionSync(product,params,parsed)
+    await applyOptionChanges(db,change)
+    const [updated] = await mergeCandidatesPg(db,[productId],true)
+    return { product: updated, ...summary }
   }
-
-  let product: ProductDTO | null = null
   try {
-    product = await deps.products.retrieveProduct(productId, {
-      relations: ['options', 'options.values', 'variants', 'variants.options', 'variants.options.option'],
-    })
-  } catch {
-    product = null
+    return tx ? await save(tx) : await runPgTransaction(save)
+  } catch (error) {
+    if (error instanceof CatalogConflict) throw new ProductOptionAdminError(409,'OPTION_CONFLICT',error.message)
+    throw error
   }
-  if (!product) {
-    throw new ProductOptionAdminError(404, 'PRODUCT_NOT_FOUND', '商品不存在。')
-  }
+}
+
+export function planOptionSync(product: MergeProduct, params: OptionSyncParams, parsed = parseSyncPayload(params.body)) {
+  const {productId,optionId} = params
+  const shouldSyncVariantTitles = params.syncVariantTitles ?? parsed.syncVariantTitles
   if (internalProduct(product)) {
     throw new ProductOptionAdminError(403, 'INTERNAL_PRODUCT', '内部系统商品不允许编辑规格选项。')
   }
@@ -511,8 +495,7 @@ export async function syncProductOptionAndVariants(
   const inUseDeletionMap = new Map<string, Array<{ id: string; title: string }>>()
   const variantsToUpdate: Array<{
     variantId: string
-    variantTitle: string
-    nextOptionsByTitle: Record<string, string>
+    value: string
     nextVariantTitle?: string
   }> = []
   let updatedVariantTitleCount = 0
@@ -548,10 +531,6 @@ export async function syncProductOptionAndVariants(
     })
 
     if (changed && targetPair) {
-      const nextOptionsByTitle: Record<string, string> = {}
-      for (const pair of nextPairs) {
-        nextOptionsByTitle[pair.optionTitle] = pair.value
-      }
       let nextVariantTitle: string | undefined
       if (shouldSyncVariantTitles && matchedRenameFrom && matchedRenameTo && typeof variant.title === 'string') {
         const replaced = replaceVariantTitleOptionSegments(
@@ -566,8 +545,7 @@ export async function syncProductOptionAndVariants(
       }
       variantsToUpdate.push({
         variantId: variant.id,
-        variantTitle,
-        nextOptionsByTitle,
+        value: renameMap.get(targetPair.value)!,
         ...(nextVariantTitle !== undefined ? { nextVariantTitle } : {}),
       })
     }
@@ -622,7 +600,7 @@ export async function syncProductOptionAndVariants(
       const first = comboConflicts[0]
       const names = first.variants.map(v => `「${v.title}」`).join('与')
       throw new ProductOptionAdminError(
-        400,
+        409,
         'VARIANT_OPTION_COMBINATION_CONFLICT',
         `重命名后将导致变体${names}的完整规格组合冲突（${first.combination}），请先调整或合并冲突变体后再重命名。`,
         { conflicts: comboConflicts }
@@ -630,101 +608,12 @@ export async function syncProductOptionAndVariants(
     }
   }
 
-  // 3. Execute atomic sequence through Medusa Product Module / Core Flows:
-  //    (a) Add new option values (including rename targets) so they are valid on this product
-  const valuesToAdd = parsed.values.filter(v => !existingValueMap.has(v))
-  const valueIdsToRemove = existingValues
-    .filter(ev => !desiredValueSet.has(ev.value) && Boolean(ev.id))
-    .map(ev => ev.id)
-
-  const preExistingValueIds = new Set(existingValues.map(ev => ev.id).filter(Boolean))
-  let addedValuesCommitted = false
-
-  if (valuesToAdd.length > 0) {
-    await flows.createAndLinkProductOptionsToProductWorkflow(deps.scope).run({
-      input: {
-        product_id: productId,
-        update: [
-          {
-            product_option_id: optionId,
-            add: valuesToAdd.map(value => ({ value })),
-          },
-        ],
-      },
-    })
-    addedValuesCommitted = true
-  }
-
-  //    (b) Batch update affected variants to reference the renamed values (before removing old values or renaming option title)
-  if (variantsToUpdate.length > 0) {
-    try {
-      await flows.updateProductVariantsWorkflow(deps.scope).run({
-        input: {
-          product_variants: variantsToUpdate.map(v => ({
-            id: v.variantId,
-            options: v.nextOptionsByTitle,
-            ...(v.nextVariantTitle !== undefined ? { title: v.nextVariantTitle } : {}),
-          })),
-        },
-      })
-    } catch (err) {
-      // Best-effort cleanup of newly added unused values if variant sync failed
-      if (addedValuesCommitted) {
-        try {
-          const rollbackProduct = await deps.products.retrieveProduct(productId, {
-            relations: ['options', 'options.values'],
-          })
-          const rollbackOpt = (rollbackProduct.options ?? []).find(o => o.id === optionId)
-          const addedIds = (rollbackOpt?.values ?? [])
-            .filter(v => Boolean(v.id) && !preExistingValueIds.has(v.id))
-            .map(v => v.id)
-          if (addedIds.length > 0) {
-            await flows.createAndLinkProductOptionsToProductWorkflow(deps.scope).run({
-              input: {
-                product_id: productId,
-                update: [{ product_option_id: optionId, remove: addedIds }],
-              },
-            })
-          }
-        } catch {
-          // Preserve original error
-        }
-      }
-      throw err
-    }
-  }
-
-  //    (c) Safely remove old/unused option values no longer referenced by any variant
-  if (valueIdsToRemove.length > 0) {
-    await flows.createAndLinkProductOptionsToProductWorkflow(deps.scope).run({
-      input: {
-        product_id: productId,
-        update: [
-          {
-            product_option_id: optionId,
-            remove: valueIdsToRemove,
-          },
-        ],
-      },
-    })
-  }
-
-  //    (d) Rename option title last (only for exclusive options when title changed)
-  if (titleChanged) {
-    await flows.updateProductOptionsWorkflow(deps.scope).run({
-      input: {
-        selector: { id: optionId },
-        update: { title: parsed.title },
-      },
-    })
-  }
-
-  const updatedProduct = await deps.products.retrieveProduct(productId, {
-    relations: ['options', 'options.values', 'variants', 'variants.options', 'variants.options.option'],
-  })
-
   return {
-    product: updatedProduct,
+    change: {
+      productId, optionId, title: parsed.title, renameTitle: titleChanged, values: parsed.values,
+      remove: existingValues.filter(ev => !desiredValueSet.has(ev.value)).map(ev => ev.id),
+      variants: variantsToUpdate,
+    },
     updated_variant_count: variantsToUpdate.length,
     updated_variant_title_count: updatedVariantTitleCount,
     applied_renames: parsed.renames,

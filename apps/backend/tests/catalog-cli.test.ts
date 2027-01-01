@@ -33,7 +33,7 @@ import { GET as callback } from '../src/api/auth/staff/iam/callback/route'
 import { CopyObjectCommand, GetObjectCommand, HeadObjectCommand, S3Client } from '@aws-sdk/client-s3'
 import middlewares from '../src/api/middlewares'
 import { catalogAccess, cliActor, requireCliStaffAuth } from '../src/lib/catalog-cli/auth'
-import { flows } from '../src/lib/catalog-cli/variants'
+import { catalogWriteSchema } from './catalog-write-fixture'
 import { authenticateStaffIam } from '../src/modules/staff-iam/http'
 import { adminIntegrationAccess } from '../src/lib/crm-integration-auth'
 import { GET as whoami } from '../src/api/admin/catalog-cli/whoami/route'
@@ -134,33 +134,27 @@ before(async () => {
 })
 after(() => pg.close())
 
-function setup(t: TestContext, active: { id: string; name: string }[] = [], catalog?: any) {
+function setup(t: TestContext, active: { id: string; name: string }[] = [], catalog = false) {
   const original = process.env
   process.env = { ...env }
   t.after(() => { process.env = original })
   const db = database(env.DATABASE_URL)
   t.mock.method(db, 'query', async (sql: string, params: any[]) => {
-    if (catalog) {
-      if (sql.includes("'inventory_items',ARRAY")) {
-        const filters = { [sql.includes('p.handle=ANY') ? 'handle' : 'id']: params[0] }
-        return { rows: catalog.query.graph({entity:'product', filters}).data }
-      }
-      if (sql.includes('FROM price p')) {
-        return { rows: catalog.pricing.calculatePrices({id:params[0]})
-          .filter(p => p.calculated_amount != null)
-          .map(p => ({price_set_id:p.id, id:p.id, amount:p.calculated_amount, currency_code:'usd'})) }
-      }
-      if (sql.includes('FROM store s')) return { rows: [{ id: 'loc', name: 'Warehouse' }] }
-      if (sql.startsWith('SELECT id,name,handle,parent_category_id')) return { rows: catalog.product.listProductCategories() }
-      if (sql.startsWith('SELECT id,value FROM product_tag')) return { rows: catalog.product.listProductTags() }
-      if (sql.startsWith('SELECT id,title,handle FROM product_collection')) return { rows: catalog.product.listProductCollections() }
-    }
+    if (catalog) return pg.query(sql,params)
     if (sql.includes('FROM sales_channel')) return { rows: active }
     if (sql.includes('FROM region ')) return { rows: [{ id: 'reg', currency_code: 'usd' }] }
     if (sql.includes('high_custom') && !sql.includes('d4u_high_custom_pin_')) return { rows: [] }
     return pg.query(sql, params)
   })
-  t.mock.method(db, 'connect', async () => ({ query: pg.query.bind(pg), release() {} }))
+  // PGlite has one physical session. Queue checkouts like a max=1 pool.
+  let pending = Promise.resolve()
+  t.mock.method(db, 'connect', async () => {
+    const previous = pending
+    let release!: () => void
+    pending = new Promise<void>(done=>{release=done})
+    await previous
+    return {query: pg.query.bind(pg),release}
+  })
 }
 
 function response() {
@@ -399,106 +393,35 @@ for (const kind of ['image','video']) test(kind + ' signed 300s PUT, actor bindi
   assert.equal(copies, 1)
 })
 
-function catalog(t: TestContext) {
+async function catalog(t: TestContext) {
   t.mock.method(globalThis,'fetch',async()=>new Response(null,{status:404}))
-  const products: any[] = [], lists: any[] = [], logs: string[] = []
-  const specs = new Map(), levels = new Map(), prices = new Map()
-  const channel = { id: 'sc_1', name: '365D4U Storefront' }
-  const active = [channel]
-  function update(id: string, data: any) {
-    const p = products.find(row => row.id === id)
-    const metadata = { ...p.metadata, ...data.metadata }
-    Object.assign(p, data, { metadata })
-  }
-  function addVariant(v: any) {
-    prices.set(v.sku, v.prices[0].amount)
-    return { ...v, id: 'variant_' + v.sku, price_set: { id: v.sku },
-      inventory_items: [{ inventory_item_id: v.sku, required_quantity: 1 }] }
-  }
-  function workflow(name: keyof typeof flows, run: (input: any) => any) {
-    t.mock.method(flows, name, () => ({ run: async ({ input }: any) => ({ result: run(input) }) }))
-  }
-  workflow('createProductsWorkflow', ({ products: [input] }) => {
-    const item = { images: [], ...input, id: 'prod_' + input.handle, variants: input.variants.map(addVariant),
-      options: input.options.map((o: any) => ({ ...o, id: o.title, values: o.values.map((value: string) => ({ value })) })) }
-    products.push(item)
-    return [item]
-  })
-  workflow('updateProductsWorkflow', ({ products: [input] }) => update(input.id, input))
-  workflow('updateProductVariantsWorkflow', ({ product_variants }) => {
-    for (const v of product_variants) Object.assign(products.flatMap(p => p.variants).find(row => row.id === v.id), v)
-  })
-  workflow('createProductVariantsWorkflow', ({ product_variants }) => {
-    for (const v of product_variants) products.find(p => p.id === v.product_id).variants.push(addVariant(v))
-  })
-  for (const name of ['createInventoryLevelsWorkflow','updateInventoryLevelsWorkflow'] as const)
-    workflow(name, ({ updates, inventory_levels }) => {
-      for (const level of updates || inventory_levels) {
-        assert.equal(level.location_id, 'loc')
-        assert.equal(levels.has(level.inventory_item_id), Boolean(updates))
-        levels.set(level.inventory_item_id, level)
-      }
-    })
-  const locks = new Map<string, Promise<unknown>>()
-  const services: any = {
-    locking: { execute(key: string, job: () => Promise<unknown>) {
-      const done = (locks.get(key) ?? Promise.resolve()).then(job, job)
-      locks.set(key, done)
-      return done
-    } },
-    query: { graph: ({ entity, filters }: any) => {
-      assert.equal(entity, 'product')
-      const data = structuredClone(products.filter(p => filters.handle?.includes(p.handle) || filters.id?.includes(p.id)))
-      // The native graph expands the write-side option dictionary into value rows.
-      for (const p of data) for (const v of p.variants)
-        v.options = Object.entries(v.options).map(([option_id, value]) => ({ option_id, value }))
-      return { data }
-    } },
-    logger: { info: (value: string) => logs.push(value) },
-    product: {
-      listProductCategories: () => ['rings','high-custom'].map(handle => ({ id: 'cat_' + handle, handle, name: handle, parent_category_id: 'parent' })),
-      listProductTags: () => [{ id: 'gold', value: 'Gold' }],
-      listProductCollections: () => [{ id: 'col', handle: 'aurora', title: 'Aurora' }],
-      updateProducts: update,
-    },
-    customization: {
-      upsertProductSpec: (spec: any) => specs.set(spec.product_id, spec),
-      listProductSpecsByProductIds: () => specs,
-    },
-    fulfillment: { listShippingProfiles: () => [{ id: 'shipping' }] },
-    inventory: { listInventoryLevels: () => Array.from(levels.values()) },
-    pricing: {
-      addPrices: (data: any[]) => data.forEach(p => prices.set(p.priceSetId, p.prices[0].amount)),
-      listPriceLists: () => lists, createPriceLists: ([list]: any[]) => { lists.push({ ...list, id: 'pl' }); return lists },
-      updatePriceLists: ([list]: any[]) => Object.assign(lists[0], list),
-      addPriceListPrices: ([list]: any[]) => { lists[0].prices = list.prices },
-      removePrices: () => { lists[0].prices = [] },
-      calculatePrices: ({ id }: any) => id.map((key: string) => ({ id: key,
-        calculated_amount: lists.find(l => l.status === 'active')?.prices.find((p: any) => p.price_set_id === key)?.amount ?? prices.get(key) })),
-    },
-  }
-  // The write workflows in this fixture modify in-memory products. Keep the PG
-  // readers on the same fixture data; the SQL itself runs in step5a1.
-  setup(t, active, services)
-  const scope = { resolve: (key: string) => services[key] }
-  return { scope, products, lists, levels, prices, specs, logs, active,
-    push: (data: unknown) => call('products/upsert', data, scope), live: (data: unknown) => call('products/publish', data, scope) }
+  const logs:string[] = []
+  t.mock.method(console,'info',(line:string)=>logs.push(line))
+  setup(t,[],true)
+  await pg.exec(catalogWriteSchema)
+  t.after(async()=>{ await pg.exec('RESET search_path; DROP SCHEMA cli CASCADE') })
+  return { logs, scope:{}, push:(data:unknown)=>call('products/upsert',data), live:(data:unknown)=>call('products/publish',data) }
 }
 
+async function rows(sql:string) {
+  return (await pg.query<any>(sql)).rows
+}
+const product = async () => (await rows('SELECT * FROM product ORDER BY created_at'))[0]
+
 test('taxonomy includes hierarchy, store warehouse and only the active named channel', async t => {
-  const { scope, active } = catalog(t)
+  const { scope } = await catalog(t)
   const { data } = await call('taxonomy', {}, scope)
-  assert.equal(data.categories[0].parent_category_id, 'parent')
+  assert.equal(data.categories.find((c:any)=>c.handle==='rings').parent_category_id, 'parent')
   assert.equal(data.tags[0].value, 'Gold')
   assert.equal(data.collections[0].handle, 'aurora')
   assert.equal(data.default_location.id, 'loc')
-  assert.deepEqual(data.sales_channel, active[0])
-  active.length = 0
+  assert.deepEqual(data.sales_channel, {id:'sc_1',name:'365D4U Storefront'})
+  await pg.exec('UPDATE sales_channel SET is_disabled=true')
   assert.equal((await call('taxonomy', {}, scope)).code, 400)
 })
 
 test('standard upsert preserves SKU ids, sale list, draft/live status and default-location stock', async t => {
-  const { push, live, products, lists, levels, prices, logs, scope } = catalog(t)
+  const { push, live, logs, scope } = await catalog(t)
   assert.equal((await push({ ...ring, status: 'published' })).code, 400)
   assert.equal((await push({ ...ring, categories: ['missing'] })).code, 400)
   const first = (await push({...ring,image_width:300,image_height:600,cover_video_width:720,cover_video_height:1280,
@@ -509,18 +432,21 @@ test('standard upsert preserves SKU ids, sale list, draft/live status and defaul
   assert.equal(first.variant_count, 2)
   assert.equal(first.image_count, 2)
   assert.ok(first.has_cover_video && first.has_detail_video)
-  const p = products[0]
+  const p = await product()
   assert.deepEqual([p.metadata.image_width,p.metadata.image_height,p.metadata.catalog_cover_video_width,p.metadata.catalog_cover_video_height,
     p.metadata.legacy.video_width,p.metadata.legacy.video_height],[300,600,720,1280,1920,1080])
   assert.equal(p.metadata.legacy.gallery_images[0].width,300)
   assert.equal(p.metadata.legacy.fresh_drops_weight, 12)
-  assert.deepEqual(p.category_ids, ['cat_rings'])
-  assert.deepEqual(p.tag_ids, ['gold'])
+  assert.deepEqual((await rows('SELECT product_category_id FROM product_category_product')).map(r=>r.product_category_id), ['cat_rings'])
+  assert.deepEqual((await rows('SELECT product_tag_id FROM product_tags')).map(r=>r.product_tag_id), ['gold'])
   assert.equal(p.collection_id, 'col')
-  assert.equal(p.metadata.legacy.sale_price_list_id, 'pl')
-  assert.equal(prices.get('AUR-YG-6'), 299)
-  assert.equal(lists[0].prices[0].amount, 249)
-  p.sales_channels.push({ id: 'unrelated' })
+  const list = (await rows('SELECT id FROM price_list'))[0]
+  assert.equal(p.metadata.legacy.sale_price_list_id, list.id)
+  const amounts = await rows(`SELECT amount::float,price_list_id FROM price JOIN product_variant_price_set ps USING(price_set_id)
+    JOIN product_variant v ON v.id=ps.variant_id WHERE v.sku='AUR-YG-6'`)
+  assert.equal(amounts.find(r=>!r.price_list_id).amount, 299)
+  assert.equal(amounts.find(r=>r.price_list_id===list.id).amount, 249)
+  await pg.query("INSERT INTO product_sales_channel VALUES ('other',$1,'unrelated')",[p.id])
   const change = structuredClone(ring)
   change.variants[0].stocked_quantity = 4
   change.variants[0].sale_price_usd = 245
@@ -528,24 +454,24 @@ test('standard upsert preserves SKU ids, sale list, draft/live status and defaul
   assert.equal(edited.product_id, first.product_id)
   assert.equal(edited.action, 'updated')
   assert.equal(edited.status, 'draft')
-  assert.deepEqual(p.sales_channels, [{ id: 'sc_1' }, { id: 'unrelated' }])
-  assert.equal(products.length, 1)
-  assert.equal(lists.length, 1)
-  assert.equal(levels.get('AUR-YG-6').stocked_quantity, 4)
+  assert.deepEqual(await rows('SELECT sales_channel_id AS id FROM product_sales_channel ORDER BY id'), [{ id: 'sc_1' }, { id: 'unrelated' }])
+  assert.equal((await rows('SELECT id FROM product')).length, 1)
+  assert.equal((await rows('SELECT id FROM price_list')).length, 1)
+  assert.equal((await rows("SELECT stocked_quantity::int AS n FROM inventory_level l JOIN inventory_item i ON i.id=l.inventory_item_id WHERE i.sku='AUR-YG-6' AND location_id='loc'"))[0].n, 4)
   assert.equal((await live({ handles: [p.handle], confirm:true })).code, 403)
   await grant(['products','products-publish'])
   t.after(() => grant(['products']))
   assert.equal((await live({ handles: [p.handle] })).code, 400)
-  assert.equal(p.status, 'draft')
+  assert.equal((await product()).status, 'draft')
   const result = (await live({ handles: [p.handle], product_ids: [p.id], confirm: true })).data
   assert.equal(result.published.length, 1)
   assert.equal(result.published[0].storefront_url, 'https://www.365d4u.com/product/' + ring.handle)
   assert.equal((await push(change)).data.status, 'published')
-  assert.equal(p.metadata.cli_audit.last_published_by, 'alice')
-  assert.ok(p.metadata.cli_audit.last_pushed_at)
+  assert.equal((await product()).metadata.cli_audit.last_published_by, 'alice')
+  assert.ok((await product()).metadata.cli_audit.last_pushed_at)
   await grant(['products'])
   assert.equal((await push({ ...change, status:'draft' })).code, 403)
-  assert.equal(p.status, 'published')
+  assert.equal((await product()).status, 'published')
   await grant(['products','products-publish'])
   assert.equal((await push({ ...change, status: 'draft' })).data.status, 'draft')
   const summary = (await call('products/status', { handles: p.handle + ',absent' }, scope)).data
@@ -555,40 +481,39 @@ test('standard upsert preserves SKU ids, sale list, draft/live status and defaul
     assert.equal(detail.id, p.id)
     assert.equal(detail.price_usd, 245)
     assert.deepEqual([detail.image_width,detail.cover_video_width,detail.detail_video_width,detail.video_width],[300,720,1920,1920])
-    assert.equal(detail.variants.length, p.variants.length)
+    assert.equal(detail.variants.length, 2)
     assert.ok(detail.variants.some((v: any) => v.price_usd === 245))
     assert.ok(!JSON.stringify(detail).includes('cli_audit'))
   }
   assert.equal((await call('products/status', { lookup: 'absent' }, scope)).code, 404)
   assert.equal(summary.products[0].price_usd, 245)
   assert.equal(summary.products[0].status, 'draft')
-  assert.equal(p.metadata.cli_audit.actor_id, 'alice')
-  assert.equal(p.metadata.cli_audit.actor_name, 'Alice')
+  assert.equal((await product()).metadata.cli_audit.actor_id, 'alice')
+  assert.equal((await product()).metadata.cli_audit.actor_name, 'Alice')
   assert.equal(JSON.parse(logs[0]).actor_id, 'alice')
   assert.equal(JSON.parse(logs[0]).actor_name, 'Alice')
   assert.ok(!logs.join('').includes(one))
 })
 
 test('concurrent retries create once, preserve consumed quota and disable exhausted sales', async t => {
-  const { push, products, lists } = catalog(t)
+  const { push } = await catalog(t)
   const results = await Promise.all([push(ring), push(ring)])
   assert.deepEqual(results.map(r => r.data.action), ['created', 'updated'])
-  assert.equal(products.length, 1)
-  assert.equal(lists.length, 1)
-  const p = products[0]
-  Object.assign(p.metadata.legacy.seckill, { total: 3, sold: 5 })
+  assert.equal((await rows('SELECT id FROM product')).length, 1)
+  assert.equal((await rows('SELECT id FROM price_list')).length, 1)
+  await pg.exec(`UPDATE product SET metadata=jsonb_set(metadata,'{legacy,seckill,sold}','5')`)
   await push(ring)
-  assert.equal(p.metadata.legacy.seckill.total, 3)
-  Object.assign(p.metadata.legacy.seckill, { total: 0, sold: 8, enabled: false })
+  assert.equal((await product()).metadata.legacy.seckill.total, 3)
+  await pg.exec(`UPDATE product SET metadata=jsonb_set(metadata,'{legacy,seckill,sold}','8')`)
   assert.equal((await push(ring)).data.price_usd, 299)
-  assert.equal(lists[0].status, 'draft')
-  assert.equal(p.metadata.legacy.seckill.total, 0)
+  assert.equal((await rows('SELECT status FROM price_list'))[0].status, 'draft')
+  assert.equal((await product()).metadata.legacy.seckill.total, 0)
 })
 
 test('quote upserts a normalized specification with no fake price or retail variant', async t => {
   await grant(['products','products-publish'])
   t.after(() => grant(['products']))
-  const { push, live, products, specs, prices } = catalog(t)
+  const { push, live } = await catalog(t)
   const created = (await push(pendant)).data
   const result = (await push({ ...pendant, deposit_cents: 15000 })).data
   assert.equal(created.product_id, result.product_id)
@@ -596,11 +521,13 @@ test('quote upserts a normalized specification with no fake price or retail vari
   assert.equal(result.status, 'draft')
   assert.equal(result.deposit_cents, 15000)
   assert.equal(result.price_usd, null)
-  assert.equal(products.length, 1)
-  assert.equal(specs.size, 1)
-  assert.equal(prices.size, 0)
-  assert.equal(specs.get(result.product_id).self_serve_deposit_enabled, true)
-  assert.equal(specs.get(result.product_id).estimated_total_max_cents, 120000)
+  assert.equal((await rows('SELECT id FROM product')).length, 1)
+  const specs = await rows('SELECT * FROM d4u_custom_product_spec')
+  assert.equal(specs.length, 1)
+  assert.equal(specs[0].product_id,result.product_id)
+  assert.equal((await rows('SELECT id FROM price')).length, 0)
+  assert.equal(specs[0].self_serve_deposit_enabled, true)
+  assert.equal(specs[0].estimated_total_max_cents, 120000)
   const item = (await live({ product_ids: [result.product_id], confirm: true })).data.published[0]
   assert.equal(item.status, 'published')
 })
@@ -608,26 +535,23 @@ test('quote upserts a normalized specification with no fake price or retail vari
 test('publish returns per-item failures for missing title/media/price/spec or unknown handle', async t => {
   await grant(['products','products-publish'])
   t.after(() => grant(['products']))
-  const { push, live, products, specs, prices } = catalog(t)
+  const { push, live } = await catalog(t)
   await push(ring)
   await push(pendant)
-  const [p,q] = products
+  const [p,q] = await rows('SELECT * FROM product ORDER BY created_at')
   const request = { handles: [p.handle, q.handle, 'absent'], confirm: true }
-  p.title = ' '
-  specs.clear()
+  await pg.query("UPDATE product SET title=' ' WHERE id=$1",[p.id])
+  await pg.exec('DELETE FROM d4u_custom_product_spec')
   const failed = (await live(request)).data.failed
   assert.equal(failed.length, 3)
   assert.match(JSON.stringify(failed), /specification/)
   assert.match(JSON.stringify(failed), /title/)
-  p.title = 'Ring'
-  p.images = []
-  p.thumbnail = null
+  await pg.exec("UPDATE product SET title='Ring',thumbnail=NULL; DELETE FROM image")
   assert.match(JSON.stringify((await live(request)).data.failed), /image/)
-  p.thumbnail = ring.images[0]
-  prices.clear()
-  p.variants = []
+  await pg.query('UPDATE product SET thumbnail=$1',[ring.images[0]])
+  await pg.exec('DELETE FROM price; DELETE FROM product_variant')
   assert.match(JSON.stringify((await live(request)).data.failed), /USD/)
-  assert.ok(products.every(product => product.status === 'draft'))
+  assert.ok((await rows('SELECT status FROM product')).every(product => product.status === 'draft'))
 })
 
 async function grant(permissions: string[], admin = false) {
@@ -911,8 +835,7 @@ async function productTables(t: TestContext) {
 }
 
 test('content-read role allows only the eight CLI reads with d4u 0.13.0', async t => {
-  const { scope } = catalog(t)
-  await productTables(t)
+  const { scope } = await catalog(t)
   await grant([])
   t.after(async () => {
     await pg.exec(`
@@ -964,7 +887,7 @@ test('product list filters before pagination, orders ties, and keeps the total o
 })
 
 test('catalog upsert clears dimensions on replacement or removal, and preserves the unchanged slots',async t=>{
-  const {push,products} = catalog(t)
+  const {push} = await catalog(t)
   const sized = {...ring,image_width:400,image_height:800,cover_video_width:640,cover_video_height:360,
     video_width:480,video_height:720}
   assert.equal((await push(sized)).code,200)
@@ -972,7 +895,7 @@ test('catalog upsert clears dimensions on replacement or removal, and preserves 
   assert.deepEqual([result.cover_video_width,result.video_width,result.image_width],[null,480,400])
   const cleared = await push({...ring,video:null,catalog_cover_video:null,images:[],thumbnail:null})
   assert.equal(cleared.code,200)
-  const m = products[0].metadata
+  const m = (await product()).metadata
   assert.deepEqual([m.image_width,m.image_height,m.catalog_cover_video_width,m.catalog_cover_video_height,
     m.legacy.video_width,m.legacy.video_height],Array(6).fill(null))
   assert.deepEqual(m.legacy.gallery_images,[])

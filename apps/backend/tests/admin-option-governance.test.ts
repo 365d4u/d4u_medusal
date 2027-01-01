@@ -1,3 +1,4 @@
+import { planOptionSync, type syncProductOptionAndVariants } from '../src/lib/admin-product-options'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
@@ -382,34 +383,18 @@ test('cross-product many-to-one merge preview & apply syncs variant titles by sl
   ])
 
   const deps = {
-    products: {
-      async retrieveProduct(id: string) {
-        return productStore.get(id)
-      },
-    },
-    scope: {} as any,
+    candidates: async (ids:string[]) => ids.map(id=>productStore.get(id)!),
     findCandidateProductIds: async () => ['prod_ok_1', 'prod_conflict_2', 'prod_shared_3'],
     readLibrary: () => readOptionLibrary(mem.client as any),
     libraryPersistence: { withLock: mem.withLock, upsert: mem.upsert, audit: mem.audit },
     withMergeLock: async <T>(work: () => Promise<T>) => work(),
     auditMerge: async () => {},
-    flows: {
-      createAndLinkProductOptionsToProductWorkflow: (() => ({
-        async run() {
-          return { result: [] }
-        },
-      })) as any,
-      updateProductVariantsWorkflow: (() => ({
-        async run({ input }: any) {
-          updatedVariantPayloads.push(input)
-          return { result: [] }
-        },
-      })) as any,
-      updateProductOptionsWorkflow: (() => ({
-        async run() {
-          return { result: [] }
-        },
-      })) as any,
+    async sync(params: Parameters<typeof syncProductOptionAndVariants>[0]) {
+      const product = productStore.get(params.productId)!
+      params.verify?.(product)
+      const {change,...summary} = planOptionSync(product,params)
+      updatedVariantPayloads.push(change.variants)
+      return {product,...summary}
     },
   }
 
@@ -479,17 +464,9 @@ test('cross-product many-to-one merge preview & apply syncs variant titles by sl
   assert.ok(applied.library_revision)
 
   assert.equal(updatedVariantPayloads.length, 1)
-  assert.deepEqual(updatedVariantPayloads[0].product_variants, [
-    {
-      id: 'var_18',
-      options: { Material: 'Brass Moissanite', Length: '18 inch' },
-      title: 'Brass Moissanite / 18 inch',
-    },
-    {
-      id: 'var_20',
-      options: { Material: 'Brass Moissanite', Length: '20 inch' },
-      title: 'Brass Moissanite / 20 inch',
-    },
+  assert.deepEqual(updatedVariantPayloads[0], [
+    {variantId:'var_18',value:'Brass Moissanite',nextVariantTitle:'Brass Moissanite / 18 inch'},
+    {variantId:'var_20',value:'Brass Moissanite',nextVariantTitle:'Brass Moissanite / 20 inch'},
   ])
 
   const storedLib = await readOptionLibrary(mem.client as any)

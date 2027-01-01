@@ -757,8 +757,8 @@ test('Step 2B-2 static architecture guards, manifest precision, fallback files, 
   assert.equal(countEndpoints(STEP2B1_FASTIFY_ROUTES), 71)
   assert.equal(STEP2B2_FASTIFY_ROUTES.length, 113)
   assert.equal(countEndpoints(STEP2B2_FASTIFY_ROUTES), 122)
-  assert.equal(FASTIFY_COPROCESS_ROUTES.length, 287)
-  assert.equal(countEndpoints(FASTIFY_COPROCESS_ROUTES), 310)
+  assert.equal(FASTIFY_COPROCESS_ROUTES.length, 291)
+  assert.equal(countEndpoints(FASTIFY_COPROCESS_ROUTES), 314)
 
   // Every migrated Step 2B-2 route must retain its Express src/api/**/route.ts fallback intact.
   const toFallbackRouteFile = (pattern: string) => {
@@ -810,8 +810,6 @@ test('Step 2B-2 static architecture guards, manifest precision, fallback files, 
     ['POST', '/store/tracking/attribution'],
     ['POST', '/admin/catalog-cli/tracking/events/evt_123/replay'],
     // Excluded Medusa commerce/pay catalog-cli subdomains
-    ['POST', '/admin/catalog-cli/products/upsert'],
-    ['POST', '/admin/catalog-cli/products/publish'],
     ['GET', '/admin/catalog-cli/pay/invoices'],
     ['POST', '/admin/catalog-cli/pay/invoices'],
     ['POST', '/admin/catalog-cli/pay/invoices/1001/void'],
@@ -1630,7 +1628,6 @@ test('real http.Server Step 2B-2 coprocess: unified-orders, order-media, marketi
     // Excluded commerce/pay & req.scope CLI routes pass through untouched to Express!
     const expressBefore = expressReceived.length
     for (const [method, url] of [
-      ['POST', '/admin/catalog-cli/products/upsert'],
       ['GET', '/admin/catalog-cli/pay/invoices'],
       ['POST', '/admin/catalog-cli/tracking/events/evt_1/replay'],
     ] as const) {
@@ -1641,7 +1638,7 @@ test('real http.Server Step 2B-2 coprocess: unified-orders, order-media, marketi
       assert.equal(r.status, 200)
       assert.equal(((await r.json()) as any).handled_by, 'express')
     }
-    assert.equal(expressReceived.length, expressBefore + 3)
+    assert.equal(expressReceived.length, expressBefore + 2)
   }
 
   // =========================================================================

@@ -51,7 +51,7 @@ function bannersView(page: unknown) {
 
 /**
  * Isolated top-level Fastify plugin for pure-PG `/admin/catalog-cli/*` content & ops
- * subdomains, including Step 5A catalog reads and content writes:
+ * subdomains, including Step 5A catalog reads, product publication and content writes:
  * - `banners/*` (3 entries / 4 endpoints, incl. `banners/media/{prepare,complete}`)
  * - `stories/*` (11 entries / 12 endpoints)
  * - `high-custom-pins/*` (10 entries / 11 endpoints)
@@ -68,7 +68,7 @@ function bannersView(page: unknown) {
  * - Root `crmIntegrationAccess` blocks `X-D4U-Integration-Key`.
  * - Plugin `preHandler` runs `[requireCliStaffAuth, catalogAccess]` after body parsing
  *   so body-aware RBAC (e.g. `stories/:placement/prepend` with `publish: true`) works 1:1.
- * - Product upsert, product publish and pay remain on Express.
+ * - Pay routes remain on Express.
  */
 export async function registerCatalogCliRoutes(app: FastifyInstance): Promise<void> {
   app.addHook('preHandler', async (request, reply) => {
@@ -115,6 +115,8 @@ export async function registerCatalogCliRoutes(app: FastifyInstance): Promise<vo
     ['media/complete', catalogRoute('complete'), MEDIA_BODY_LIMIT],
     ['media/prepare', catalogRoute('prepare'), MEDIA_BODY_LIMIT],
     ['tracking/feeds/refresh', refresh, 100 * 1024],
+    ['products/upsert', catalogRoute('upsert'), 100 * 1024],
+    ['products/publish', catalogRoute('publish'), 100 * 1024],
     ['categories/:handle/publish', categoryRoute('publish'), CATEGORY_BODY_LIMIT],
     ['categories/:handle/reset', categoryRoute('reset'), CATEGORY_BODY_LIMIT],
     ['categories/:handle/rollback', categoryRoute('rollback'), CATEGORY_BODY_LIMIT],

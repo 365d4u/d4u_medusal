@@ -1,4 +1,4 @@
-import type { Pool } from 'pg'
+import type { Connection } from '../../modules/customization/store'
 
 type Context = { currency_code: string; quantity?: number; region_id?: string; [key: string]: unknown }
 type Price = {
@@ -83,7 +83,7 @@ function metadata(p?: Price) {
 }
 
 // Amounts are currency units. Customization deposits in cents never enter this calculation.
-export async function calculatePricesPg(db: Pick<Pool, 'query'>, priceSetIds: string[], context: Context) {
+export async function calculatePricesPg(db: Connection, priceSetIds: string[], context: Context) {
   const { currency_code, quantity, ...rules } = context
   if (!currency_code) throw new Error('Currency code required')
   if (!priceSetIds.length) return []

@@ -1,4 +1,4 @@
-import type { Pool } from 'pg'
+import type { Connection } from '../../modules/customization/store'
 
 export interface CatalogProduct {
   id: string
@@ -20,9 +20,9 @@ export interface CatalogProduct {
 
 // Only values assigned to this product may appear on a shared option. This
 // pivot is also populated for exclusive options by the native product module.
-const options = (preview = false) => `ARRAY(
-  SELECT jsonb_build_object('id',o.id,'title',o.title,'is_exclusive',o.is_exclusive,'values',ARRAY(
-    SELECT jsonb_build_object(${preview ? "'id',val.id," : ''}'value',val.value)
+const options = (preview = false, full = false) => `ARRAY(
+  SELECT ${full ? 'to_jsonb(o) ||' : ''} jsonb_build_object('id',o.id,'title',o.title,'is_exclusive',o.is_exclusive,'values',ARRAY(
+    SELECT ${full ? 'to_jsonb(val) ||' : ''} jsonb_build_object(${preview ? "'id',val.id," : ''}'value',val.value)
     FROM product_product_option_value link
     JOIN product_option_value val ON val.id=link.product_option_value_id AND val.deleted_at IS NULL
     WHERE link.product_product_option_id=po.id AND link.deleted_at IS NULL AND val.option_id=o.id
@@ -31,8 +31,8 @@ const options = (preview = false) => `ARRAY(
   WHERE po.product_id=p.id AND po.deleted_at IS NULL ORDER BY po.created_at,po.id
 ) AS options`
 
-const variantOptions = (preview = false) => `ARRAY(
-  SELECT jsonb_build_object('value',val.value,'option_id',val.option_id
+const variantOptions = (preview = false, full = false) => `ARRAY(
+  SELECT ${full ? 'to_jsonb(val) ||' : ''} jsonb_build_object('value',val.value,'option_id',val.option_id
     ${preview ? `, 'id',val.id,'option',jsonb_build_object('id',o.id,'title',o.title)` : ''})
   FROM product_variant_option vo
   JOIN product_option_value val ON val.id=vo.option_value_id AND val.deleted_at IS NULL
@@ -43,7 +43,7 @@ const variantOptions = (preview = false) => `ARRAY(
 // Native product relations use ID order, independently of the storefront variant rank.
 const variantFields = `'id',v.id,'title',v.title,'sku',v.sku,'metadata',v.metadata`
 
-export async function catalogProductsPg(db: Pool, filters: {id: string[]} | {handle: string[]}, detail: boolean) {
+export async function catalogProductsPg(db: Connection, filters: {id: string[]} | {handle: string[]}, detail: boolean) {
   const byId = 'id' in filters
   const keys = byId ? filters.id : filters.handle
   if (!keys.length) return []
@@ -71,7 +71,7 @@ export async function catalogProductsPg(db: Pool, filters: {id: string[]} | {han
   return rows
 }
 
-export async function legacyProductsPg(db: Pool) {
+export async function legacyProductsPg(db: Connection) {
   const { rows } = await db.query<{
     id: string; title: string; handle: string; thumbnail: string | null; description: string | null
     metadata: CatalogProduct['metadata']; variants: CatalogProduct['variants']
@@ -83,7 +83,7 @@ export async function legacyProductsPg(db: Pool) {
   return rows
 }
 
-export async function optionPagePg(db: Pool, skip: number, take: number) {
+export async function optionPagePg(db: Connection, skip: number, take: number) {
   const { rows } = await db.query<Pick<CatalogProduct, 'id'|'handle'|'metadata'|'options'> & {total: number}>(`
     SELECT p.id,p.handle,p.metadata,count(*) OVER()::int AS total,${options()}
     FROM product p WHERE p.deleted_at IS NULL ORDER BY p.id LIMIT $1 OFFSET $2`, [take,skip])
@@ -101,11 +101,11 @@ export type MergeProduct = Pick<CatalogProduct,'id'|'handle'|'title'|'metadata'>
   }[] | null
 }
 
-export async function mergeCandidatesPg(db: Pool, ids: string[]) {
+export async function mergeCandidatesPg(db: Connection, ids: string[], full = false) {
   if (!ids.length) return []
   const { rows } = await db.query<MergeProduct>(`
-    SELECT p.id,p.handle,p.title,p.metadata,${options(true)},
-      ARRAY(SELECT jsonb_build_object(${variantFields},'options',${variantOptions(true)})
+    SELECT ${full ? 'p.*' : 'p.id,p.handle,p.title,p.metadata'},${options(true,full)},
+      ARRAY(SELECT ${full ? 'to_jsonb(v) ||' : ''} jsonb_build_object(${variantFields},'options',${variantOptions(true,full)})
         FROM product_variant v WHERE v.product_id=p.id AND v.deleted_at IS NULL ORDER BY v.id) AS variants
     FROM product p WHERE p.id=ANY($1::text[]) AND p.deleted_at IS NULL ORDER BY p.id`, [ids])
   return rows

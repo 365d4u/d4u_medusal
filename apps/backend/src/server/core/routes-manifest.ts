@@ -394,9 +394,16 @@ export const STEP5A2A_FASTIFY_ROUTES: readonly FastifyRouteEntry[] = [
   { pattern: '/admin/products/:id/status', methods: ['POST'], corsScope: 'admin' },
 ] as const
 
+export const STEP5A2B_FASTIFY_ROUTES: readonly FastifyRouteEntry[] = [
+  { pattern: '/admin/catalog-cli/products/upsert', methods: ['POST'], corsScope: 'admin' },
+  { pattern: '/admin/catalog-cli/products/publish', methods: ['POST'], corsScope: 'admin' },
+  { pattern: '/admin/products/:id/options/:optionId/sync', methods: ['POST'], corsScope: 'admin' },
+  { pattern: '/admin/products/option-governance/merge/apply', methods: ['POST'], corsScope: 'admin' },
+] as const
+
 /**
  * Complete deterministic manifest of all routes owned by the Fastify coprocess
- * (Step 2A + Step 2B-1 + Step 2B-2 + Step 4B + Step 5A-1 + Step 5A-2A). Only requests matching an entry here (and matching an
+ * (Step 2A + Step 2B-1 + Step 2B-2 + Step 4B + Step 5A-1 + Step 5A-2A/B). Only requests matching an entry here (and matching an
  * allowed method or CORS preflight for an allowed method) are dispatched to Fastify;
  * every other request passes untouched to Medusa's Express stack.
  */
@@ -407,6 +414,7 @@ export const FASTIFY_COPROCESS_ROUTES: readonly FastifyRouteEntry[] = [
   ...STEP4B_FASTIFY_ROUTES,
   ...STEP5A1_FASTIFY_ROUTES,
   ...STEP5A2A_FASTIFY_ROUTES,
+  ...STEP5A2B_FASTIFY_ROUTES,
 ] as const
 
 interface CompiledRoute {

@@ -1,7 +1,8 @@
 import { sharedPool } from '../../db/pool'
 import { catalogProductsPg, type CatalogProduct } from '../catalog/pg-catalog-reads'
 import { calculatePricesPg } from '../catalog/pg-pricing'
-import { customizationService } from '../../modules/customization/service'
+import type { Connection } from '../../modules/customization/store'
+import { listProductSpecsByProductIds } from '../../modules/customization/product-specs'
 import {
   CATALOG_CLI_CHANNEL, storefrontProductVideoUrl, type CatalogCliStatusItem, type CatalogCliTaxonomyResponse, type CustomProductPricingSpec,
 } from '../../shared/contracts'
@@ -12,8 +13,6 @@ import { productQuoteContexts } from '../storefront-categories'
 import { pagination, type Query } from './content'
 import { quoteOnlyProduct, standardVariant } from '../storefront-pricing'
 
-type Scope = Parameters<typeof customizationService>[0]
-
 export function origins() {
   const env = process.env
   return {
@@ -23,7 +22,7 @@ export function origins() {
   }
 }
 
-export async function storefrontChannel(_scope?: Scope) {
+export async function storefrontChannel(_scope?: unknown) {
   const { rows } = await sharedPool().query<{id: string; name: string}>(`
     SELECT id,name FROM sales_channel WHERE name=$1 AND deleted_at IS NULL AND NOT is_disabled LIMIT 2`,
     [CATALOG_CLI_CHANNEL])
@@ -31,10 +30,10 @@ export async function storefrontChannel(_scope?: Scope) {
   return rows[0]
 }
 
-export async function taxonomy(scope?: Scope): Promise<CatalogCliTaxonomyResponse> {
+export async function taxonomy(): Promise<CatalogCliTaxonomyResponse> {
   const db = sharedPool()
   const [sales_channel, location, categories, tags, collections] = await Promise.all([
-    storefrontChannel(scope),
+    storefrontChannel(),
     db.query(`SELECT l.id,l.name FROM store s
       LEFT JOIN stock_location l ON l.id=s.default_location_id AND l.deleted_at IS NULL
       WHERE s.deleted_at IS NULL ORDER BY s.created_at,s.id LIMIT 1`),
@@ -61,11 +60,9 @@ export async function taxonomy(scope?: Scope): Promise<CatalogCliTaxonomyRespons
 
 export type { CatalogProduct } from '../catalog/pg-catalog-reads'
 
-export async function loadProducts(_scope: Scope, filters: { handle: string[] } | { id: string[] }, detail = false) {
+export async function loadProducts(filters: { handle: string[] } | { id: string[] }, detail = false) {
   return catalogProductsPg(sharedPool(), filters, detail)
 }
-
-export const customization = (scope: Scope) => customizationService(scope)
 
 export interface Snapshot {
   product: CatalogProduct
@@ -74,14 +71,13 @@ export interface Snapshot {
   item: CatalogCliStatusItem
 }
 
-export async function snapshots(scope: Scope, products: CatalogProduct[]): Promise<Snapshot[]> {
+export async function snapshots(products: CatalogProduct[], db: Connection = sharedPool()): Promise<Snapshot[]> {
   if (!products.length) return []
   const ids = products.map(p => p.id)
   const priceSets = products.flatMap(p => p.variants.flatMap(v => v.price_set ? [v.price_set.id] : []))
-  const db = sharedPool()
-  const [specs, contexts, region] = await Promise.all([
-    customization(scope).listProductSpecsByProductIds(ids), productQuoteContexts(db, ids), catalogRegion(db),
-  ])
+  const specs = await listProductSpecsByProductIds(db, ids)
+  const contexts = await productQuoteContexts(db, ids)
+  const region = await catalogRegion(db)
   const prices = await calculatePricesPg(db, priceSets, { currency_code: 'usd', ...(region && { region_id: region.id }) })
   const usd = new Map(prices.map(p => [p.id, Number(p.calculated_amount)]))
   const { storefront_origin, admin_origin } = origins()
@@ -110,11 +106,11 @@ export async function snapshots(scope: Scope, products: CatalogProduct[]): Promi
   })
 }
 
-export async function productDetail(scope: Scope, lookup: unknown) {
+export async function productDetail(lookup: unknown) {
   if (typeof lookup !== 'string' || !lookup.trim()) throw bad('Expected product ID or handle')
-  const byId = await loadProducts(scope, { id: [lookup] }, true)
-  const products = byId.length ? byId : await loadProducts(scope, { handle: [lookup] }, true)
-  const result = (await snapshots(scope, products))[0]
+  const byId = await loadProducts({ id: [lookup] }, true)
+  const products = byId.length ? byId : await loadProducts({ handle: [lookup] }, true)
+  const result = (await snapshots(products))[0]
   if (!result) return null
   const { product, item, variantPrices } = result
   const metadata = product.metadata

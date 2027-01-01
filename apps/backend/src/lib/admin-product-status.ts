@@ -38,7 +38,7 @@ async function storedProduct(id: string) {
 
 // Check the stored product before any delegated edit, including nested variant and option writes.
 // The status-only endpoint has its own locked check and audit.
-export async function safeCatalogWrite(req: MedusaRequest, canPublish: boolean) {
+export async function safeCatalogWrite(req: {originalUrl:string; body?:unknown}, canPublish: boolean) {
   const path = req.originalUrl.split('?')[0].replace(/\/+$/, '')
   if (!/^\/admin\/(?:products|product-options)(?:\/|$)/.test(path) || path.endsWith('/status')) return true
   if (/^\/admin\/products\/option-governance\/(?:library|merge\/(?:preview|apply))$/.test(path)) return true

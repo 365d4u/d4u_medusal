@@ -5,7 +5,8 @@ import { directImageUpload } from '../r2-media-upload'
 import { handleR2VideoUpload } from '../r2-video-upload'
 import { cliActor } from './auth'
 import { loadProducts, productDetail, productList, origins, snapshots, taxonomy } from './reads'
-import { publish, upsert } from './products'
+import { CatalogConflict, CatalogValidationError } from '../catalog/pg-product-writes'
+import { PublicationDenied, publish, upsert } from './products'
 import { reviews } from './reviews'
 import { daily } from './daily'
 
@@ -44,37 +45,39 @@ export function catalogRoute(action: 'list' | 'whoami' | 'taxonomy' | 'prepare' 
   return async (req: MedusaRequest, res: MedusaResponse) => {
     const actor = cliActor(req)
     if (!actor) return res.status(401).json({ message: 'Catalog authentication required' })
-    const { scope, body } = req
+    const { body } = req
     try {
       switch (action) {
         case 'whoami':
           return res.json({ ...actor, ...origins() })
         case 'taxonomy':
-          return res.json(await taxonomy(scope))
+          return res.json(await taxonomy())
         case 'prepare':
         case 'complete':
           return mediaUpload('catalog', action, actor.user_id, body, res)
         case 'upsert':
-          return res.json(await upsert(scope, actor, body))
+          return res.json(await upsert(actor, body))
         case 'publish':
-          return res.json(await publish(scope, actor, body))
+          return res.json(await publish(actor, body))
         case 'list':
           return res.json(await productList(req.query))
         case 'status': {
           if (req.query.lookup !== undefined) {
-            const product = await productDetail(scope, req.query.lookup)
+            const product = await productDetail(req.query.lookup)
             return product ? res.json({ product }) : res.status(404).json({ message: 'Product not found' })
           }
           if (typeof req.query.handles !== 'string') return res.status(400).json({ message: 'Specify handles' })
           const handle = req.query.handles.split(',').map(validateCatalogCliHandle)
-          const items = await snapshots(scope, await loadProducts(scope, { handle }))
+          const items = await snapshots(await loadProducts({ handle }))
           return res.json({ products: items.map(s => s.item), missing: handle.filter(h => !items.some(s => s.item.handle === h)) })
         }
       }
     } catch (error) {
-      if (error instanceof MedusaError && error.type === MedusaError.Types.FORBIDDEN)
+      if (error instanceof CatalogConflict || ['23505','21000'].includes((error as {code?:string})?.code ?? ''))
+        return res.status(409).json({ message: error instanceof CatalogConflict ? error.message : 'Conflicting catalog record' })
+      if (error instanceof PublicationDenied || (error instanceof MedusaError && error.type === MedusaError.Types.FORBIDDEN))
         return res.status(403).json({ message: error.message })
-      if (error instanceof ContractValidationError || (error instanceof MedusaError && error.type === MedusaError.Types.INVALID_DATA))
+      if (error instanceof CatalogValidationError || error instanceof ContractValidationError || (error instanceof MedusaError && error.type === MedusaError.Types.INVALID_DATA))
         return res.status(400).json({ message: error.message })
       throw error
     }

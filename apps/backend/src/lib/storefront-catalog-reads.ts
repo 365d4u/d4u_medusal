@@ -1,9 +1,10 @@
+import type { Connection } from '../modules/customization/store'
 import { publicProductSql } from './generic-custom-product'
 import type { Pool } from 'pg'
 import type { CatalogProductsQuery, CatalogRegion } from '../shared/contracts'
 import { highCustomTree } from './storefront-categories'
 
-export async function catalogRegion(db: Pool, id?: string) {
+export async function catalogRegion(db: Connection, id?: string) {
   const {rows:[region]} = await db.query<CatalogRegion>(`SELECT r.id,r.name,r.currency_code,ARRAY(
     SELECT jsonb_build_object('iso_2',c.iso_2,'display_name',c.display_name) FROM region_country c
     WHERE c.region_id=r.id AND c.deleted_at IS NULL ORDER BY c.iso_2

@@ -84,7 +84,7 @@ async function listen(t: TestContext) {
   return { flags, request }
 }
 
-async function fixture(t: TestContext, pgUrl?: string) {
+export function catalogTestEnv(t: TestContext) {
   const previous = process.env
   process.env = {
     PG_RAW_POOL_MAX:previous.PG_RAW_POOL_MAX,
@@ -95,6 +95,10 @@ async function fixture(t: TestContext, pgUrl?: string) {
     IAM_REDIRECT_URI:'https://backend.test/auth/staff/iam/callback', ANALYTICS_STOREFRONT_ORIGIN:'https://shop.test',
   }
   t.after(async () => { process.env=previous; await closeSharedPools() })
+}
+
+async function fixture(t: TestContext, pgUrl?: string) {
+  catalogTestEnv(t)
   const {pg,queries} = await catalogFixture(t,2,false,pgUrl)
   if (!pgUrl) t.mock.method(sharedPool(),'connect',async () => ({
     query: async (sql:string,args?:any[]) => {
@@ -138,6 +142,13 @@ async function fixture(t: TestContext, pgUrl?: string) {
       '{"reviews":[{"id":1,"product_id":"1","status":"approved","email":"hidden"},{"id":2,"parent_id":1,"product_id":"p1","status":"approved"},{"id":3,"product_id":"p1","status":"pending"}]}');
     INSERT INTO d4u_custom_product_spec (id,product_id,deposit_cents,estimated_total_min_cents,updated_by)
       VALUES ('s','p2',700,57500,'staff');`)
+  const headers = await catalogStaff(pg)
+  await pg.query(`INSERT INTO d4u_category_page_draft(id,category_id,category_handle,draft_json,created_by,updated_by,expires_at)
+    VALUES ('cpd_1','cat','rings',$1,'staff','staff',now()+interval '1 day')`,[defaultCategoryPage()])
+  return {...await listen(t),pg,queries,...headers,audit}
+}
+
+export async function catalogStaff(pg: { query(sql:string,args?:any[]):Promise<unknown>; exec(sql:string):Promise<unknown> }) {
   for (const Migration of [Migration20261214150000,Migration20261214210000,Migration20261216210000,
     Migration20261220180000,Migration20261223054800]) {
     const migration = new Migration(null!,null!)
@@ -153,8 +164,6 @@ async function fixture(t: TestContext, pgUrl?: string) {
     INSERT INTO d4u_staff_direct_grant VALUES ('feishu','app','staff',false,'{products,category-edit,landing-edit,tracking}');
     INSERT INTO d4u_staff_iam_binding(id,issuer,subject,user_id,upstream_provider,upstream_app_id,upstream_subject,display_name)
       VALUES ('staff','https://iam.test/auth','staff','staff','feishu','app','staff','Staff');`)
-  await pg.query(`INSERT INTO d4u_category_page_draft(id,category_id,category_handle,draft_json,created_by,updated_by,expires_at)
-    VALUES ('cpd_1','cat','rings',$1,'staff','staff',now()+interval '1 day')`,[defaultCategoryPage()])
   const cfg = iamConfig()
   const sid = randomToken()
   await pg.query(`INSERT INTO d4u_staff_iam_session
@@ -164,7 +173,7 @@ async function fixture(t: TestContext, pgUrl?: string) {
   const admin = {cookie:'d4u_staff_iam_sid='+sid,origin:cfg.appOrigin}
   const version = {'x-d4u-cli-version':'0.17.0'}
   const cli = {...version,authorization:'Bearer '+cliBearer(cfg,sid)}
-  return {...await listen(t),pg,queries,admin,version,cli,audit}
+  return {admin,version,cli}
 }
 
 export { apiMethods, concrete, files, fixture, listen, pricingSchema, src }

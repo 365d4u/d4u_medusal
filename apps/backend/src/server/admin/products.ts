@@ -1,4 +1,8 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
+import { POST as sync } from '../../api/admin/products/[id]/options/[optionId]/sync/route'
+import { POST as apply } from '../../api/admin/products/option-governance/merge/apply/route'
+import { canPublishProducts } from '../../lib/staff-access'
+import { safeCatalogWrite } from '../../lib/admin-product-status'
 import { POST as status } from '../../api/admin/products/[id]/status/route'
 import { PUT as library } from '../../api/admin/products/option-governance/library/route'
 import { issueCategory, issueLanding } from '../../lib/landing-preview'
@@ -73,6 +77,16 @@ export async function registerAdminProductsRoutes(app: FastifyInstance) {
   app.post('/admin/products/option-governance/merge/preview', { bodyLimit: 32 * 1024 }, async (request, reply) => {
     await runExpressHandler(preview, request, reply)
   })
+  app.post('/admin/products/:id/options/:optionId/sync', { bodyLimit: 64 * 1024 }, async (request, reply) => {
+    const req = getExpressRequest(request)
+    req.body = request.body
+    if (!await safeCatalogWrite(req, canPublishProducts(req.staff_grant))) {
+      return reply.code(403).send({type:'forbidden',message:'Protected product or field'})
+    }
+    return runExpressHandler(sync, request, reply)
+  })
+  app.post('/admin/products/option-governance/merge/apply', { bodyLimit: 32 * 1024 },
+    (request, reply) => runExpressHandler(apply, request, reply))
   app.post('/admin/category-preview/handoff', { bodyLimit: 2 * 1024 },
     (request, reply) => runExpressHandler(issueCategory, request, reply))
   app.post('/admin/landing-preview/handoff', { bodyLimit: 2 * 1024 },

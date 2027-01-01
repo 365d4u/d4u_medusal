@@ -1,5 +1,4 @@
 import type { AuthenticatedMedusaRequest, MedusaResponse } from '@medusajs/framework/http'
-import { Modules } from '@medusajs/framework/utils'
 import {
   ProductOptionAdminError,
   syncProductOptionAndVariants,
@@ -28,11 +27,9 @@ export async function POST(
 
   const productId = req.params.id
   const optionId = req.params.optionId
-  const products = req.scope.resolve(Modules.PRODUCT)
 
   try {
     const result = await syncProductOptionAndVariants(
-      { products, scope: req.scope },
       { productId, optionId, body: req.body }
     )
     return res.status(200).json(result)

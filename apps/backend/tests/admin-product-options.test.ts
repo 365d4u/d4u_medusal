@@ -10,7 +10,7 @@ import {
 import {
   listProductOptionSuggestions,
   ProductOptionAdminError,
-  syncProductOptionAndVariants,
+  planOptionSync,
 } from '../src/lib/admin-product-options'
 import { sharedPool } from '../src/db/pool'
 import { safeCatalogWrite } from '../src/lib/admin-product-status'
@@ -206,134 +206,30 @@ test('listProductOptionSuggestions aggregates store-wide options case-insensitiv
   assert.deepEqual(emptyRes, { title: '', suggestions: [] })
 })
 
-test('syncProductOptionAndVariants atomically adds target value, syncs all affected variants, removes old value, and renames title in strict order', async () => {
-  const calls: Array<{ step: string; input: any }> = []
-  let retrieveCount = 0
-  const initialProduct = makeFakeProduct()
-  const updatedProduct = makeFakeProduct({
-    options: [
-      {
-        id: 'opt_material',
-        title: 'Base Material',
-        is_exclusive: true,
-        values: [
-          { id: 'optval_brass_new', value: 'Brass Moissanite' },
-          { id: 'optval_rose', value: 'Rose Gold' },
-        ],
-      },
-      initialProduct.options[1],
-    ],
-  })
-
-  const fakeProducts = {
-    async retrieveProduct() {
-      retrieveCount += 1
-      return (retrieveCount === 1 ? initialProduct : updatedProduct) as any
+test('option plan updates only affected variants, removes unused values and renames the option', () => {
+  const res = planOptionSync(makeFakeProduct(), {
+    productId: 'prod_ring_01', optionId: 'opt_material',
+    body: {
+      title: 'Base Material', values: ['Brass Moissanite', 'Rose Gold'],
+      renames: [{ from: 'brassmoissanites', to: 'Brass Moissanite' }],
     },
-  }
-
-  const fakeFlows = {
-    createAndLinkProductOptionsToProductWorkflow: (() => ({
-      async run({ input }: any) {
-        calls.push({ step: 'option_values', input })
-        return { result: [] }
-      },
-    })) as any,
-    updateProductVariantsWorkflow: (() => ({
-      async run({ input }: any) {
-        calls.push({ step: 'update_variants', input })
-        return { result: [] }
-      },
-    })) as any,
-    updateProductOptionsWorkflow: (() => ({
-      async run({ input }: any) {
-        calls.push({ step: 'update_option_title', input })
-        return { result: [] }
-      },
-    })) as any,
-  }
-
-  const res = await syncProductOptionAndVariants(
-    { products: fakeProducts as any, scope: {} as any, flows: fakeFlows },
-    {
-      productId: 'prod_ring_01',
-      optionId: 'opt_material',
-      body: {
-        title: 'Base Material',
-        values: ['Brass Moissanite', 'Rose Gold'],
-        renames: [{ from: 'brassmoissanites', to: 'Brass Moissanite' }],
-      },
-    }
-  )
-
+  })
   assert.equal(res.updated_variant_count, 2)
   assert.deepEqual(res.applied_renames, [{ from: 'brassmoissanites', to: 'Brass Moissanite' }])
-  assert.equal(calls.length, 4)
-
-  // Step 1: Add new values first (target rename value + newly added value)
-  assert.equal(calls[0].step, 'option_values')
-  assert.deepEqual(calls[0].input, {
-    product_id: 'prod_ring_01',
-    update: [
-      {
-        product_option_id: 'opt_material',
-        add: [{ value: 'Brass Moissanite' }, { value: 'Rose Gold' }],
-      },
+  assert.deepEqual(res.change, {
+    productId: 'prod_ring_01', optionId: 'opt_material', title: 'Base Material', renameTitle: true,
+    values: ['Brass Moissanite','Rose Gold'], remove: ['optval_brass_old','optval_silver'],
+    variants: [
+      { variantId: 'variant_1', value: 'Brass Moissanite' },
+      { variantId: 'variant_2', value: 'Brass Moissanite' },
     ],
-  })
-
-  // Step 2: Update all referencing variants using current option title, preserving other options and touching NO prices
-  assert.equal(calls[1].step, 'update_variants')
-  assert.deepEqual(calls[1].input, {
-    product_variants: [
-      { id: 'variant_1', options: { Material: 'Brass Moissanite', Size: 'US 6' } },
-      { id: 'variant_2', options: { Material: 'Brass Moissanite', Size: 'US 7' } },
-    ],
-  })
-
-  // Step 3: Remove old renamed value AND unused deleted value (Silver)
-  assert.equal(calls[2].step, 'option_values')
-  assert.deepEqual(calls[2].input, {
-    product_id: 'prod_ring_01',
-    update: [
-      {
-        product_option_id: 'opt_material',
-        remove: ['optval_brass_old', 'optval_silver'],
-      },
-    ],
-  })
-
-  // Step 4: Rename option title last
-  assert.equal(calls[3].step, 'update_option_title')
-  assert.deepEqual(calls[3].input, {
-    selector: { id: 'opt_material' },
-    update: { title: 'Base Material' },
   })
 })
 
-test('syncProductOptionAndVariants rejects normalized duplicates with clear Chinese 400 before any workflow call', async () => {
-  let workflowTouched = false
-  const fakeFlows = {
-    createAndLinkProductOptionsToProductWorkflow: (() => ({
-      async run() {
-        workflowTouched = true
-      },
-    })) as any,
-    updateProductVariantsWorkflow: (() => ({
-      async run() {
-        workflowTouched = true
-      },
-    })) as any,
-    updateProductOptionsWorkflow: (() => ({
-      async run() {
-        workflowTouched = true
-      },
-    })) as any,
-  }
+test('option plan rejects normalized duplicates with clear Chinese 400 before writes', async () => {
 
-  await assert.rejects(
-    syncProductOptionAndVariants(
-      { products: { retrieveProduct: async () => makeFakeProduct() } as any, scope: {} as any, flows: fakeFlows },
+  assert.throws(
+    () => planOptionSync(makeFakeProduct(),
       {
         productId: 'prod_ring_01',
         optionId: 'opt_material',
@@ -351,11 +247,9 @@ test('syncProductOptionAndVariants rejects normalized duplicates with clear Chin
       return true
     }
   )
-  assert.equal(workflowTouched, false)
 })
 
-test('syncProductOptionAndVariants blocks variant option combination collision before mutating anything', async () => {
-  let workflowTouched = false
+test('option plan blocks variant option combination collision before mutating anything', async () => {
   const collidingProduct = makeFakeProduct({
     options: [
       {
@@ -394,27 +288,9 @@ test('syncProductOptionAndVariants blocks variant option combination collision b
     ],
   })
 
-  const fakeFlows = {
-    createAndLinkProductOptionsToProductWorkflow: (() => ({
-      async run() {
-        workflowTouched = true
-      },
-    })) as any,
-    updateProductVariantsWorkflow: (() => ({
-      async run() {
-        workflowTouched = true
-      },
-    })) as any,
-    updateProductOptionsWorkflow: (() => ({
-      async run() {
-        workflowTouched = true
-      },
-    })) as any,
-  }
 
-  await assert.rejects(
-    syncProductOptionAndVariants(
-      { products: { retrieveProduct: async () => collidingProduct } as any, scope: {} as any, flows: fakeFlows },
+  assert.throws(
+    () => planOptionSync(collidingProduct,
       {
         productId: 'prod_ring_01',
         optionId: 'opt_material',
@@ -427,39 +303,19 @@ test('syncProductOptionAndVariants blocks variant option combination collision b
     ),
     (err: any) => {
       assert.ok(err instanceof ProductOptionAdminError)
-      assert.equal(err.status, 400)
+      assert.equal(err.status, 409)
       assert.equal(err.code, 'VARIANT_OPTION_COMBINATION_CONFLICT')
       assert.match(err.message, /Old Variant US6/)
       assert.match(err.message, /Std Variant US6/)
       return true
     }
   )
-  assert.equal(workflowTouched, false)
 })
 
-test('syncProductOptionAndVariants blocks deleting in-use option values with clear Chinese 400 and variant list', async () => {
-  let workflowTouched = false
-  const fakeFlows = {
-    createAndLinkProductOptionsToProductWorkflow: (() => ({
-      async run() {
-        workflowTouched = true
-      },
-    })) as any,
-    updateProductVariantsWorkflow: (() => ({
-      async run() {
-        workflowTouched = true
-      },
-    })) as any,
-    updateProductOptionsWorkflow: (() => ({
-      async run() {
-        workflowTouched = true
-      },
-    })) as any,
-  }
+test('option plan blocks deleting in-use option values with clear Chinese 400 and variant list', async () => {
 
-  await assert.rejects(
-    syncProductOptionAndVariants(
-      { products: { retrieveProduct: async () => makeFakeProduct() } as any, scope: {} as any, flows: fakeFlows },
+  assert.throws(
+    () => planOptionSync(makeFakeProduct(),
       {
         productId: 'prod_ring_01',
         optionId: 'opt_material',
@@ -479,10 +335,9 @@ test('syncProductOptionAndVariants blocks deleting in-use option values with cle
       return true
     }
   )
-  assert.equal(workflowTouched, false)
 })
 
-test('syncProductOptionAndVariants protects shared option title rename while allowing value sync', async () => {
+test('option plan protects shared option title rename while allowing value sync', async () => {
   const sharedProduct = makeFakeProduct({
     options: [
       {
@@ -495,9 +350,8 @@ test('syncProductOptionAndVariants protects shared option title rename while all
     variants: [],
   })
 
-  await assert.rejects(
-    syncProductOptionAndVariants(
-      { products: { retrieveProduct: async () => sharedProduct } as any, scope: {} as any },
+  assert.throws(
+    () => planOptionSync(sharedProduct,
       {
         productId: 'prod_ring_01',
         optionId: 'opt_shared_color',
@@ -507,40 +361,11 @@ test('syncProductOptionAndVariants protects shared option title rename while all
     (err: any) => err instanceof ProductOptionAdminError && err.code === 'SHARED_OPTION_RENAME_FORBIDDEN'
   )
 
-  let titleUpdated = false
-  let valueUpdated = false
-  const res = await syncProductOptionAndVariants(
-    {
-      products: { retrieveProduct: async () => sharedProduct } as any,
-      scope: {} as any,
-      flows: {
-        createAndLinkProductOptionsToProductWorkflow: (() => ({
-          async run() {
-            valueUpdated = true
-            return { result: [] }
-          },
-        })) as any,
-        updateProductVariantsWorkflow: (() => ({
-          async run() {
-            return { result: [] }
-          },
-        })) as any,
-        updateProductOptionsWorkflow: (() => ({
-          async run() {
-            titleUpdated = true
-            return { result: [] }
-          },
-        })) as any,
-      },
-    },
-    {
-      productId: 'prod_ring_01',
-      optionId: 'opt_shared_color',
-      body: { title: 'Color', values: ['Gold', 'Silver'] },
-    }
-  )
-  assert.equal(valueUpdated, true)
-  assert.equal(titleUpdated, false)
+  const res = planOptionSync(sharedProduct, {
+    productId: 'prod_ring_01', optionId: 'opt_shared_color', body: { title: 'Color', values: ['Gold', 'Silver'] },
+  })
+  assert.deepEqual(res.change.values, ['Gold', 'Silver'])
+  assert.equal(res.change.renameTitle, false)
   assert.equal(res.updated_variant_count, 0)
 })
 
