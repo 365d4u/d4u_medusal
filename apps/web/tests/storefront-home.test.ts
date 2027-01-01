@@ -878,8 +878,8 @@ describe('Step 2B-1 v2.1 de-WP-ification: Step 2A catalog projection, Custom Quo
 
   it('builds canonical Step 2A /store/catalog/products shelf query paths for tags and collections', () => {
     assert.equal(
-      buildCatalogShelfUpstreamPath('tag', 'new-arrival-2026', 12),
-      '/store/catalog/products?tag=new-arrival-2026&sort=date&limit=12'
+      buildCatalogShelfUpstreamPath('tag', 'new-arrival-2026', 12, 'pcat_custom'),
+      '/store/catalog/products?category_id=pcat_custom&sort=date&limit=12'
     )
     assert.equal(
       buildCatalogShelfUpstreamPath('tag', 'all', 12),

@@ -1,5 +1,5 @@
 import { readBoundedJson } from './bounded-json.ts'
-import { catalogShelfHref, catalogShelfQuery } from './catalog-shelf-query.ts'
+import { catalogShelfHref, catalogShelfQuery, CUSTOM_CATEGORY, isNewArrivalTag } from './catalog-shelf-query.ts'
 import {
   hasConflictingCustomQuotePricing,
   parseStoreCustomProductPricing,
@@ -1553,7 +1553,7 @@ export function projectHomepageSettings(raw: unknown): {
     if (!name || !slug) continue
     hotTags.push({
       id: String(rec?.id ?? slug),
-      name,
+      name: isNewArrivalTag(slug) ? 'New Arrival' : name,
       slug,
       href: catalogShelfHref('tag', slug),
       count: parsePositiveInt(rec?.count) ?? 0,
@@ -1944,12 +1944,34 @@ async function fetchStoreJson(
 export function buildCatalogShelfUpstreamPath(
   kind: 'tag' | 'collection',
   key: string,
-  limit = 12
-): string {
+  limit = 12,
+  categoryId?: string
+): string | null {
   const safeLimit = Math.max(1, Math.min(24, Math.floor(limit)))
-  const params = catalogShelfQuery(kind, key, 'upstream')
+  const params = catalogShelfQuery(kind, key, 'upstream', categoryId)
+  if (!params) return null
   params.set('limit', String(safeLimit))
   return `/store/catalog/products?${params}`
+}
+
+export async function resolveCatalogShelfPath(
+  kind: 'tag' | 'collection',
+  key: string,
+  options: StorefrontFetchOptions
+): Promise<string | null> {
+  if (kind !== 'tag' || !isNewArrivalTag(key)) return buildCatalogShelfUpstreamPath(kind, key)
+
+  // catalog-api imports storefront helpers. Load it lazily only for this shelf.
+  try {
+    const { fetchCategoryIndex, resolveCategoryNode } = await import('./catalog-api.ts')
+    const index = await fetchCategoryIndex({ ...options, timeoutMs: options.timeoutMs ?? 8000 })
+    const category = resolveCategoryNode(CUSTOM_CATEGORY, index)
+    // Legacy tree IDs cannot filter native products. Never fall back to sitewide results.
+    if (!category || category.id.startsWith('legacy_')) return null
+    return buildCatalogShelfUpstreamPath(kind, key, 12, category.id)
+  } catch {
+    return null
+  }
 }
 
 export function extractProductsArray(raw: unknown): { items: unknown[]; total: number } {
@@ -2163,29 +2185,14 @@ export async function fetchHomepageData(
   const initialCollectionId =
     settings.collections[0]?.slug ?? settings.collections[0]?.id ?? null
 
+  const fetchShelf = async (kind: 'tag' | 'collection', key: string | null) => {
+    if (!key) return null
+    const path = await resolveCatalogShelfPath(kind, key, options)
+    return path ? fetchStoreJson(config, path, { fetchImpl, timeoutMs, revalidate: 60 }) : null
+  }
   const [hotTagRaw, collectionRaw] = await Promise.all([
-    initialHotTagSlug
-      ? fetchStoreJson(
-          config,
-          buildCatalogShelfUpstreamPath('tag', initialHotTagSlug, 12),
-          {
-            fetchImpl,
-            timeoutMs,
-            revalidate: 60,
-          }
-        )
-      : Promise.resolve(null),
-    initialCollectionId
-      ? fetchStoreJson(
-          config,
-          buildCatalogShelfUpstreamPath('collection', initialCollectionId, 12),
-          {
-            fetchImpl,
-            timeoutMs,
-            revalidate: 60,
-          }
-        )
-      : Promise.resolve(null),
+    fetchShelf('tag', initialHotTagSlug),
+    fetchShelf('collection', initialCollectionId),
   ])
 
   const liveSaleExtracted = extractProductsArray(liveSaleRaw)

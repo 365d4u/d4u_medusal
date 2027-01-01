@@ -245,6 +245,11 @@ describe('Homepage 1:1 cover video crop & Fresh Drops 9:16 dual-mode alignment',
 
     const fakeFetch: typeof fetch = async (input) => {
       const url = String(input)
+      if (url.includes('/store/product-categories')) {
+        return Response.json({
+          product_categories: [{ id: 'pcat_custom', handle: 'high-custom', name: 'Custom' }],
+        })
+      }
       if (url.includes('action=homepage_settings')) {
         return new Response(
           JSON.stringify({

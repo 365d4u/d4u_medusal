@@ -1,11 +1,19 @@
 type ShelfKind = 'tag' | 'collection'
 
-/** Homepage tabs and their View All links share filters, except for the collection parameter name. */
-export function catalogShelfQuery(kind: ShelfKind, key: string, target: 'shop' | 'upstream') {
+export const CUSTOM_CATEGORY = 'high-custom'
+
+export function isNewArrivalTag(key: string) {
+  return ['new-arrival-2026', 'new-arrival', 'new-arrivals'].includes(key.trim().toLowerCase())
+}
+
+export function catalogShelfQuery(kind: ShelfKind, key: string, target: 'shop' | 'upstream', categoryId?: string) {
   const params = new URLSearchParams()
   const slug = key.trim()
   if (kind === 'collection') {
     params.set(target === 'shop' ? 'collection' : 'legacy_collection', slug)
+  } else if (isNewArrivalTag(slug)) {
+    if (!categoryId) return null
+    params.set('category_id', categoryId)
   } else if (slug.toLowerCase() === 'flash-sale') {
     params.set('feed', 'flash')
   } else if (slug.toLowerCase() !== 'all') {
@@ -16,5 +24,6 @@ export function catalogShelfQuery(kind: ShelfKind, key: string, target: 'shop' |
 }
 
 export function catalogShelfHref(kind: ShelfKind, key: string) {
+  if (kind === 'tag' && isNewArrivalTag(key)) return `/product-category/${CUSTOM_CATEGORY}`
   return `/shop?${catalogShelfQuery(kind, key, 'shop')}`
 }

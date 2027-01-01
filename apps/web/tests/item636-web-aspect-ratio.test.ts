@@ -630,6 +630,11 @@ describe('Item 636: Full-pipeline data projection, ProductCard grid, CategoryFea
     // 2. Catalog browse, catalog products page/BFF, catalog shelf BFF, wishlist hydration/BFF, shared wishlist, category carousels
     const mockFetch: typeof fetch = async (input) => {
       const url = String(input)
+      if (url.includes('/store/product-categories')) {
+        return Response.json({
+          product_categories: [{ id: 'pcat_custom', handle: 'high-custom', name: 'Custom' }],
+        })
+      }
       if (url.includes('/store/customers/me/wishlist')) {
         return new Response(JSON.stringify({ ids: [rawUpstreamProduct.id] }), {
           status: 200,
@@ -1361,13 +1366,13 @@ describe('Item 636 Playwright E2E: /product-category/high-custom (hc-photo), Wis
         return
       }
 
-      if (url.pathname === '/store/d4u-storefront-compat') {
+      if (url.pathname === '/store/legacy') {
         const action = url.searchParams.get('action')
         if (action === 'homepage_settings') {
           res.end(
             JSON.stringify({
               data: {
-                hot_tags: [{ id: 'tag_hot', name: 'Best Sellers', slug: 'best-sellers', count: 4 }],
+                hot_tags: [{ id: 199, name: 'New Arrival 2026!!', slug: 'new-arrival-2026', count: 4 }],
                 collections: [{ id: 'col_cuban', name: 'Cuban', slug: 'cuban' }],
                 slides: [],
                 videos: [],
@@ -1532,6 +1537,8 @@ describe('Item 636 Playwright E2E: /product-category/high-custom (hc-photo), Wis
     // 1. Homepage: 9:16 cover video product MUST remain locked 1:1
     await page.goto(`${webOrigin}/`, { waitUntil: 'load' })
     await page.waitForSelector('[data-home-unified-section="whats-hot"] [data-editorial-media="whats-hot"]')
+    assert.equal(await page.locator('[data-whats-hot-tab="new-arrival-2026"]').textContent(), 'New Arrival')
+    assert.equal(await page.locator('[data-whats-hot-view-all]').getAttribute('href'), '/product-category/high-custom')
     const homeRatios = await page.evaluate(() => {
       return Array.from(document.querySelectorAll('[data-editorial-media]')).map((el) => {
         const r = el.getBoundingClientRect()

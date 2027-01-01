@@ -199,7 +199,7 @@ describe('Item 159: Unified Pure-White Editorial Homepage Showcase helpers & inv
         '/shop',
         'tag'
       ),
-      '/shop?tag=new-arrival-2026&sort=date'
+      '/product-category/high-custom'
     )
     assert.equal(
       resolveWhatsHotViewAllHref({ key: 'lady', moreHref: '' }, '/shop', 'tag'),

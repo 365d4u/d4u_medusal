@@ -1,4 +1,4 @@
-import { catalogShelfHref } from './catalog-shelf-query.ts'
+import { catalogShelfHref, isNewArrivalTag } from './catalog-shelf-query.ts'
 import {
   resolveCustomProductPricingDisplay,
   type CustomProductPricingDisplay,
@@ -253,6 +253,9 @@ export function resolveWhatsHotViewAllHref(
   defaultHref: string,
   shelfKind: 'tag' | 'collection' = 'tag'
 ): string {
+  if (shelfKind === 'tag' && activeTab && isNewArrivalTag(activeTab.key)) {
+    return catalogShelfHref(shelfKind, activeTab.key)
+  }
   if (activeTab?.moreHref) return activeTab.moreHref
   if (activeTab?.key) return catalogShelfHref(shelfKind, activeTab.key)
   return defaultHref || '/shop'

@@ -4,7 +4,7 @@ import {
   UpstreamTimeoutError,
 } from './bff-auth.ts'
 import {
-  buildCatalogShelfUpstreamPath,
+  resolveCatalogShelfPath,
   extractProductsArray,
   projectProductCard,
   resolveStorefrontUpstreamConfig,
@@ -64,7 +64,8 @@ export async function handleCatalogShelfQuery(
     return jsonResponse({ products: [] }, 200)
   }
 
-  const upstreamPath = buildCatalogShelfUpstreamPath(kind, key, 12)
+  const upstreamPath = await resolveCatalogShelfPath(kind, key, options)
+  if (!upstreamPath) return jsonResponse({ products: [] }, 200)
 
   const fetchImpl = options.fetchImpl ?? fetch
   const controller = new AbortController()
