@@ -3,11 +3,43 @@ import type { Connection, Row } from '../modules/customization/store'
 import { businessEnvironment } from '../modules/payment-shared/environment'
 import { invoiceKey, lockTarget, hasUnifiedPayments } from '../modules/payment-shared/target'
 import { invoiceProtection } from './invoice-payment-protection'
+import { parseInvoiceNote, validInvoiceEmail } from './invoice-note'
 
 export type D4uInvoiceStatus = 'unpaid' | 'paid' | 'canceled' | 'refunded'
 export type D4uInvoiceOrigin = 'manual' | 'crm' | 'woo_mobile' | 'woo_migrated'
 export type D4uInvoiceWriteMode = 'off' | 'channels' | 'all'
+export type D4uInvoiceWriteChannel = 'admin' | 'cli' | 'crm' | 'woo_mobile' | 'woo_bill'
 export type D4uInvoicePaidChannel = 'paypal' | 'ocean_card' | 'applepay_hosted' | 'klarna' | 'afterpay'
+
+export const D4U_INVOICE_WRITE_CHANNELS: readonly D4uInvoiceWriteChannel[] = [
+  'admin',
+  'cli',
+  'crm',
+  'woo_mobile',
+  'woo_bill',
+] as const
+
+const VALID_WRITE_CHANNELS = new Set<string>(D4U_INVOICE_WRITE_CHANNELS)
+
+const ULID_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
+
+function generateUlid(): string {
+  let ts = Date.now()
+  let timePart = ''
+  for (let i = 0; i < 10; i++) {
+    timePart = ULID_ALPHABET[ts % 32] + timePart
+    ts = Math.floor(ts / 32)
+  }
+  const rand = randomBytes(10)
+  let bits = 0n
+  for (const b of rand) bits = (bits << 8n) | BigInt(b)
+  let randPart = ''
+  for (let i = 0; i < 16; i++) {
+    randPart = ULID_ALPHABET[Number(bits & 31n)] + randPart
+    bits >>= 5n
+  }
+  return timePart + randPart
+}
 
 export interface D4uInvoiceItemRow {
   id: string
@@ -239,8 +271,7 @@ export function centsToMajorNumber(cents: bigint | number | string): number {
 }
 
 /**
- * Step 3A write-mode reader. Defaults strictly to 'off'.
- * Step 3A keeps all creation routes on legacy write; Step 3B enables phased cutover.
+ * Step 3B write-mode reader. Defaults strictly to 'off' when unset or invalid.
  */
 export function invoiceWriteMode(env: NodeJS.ProcessEnv = process.env): D4uInvoiceWriteMode {
   const raw = (env.D4U_INVOICE_WRITE_MODE ?? '').trim().toLowerCase()
@@ -249,13 +280,61 @@ export function invoiceWriteMode(env: NodeJS.ProcessEnv = process.env): D4uInvoi
   return 'off'
 }
 
-export function invoiceWriteChannels(env: NodeJS.ProcessEnv = process.env): Set<string> {
-  return new Set(
-    (env.D4U_INVOICE_WRITE_CHANNELS ?? '')
-      .split(',')
-      .map(s => s.trim().toLowerCase())
-      .filter(Boolean),
-  )
+export function invoiceWriteChannels(env: NodeJS.ProcessEnv = process.env): Set<D4uInvoiceWriteChannel> {
+  const out = new Set<D4uInvoiceWriteChannel>()
+  for (const part of (env.D4U_INVOICE_WRITE_CHANNELS ?? '').split(',')) {
+    const normalized = part.trim().toLowerCase()
+    if (VALID_WRITE_CHANNELS.has(normalized)) {
+      out.add(normalized as D4uInvoiceWriteChannel)
+    }
+  }
+  return out
+}
+
+export function shouldWriteD4uInvoice(
+  channel: D4uInvoiceWriteChannel,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const mode = invoiceWriteMode(env)
+  if (mode === 'all') return true
+  if (mode === 'channels') return invoiceWriteChannels(env).has(channel)
+  return false
+}
+
+export function resolveInvoiceWriteChannel(
+  actor: string,
+  options?: {
+    writeChannel?: D4uInvoiceWriteChannel
+    legacy?: { display_id: number | string; token: string }
+    metadata?: Record<string, unknown>
+  },
+): D4uInvoiceWriteChannel {
+  if (actor === 'api:woo-bill' || options?.legacy?.display_id !== undefined) return 'woo_bill'
+  if (actor === 'api:woocommerce-compat') return 'crm'
+  if (
+    typeof options?.metadata?.woo_mobile_staff_id === 'string' &&
+    options.metadata.woo_mobile_staff_id.trim() !== ''
+  ) {
+    return 'woo_mobile'
+  }
+  if (options?.writeChannel && VALID_WRITE_CHANNELS.has(options.writeChannel)) {
+    return options.writeChannel
+  }
+  return 'admin'
+}
+
+export function originForInvoiceWriteChannel(channel: D4uInvoiceWriteChannel): D4uInvoiceOrigin {
+  switch (channel) {
+    case 'woo_bill':
+      return 'woo_migrated'
+    case 'crm':
+      return 'crm'
+    case 'woo_mobile':
+      return 'woo_mobile'
+    case 'cli':
+    case 'admin':
+      return 'manual'
+  }
 }
 
 export async function hasD4uInvoiceTable(db: Connection): Promise<boolean> {
@@ -1139,4 +1218,680 @@ export async function recordD4uInvoiceManualRefundPg(
   })
 
   return { refund, invoice: (await hydrateSingle(tx, updated))!, replayed: false }
+}
+
+export interface CreateD4uInvoiceItemInput {
+  title: string
+  quantity: number
+  unit_price: string | number
+  thumbnail?: string
+  metadata?: Record<string, unknown>
+}
+
+export interface CreateD4uInvoicePgInput {
+  items: CreateD4uInvoiceItemInput[]
+  currency_code?: string
+  email?: string
+  note?: string
+  target_order_id?: string | null
+  owner_customer_id?: string | null
+  actor: string
+  requestKey: string
+  requestFingerprint: string
+  writeChannel?: D4uInvoiceWriteChannel
+  metadata?: Record<string, unknown>
+  suppressEmail?: boolean
+  legacy?: { display_id: number | string; token: string }
+  onRecordTx?: (tx: Connection, info: { orderId: string; displayId: string; replayed: boolean }) => Promise<void>
+}
+
+export interface CreateD4uInvoicePgResult {
+  record: D4uInvoiceRecord | null
+  replayed: boolean
+  legacyOrderId: string | null
+  legacyDisplayId: string | null
+}
+
+/**
+ * Pure-PG atomic single-transaction invoice creation into `public.d4u_invoice`,
+ * `public.d4u_invoice_item`, and `public.d4u_invoice_audit`.
+ * Zero `@medusajs/*` imports, zero writes to native `"order"` / `payment_collection` / `d4u_content_record('invoice:%')`.
+ */
+export async function createD4uInvoicePg(
+  tx: Connection,
+  input: CreateD4uInvoicePgInput,
+): Promise<CreateD4uInvoicePgResult> {
+  const env = businessEnvironment()
+  const actor = String(input.actor ?? '').trim()
+  if (!actor) throw new InvoicePgError('INVALID_ACTOR', 'Actor is required.', 400)
+  if (!/^[a-f0-9]{64}$/.test(input.requestKey) || !/^[a-f0-9]{64}$/.test(input.requestFingerprint)) {
+    throw new InvoicePgError('INVALID_REQUEST_KEY', 'A valid request ID is required.', 400)
+  }
+  if (input.currency_code && input.currency_code !== 'usd') {
+    throw new InvoicePgError('INVALID_CURRENCY', 'This store invoices in USD.', 400)
+  }
+  if (!Array.isArray(input.items) || !input.items.length || input.items.length > 30) {
+    throw new InvoicePgError('INVALID_ITEMS', 'Add between 1 and 30 invoice items.', 400)
+  }
+
+  const normalizedItems: Array<{
+    title: string
+    quantity: number
+    unit_price_cents: number
+    thumbnail: string | null
+    metadata: Record<string, unknown>
+  }> = []
+  let totalCentsBigInt = 0n
+  for (const item of input.items) {
+    if (!item || typeof item !== 'object') {
+      throw new InvoicePgError('INVALID_ITEMS', 'Each item needs a title, positive price and whole quantity.', 400)
+    }
+    const title = String(item.title ?? '').trim()
+    const quantity = Number(item.quantity)
+    let unitPriceCents: number
+    try {
+      unitPriceCents = parseMajorToCents(item.unit_price)
+    } catch {
+      throw new InvoicePgError('INVALID_ITEMS', 'Enter a valid price with at most two decimal places.', 400)
+    }
+    if (!title || title.length > 200 || !Number.isInteger(quantity) || quantity < 1 || quantity > 1000 || unitPriceCents <= 0) {
+      throw new InvoicePgError('INVALID_ITEMS', 'Each item needs a title, positive price and whole quantity.', 400)
+    }
+    const thumbnailRaw = String(item.thumbnail ?? '').trim()
+    if (thumbnailRaw && !/^https:\/\/[^\s]+$/.test(thumbnailRaw)) {
+      throw new InvoicePgError('INVALID_ITEMS', 'Image URLs must use HTTPS.', 400)
+    }
+    totalCentsBigInt += BigInt(unitPriceCents) * BigInt(quantity)
+    normalizedItems.push({
+      title,
+      quantity,
+      unit_price_cents: unitPriceCents,
+      thumbnail: thumbnailRaw || null,
+      metadata: { invoice_item: true, ...(item.metadata ?? {}) },
+    })
+  }
+  if (totalCentsBigInt < 1n || totalCentsBigInt > 100_000_000n) {
+    throw new InvoicePgError('INVALID_AMOUNT', 'Invoice total must not exceed USD 1,000,000.', 400)
+  }
+  const amountCents = Number(totalCentsBigInt)
+
+  const email = String(input.email ?? '').trim().toLowerCase()
+  if (email && !validInvoiceEmail(email)) {
+    throw new InvoicePgError('INVALID_EMAIL', 'Enter a valid customer email, or leave it empty.', 400)
+  }
+  const note = parseInvoiceNote(input.note)
+  if (note.length > 2000) {
+    throw new InvoicePgError('INVALID_NOTE', 'Notes must be 2,000 characters or fewer.', 400)
+  }
+
+  const targetOrderId = typeof input.target_order_id === 'string' && input.target_order_id.trim()
+    ? input.target_order_id.trim()
+    : null
+  if (targetOrderId && !/^[a-zA-Z0-9_-]{1,128}$/.test(targetOrderId)) {
+    throw new InvoicePgError('INVALID_TARGET_ORDER', 'Invalid target order.', 400)
+  }
+
+  const ownerCustomerId = typeof input.owner_customer_id === 'string' && input.owner_customer_id.trim()
+    ? input.owner_customer_id.trim()
+    : null
+
+  const legacy = input.legacy
+  if (
+    legacy &&
+    (actor !== 'api:woo-bill' || !/^1\d{5}$/.test(String(legacy.display_id)) || !/^[a-f0-9]{64}$/.test(legacy.token))
+  ) {
+    throw new InvoicePgError('INVALID_MIGRATED_INVOICE', 'Invalid migrated invoice.', 400)
+  }
+
+  // Deterministic advisory lock order: invoice-create first, then woo-bill target lock (if applicable).
+  await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
+    'd4u:invoice-create:' + env + ':' + input.requestKey,
+  ])
+  if (legacy) {
+    await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
+      'd4u:pay-target:' + env + ':woo-bill:' + String(legacy.display_id),
+    ])
+  }
+
+  // Cross-table idempotency dual-check 1: public.d4u_invoice
+  const { rows: [existingPg] } = await tx.query<D4uInvoiceRow>(
+    `SELECT * FROM public.d4u_invoice
+      WHERE business_env = $1 AND request_key = $2 AND deleted_at IS NULL
+      LIMIT 1`,
+    [env, input.requestKey],
+  )
+  if (existingPg) {
+    if (existingPg.request_fingerprint !== input.requestFingerprint) {
+      throw new InvoicePgError(
+        'IDEMPOTENCY_CONFLICT',
+        'This request ID was already used for a different invoice.',
+        400,
+      )
+    }
+    const hydrated = (await hydrateSingle(tx, existingPg))!
+    if (input.onRecordTx) {
+      await input.onRecordTx(tx, { orderId: hydrated.id, displayId: String(hydrated.display_id), replayed: true })
+    }
+    return { record: hydrated, replayed: true, legacyOrderId: null, legacyDisplayId: null }
+  }
+
+  // Cross-table idempotency dual-check 2: legacy public."order"
+  const { rows: [orderTable] } = await tx.query<{ installed: boolean }>(
+    `SELECT to_regclass('public."order"') IS NOT NULL AS installed`,
+  )
+  const hasNativeOrderTable = orderTable?.installed === true
+  if (hasNativeOrderTable) {
+    const { rows: [existingLegacy] } = await tx.query<{
+      id: string
+      display_id: string
+      metadata: Record<string, unknown> | null
+    }>(
+      `SELECT id, display_id::text AS display_id, metadata
+         FROM public."order"
+        WHERE metadata->>'invoice_request_key' = $1 AND deleted_at IS NULL
+        LIMIT 1`,
+      [input.requestKey],
+    )
+    if (existingLegacy) {
+      if (existingLegacy.metadata?.invoice_fingerprint !== input.requestFingerprint) {
+        throw new InvoicePgError(
+          'IDEMPOTENCY_CONFLICT',
+          'This request ID was already used for a different invoice.',
+          400,
+        )
+      }
+      if (input.onRecordTx) {
+        await input.onRecordTx(tx, {
+          orderId: existingLegacy.id,
+          displayId: existingLegacy.display_id,
+          replayed: true,
+        })
+      }
+      return {
+        record: null,
+        replayed: true,
+        legacyOrderId: existingLegacy.id,
+        legacyDisplayId: existingLegacy.display_id,
+      }
+    }
+  }
+
+  // Validate target_order_id and optional owner_customer_id for brand-new invoices.
+  if (targetOrderId) {
+    const { rows: targetRows } = await tx.query(
+      `SELECT 1 FROM public.d4u_order
+        WHERE id = $1
+          AND deleted_at IS NULL AND NOT is_test
+          AND status NOT IN ('cancelled', 'canceled', 'review', 'hold')
+          AND currency_code = 'usd' AND minor_digits = 2 AND customer_no IS NOT NULL
+          AND detail_json#>>'{classification,pending}' IS DISTINCT FROM 'true'`,
+      [targetOrderId],
+    )
+    if (!targetRows.length) {
+      throw new InvoicePgError('INVALID_TARGET_ORDER', 'Invalid or cancelled target order.', 400)
+    }
+  }
+  if (ownerCustomerId) {
+    const { rows: [custTable] } = await tx.query<{ installed: boolean }>(
+      "SELECT to_regclass('public.customer') IS NOT NULL AS installed",
+    )
+    if (custTable?.installed) {
+      const { rows: custRows } = await tx.query(
+        `SELECT 1 FROM public.customer WHERE id = $1 AND deleted_at IS NULL LIMIT 1`,
+        [ownerCustomerId],
+      )
+      if (!custRows.length) {
+        throw new InvoicePgError('INVALID_OWNER_CUSTOMER', 'Invalid owner customer.', 400)
+      }
+    }
+  }
+
+  // Allocate display_id from shared order_display_id_seq (or verified legacy woo_bill range 1xxxxx).
+  let displayId: string
+  if (legacy) {
+    const legacyDisplay = String(legacy.display_id)
+    const { rows: d4uCollision } = await tx.query(
+      `SELECT 1 FROM public.d4u_invoice WHERE display_id = $1::bigint AND deleted_at IS NULL LIMIT 1`,
+      [legacyDisplay],
+    )
+    if (d4uCollision.length) {
+      throw new InvoicePgError('DISPLAY_ID_CONFLICT', 'Migrated invoice number already exists.', 409)
+    }
+    if (hasNativeOrderTable) {
+      const { rows: nativeCollision } = await tx.query(
+        `SELECT 1 FROM public."order" WHERE display_id = $1::bigint AND deleted_at IS NULL LIMIT 1`,
+        [legacyDisplay],
+      )
+      if (nativeCollision.length) {
+        throw new InvoicePgError('DISPLAY_ID_CONFLICT', 'Migrated invoice number already exists.', 409)
+      }
+    }
+    displayId = legacyDisplay
+  } else {
+    const { rows: [seq] } = await tx.query<{ id: string }>(
+      "SELECT nextval('public.order_display_id_seq')::text AS id",
+    )
+    displayId = seq.id
+  }
+
+  const channel = resolveInvoiceWriteChannel(actor, {
+    writeChannel: input.writeChannel,
+    legacy,
+    metadata: input.metadata,
+  })
+  const origin = originForInvoiceWriteChannel(channel)
+  const meta = input.metadata ?? {}
+  const wooMobileStaffId =
+    typeof meta.woo_mobile_staff_id === 'string' && meta.woo_mobile_staff_id.trim()
+      ? meta.woo_mobile_staff_id.trim()
+      : null
+  const wooMobileDraftId =
+    typeof meta.woo_mobile_draft_id === 'string' && meta.woo_mobile_draft_id.trim()
+      ? meta.woo_mobile_draft_id.trim()
+      : null
+  const wooBillNumber = legacy
+    ? String(legacy.display_id)
+    : typeof meta.woo_bill_number === 'string' && meta.woo_bill_number.trim()
+      ? meta.woo_bill_number.trim()
+      : null
+  const crmRef =
+    typeof meta._crm === 'string' && meta._crm.trim()
+      ? meta._crm.trim()
+      : typeof meta.crm_id === 'string' && meta.crm_id.trim()
+        ? meta.crm_id.trim()
+        : null
+  const noOceanLimit = meta.no_ocean_limit === true
+  const invoiceEmailEnabled = !input.suppressEmail && process.env.INVOICE_EMAIL_ENABLED === 'true'
+
+  const id = 'inv_' + generateUlid()
+  const paymentTargetId = id
+  const accessToken = legacy ? legacy.token : randomBytes(32).toString('hex')
+  const metadataJson: Record<string, unknown> = {
+    ...meta,
+    is_invoice: true,
+    invoice_request_key: input.requestKey,
+    invoice_fingerprint: input.requestFingerprint,
+    invoice_created_by: actor,
+    ...(targetOrderId ? { target_order_id: targetOrderId } : {}),
+  }
+
+  const { rows: [inserted] } = await tx.query<D4uInvoiceRow>(
+    `INSERT INTO public.d4u_invoice (
+       id, business_env, display_id, payment_target_id, access_token,
+       status, currency_code, amount_cents, captured_cents, refunded_cents,
+       origin, created_by, owner_customer_id, target_order_id,
+       recipient_email, note, customer_note, invoice_email_enabled,
+       no_ocean_limit, request_key, request_fingerprint,
+       woo_mobile_staff_id, woo_mobile_draft_id, woo_bill_number, crm_ref,
+       metadata_json
+     ) VALUES (
+       $1, $2, $3::bigint, $4, $5,
+       'unpaid', 'usd', $6::bigint, 0, 0,
+       $7, $8, $9, $10,
+       $11, $12, $12, $13,
+       $14, $15, $16,
+       $17, $18, $19, $20,
+       $21::jsonb
+     )
+     RETURNING *`,
+    [
+      id,
+      env,
+      displayId,
+      paymentTargetId,
+      accessToken,
+      String(amountCents),
+      origin,
+      actor,
+      ownerCustomerId,
+      targetOrderId,
+      email,
+      note,
+      invoiceEmailEnabled,
+      noOceanLimit,
+      input.requestKey,
+      input.requestFingerprint,
+      wooMobileStaffId,
+      wooMobileDraftId,
+      wooBillNumber,
+      crmRef,
+      JSON.stringify(metadataJson),
+    ],
+  )
+
+  const itemValues: unknown[] = []
+  const itemTuples: string[] = []
+  for (let idx = 0; idx < normalizedItems.length; idx++) {
+    const it = normalizedItems[idx]
+    const base = itemValues.length
+    itemValues.push(
+      'invi_' + generateUlid(),
+      id,
+      idx,
+      it.title,
+      it.quantity,
+      String(it.unit_price_cents),
+      it.thumbnail,
+      JSON.stringify(it.metadata),
+    )
+    itemTuples.push(
+      `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6}::bigint, $${base + 7}, $${base + 8}::jsonb)`,
+    )
+  }
+  const { rows: insertedItems } = await tx.query<D4uInvoiceItemRow>(
+    `INSERT INTO public.d4u_invoice_item (
+       id, invoice_id, sort_order, title, quantity, unit_price_cents, thumbnail, metadata_json
+     ) VALUES ${itemTuples.join(', ')}
+     RETURNING id, invoice_id, sort_order, title, quantity, unit_price_cents::text,
+               line_total_cents::text, thumbnail, metadata_json, created_at`,
+    itemValues,
+  )
+
+  await recordInvoiceAudit(tx, {
+    invoiceId: id,
+    invoiceNumber: inserted.display_id,
+    source: 'd4u_invoice',
+    operation: 'CREATE',
+    actor,
+    beforeValue: null,
+    afterValue: {
+      id,
+      display_id: Number(inserted.display_id),
+      status: 'unpaid',
+      amount: centsToMajorNumber(amountCents),
+      amount_cents: amountCents,
+      currency_code: 'usd',
+      origin,
+      created_by: actor,
+      owner_customer_id: ownerCustomerId,
+      target_order_id: targetOrderId,
+      recipient_email: email,
+      note,
+      invoice_email_enabled: invoiceEmailEnabled,
+      no_ocean_limit: noOceanLimit,
+      items: normalizedItems.map(i => ({
+        title: i.title,
+        quantity: i.quantity,
+        unit_price: centsToMajorNumber(i.unit_price_cents),
+      })),
+    },
+    eventKey: 'invoice-create:' + id,
+  })
+
+  if (input.onRecordTx) {
+    await input.onRecordTx(tx, { orderId: id, displayId: String(inserted.display_id), replayed: false })
+  }
+
+  return {
+    record: hydrateRecord(inserted, insertedItems, []),
+    replayed: false,
+    legacyOrderId: null,
+    legacyDisplayId: null,
+  }
+}
+
+export async function hasLegacyOrderPgTables(db: Connection): Promise<boolean> {
+  const { rows: [row] } = await db.query<{ ready: boolean }>(
+    `SELECT to_regclass('public."order"') IS NOT NULL
+        AND to_regclass('public.order_payment_collection') IS NOT NULL
+        AND to_regclass('public.payment_collection') IS NOT NULL AS ready`,
+  )
+  return row?.ready === true
+}
+
+/**
+ * Pure-PG read-only snapshot for legacy Medusa `"order"` invoices.
+ * Eliminates `scope.resolve('query').graph('order')` dependency for reporting,
+ * staff detail, and Fastify read routes.
+ */
+export async function loadLegacyInvoiceOrderSnapshotPg(
+  connection: Connection,
+  orderId: string,
+): Promise<Row | null> {
+  const { rows: [tables] } = await connection.query<{
+    has_order: boolean
+    has_summary: boolean
+    has_address: boolean
+    has_item: boolean
+    has_line_item: boolean
+    has_opc: boolean
+    has_pc: boolean
+    has_ps: boolean
+    has_pay: boolean
+    has_cap: boolean
+    has_ref: boolean
+    has_cl: boolean
+    has_tx: boolean
+    has_sm: boolean
+  }>(`SELECT
+    to_regclass('public."order"') IS NOT NULL AS has_order,
+    to_regclass('public.order_summary') IS NOT NULL AS has_summary,
+    to_regclass('public.order_address') IS NOT NULL AS has_address,
+    to_regclass('public.order_item') IS NOT NULL AS has_item,
+    to_regclass('public.order_line_item') IS NOT NULL AS has_line_item,
+    to_regclass('public.order_payment_collection') IS NOT NULL AS has_opc,
+    to_regclass('public.payment_collection') IS NOT NULL AS has_pc,
+    to_regclass('public.payment_session') IS NOT NULL AS has_ps,
+    to_regclass('public.payment') IS NOT NULL AS has_pay,
+    to_regclass('public.capture') IS NOT NULL AS has_cap,
+    to_regclass('public.refund') IS NOT NULL AS has_ref,
+    to_regclass('public.order_credit_line') IS NOT NULL AS has_cl,
+    to_regclass('public.order_transaction') IS NOT NULL AS has_tx,
+    to_regclass('public.order_shipping_method') IS NOT NULL AS has_sm`)
+  if (!tables?.has_order) return null
+
+  const { rows: [orderRow] } = await connection.query<{ raw: Row }>(
+    `SELECT to_jsonb(o) AS raw FROM public."order" o WHERE o.id = $1 AND o.deleted_at IS NULL LIMIT 1`,
+    [orderId],
+  )
+  if (!orderRow?.raw) return null
+  const raw = orderRow.raw
+  const version = raw.version != null ? Number(raw.version) : 1
+
+  const [summaryRes, addrRes, itemsRes, pcRes, clRes, txRes, smRes] = await Promise.all([
+    tables.has_summary
+      ? connection.query(
+          `SELECT to_jsonb(s) AS raw FROM public.order_summary s
+            WHERE s.order_id = $1 AND s.version = $2 AND s.deleted_at IS NULL LIMIT 1`,
+          [orderId, version],
+        )
+      : Promise.resolve({ rows: [] as Row[] }),
+    tables.has_address && (raw.shipping_address_id || raw.billing_address_id)
+      ? connection.query(
+          `SELECT id, to_jsonb(a) AS raw FROM public.order_address a
+            WHERE a.id = ANY($1::text[]) AND a.deleted_at IS NULL`,
+          [[raw.shipping_address_id, raw.billing_address_id].filter(Boolean)],
+        )
+      : Promise.resolve({ rows: [] as Row[] }),
+    tables.has_item && tables.has_line_item
+      ? connection.query(
+          `SELECT i.item_id, i.quantity, to_jsonb(i) AS oi_raw, to_jsonb(l) AS li_raw
+             FROM public.order_item i
+             JOIN public.order_line_item l ON l.id = i.item_id AND (to_jsonb(l)->>'deleted_at') IS NULL
+            WHERE i.order_id = $1 AND i.version = $2 AND i.deleted_at IS NULL
+            ORDER BY i.created_at NULLS LAST, i.item_id`,
+          [orderId, version],
+        )
+      : Promise.resolve({ rows: [] as Row[] }),
+    tables.has_opc && tables.has_pc
+      ? connection.query(
+          `SELECT c.id, to_jsonb(c) AS raw
+             FROM public.order_payment_collection opc
+             JOIN public.payment_collection c ON c.id = opc.payment_collection_id AND c.deleted_at IS NULL
+            WHERE opc.order_id = $1 AND opc.deleted_at IS NULL
+            ORDER BY c.created_at NULLS LAST, c.id`,
+          [orderId],
+        )
+      : Promise.resolve({ rows: [] as Row[] }),
+    tables.has_cl
+      ? connection.query(
+          `SELECT to_jsonb(cl) AS raw FROM public.order_credit_line cl
+            WHERE cl.order_id = $1 AND cl.deleted_at IS NULL`,
+          [orderId],
+        )
+      : Promise.resolve({ rows: [] as Row[] }),
+    tables.has_tx
+      ? connection.query(
+          `SELECT to_jsonb(t) AS raw FROM public.order_transaction t
+            WHERE t.order_id = $1 AND t.deleted_at IS NULL`,
+          [orderId],
+        )
+      : Promise.resolve({ rows: [] as Row[] }),
+    tables.has_sm
+      ? connection.query(
+          `SELECT to_jsonb(sm) AS raw FROM public.order_shipping_method sm
+            WHERE sm.order_id = $1 AND sm.deleted_at IS NULL`,
+          [orderId],
+        )
+      : Promise.resolve({ rows: [] as Row[] }),
+  ])
+
+  const addrById = new Map<string, Row>()
+  for (const r of addrRes.rows) addrById.set(String(r.id), r.raw)
+
+  const collectionIds = pcRes.rows.map(r => String(r.id))
+  const sessionsByPc = new Map<string, Row[]>()
+  const paymentsByPc = new Map<string, Row[]>()
+  if (collectionIds.length) {
+    const [psRes, payRes] = await Promise.all([
+      tables.has_ps
+        ? connection.query(
+            `SELECT payment_collection_id, to_jsonb(s) AS raw FROM public.payment_session s
+              WHERE s.payment_collection_id = ANY($1::text[]) AND s.deleted_at IS NULL
+              ORDER BY s.created_at DESC NULLS LAST, s.id`,
+            [collectionIds],
+          )
+        : Promise.resolve({ rows: [] as Row[] }),
+      tables.has_pay
+        ? connection.query(
+            `SELECT id, payment_collection_id, to_jsonb(p) AS raw FROM public.payment p
+              WHERE p.payment_collection_id = ANY($1::text[]) AND p.deleted_at IS NULL
+              ORDER BY p.created_at DESC NULLS LAST, p.id`,
+            [collectionIds],
+          )
+        : Promise.resolve({ rows: [] as Row[] }),
+    ])
+    for (const r of psRes.rows) {
+      const pcId = String(r.payment_collection_id)
+      const list = sessionsByPc.get(pcId) ?? []
+      list.push({
+        ...r.raw,
+        ...(r.raw.amount !== undefined && r.raw.amount !== null ? { amount: Number(r.raw.amount) } : {}),
+      })
+      sessionsByPc.set(pcId, list)
+    }
+
+    const paymentIds = payRes.rows.map(r => String(r.id))
+    const capturesByPay = new Map<string, Row[]>()
+    const refundsByPay = new Map<string, Row[]>()
+    if (paymentIds.length) {
+      const [capRes, refRes] = await Promise.all([
+        tables.has_cap
+          ? connection.query(
+              `SELECT payment_id, to_jsonb(c) AS raw FROM public.capture c
+                WHERE c.payment_id = ANY($1::text[]) AND c.deleted_at IS NULL
+                ORDER BY c.created_at NULLS LAST, c.id`,
+              [paymentIds],
+            )
+          : Promise.resolve({ rows: [] as Row[] }),
+        tables.has_ref
+          ? connection.query(
+              `SELECT payment_id, to_jsonb(r) AS raw FROM public.refund r
+                WHERE r.payment_id = ANY($1::text[]) AND r.deleted_at IS NULL
+                ORDER BY r.created_at DESC NULLS LAST, r.id`,
+              [paymentIds],
+            )
+          : Promise.resolve({ rows: [] as Row[] }),
+      ])
+      for (const r of capRes.rows) {
+        const payId = String(r.payment_id)
+        const list = capturesByPay.get(payId) ?? []
+        list.push({
+          ...r.raw,
+          ...(r.raw.amount !== undefined && r.raw.amount !== null ? { amount: Number(r.raw.amount) } : {}),
+        })
+        capturesByPay.set(payId, list)
+      }
+      for (const r of refRes.rows) {
+        const payId = String(r.payment_id)
+        const list = refundsByPay.get(payId) ?? []
+        list.push({
+          ...r.raw,
+          ...(r.raw.amount !== undefined && r.raw.amount !== null ? { amount: Number(r.raw.amount) } : {}),
+        })
+        refundsByPay.set(payId, list)
+      }
+    }
+
+    for (const r of payRes.rows) {
+      const pcId = String(r.payment_collection_id)
+      const list = paymentsByPc.get(pcId) ?? []
+      list.push({
+        ...r.raw,
+        ...(r.raw.amount !== undefined && r.raw.amount !== null ? { amount: Number(r.raw.amount) } : {}),
+        captures: capturesByPay.get(String(r.id)) ?? [],
+        refunds: refundsByPay.get(String(r.id)) ?? [],
+      })
+      paymentsByPc.set(pcId, list)
+    }
+  }
+
+  const paymentCollections = pcRes.rows.map(r => {
+    const pc = r.raw
+    const pcId = String(r.id)
+    return {
+      ...pc,
+      amount: Number(pc.amount ?? 0),
+      authorized_amount: Number(pc.authorized_amount ?? 0),
+      captured_amount: Number(pc.captured_amount ?? 0),
+      refunded_amount: Number(pc.refunded_amount ?? 0),
+      payment_sessions: sessionsByPc.get(pcId) ?? [],
+      payments: paymentsByPc.get(pcId) ?? [],
+    }
+  })
+
+  const summary = summaryRes.rows[0]?.raw ?? null
+  const summaryTotal = summary?.totals?.current_order_total ?? summary?.totals?.original_order_total
+  const fallbackPcTotal = paymentCollections.reduce((n, pc) => n + Number(pc.amount || 0), 0)
+  const total = summaryTotal !== undefined && summaryTotal !== null ? Number(summaryTotal) : fallbackPcTotal
+
+  const items = itemsRes.rows.map(r => {
+    const oi = r.oi_raw ?? {}
+    const li = r.li_raw ?? {}
+    const unitPrice = oi.unit_price ?? li.unit_price ?? 0
+    return {
+      id: r.item_id ?? li.id,
+      title: li.title ?? '',
+      product_title: li.product_title ?? null,
+      product_id: li.product_id ?? null,
+      variant_id: li.variant_id ?? null,
+      quantity: Number(r.quantity ?? oi.quantity ?? 1),
+      unit_price: Number(unitPrice),
+      ...(li.thumbnail ? { thumbnail: li.thumbnail } : {}),
+      metadata: li.metadata ?? {},
+      tax_lines: [],
+      adjustments: [],
+    }
+  })
+
+  return {
+    id: raw.id,
+    display_id: raw.display_id != null ? Number(raw.display_id) : raw.display_id,
+    status: raw.status,
+    created_at: raw.created_at,
+    updated_at: raw.updated_at,
+    customer_id: raw.customer_id ?? null,
+    email: raw.email ?? null,
+    currency_code: raw.currency_code ?? 'usd',
+    total,
+    metadata: raw.metadata ?? {},
+    items,
+    shipping_methods: smRes.rows.map(r => ({ ...r.raw, tax_lines: [], adjustments: [] })),
+    credit_lines: clRes.rows.map(r => r.raw),
+    transactions: txRes.rows.map(r => r.raw),
+    summary,
+    shipping_address: raw.shipping_address_id ? (addrById.get(String(raw.shipping_address_id)) ?? null) : null,
+    billing_address: raw.billing_address_id ? (addrById.get(String(raw.billing_address_id)) ?? null) : null,
+    payment_collections: paymentCollections,
+  }
 }

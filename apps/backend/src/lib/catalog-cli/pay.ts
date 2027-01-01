@@ -340,6 +340,7 @@ export function payRoute(action: PayCliAction, deps: PayCliRouteDeps = {}) {
         let createdView: any
         try {
           createdView = await createInvoiceFn(req.scope, domainInput, actor.user_id, idempotencyKey, {
+            writeChannel: 'cli',
             onRecordTx: async (tx, info) => {
               const billNo = 'INV-' + info.displayId
               const row = payCliAuditRow(req, requestId, start, {

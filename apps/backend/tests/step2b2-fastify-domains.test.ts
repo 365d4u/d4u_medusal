@@ -757,8 +757,8 @@ test('Step 2B-2 static architecture guards, manifest precision, fallback files, 
   assert.equal(countEndpoints(STEP2B1_FASTIFY_ROUTES), 71)
   assert.equal(STEP2B2_FASTIFY_ROUTES.length, 113)
   assert.equal(countEndpoints(STEP2B2_FASTIFY_ROUTES), 122)
-  assert.equal(FASTIFY_COPROCESS_ROUTES.length, 291)
-  assert.equal(countEndpoints(FASTIFY_COPROCESS_ROUTES), 314)
+  assert.equal(FASTIFY_COPROCESS_ROUTES.length, 298)
+  assert.equal(countEndpoints(FASTIFY_COPROCESS_ROUTES), 321)
 
   // Every migrated Step 2B-2 route must retain its Express src/api/**/route.ts fallback intact.
   const toFallbackRouteFile = (pattern: string) => {
@@ -819,8 +819,11 @@ test('Step 2B-2 static architecture guards, manifest precision, fallback files, 
     ['POST', '/webhooks/oceanpayment'],
     ['POST', '/webhooks/woo-legacy/order'],
     ['POST', '/hooks/payment/paypal_paypal'],
-    ['GET', '/admin/invoices'],
-    ['GET', '/admin/payment-bills'],
+    ['POST', '/admin/invoices'],
+    ['POST', '/admin/invoices/200001'],
+    ['POST', '/admin/invoices/200001/void'],
+    ['POST', '/admin/invoices/200001/payment-policy'],
+    ['POST', '/admin/invoices/200001/resend'],
     ['GET', '/admin/shipping-fee-bills'],
     ['GET', '/admin/custom-orders'],
     ['POST', '/store/checkout/attempts'],

@@ -16,7 +16,7 @@ import {
 } from '../src/server/core/routes-manifest'
 import { apiMethods, catalogStaff, catalogTestEnv, concrete, files, listen, src } from './catalog-http-fixture'
 
-test('four product POST routes, no framework writes, no intersections with the 191 Express methods', () => {
+test('four product POST routes, no framework writes, no intersections with the 184 Express methods', () => {
   for (const file of [
     ...files(join(src, 'server')),
     ...files(join(src, 'lib/catalog')),
@@ -32,9 +32,9 @@ test('four product POST routes, no framework writes, no intersections with the 1
   }
   const routes = FASTIFY_COPROCESS_ROUTES.flatMap(e => e.methods.map(m => m + ' ' + e.pattern))
   const remaining = apiMethods()
-  assert.equal(routes.length, 314)
+  assert.equal(routes.length, 321)
   for (const route of routes) assert.ok(remaining.delete(route), route)
-  assert.equal(remaining.size, 191)
+  assert.equal(remaining.size, 184)
   assert.equal(STEP5A2B_FASTIFY_ROUTES.length, 4)
   const matcher = createRouteMatcher()
   for (const entry of STEP5A2B_FASTIFY_ROUTES) {

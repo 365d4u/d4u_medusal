@@ -3,6 +3,7 @@ import { MedusaError, Modules } from '@medusajs/framework/utils'
 import { database, equal, sha256 } from '../modules/payment-shared/security'
 import { parseUnifiedInvoiceDisplayId } from '../shared/contracts'
 import { checkoutPaymentSettings } from './store-management'
+import { findD4uInvoiceByDisplayId, hasD4uInvoiceTable } from './invoice-pg'
 import { createInvoice, invoicePayPath, invoicePaymentLock, invoiceView, validInvoiceKey } from './invoices'
 
 const db=()=>database(process.env.DATABASE_URL!)
@@ -19,22 +20,28 @@ export function legacyTitle(o:any) {
 }
 
 async function lookup(number:string, key:string, unified:boolean) {
-  const {rows:[row]}=await db().query(`SELECT l.key_hash,l.alias_hash,l.token,l.amount,
-    o.payload AS bill,i.payload AS invoice FROM d4u_woo_payment_link l
-    JOIN d4u_content_record o ON o.key='order:'||l.order_number::text AND o.deleted_at IS NULL
-    LEFT JOIN d4u_content_record i ON i.key='invoice:'||l.order_number::text AND i.deleted_at IS NULL
-    WHERE l.order_number=$1`,[number])
+  const conn = db()
+  const [{rows:[row]}, pgRecord] = await Promise.all([
+    conn.query(`SELECT l.key_hash,l.alias_hash,l.token,l.amount,
+      o.payload AS bill,i.payload AS invoice FROM d4u_woo_payment_link l
+      JOIN d4u_content_record o ON o.key='order:'||l.order_number::text AND o.deleted_at IS NULL
+      LEFT JOIN d4u_content_record i ON i.key='invoice:'||l.order_number::text AND i.deleted_at IS NULL
+      WHERE l.order_number=$1`,[number]),
+    findD4uInvoiceByDisplayId(conn, number),
+  ])
   if(!row)throw missing()
+  if(row.invoice && pgRecord)throw blocked()
+  const record = pgRecord ?? row.invoice
   const link={display_id:Number(number),token:row.token}
   const digest=sha256(number+':'+key)
   if(unified?!validInvoiceKey(link,key)
     :!equal(row.key_hash,digest)&&!(row.alias_hash&&equal(row.alias_hash,digest))&&
-      !(row.invoice && validInvoiceKey(link,key)))throw missing()
+      !(record && validInvoiceKey(link,key)))throw missing()
   const bill=row.bill
   if(String(bill.id)!==number||bill.type!=='shop_order'||Number(row.amount)!==Number(bill.total_amount))throw blocked()
-  if(row.invoice && (row.invoice.created_by!=='api:woo-bill'||row.invoice.token!==link.token||
-     Number(row.invoice.amount)!==Number(row.amount)))throw blocked()
-  return {link,bill,record:row.invoice}
+  if(record && (record.created_by!=='api:woo-bill'||record.token!==link.token||
+     Number(record.amount)!==Number(row.amount)))throw blocked()
+  return {link,bill,record}
 }
 
 // Read the existing Woo billing snapshot only after the exact link has been verified.
@@ -77,12 +84,16 @@ export async function resolveWooInvoice(scope:any,number:string|undefined,key:st
     return {view}
   }
   if(status!=='unpaid')throw blocked()
-  return scope.resolve(Modules.LOCKING).execute(invoicePaymentLock({created_by:'api:woo-bill',display_id:id}),async()=>{
+  const runPromotion = async () => {
     const latest=await lookup(id,key,unified)
     if(legacyPaymentStatus(latest.bill)!=='unpaid')throw blocked()
     if(latest.record)return {record:latest.record}
     const collisions=await db().query('SELECT metadata FROM "order" WHERE display_id=$1 AND deleted_at IS NULL',[id])
     if(collisions.rows.some(row=>row.metadata?.woo_bill_number!==id||row.metadata?.invoice_created_by!=='api:woo-bill'))throw blocked()
+    if(await hasD4uInvoiceTable(db())){
+      const pgCollisions=await db().query('SELECT woo_bill_number,created_by FROM public.d4u_invoice WHERE display_id=$1::bigint AND deleted_at IS NULL',[id])
+      if(pgCollisions.rows.some(row=>row.woo_bill_number!==id||row.created_by!=='api:woo-bill'))throw blocked()
+    }
     const metadata:any={woo_bill_number:id,woo_compat:true,no_ocean_limit:latest.bill.no_ocean_limit===true}
     for(const pair of latest.bill.meta_data||[]){
       if(['is_crm_order','_crm','is_respond_order','_respond','_wc_order_attribution_source_type','cdNo'].includes(pair.key))
@@ -90,11 +101,15 @@ export async function resolveWooInvoice(scope:any,number:string|undefined,key:st
     }
     const requestId=sha256('migrate-woo-invoice:'+id).slice(0,32).replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/,'$1-$2-$3-$4-$5')
     await createInvoice(scope,{items:[{title:legacyTitle(latest.bill),quantity:1,unit_price:Number(latest.bill.total_amount)}],
-      note:latest.bill.customer_note||''},'api:woo-bill',requestId,{legacy:link,metadata,suppressEmail:true})
+      note:latest.bill.customer_note||''},'api:woo-bill',requestId,{legacy:link,metadata,suppressEmail:true,writeChannel:'woo_bill'})
     const saved=await lookup(id,key,unified)
     if(!saved.record||legacyPaymentStatus(saved.bill)!=='unpaid'||invoicePayPath(saved.record)!==invoicePayPath(link))throw blocked()
     await db().query(`UPDATE d4u_content_record SET payload=payload||jsonb_build_object('medusa_invoice_id',$2::text),
       updated_at=now() WHERE key=$1 AND deleted_at IS NULL`,['order:'+id,saved.record.order_id])
     return {record:saved.record}
-  },{timeout:8})
+  }
+  if (scope?.resolve) {
+    return scope.resolve(Modules.LOCKING).execute(invoicePaymentLock({created_by:'api:woo-bill',display_id:id}),runPromotion,{timeout:8})
+  }
+  return runPromotion()
 }

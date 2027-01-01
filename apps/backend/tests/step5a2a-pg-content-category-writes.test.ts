@@ -15,7 +15,7 @@ import { DEFAULT_GENERIC_CUSTOM_JEWELRY_SKU, LANDING_PREVIEW_HEADERS } from '../
 import { CATEGORY_PREVIEW_HEADERS, defaultCategoryPage } from '../src/shared/contracts/category-page'
 import { apiMethods, concrete, files, fixture, listen, src } from './catalog-http-fixture'
 
-test('24 writes stay within domain boundaries and cannot shadow the 191 retained methods', async t => {
+test('24 writes stay within domain boundaries and cannot shadow the 184 retained methods', async t => {
   for (const file of files(join(src,'server'))) {
     const code = readFileSync(file,'utf8')
     assert.doesNotMatch(code,/['"]@medusajs\/|new\s+(?:pg\.)?Pool\s*\(|compat\/woo-mobile|plugins\/woo-compat/,file)
@@ -32,9 +32,9 @@ test('24 writes stay within domain boundaries and cannot shadow the 191 retained
   const remaining = apiMethods()
   const routes = FASTIFY_COPROCESS_ROUTES.flatMap(e => e.methods.map(m => m+' '+e.pattern))
   assert.equal(STEP5A2A_FASTIFY_ROUTES.length,24)
-  assert.equal(routes.length,314)
+  assert.equal(routes.length,321)
   for (const route of routes) assert.ok(remaining.delete(route),route)
-  assert.equal(remaining.size,191)
+  assert.equal(remaining.size,184)
   const {request,flags} = await listen(t)
   for (const route of remaining) {
     const [method,path] = route.split(' ')

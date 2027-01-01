@@ -68,7 +68,7 @@ export class WooMobileOrders {
     if (!form.number) {
       const {fees, email, note} = form.amount
       const invoice = await this.issue(this.scope, {items: fees.map(fee => ({title: fee.name, unit_price: fee.total, quantity: 1})), email, note},
-        form.actor, form.requestId, {suppressEmail: true, metadata: {
+        form.actor, form.requestId, {suppressEmail: true, writeChannel: 'woo_mobile', metadata: {
           woo_mobile_staff_id: form.actor, woo_mobile_draft_id: String(form.draftId), woo_mobile_fees: fees, _wc_order_attribution_source_type: 'mobile_app'
         }})
       form.number = Number(invoice.display_id)

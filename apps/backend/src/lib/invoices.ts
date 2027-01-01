@@ -30,12 +30,21 @@ import { requireMutableInvoice } from './invoice-mutations'
 import { canPayInvoice, currentInvoiceSession, invoiceAttemptFailed, invoiceAttemptKey, invoicePaymentState, installmentReturnSession } from './invoice-payment-status'
 import {
   buildD4uInvoiceOrderSnapshot,
+  centsToMajorNumber,
+  createD4uInvoicePg,
   findD4uInvoiceByDisplayId,
   findD4uInvoiceById,
+  findD4uInvoiceByRequestKey,
+  hasLegacyOrderPgTables,
   InvoicePgError,
   isD4uInvoiceId,
   isD4uInvoiceRecord,
+  loadLegacyInvoiceOrderSnapshotPg,
+  parseMajorToCents,
+  resolveInvoiceWriteChannel,
+  shouldWriteD4uInvoice,
   updateD4uInvoiceContactPg,
+  type D4uInvoiceWriteChannel,
 } from './invoice-pg'
 
 export { currentInvoiceSession } from './invoice-payment-status'
@@ -45,22 +54,24 @@ const db=()=>database(process.env.DATABASE_URL!)
 export function validateInvoice(input:any){
   if(!input||!Array.isArray(input.items)||!input.items.length||input.items.length>30)throw invalid("Add between 1 and 30 invoice items.")
   if(input.currency_code&&input.currency_code!=="usd")throw invalid("This store invoices in USD.")
+  let totalCents = 0n
   const items=input.items.map((item:any)=>{
     if(!item||typeof item!=="object")throw invalid("Each item needs a title, positive price and whole quantity.")
     const title=String(item.title||"").trim(),quantity=Number(item.quantity)
-    let price:string;try{price=decimal(item.unit_price)}catch{throw invalid("Enter a valid price with at most two decimal places.")}
-    if(!title||title.length>200||!Number.isInteger(quantity)||quantity<1||quantity>1000||Number(price)<=0)throw invalid("Each item needs a title, positive price and whole quantity.")
+    let unitPriceCents:number
+    try{unitPriceCents=parseMajorToCents(item.unit_price)}catch{throw invalid("Enter a valid price with at most two decimal places.")}
+    if(!title||title.length>200||!Number.isInteger(quantity)||quantity<1||quantity>1000||unitPriceCents<=0)throw invalid("Each item needs a title, positive price and whole quantity.")
     const thumbnail=String(item.thumbnail||"").trim()
     if(thumbnail&&!/^https:\/\/[^\s]+$/.test(thumbnail))throw invalid("Image URLs must use HTTPS.")
-    return {title,quantity,unit_price:Number(price),requires_shipping:false,...(thumbnail?{thumbnail}:{}),metadata:{invoice_item:true}}
+    totalCents += BigInt(unitPriceCents) * BigInt(quantity)
+    return {title,quantity,unit_price:centsToMajorNumber(unitPriceCents),requires_shipping:false,...(thumbnail?{thumbnail}:{}),metadata:{invoice_item:true}}
   })
-  const cents=items.reduce((n:number,i:any)=>n+Math.round(i.unit_price*100)*i.quantity,0)
-  if(!Number.isSafeInteger(cents)||cents>100000000)throw invalid("Invoice total must not exceed USD 1,000,000.")
+  if(totalCents<1n||totalCents>100000000n)throw invalid("Invoice total must not exceed USD 1,000,000.")
   const {email,note}=validateInvoiceContact(input)
   const target=input.target_order_id
   if (target!=null && (typeof target!=='string' || (target.trim() && !/^[a-zA-Z0-9_-]{1,128}$/.test(target.trim()))))
     throw invalid('Invalid target order.')
-  return {items,email,note,amount:cents/100,currency_code:"usd",...(target?.trim()?{target_order_id:target.trim() as string}:{})}
+  return {items,email,note,amount:centsToMajorNumber(totalCents),currency_code:"usd",...(target?.trim()?{target_order_id:target.trim() as string}:{})}
 }
 export function validateInvoiceContact(input:any){
  const email=String(input?.email||'').trim().toLowerCase(),note=parseInvoiceNote(input?.note)
@@ -146,7 +157,14 @@ export async function invoiceOrderSnapshot(scope:any,record:any,connection:Conne
     if (!fresh) throw new MedusaError(MedusaError.Types.NOT_FOUND, "Invoice order not found.")
     return buildD4uInvoiceOrderSnapshot(connection, fresh, { includeProtection: false })
   }
-  const {data:[order]}=await scope.resolve("query").graph({entity:"order",filters:{id:record.order_id},fields:["id","display_id","status","created_at","customer_id","email","currency_code","total","metadata","items.*","items.tax_lines.*","items.adjustments.*","shipping_methods.*","shipping_methods.tax_lines.*","shipping_methods.adjustments.*","credit_lines.*","transactions.*","summary.*","shipping_address.*","billing_address.*","payment_collections.*","payment_collections.payment_sessions.*","payment_collections.payments.*","payment_collections.payments.captures.*"]})
+  const usePurePg = !scope?.resolve || await hasLegacyOrderPgTables(connection)
+  let order: any
+  if (usePurePg) {
+    order = await loadLegacyInvoiceOrderSnapshotPg(connection, record.order_id)
+  } else {
+    const {data:[graphOrder]}=await scope.resolve("query").graph({entity:"order",filters:{id:record.order_id},fields:["id","display_id","status","created_at","customer_id","email","currency_code","total","metadata","items.*","items.tax_lines.*","items.adjustments.*","shipping_methods.*","shipping_methods.tax_lines.*","shipping_methods.adjustments.*","credit_lines.*","transactions.*","summary.*","shipping_address.*","billing_address.*","payment_collections.*","payment_collections.payment_sessions.*","payment_collections.payments.*","payment_collections.payments.captures.*"]})
+    order = graphOrder
+  }
   const collection=record.payment_collection_id && order?.payment_collections?.find((entry:any)=>entry.id===record.payment_collection_id)
   if(!order || order.id!==record.order_id || (record.payment_collection_id && !collection))
     throw new MedusaError(MedusaError.Types.NOT_FOUND,"Invoice order not found.")
@@ -208,6 +226,8 @@ export async function createInvoice(scope:any,input:any,actor:string,requestId:s
   metadata?:Record<string,any>
   suppressEmail?:boolean
   legacy?:InvoiceLink
+  writeChannel?:D4uInvoiceWriteChannel
+  ownerCustomerId?:string|null
   onRecordTx?:(tx:PoolClient,info:{orderId:string;displayId:string;replayed:boolean})=>Promise<void>
   onEmailTx?:(tx:PoolClient,info:{orderId:string;displayId:string})=>Promise<void>
   onEmailResult?:(result:{queued:boolean;error?:unknown})=>void
@@ -218,7 +238,83 @@ export async function createInvoice(scope:any,input:any,actor:string,requestId:s
     throw invalid('Invalid migrated invoice.')
   if(!/^[a-f0-9-]{36}$/.test(requestId))throw invalid("A valid request ID is required.")
   const requestKey=sha256(actor+":"+requestId),fingerprint=sha256(JSON.stringify(options.metadata?{...validated,source_metadata:options.metadata}:validated))
+  const channel = resolveInvoiceWriteChannel(actor, {
+    writeChannel: options.writeChannel,
+    legacy,
+    metadata: options.metadata,
+  })
+  const queueCreatedEmail = async (saved: any, view: any, orderId: string, displayId: string) => {
+    try {
+      const queued = await enqueueInvoiceEmail(saved, view, undefined, options.onEmailTx
+        ? { onTx: tx => options.onEmailTx!(tx, { orderId, displayId }) }
+        : undefined)
+      options.onEmailResult?.({ queued: Boolean(queued) })
+    } catch (error) {
+      options.onEmailResult?.({ queued: false, error })
+      scope?.resolve?.('logger')?.warn?.('Invoice email queue will be reconciled')
+    }
+  }
+  if (shouldWriteD4uInvoice(channel)) {
+    let created: Awaited<ReturnType<typeof createD4uInvoicePg>>
+    try {
+      created = await accountDatabase(db()).run(w => w.transaction(tx => createD4uInvoicePg(tx, {
+        items: validated.items,
+        currency_code: validated.currency_code,
+        email: validated.email,
+        note: validated.note,
+        target_order_id: validated.target_order_id ?? null,
+        owner_customer_id: options.ownerCustomerId ?? null,
+        actor,
+        requestKey,
+        requestFingerprint: fingerprint,
+        writeChannel: channel,
+        metadata: options.metadata,
+        suppressEmail: options.suppressEmail,
+        legacy,
+        onRecordTx: options.onRecordTx
+          ? (txConn, info) => options.onRecordTx!(txConn as unknown as PoolClient, info)
+          : undefined,
+      })))
+    } catch (error) {
+      if (error instanceof InvoicePgError) {
+        if (error.httpStatus === 404) throw new MedusaError(MedusaError.Types.NOT_FOUND, error.message, error.code)
+        if (error.httpStatus === 400) throw invalid(error.message)
+        throw new MedusaError(MedusaError.Types.CONFLICT, error.message, error.code)
+      }
+      throw error
+    }
+    if (created.legacyOrderId && created.legacyDisplayId) {
+      const saved = await invoiceRecord(created.legacyDisplayId)
+      const view = invoiceView(saved, await invoiceOrder(scope, saved), true)
+      await queueCreatedEmail(saved, view, created.legacyOrderId, created.legacyDisplayId)
+      return view
+    }
+    const saved = created.record!
+    const view = invoiceView(saved, await invoiceOrder(scope, saved), true)
+    await queueCreatedEmail(saved, view, saved.id, String(saved.display_id))
+    return view
+  }
   return scope.resolve(Modules.LOCKING).execute("invoice-create:"+requestKey,async()=>{
+    // Reverse cross-table idempotency guard: if a previous attempt created a d4u_invoice
+    // before the write switch was turned off, replay it idempotently instead of double-creating.
+    const existingPg = await findD4uInvoiceByRequestKey(db(), requestKey)
+    if (existingPg) {
+      if (existingPg.request_fingerprint !== fingerprint) {
+        throw invalid("This request ID was already used for a different invoice.")
+      }
+      if (options.onRecordTx) {
+        await websiteTransaction(db(), async tx => {
+          await options.onRecordTx!(tx, {
+            orderId: existingPg.id,
+            displayId: String(existingPg.display_id),
+            replayed: true,
+          })
+        })
+      }
+      const view = invoiceView(existingPg, await invoiceOrder(scope, existingPg), true)
+      await queueCreatedEmail(existingPg, view, existingPg.id, String(existingPg.display_id))
+      return view
+    }
     const existing=(await db().query(`SELECT id,metadata FROM "order" WHERE metadata->>'invoice_request_key'=$1 AND deleted_at IS NULL`,[requestKey])).rows[0]
     if(existing&&existing.metadata.invoice_fingerprint!==fingerprint)throw invalid("This request ID was already used for a different invoice.")
     if(!existing && validated.target_order_id && !(await db().query(`SELECT 1 FROM d4u_order WHERE id=$1
@@ -248,15 +344,7 @@ export async function createInvoice(scope:any,input:any,actor:string,requestId:s
     const saved=await invoiceRecord(String(order.display_id)),view=invoiceView(saved,await invoiceOrder(scope,record),true)
     // Creation succeeds even if the outbox is temporarily unavailable; the
     // scheduled reconciler retries only explicitly opted-in new records.
-    try{
-      const queued=await enqueueInvoiceEmail(saved,view,undefined,options.onEmailTx
-        ? {onTx:tx=>options.onEmailTx!(tx,{orderId,displayId:String(order.display_id)})}
-        : undefined)
-      options.onEmailResult?.({queued:Boolean(queued)})
-    }catch(error){
-      options.onEmailResult?.({queued:false,error})
-      scope.resolve('logger').warn('Invoice email queue will be reconciled')
-    }
+    await queueCreatedEmail(saved, view, orderId, String(order.display_id))
     return view
   },{timeout:30})
 }

@@ -27,8 +27,10 @@ import {
 import { extractPathname } from '../core/routes-manifest'
 import { registerAdminCommsRoutes } from './comms'
 import { registerAdminCustomerRoutes } from './customers'
+import { registerAdminInvoicesRoutes } from './invoices'
 import { registerAdminOrderMediaLogsRoute } from './order-media'
 import { registerAdminOrderProgressRoutes } from './order-progress'
+import { registerAdminPaymentBillsRoutes } from './payment-bills'
 import { registerAdminR2UploadRoutes } from './r2-uploads'
 import { registerAdminStaffAccessRoutes } from './staff-access'
 import { registerAdminTrackingRoutes } from './tracking'
@@ -311,4 +313,8 @@ export async function registerAdminRoutes(
   await registerAdminUnifiedOrdersRoutes(app)
   await registerAdminTrackingRoutes(app)
   await registerAdminOrderMediaLogsRoute(app)
+
+  // --- Step 3B Pure PG Admin Invoice & Payment Bills Read/PDF Domains ---
+  await registerAdminPaymentBillsRoutes(app)
+  await registerAdminInvoicesRoutes(app)
 }

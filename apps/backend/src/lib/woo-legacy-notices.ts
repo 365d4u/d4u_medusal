@@ -9,6 +9,7 @@ import { PayPalClient, webhookVerification } from '../modules/paypal/client'
 import { recordEvidence } from '../modules/payment-shared/evidence'
 import { minorUnits } from '../modules/payment-shared/money-amount'
 import { paymentAlert } from './payment-alerts'
+import { findD4uInvoiceByDisplayId, isD4uInvoiceRecord } from './invoice-pg'
 import { invoicePaymentLock, invoicePayPath } from './invoices'
 import { legacyPaymentStatus } from './woo-payment-status'
 
@@ -95,20 +96,25 @@ async function persist(r:Result,returning:boolean){
         seen_at=now() WHERE d4u_woo_receipt.order_number=EXCLUDED.order_number AND d4u_woo_receipt.amount=EXCLUDED.amount
         RETURNING order_number`,[r.number,r.method,r.transaction,r.state,r.amount])
       if(!audit.rowCount)return invalid()
-      const invoice=row.invoice
+      const pgInvoice = await findD4uInvoiceByDisplayId(c, r.number)
+      if (row.invoice && pgInvoice) return invalid()
+      const invoice = pgInvoice ?? row.invoice
+      const isPgInvoice = isD4uInvoiceRecord(invoice)
       if (row.bill.medusa_invoice_id && row.bill.medusa_invoice_id!==invoice?.order_id) return invalid()
       if (invoice && (invoice.created_by!=='api:woo-bill'||invoice.token!==row.token||
-          String(invoice.display_id)!==r.number||!invoice.order_id||!invoice.payment_collection_id||
+          String(invoice.display_id)!==r.number||!invoice.order_id||(!isPgInvoice && !invoice.payment_collection_id)||
           decimal(invoice.amount)!==decimal(r.amount)||invoice.currency_code!=='usd')) return invalid()
       let extra=false
       if (invoice && r.state==='captured') {
         const family=r.method==='ppcp-gateway'?'paypal':'ocean'
-        const prior=await c.query(`SELECT 1 FROM payment WHERE payment_collection_id=$1
-          AND captured_at IS NOT NULL AND deleted_at IS NULL LIMIT 1`,[invoice.payment_collection_id])
+        const hasPrior = isPgInvoice
+          ? (invoice.captured_cents > 0 || invoice.status === 'paid')
+          : (await c.query(`SELECT 1 FROM payment WHERE payment_collection_id=$1
+              AND captured_at IS NOT NULL AND deleted_at IS NULL LIMIT 1`,[invoice.payment_collection_id])).rows.length > 0
         const status=await recordEvidence(c,{family,id:r.transaction,targetType:'invoice',targetRef:invoice.order_id,
           session:'woo:'+r.number,amount:minorUnits(r.amount),currency:r.currency,
           invoiceContact:{number:r.number,email:invoice.email || row.bill.billing?.email},
-          extra:!!prior.rows.length || (wasPaid && row.bill.transaction_id!==r.transaction)})
+          extra:hasPrior || (wasPaid && row.bill.transaction_id!==r.transaction)})
         extra=status!=='allocated'
         if (!extra && !wasPaid) paymentAlert('manual_resolution_required','woo:'+r.number,{
           ref:r.number,email:invoice.email || row.bill.billing?.email,amount:r.amount,currency:r.currency,

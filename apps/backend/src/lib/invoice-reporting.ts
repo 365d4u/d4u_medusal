@@ -68,7 +68,7 @@ function buildInvoiceReportCTE(hasD4uInvoice: boolean) {
 )`
 }
 
-export async function listInvoiceReport(scope:any,query:any){
+export async function listInvoiceReport(_scope:any,query:any){
  const date=invoiceReportDate(query.date),limit=Math.min(100,Math.max(1,Math.trunc(Number(query.limit)||20))),offset=Math.max(0,Math.trunc(Number(query.offset)||0)),search=String(query.search||'').replace(/^#/,''),paidOnly=query.paid_only==='true'
  const params=[search,paidOnly,date,INVOICE_TIMEZONE]
  const where=`($1='' OR payload->>'order_id'=$1 OR payload->>'display_id'=$1) AND (NOT $2::boolean OR (paid_at AT TIME ZONE $4)::date=$3::date)`
@@ -82,7 +82,7 @@ export async function listInvoiceReport(scope:any,query:any){
  ])
  const invoices=await Promise.all(page.rows.map(async r=>{
   const rec = r.payload?.storage_backend==='d4u_invoice' ? await invoiceRecord(String(r.payload.display_id)) : r.payload
-  return {...invoiceView(rec,await invoiceOrder(scope,rec),true),paid_at:r.paid_at}
+  return {...invoiceView(rec,await invoiceOrder(null,rec),true),paid_at:r.paid_at}
  }))
  return {invoices,count:Number(totals.rows[0].count),limit,offset,summary:{date,time_zone:INVOICE_TIMEZONE,currency_code:'usd',paid_count:Number(totals.rows[0].paid_count),total:Number(totals.rows[0].total)}}
 }
@@ -122,8 +122,8 @@ export function invoiceNotifications(orderId:string){
     WHEN payload->>'channel'='customer_installment_failed' THEN 'Installment retry - customer'
     WHEN payload->>'channel'='on_hold_email' THEN 'Payment on hold - internal' WHEN payload->>'channel'='customer_email' THEN 'Customer payment confirmation' ELSE 'Payment notification' END AS type,payload->>'channel' AS channel,COALESCE(payload->>'recipient',payload->>'email') AS recipient,payload->>'state' AS state,payload->>'sent_at' AS sent_at,payload->>'attempts' AS attempts,payload->>'last_error' AS last_error FROM d4u_content_record WHERE (key LIKE 'paid-notification:%' OR key LIKE 'invoice-mail:%') AND payload->>'order_id'=$1 AND deleted_at IS NULL ORDER BY created_at DESC`,[orderId])
 }
-export async function invoiceStaffDetail(scope:any,number:string,compactHistory=false){
- const record=await invoiceRecord(number),order=await invoiceOrder(scope,record)
+export async function invoiceStaffDetail(_scope:any,number:string,compactHistory=false){
+ const record=await invoiceRecord(number),order=await invoiceOrder(null,record)
  if (isD4uInvoiceRecord(record)) {
   const [intents, notifications, history, names] = await Promise.all([
    (await hasUnifiedPayments(db()))

@@ -29,7 +29,7 @@ function buildSourceSql(hasD4uInvoice: boolean) {
     UNION ALL
     SELECT di.id, di.created_at, NULL::text AS checkout_note,
       di.note AS invoice_note, di.customer_note AS customer_note,
-      COALESCE(di.contact_updated_at, di.created_at)::text AS invoice_date,
+      to_char(COALESCE(di.contact_updated_at, di.created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS invoice_date,
       di.shipping_address_json AS shipping_address, di.billing_address_json AS billing_address,
       di.owner_customer_id AS customer_id, COALESCE(di.payer_email, di.recipient_email) AS email,
       di.currency_code, jsonb_build_object('is_invoice', true) AS metadata,

@@ -402,8 +402,28 @@ export const STEP5A2B_FASTIFY_ROUTES: readonly FastifyRouteEntry[] = [
 ] as const
 
 /**
+ * Step 3B pure PG admin invoice & payment-bills read/PDF routes (7 path entries / 7 endpoints).
+ * Retained on Express (5 write routes requiring Medusa workflows/Modules when D4U_INVOICE_WRITE_MODE=off
+ * or mutating legacy Medusa "order" invoices):
+ * - POST /admin/invoices
+ * - POST /admin/invoices/:number
+ * - POST /admin/invoices/:number/void
+ * - POST /admin/invoices/:number/payment-policy
+ * - POST /admin/invoices/:number/resend
+ */
+export const STEP3B_FASTIFY_ROUTES: readonly FastifyRouteEntry[] = [
+  { pattern: '/admin/payment-bills', methods: ['GET'], corsScope: 'admin' },
+  { pattern: '/admin/payment-bills/pdf', methods: ['POST'], corsScope: 'admin' },
+  { pattern: '/admin/payment-bills/:source', methods: ['GET'], corsScope: 'admin' },
+  { pattern: '/admin/payment-bills/:source/:ref', methods: ['GET'], corsScope: 'admin' },
+  { pattern: '/admin/invoices', methods: ['GET'], corsScope: 'admin' },
+  { pattern: '/admin/invoices/:number', methods: ['GET'], corsScope: 'admin' },
+  { pattern: '/admin/invoices/:number/history', methods: ['GET'], corsScope: 'admin' },
+] as const
+
+/**
  * Complete deterministic manifest of all routes owned by the Fastify coprocess
- * (Step 2A + Step 2B-1 + Step 2B-2 + Step 4B + Step 5A-1 + Step 5A-2A/B). Only requests matching an entry here (and matching an
+ * (Step 2A + Step 2B-1 + Step 2B-2 + Step 4B + Step 5A-1 + Step 5A-2A/B + Step 3B). Only requests matching an entry here (and matching an
  * allowed method or CORS preflight for an allowed method) are dispatched to Fastify;
  * every other request passes untouched to Medusa's Express stack.
  */
@@ -415,6 +435,7 @@ export const FASTIFY_COPROCESS_ROUTES: readonly FastifyRouteEntry[] = [
   ...STEP5A1_FASTIFY_ROUTES,
   ...STEP5A2A_FASTIFY_ROUTES,
   ...STEP5A2B_FASTIFY_ROUTES,
+  ...STEP3B_FASTIFY_ROUTES,
 ] as const
 
 interface CompiledRoute {
