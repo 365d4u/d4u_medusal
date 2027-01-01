@@ -6,6 +6,7 @@ import { Pool } from 'pg'
 import { Migration20261223054600 as Migration } from '../src/modules/staff-iam/migrations/Migration20261223054600'
 import { AuditQueue, auditQueue } from '../src/modules/staff-iam/audit-queue'
 import { staffAudit } from '../src/lib/staff-audit'
+import { sharedPool } from '../src/db/pool'
 import { guardNativeProductStatus } from '../src/lib/admin-product-status'
 import { redactWooUrl } from '../src/lib/woocommerce-logging'
 import type { StaffAuditLog } from '../src/shared/contracts'
@@ -15,12 +16,13 @@ test('native single-product status edits guard stored internal markers and audit
   const rows:StaffAuditLog[] = []
   t.mock.method(auditQueue,'add',(row:StaffAuditLog)=>rows.push(row))
   const id = 'prod_native'
+  const product = {id,status:'draft',metadata:{internal_only:false}}
+  t.mock.method(sharedPool(),'query',async()=>({rows:[product]}))
   for (const status of [200,403,500]) {
-    const product = {id,status:'draft',metadata:{internal_only:status===403}}
+    product.metadata.internal_only = status===403
     const req:any = {
       originalUrl:'/admin/products/'+id+'?fields=id',method:'POST',get:()=>undefined,
       auth_context:{actor_type:'user',actor_id:'user_root'},body:{status:'published',metadata:{internal_only:false}},
-      scope:{resolve:()=>({retrieveProduct:async()=>product})},
     }
     const res:any = Object.assign(new EventEmitter(),{
       statusCode:200,status(code:number){this.statusCode=code;return this},json(){},

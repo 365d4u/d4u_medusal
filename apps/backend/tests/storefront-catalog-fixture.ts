@@ -9,12 +9,12 @@ import { GET as detailRoute } from '../src/api/store/catalog/products/[handle]/r
 import { storefrontPostgres } from './storefront-postgres'
 import { migrateFavorites } from './storefront-fixture'
 
-export async function catalogFixture(t, size: number, real = false) {
+export async function catalogFixture(t, size: number, real = false, pgUrl?: string) {
   clearStorefrontContextCache()
-  const isolated = real ? await storefrontPostgres(t) : null
+  const isolated = pgUrl ? {pool:database(pgUrl)} : real ? await storefrontPostgres(t) : null
   const pg = isolated ? {query:isolated.pool.query.bind(isolated.pool),exec:(sql:string)=>isolated.pool.query(sql)} : new PGlite()
   if (pg instanceof PGlite) t.after(()=>pg.close())
-  const url='postgres://catalog-route-fixture'
+  const url=pgUrl ?? 'postgres://catalog-route-fixture'
   const previous = process.env.DATABASE_URL
   process.env.DATABASE_URL=url
   t.after(()=>{if (previous === undefined) delete process.env.DATABASE_URL; else process.env.DATABASE_URL=previous})

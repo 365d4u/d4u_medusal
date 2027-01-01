@@ -1,7 +1,6 @@
 import { revalidateStorefront } from './revalidate'
 import { isDeepStrictEqual } from 'node:util'
 import type { MedusaRequest, MedusaResponse, MedusaStoreRequest } from '@medusajs/framework/http'
-import { Modules } from '@medusajs/framework/utils'
 import { z } from 'zod'
 import {
   CategoryEntityPatchSchema, CategoryHandleSchema, CategoryMediaSlotSchema, CategoryPageConfigV1,
@@ -127,7 +126,7 @@ export function categoryRoute(action: Action) {
         case 'revalidate': return res.json({revalidation:await revalidateCategory(category)})
         default: {
           const live_url = storefrontUrl()+'/product-category/'+encodeURIComponent(category.handle)
-          const result = await service.change(scope.resolve(Modules.PRODUCT),category,action,body,actor,check)
+          const result = await service.change(undefined,category,action,body,actor,check)
           categoryAudit(req,{draft_id:result.draft_id,draft_revision:result.revision,dry_run:result.dry_run,
             from_version:result.from_version,to_version:result.version,config_sha256:result.config_sha256,
             changed_entity_fields:Object.keys(result.entity_patch)})

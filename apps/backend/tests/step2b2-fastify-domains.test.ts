@@ -757,8 +757,8 @@ test('Step 2B-2 static architecture guards, manifest precision, fallback files, 
   assert.equal(countEndpoints(STEP2B1_FASTIFY_ROUTES), 71)
   assert.equal(STEP2B2_FASTIFY_ROUTES.length, 113)
   assert.equal(countEndpoints(STEP2B2_FASTIFY_ROUTES), 122)
-  assert.equal(FASTIFY_COPROCESS_ROUTES.length, 263)
-  assert.equal(countEndpoints(FASTIFY_COPROCESS_ROUTES), 286)
+  assert.equal(FASTIFY_COPROCESS_ROUTES.length, 287)
+  assert.equal(countEndpoints(FASTIFY_COPROCESS_ROUTES), 310)
 
   // Every migrated Step 2B-2 route must retain its Express src/api/**/route.ts fallback intact.
   const toFallbackRouteFile = (pattern: string) => {
@@ -777,7 +777,7 @@ test('Step 2B-2 static architecture guards, manifest precision, fallback files, 
     )
   }
 
-  // Verify manifest matcher keeps ALL req.scope, excluded commerce/pay/category, payment & Woo routes on Express.
+  // Verify manifest matcher keeps ALL req.scope, excluded commerce/pay, payment & Woo routes on Express.
   const matcher = createRouteMatcher(FASTIFY_COPROCESS_ROUTES)
   for (const [method, path] of [
     ['GET', '/admin/tracking/feeds/status'],
@@ -793,6 +793,12 @@ test('Step 2B-2 static architecture guards, manifest precision, fallback files, 
     ['GET', '/admin/catalog-cli/categories/schema'],
     ['GET', '/admin/catalog-cli/taxonomy'],
     ['GET', '/admin/catalog-cli/storefront/config'],
+    ['POST', '/admin/tracking/feeds/refresh'],
+    ['POST', '/admin/catalog-cli/landing/preview'],
+    ['POST', '/admin/catalog-cli/landing/ld_123/refresh'],
+    ['POST', '/admin/catalog-cli/tracking/feeds/refresh'],
+    ['POST', '/admin/catalog-cli/categories/rings/publish'],
+    ['POST', '/admin/catalog-cli/media/prepare'],
     ['GET', '/admin/catalog-cli/whoami'],
   ] as const) assert.ok(matcher.match(method, path), path)
   const mustStayOnExpress: Array<[string, string]> = [
@@ -801,20 +807,14 @@ test('Step 2B-2 static architecture guards, manifest precision, fallback files, 
     ['PATCH', '/admin/unified-orders/ord_123/milestones'],
     ['POST', '/admin/tracking/dispatch'],
     ['POST', '/admin/tracking/events/evt_123/replay'],
-    ['POST', '/admin/tracking/feeds/refresh'],
     ['POST', '/store/tracking/attribution'],
-    ['POST', '/admin/catalog-cli/landing/preview'],
-    ['POST', '/admin/catalog-cli/landing/ld_123/refresh'],
     ['POST', '/admin/catalog-cli/tracking/events/evt_123/replay'],
-    ['POST', '/admin/catalog-cli/tracking/feeds/refresh'],
-    // Excluded Medusa commerce/pay/category catalog-cli subdomains
+    // Excluded Medusa commerce/pay catalog-cli subdomains
     ['POST', '/admin/catalog-cli/products/upsert'],
     ['POST', '/admin/catalog-cli/products/publish'],
-    ['POST', '/admin/catalog-cli/categories/rings/publish'],
     ['GET', '/admin/catalog-cli/pay/invoices'],
     ['POST', '/admin/catalog-cli/pay/invoices'],
     ['POST', '/admin/catalog-cli/pay/invoices/1001/void'],
-    ['POST', '/admin/catalog-cli/media/prepare'],
     // Protected payments / Woo / CRM / billing routes
     ['POST', '/wp-json/cus365d/v1/auto_create_order'],
     ['GET', '/wp-json/cus365d/v1/get_order_status'],
@@ -1330,8 +1330,8 @@ test('real http.Server Step 2B-2 coprocess: unified-orders, order-media, marketi
     })
     assert.equal(((await trDispatch.json()) as any).handled_by, 'express')
     const trFeeds = await fetch(`${base}/admin/tracking/feeds/refresh`, { method: 'POST' })
-    assert.equal(((await trFeeds.json()) as any).handled_by, 'express')
-    assert.equal(expressReceived.length, expressBefore + 2)
+    assert.equal(trFeeds.status, 401)
+    assert.equal(expressReceived.length, expressBefore + 1)
 
     // Store tracking: config (SWR Cache-Control) & behavior (publishable key, CORS, rate limit, no-store)
     const stNoKey = await fetch(`${base}/store/tracking/behavior`, {
@@ -1627,14 +1627,12 @@ test('real http.Server Step 2B-2 coprocess: unified-orders, order-media, marketi
       'Expected 200 banner upload CLI audit entry',
     )
 
-    // Excluded commerce/pay/category & req.scope CLI routes pass through untouched to Express!
+    // Excluded commerce/pay & req.scope CLI routes pass through untouched to Express!
     const expressBefore = expressReceived.length
     for (const [method, url] of [
       ['POST', '/admin/catalog-cli/products/upsert'],
       ['GET', '/admin/catalog-cli/pay/invoices'],
-      ['POST', '/admin/catalog-cli/landing/preview'],
       ['POST', '/admin/catalog-cli/tracking/events/evt_1/replay'],
-      ['POST', '/admin/catalog-cli/tracking/feeds/refresh'],
     ] as const) {
       const r = await fetch(`${base}${url}`, {
         method,
@@ -1643,7 +1641,7 @@ test('real http.Server Step 2B-2 coprocess: unified-orders, order-media, marketi
       assert.equal(r.status, 200)
       assert.equal(((await r.json()) as any).handled_by, 'express')
     }
-    assert.equal(expressReceived.length, expressBefore + 5)
+    assert.equal(expressReceived.length, expressBefore + 3)
   }
 
   // =========================================================================

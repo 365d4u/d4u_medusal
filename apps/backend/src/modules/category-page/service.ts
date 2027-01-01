@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto'
-import { productTransaction } from '../../lib/product-transaction'
-import type { IProductModuleService } from '@medusajs/framework/types'
+import { runPgTransaction } from '../../db/pg-reader'
+import { sharedPool } from '../../db/pool'
 import { z } from 'zod'
 import { CategoryEntityPatchSchema, CategoryPageConfigV1, defaultCategoryPage, safePlainText,
   type CategoryEntityPatch } from '../../shared/contracts/category-page'
 import type { CliStaffUser } from '../../shared/contracts'
-import { database, sha256 } from '../payment-shared/security'
+import { sha256 } from '../payment-shared/security'
 
 type Actor = Pick<CliStaffUser,'user_id'|'name'>
 export interface Entity {
@@ -67,7 +67,7 @@ function compare(draft: Draft, revision?: number) {
 }
 
 export default class CategoryPageService {
-  get db() { return database(process.env.DATABASE_URL!) }
+  get db() { return sharedPool() }
 
   async page(key: string, publicOnly = false) {
     const { rows: [row] } = await this.db.query(`SELECT c.id,c.handle,c.name,c.description,c.is_active,c.parent_category_id,
@@ -157,36 +157,61 @@ export default class CategoryPageService {
     if (!rowCount) throw new CategoryError(404,'DRAFT_NOT_FOUND')
   }
 
-  async change(products: IProductModuleService, category: Entity, action: keyof typeof publication,
+  async change(_products: unknown, category: Entity, action: keyof typeof publication,
     raw: unknown, actor: Actor, check: Check) {
     const input = action === 'publish' ? { action, ...publication.publish.parse(raw) }
       : action === 'rollback' ? { action, ...publication.rollback.parse(raw) } : { action, ...publication.reset.parse(raw) }
     if (!input.dry_run && input.confirm_publish !== true) throw new CategoryError(400,'CONFIRM_PUBLISH_REQUIRED')
     const { id } = category
-    return productTransaction(products,async em => {
+    // Catalog reference checks can borrow several connections. Never run them
+    // while holding a lease (even a one-connection pool must be sufficient).
+    // The locked reads below still decide conflicts and verify the checked JSON.
+    let checkedDigest: string | null = null
+    let invalidReference: CategoryError | undefined
+    if (input.action !== 'reset') {
+      const { rows:[source] } = input.action === 'publish'
+        ? await this.db.query(`SELECT draft_json AS config FROM d4u_category_page_draft
+            WHERE site_key='www' AND category_id=$1 AND id=$2 AND revision=$3
+              AND ${visible} AND expires_at>clock_timestamp()`,[id,input.draft_id,input.revision])
+        : await this.db.query(`SELECT config_json AS config FROM d4u_category_page_release
+            WHERE site_key='www' AND category_id=$1 AND version=$2`,[id,input.version])
+      if (source) {
+        const config = CategoryPageConfigV1.parse(source.config)
+        try {
+          await check(config)
+        } catch (error) {
+          // A stale live version or changed handle takes priority over a bad reference.
+          if (!(error instanceof CategoryError)) throw error
+          invalidReference = error
+        }
+        checkedDigest = sha256(JSON.stringify(config))
+      }
+    }
+    return runPgTransaction(async db => {
       // Serialize the first publish too. Dry runs must never materialize a pointer.
-      await em.execute('SELECT pg_advisory_xact_lock(hashtextextended(?,0))',['category-page:'+id])
-      const [pointer] = await em.execute(`SELECT active_version FROM d4u_category_page_pointer
-        WHERE site_key='www' AND category_id=? FOR UPDATE`,[id])
+      await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['category-page:'+id])
+      const { rows:[pointer] } = await db.query(`SELECT active_version FROM d4u_category_page_pointer
+        WHERE site_key='www' AND category_id=$1 FOR UPDATE`,[id])
       const from_version: number|null = pointer?.active_version ?? null
       if (input.expected_live_version !== undefined && input.expected_live_version !== from_version)
         throw new CategoryError(409,'LIVE_VERSION_CONFLICT',{ live_version:from_version })
-      const [entity] = await em.execute(`SELECT name,handle,description,is_active FROM product_category
-        WHERE id=? AND deleted_at IS NULL AND NOT is_internal FOR UPDATE`,[id])
+      const { rows:[entity] } = await db.query(`SELECT name,handle,description,is_active FROM public.product_category
+        WHERE id=$1 AND deleted_at IS NULL AND NOT is_internal FOR UPDATE`,[id])
       if (!entity || entity.handle !== category.handle) throw new CategoryError(409,'CATEGORY_CHANGED')
       let config: CategoryPageConfigV1 | undefined
       let patch: CategoryEntityPatch = {}
       let draft: Draft | undefined
       let rollback: number | null = null
       if (input.action === 'publish') {
-        draft = active((await em.execute<DraftRow[]>(selectDraft+' AND id=? FOR UPDATE',[input.draft_id]))[0],id)
+        draft = active((await db.query<DraftRow>(selectDraft+' AND id=$1 FOR UPDATE',[input.draft_id])).rows[0],id)
+        if (draft.category_handle !== entity.handle) throw new CategoryError(409,'CATEGORY_CHANGED')
         compare(draft,input.revision)
         config = CategoryPageConfigV1.parse(draft.draft_json)
         patch = CategoryEntityPatchSchema.parse(draft.entity_patch_json ?? {})
       } else if (input.action === 'rollback') {
         rollback = input.version
-        const [target] = await em.execute(`SELECT config_json,entity_snapshot_json FROM d4u_category_page_release
-          WHERE site_key='www' AND category_id=? AND version=?`,[id,rollback])
+        const { rows:[target] } = await db.query(`SELECT config_json,entity_snapshot_json FROM d4u_category_page_release
+          WHERE site_key='www' AND category_id=$1 AND version=$2`,[id,rollback])
         if (!target) throw new CategoryError(404,'VERSION_NOT_FOUND')
         config = CategoryPageConfigV1.parse(target.config_json)
         if (input.restore_entity) {
@@ -194,35 +219,41 @@ export default class CategoryPageService {
           patch = CategoryEntityPatchSchema.parse({name,description:description ?? '',is_active})
         }
       }
-      if (config) await check(config)
       const digest = config ? sha256(JSON.stringify(config)) : null
-      const [{ next }] = await em.execute(`SELECT coalesce(max(version),0)+1 AS next FROM d4u_category_page_release
-        WHERE site_key='www' AND category_id=?`,[id])
+      if (digest !== checkedDigest) throw new CategoryError(409,'CATEGORY_CHANGED')
+      if (invalidReference) throw invalidReference
+      const { rows:[{ next }] } = await db.query(`SELECT coalesce(max(version),0)+1 AS next FROM d4u_category_page_release
+        WHERE site_key='www' AND category_id=$1`,[id])
       const version: number|null = config ? next : null
       const result = { from_version,version,config_sha256:digest,rollback_from_version:rollback,
         draft_id:draft?.draft_id,revision:draft?.revision,entity_patch:patch }
       if (input.dry_run) return { ...result,dry_run:true as const }
       const release_id = config ? 'cpr_'+randomUUID() : null
       if (config) {
+        let snapshot = entity
         if (Object.keys(patch).length) {
-          await products.updateProductCategories(id,patch,{ transactionManager:em })
-          await em.flush()
+          // The handle and tree (including mpath) are never part of the patch.
+          const { rows } = await db.query(`UPDATE public.product_category
+            SET name=coalesce($2,name),description=coalesce($3,description),
+                is_active=coalesce($4,is_active),updated_at=now()
+            WHERE id=$1 AND deleted_at IS NULL AND NOT is_internal
+            RETURNING name,handle,description,is_active`,[id,patch.name,patch.description,patch.is_active])
+          snapshot = rows[0]
+          if (!snapshot || snapshot.handle !== entity.handle) throw new CategoryError(409,'CATEGORY_CHANGED')
         }
-        const [snapshot] = await em.execute('SELECT name,handle,description,is_active FROM product_category WHERE id=?',[id])
-        if (snapshot.handle !== entity.handle) throw new CategoryError(409,'CATEGORY_CHANGED')
-        await em.execute(`INSERT INTO d4u_category_page_release (id,category_id,version,config_json,entity_snapshot_json,
+        await db.query(`INSERT INTO d4u_category_page_release (id,category_id,version,config_json,entity_snapshot_json,
           source_draft_id,rollback_from_version,change_summary,config_sha256,published_by,published_by_name)
-          VALUES (?,?,?,?,?,?,?,?,?,?,?)`,[release_id,id,version,JSON.stringify(config),JSON.stringify(snapshot),
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,[release_id,id,version,JSON.stringify(config),JSON.stringify(snapshot),
           draft?.draft_id ?? null,rollback,input.summary ?? draft?.summary ?? null,digest,actor.user_id,actor.name])
-        if (draft) await em.execute(`UPDATE d4u_category_page_draft SET published_release_id=?,updated_at=now()
-          WHERE id=?`,[release_id,draft.draft_id])
+        if (draft) await db.query(`UPDATE d4u_category_page_draft SET published_release_id=$1,updated_at=now()
+          WHERE id=$2`,[release_id,draft.draft_id])
       }
-      await em.execute(`INSERT INTO d4u_category_page_pointer (category_id,active_release_id,active_version,updated_by,updated_by_name)
-        VALUES (?,?,?,?,?) ON CONFLICT(site_key,category_id) DO UPDATE SET active_release_id=excluded.active_release_id,
+      await db.query(`INSERT INTO d4u_category_page_pointer (category_id,active_release_id,active_version,updated_by,updated_by_name)
+        VALUES ($1,$2,$3,$4,$5) ON CONFLICT(site_key,category_id) DO UPDATE SET active_release_id=excluded.active_release_id,
         active_version=excluded.active_version,updated_by=excluded.updated_by,updated_by_name=excluded.updated_by_name,
         updated_at=now()`,[id,release_id,version,actor.user_id,actor.name])
       return { ...result,dry_run:false as const,release_id,live_version:version }
-    })
+    },this.db)
   }
 }
 

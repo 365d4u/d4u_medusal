@@ -56,7 +56,7 @@ export interface ExpressBridgeResponse {
   status(code: number): ExpressBridgeResponse
   json(payload: unknown): ExpressBridgeResponse
   send(payload?: unknown): ExpressBridgeResponse
-  end(): ExpressBridgeResponse
+  end(payload?: string | Buffer): ExpressBridgeResponse
   vary(field: string): ExpressBridgeResponse
   sendStatus(code: number): ExpressBridgeResponse
   redirect(url: string): ExpressBridgeResponse
@@ -350,8 +350,8 @@ export function createExpressResponse(reply: FastifyReply): ExpressBridgeRespons
       }
       return res
     },
-    end() {
-      return res.send()
+    end(payload?: string | Buffer) {
+      return res.send(payload)
     },
     vary(field: string) {
       appendVaryHeader(reply, field)

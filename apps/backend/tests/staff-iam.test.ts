@@ -663,7 +663,8 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
       await request(contacts,edit ? 200 : 403,second,{revision:published.version,value:published.value},same)
     }
     const all = (await request(admin+'/roles',200,root)).data.permissionCodes
-    assert.equal(all.length,35)
+    assert.equal(all.length,38)
+    assert.ok(['category-preview','category-edit','category-publish'].every(code=>all.includes(code)))
     assert.ok(all.includes('for-you-select') && all.includes('for-you-manage'))
     assert.ok(['stories-read','stories-edit','stories-publish'].every(code => all.includes(code)))
     await request('/admin/promotions',403,second)
@@ -717,28 +718,13 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
       ...['title','handle','metadata','variants','prices','inventory_quantity','id'].map(key=>({...publish,[key]:{}}))])
       await request(path,400,second,body,same)
 
-    await pg.exec(`CREATE TABLE product(id text PRIMARY KEY,status text,handle text,metadata jsonb,deleted_at timestamptz);
+    await pg.exec(`CREATE TABLE product(id text PRIMARY KEY,status text,handle text,metadata jsonb,deleted_at timestamptz,updated_at timestamptz);
       CREATE TABLE product_variant(product_id text,sku text,metadata jsonb,deleted_at timestamptz);
       INSERT INTO product VALUES ('prod_ring','draft','ring',null),('prod_custom','draft','d4u-custom-jewelry-generic',null),
         ('prod_flag','draft','flag','{"d4u_generic_custom_product":true}'),
         ('prod_internal','draft','internal','{"internal_only":"1"}'),
         ('prod_sku','draft','renamed',null),('prod_variant','draft','variant',null),('prod_review','proposed','review',null);
       INSERT INTO product_variant VALUES ('prod_sku','CUSTOM-JEWELRY-GENERIC',null),('prod_variant','sku','{"internal_only":true}')`)
-    const writes: unknown[] = []
-    scope.register('product',asValue({
-      baseRepository_:{transaction:(run:Function)=>pg.transaction(async tx=>run({
-        async execute(sql:string,args:unknown[]) {
-          let i=0
-          return (await tx.query(sql.replace(/\?/g,()=>'$'+(++i)),args)).rows
-        },
-        async flush(){},
-      }))},
-      async updateProducts(productId:string,patch:{status:string},{transactionManager}) {
-        writes.push({productId,patch})
-        return (await transactionManager.execute('UPDATE product SET status=? WHERE id=? RETURNING status',
-          [patch.status,productId]))[0]
-      },
-    }))
     for (const key of ['custom','flag','internal','sku','variant']) {
       const protectedPath = path.replace('prod_ring','prod_'+key)
       await request(protectedPath,403,second,publish,same)
@@ -751,7 +737,7 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
     assert.deepEqual((await request(path,200,second,publish,same)).data,{product:{id,...publish}})
     assert.deepEqual((await request(path,200,root,draft,same)).data,{product:{id,...draft}})
     assert.equal(records.length,before) // no duplicate queue rows
-    assert.deepEqual(writes,[{productId:id,patch:publish},{productId:id,patch:draft}])
+    assert.deepEqual((await pg.query('SELECT status FROM product WHERE id=$1 AND updated_at IS NOT NULL',[id])).rows,[draft])
     const rows = (await pg.query<StaffAuditLog>('SELECT * FROM d4u_staff_audit_log WHERE resource_id=$1',[id])).rows
     assert.equal(rows.length,2)
     for (const [who,from,to] of [['open-second','draft','published'],['open-first','published','draft']]) {

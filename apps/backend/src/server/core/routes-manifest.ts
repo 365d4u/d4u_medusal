@@ -259,7 +259,7 @@ export const STEP2B2_FASTIFY_ROUTES: readonly FastifyRouteEntry[] = [
   { pattern: '/admin/catalog-cli/reviews/media/prepare', methods: ['POST'], corsScope: 'admin' },
   { pattern: '/admin/catalog-cli/reviews/media/complete', methods: ['POST'], corsScope: 'admin' },
 
-  // landing/* pure PG subset (4 entries / 4 endpoints; preview, :id/refresh stay in Express)
+  // landing/* pure PG subset (4 entries / 4 endpoints; preview and refresh follow in Step 5A-2A)
   { pattern: '/admin/catalog-cli/landing/schema', methods: ['GET'], corsScope: 'admin' },
   { pattern: '/admin/catalog-cli/landing/:id/status', methods: ['GET'], corsScope: 'admin' },
   { pattern: '/admin/catalog-cli/landing/:id/revoke', methods: ['POST'], corsScope: 'admin' },
@@ -366,9 +366,37 @@ export const STEP5A1_FASTIFY_ROUTES: readonly FastifyRouteEntry[] = [
   { pattern: '/admin/custom-orders/product-specs/:product_id', methods: ['GET'], corsScope: 'admin' },
 ] as const
 
+// Step 5A-2A: 18 content and preview operations, two admin PUTs, three category changes and product status.
+export const STEP5A2A_FASTIFY_ROUTES: readonly FastifyRouteEntry[] = [
+  { pattern: '/admin/catalog-cli/categories/:handle/draft/:draftId/revoke', methods: ['POST'], corsScope: 'admin' },
+  { pattern: '/admin/catalog-cli/categories/:handle/draft', methods: ['POST'], corsScope: 'admin' },
+  { pattern: '/admin/catalog-cli/categories/:handle/revalidate', methods: ['POST'], corsScope: 'admin' },
+  { pattern: '/admin/catalog-cli/categories/media/complete', methods: ['POST'], corsScope: 'admin' },
+  { pattern: '/admin/catalog-cli/categories/media/prepare', methods: ['POST'], corsScope: 'admin' },
+  { pattern: '/admin/catalog-cli/landing/:id/refresh', methods: ['POST'], corsScope: 'admin' },
+  { pattern: '/admin/catalog-cli/landing/preview', methods: ['POST'], corsScope: 'admin' },
+  { pattern: '/admin/catalog-cli/media/complete', methods: ['POST'], corsScope: 'admin' },
+  { pattern: '/admin/catalog-cli/media/prepare', methods: ['POST'], corsScope: 'admin' },
+  { pattern: '/admin/catalog-cli/tracking/feeds/refresh', methods: ['POST'], corsScope: 'admin' },
+  { pattern: '/admin/category-preview/handoff', methods: ['POST'], corsScope: 'admin' },
+  { pattern: '/admin/landing-preview/handoff', methods: ['POST'], corsScope: 'admin' },
+  { pattern: '/admin/tracking/feeds/refresh', methods: ['POST'], corsScope: 'admin' },
+  { pattern: '/store/feedback', methods: ['POST'], corsScope: 'store' },
+  { pattern: '/store/internal/category-preview/exchange', methods: ['POST'], corsScope: 'store' },
+  { pattern: '/store/internal/landing-preview/exchange', methods: ['POST'], corsScope: 'store' },
+  { pattern: '/store/internal/category-preview/:id', methods: ['GET'], corsScope: 'store' },
+  { pattern: '/store/internal/landing-preview/:id', methods: ['GET'], corsScope: 'store' },
+  { pattern: '/admin/custom-orders/product-specs/:product_id', methods: ['PUT'], corsScope: 'admin' },
+  { pattern: '/admin/products/option-governance/library', methods: ['PUT'], corsScope: 'admin' },
+  { pattern: '/admin/catalog-cli/categories/:handle/publish', methods: ['POST'], corsScope: 'admin' },
+  { pattern: '/admin/catalog-cli/categories/:handle/reset', methods: ['POST'], corsScope: 'admin' },
+  { pattern: '/admin/catalog-cli/categories/:handle/rollback', methods: ['POST'], corsScope: 'admin' },
+  { pattern: '/admin/products/:id/status', methods: ['POST'], corsScope: 'admin' },
+] as const
+
 /**
  * Complete deterministic manifest of all routes owned by the Fastify coprocess
- * (Step 2A + Step 2B-1 + Step 2B-2 + Step 4B + Step 5A-1). Only requests matching an entry here (and matching an
+ * (Step 2A + Step 2B-1 + Step 2B-2 + Step 4B + Step 5A-1 + Step 5A-2A). Only requests matching an entry here (and matching an
  * allowed method or CORS preflight for an allowed method) are dispatched to Fastify;
  * every other request passes untouched to Medusa's Express stack.
  */
@@ -378,6 +406,7 @@ export const FASTIFY_COPROCESS_ROUTES: readonly FastifyRouteEntry[] = [
   ...STEP2B2_FASTIFY_ROUTES,
   ...STEP4B_FASTIFY_ROUTES,
   ...STEP5A1_FASTIFY_ROUTES,
+  ...STEP5A2A_FASTIFY_ROUTES,
 ] as const
 
 interface CompiledRoute {

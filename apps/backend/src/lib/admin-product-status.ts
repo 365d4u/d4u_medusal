@@ -1,5 +1,5 @@
 import type { MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
-import { Modules } from '@medusajs/framework/utils'
+import { sharedPool } from '../db/pool'
 import { DEFAULT_GENERIC_CUSTOM_JEWELRY_SKU } from '../shared/contracts'
 import { noteNativeProductStatus } from './staff-audit'
 
@@ -22,6 +22,20 @@ export function internalProduct(product: Product) {
       variant.sku?.trim().toUpperCase() === DEFAULT_GENERIC_CUSTOM_JEWELRY_SKU || internal(variant.metadata))
 }
 
+const variants = `ARRAY(SELECT jsonb_build_object('id',v.id,'sku',v.sku,'metadata',v.metadata)
+  FROM public.product_variant v WHERE v.product_id=p.id AND v.deleted_at IS NULL) AS variants`
+
+async function storedProduct(id: string) {
+  const { rows } = await sharedPool().query<{
+    id: string, status: string, variants: (Variant & { id: string })[], option_ids: string[]
+  } & Product>(`SELECT p.id,p.handle,p.status,p.metadata,${variants},
+    ARRAY(SELECT o.id FROM public.product_product_option po
+      JOIN public.product_option o ON o.id=po.product_option_id AND o.deleted_at IS NULL
+      WHERE po.product_id=p.id AND po.deleted_at IS NULL) AS option_ids
+    FROM public.product p WHERE p.id=$1 AND p.deleted_at IS NULL`,[id])
+  return rows[0]
+}
+
 // Check the stored product before any delegated edit, including nested variant and option writes.
 // The status-only endpoint has its own locked check and audit.
 export async function safeCatalogWrite(req: MedusaRequest, canPublish: boolean) {
@@ -34,16 +48,20 @@ export async function safeCatalogWrite(req: MedusaRequest, canPublish: boolean) 
   if (body.variants !== undefined && (!Array.isArray(body.variants) || body.variants.some((v:any) => !v || v.id || v.product_id))) return false
   if (internalProduct(body) || (resource === 'variants' && internalProduct({ variants: [body] }))) return false
   if (!id) return true
-  const service = req.scope.resolve(Modules.PRODUCT)
   if (family === 'product-options') {
-    const option = await service.retrieveProductOption(id, { relations: ['products', 'products.variants'] })
-    return !!option.products && !option.products.some(internalProduct)
+    // Shared options are only safe if every live owning product is safe.
+    const { rows } = await sharedPool().query<Product>(`
+      SELECT p.handle,p.metadata,${variants} FROM public.product_option o
+      LEFT JOIN public.product_product_option po ON po.product_option_id=o.id AND po.deleted_at IS NULL
+      LEFT JOIN public.product p ON p.id=po.product_id AND p.deleted_at IS NULL
+      WHERE o.id=$1 AND o.deleted_at IS NULL`,[id])
+    return rows.length > 0 && !rows.some(internalProduct)
   }
-  const product = await service.retrieveProduct(id, { relations: ['variants', 'options'] })
-  if (internalProduct(product)) return false
+  const product = await storedProduct(id)
+  if (!product || internalProduct(product)) return false
   if (resource === 'variants' && variantId && !product.variants?.some(v => v.id === variantId)) return false
   if (resource === 'options') {
-    const ids = new Set(product.options?.map(o => o.id))
+    const ids = new Set(product.option_ids)
     if (action === 'sync') {
       return Boolean(variantId && ids.has(variantId))
     }
@@ -61,7 +79,8 @@ export async function guardNativeProductStatus(req: MedusaRequest, res: MedusaRe
   if (!match || match[1].toLowerCase() === 'batch' ||
       (body?.status !== 'draft' && body?.status !== 'published')) return next()
   const id = decodeURIComponent(match[1])
-  const product = await req.scope.resolve(Modules.PRODUCT).retrieveProduct(id,{ relations:['variants'] })
+  const product = await storedProduct(id)
+  if (!product) return res.status(404).json({code:'PRODUCT_NOT_FOUND'})
   if (body.status === 'published' && (internalProduct(product) || internalProduct(body)))
     return res.status(403).json({code:'INTERNAL_PRODUCT'})
   if (product.status !== body.status)

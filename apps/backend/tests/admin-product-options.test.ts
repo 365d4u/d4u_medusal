@@ -12,6 +12,7 @@ import {
   ProductOptionAdminError,
   syncProductOptionAndVariants,
 } from '../src/lib/admin-product-options'
+import { sharedPool } from '../src/db/pool'
 import { safeCatalogWrite } from '../src/lib/admin-product-status'
 import { allowsStaffRequest, type StaffGrant } from '../src/lib/staff-access'
 import { GET as getOptionSuggestionsRoute } from '../src/api/admin/products/option-suggestions/route'
@@ -543,7 +544,7 @@ test('syncProductOptionAndVariants protects shared option title rename while all
   assert.equal(res.updated_variant_count, 0)
 })
 
-test('staff-access RBAC, safeCatalogWrite, and HTTP route handlers enforce products permission and fail closed', async () => {
+test('staff-access RBAC, safeCatalogWrite, and HTTP route handlers enforce products permission and fail closed', async t => {
   const productStaff: StaffGrant = {
     enabled: true,
     super_admin: false,
@@ -566,7 +567,8 @@ test('staff-access RBAC, safeCatalogWrite, and HTTP route handlers enforce produ
   assert.equal(allowsStaffRequest(orderStaff, 'POST', '/admin/products/prod_1/options/opt_1/sync'), false)
   assert.equal(allowsStaffRequest(publishOnlyStaff, 'POST', '/admin/products/prod_1/options/opt_1/sync'), false)
 
-  // safeCatalogWrite validates option ownership on sync
+  // safeCatalogWrite now reads ownership directly from PostgreSQL.
+  t.mock.method(sharedPool(), 'query', async () => ({ rows: [{ ...makeFakeProduct(), option_ids: ['opt_material'] }] }))
   const prodSvc = {
     async retrieveProduct() {
       return makeFakeProduct()

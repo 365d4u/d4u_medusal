@@ -30,7 +30,6 @@ const retained = [
   ['GET', '/store/customers/me/active-cart'],
   ['POST', '/store/tracking/attribution'],
   ['POST', '/store/track/confirm'],
-  ['POST', '/store/feedback'],
   ['GET', '/store/order-center/orders'],
   ['POST', '/store/payments/intents'],
   ['GET', '/store/invoices/link'],
@@ -61,7 +60,7 @@ test('Step 4B boundaries, exact method ownership, fallback coverage and retained
   }
   const matcher = createRouteMatcher()
   for (const [routes, entries, count] of [
-    [STEP4B_FASTIFY_ROUTES, 40, 44], [FASTIFY_COPROCESS_ROUTES, 263, 286],
+    [STEP4B_FASTIFY_ROUTES, 40, 44], [FASTIFY_COPROCESS_ROUTES, 287, 310],
   ] as const) {
     assert.equal(routes.length, entries)
     const methods = routes.flatMap(e => e.methods.map(m => m + ' ' + e.pattern))

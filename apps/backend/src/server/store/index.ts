@@ -1,3 +1,4 @@
+import { registerStoreContentRoutes } from './content'
 import { registerStoreCatalogRoutes } from './catalog'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { z } from 'zod'
@@ -268,6 +269,7 @@ export async function registerStoreRoutes(
   })
 
   await app.register(registerStoreCatalogRoutes)
+  await app.register(registerStoreContentRoutes)
   await app.register(registerAccountRoutes)
   await app.register(registerCustomerRoutes)
   await app.register(registerReviewUploadRoutes)
