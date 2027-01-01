@@ -7,6 +7,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type CSSProperties,
   type MouseEventHandler,
   type Ref,
@@ -25,6 +26,7 @@ import {
 } from '@/content/pages/contact-config'
 import {
   getResolvedChannelDefinition,
+  isAppleIMessageDevice,
   type ContactChannelId,
 } from '@/lib/contact-channels'
 import {
@@ -128,6 +130,18 @@ export function getChannelDisplayLabel(channel: ContactChannelDefinition): strin
   return channel.label
 }
 
+const noopSubscribe = () => () => {}
+
+function getClientIMessageSupport(): boolean {
+  return typeof isAppleIMessageDevice === 'function'
+    ? isAppleIMessageDevice()
+    : true
+}
+
+function getServerIMessageSupport(): boolean {
+  return true
+}
+
 type QuickPanelEntry = {
   kind: 'direct'
   id: 'sms' | 'whatsapp' | 'phone' | 'email'
@@ -146,6 +160,7 @@ export interface ContactChannelMenuPanelProps {
   productId?: string
   productContext?: LiveChatProductContext | null
   showLiveChatEntry?: boolean
+  supportsIMessage?: boolean
   testIdPrefix?: string
   placement?: 'top' | 'bottom'
   tabIndex?: number
@@ -180,6 +195,7 @@ export function ContactChannelMenuPanel({
   productId,
   productContext,
   showLiveChatEntry = true,
+  supportsIMessage: supportsIMessageProp,
   testIdPrefix = 'floating-contact',
   placement,
   tabIndex,
@@ -195,6 +211,15 @@ export function ContactChannelMenuPanel({
   const contactChannels = useContactChannels()
   const liveChat = useOptionalLiveChat()
   const localPanelRef = useRef<HTMLDivElement | null>(null)
+  const detectedSupportsIMessage = useSyncExternalStore(
+    noopSubscribe,
+    getClientIMessageSupport,
+    getServerIMessageSupport
+  )
+  const supportsIMessage =
+    typeof supportsIMessageProp === 'boolean'
+      ? supportsIMessageProp
+      : detectedSupportsIMessage
 
   const resolvedProductContext = useMemo<LiveChatProductContext | null>(() => {
     const base = productContext ?? {
@@ -251,6 +276,9 @@ export function ContactChannelMenuPanel({
     const out: QuickPanelEntry[] = []
     for (const rawId of contactChannels.surfaces.quick) {
       const channelId = rawId as ContactChannelId
+      if (channelId === 'sms' && !supportsIMessage) {
+        continue
+      }
       if (
         channelId === 'sms' ||
         channelId === 'whatsapp' ||
@@ -264,7 +292,7 @@ export function ContactChannelMenuPanel({
       }
     }
     return out
-  }, [contactChannels])
+  }, [contactChannels, supportsIMessage])
 
   const setMergedPanelRef = useCallback(
     (node: HTMLDivElement | null) => {

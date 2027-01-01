@@ -1015,4 +1015,9 @@ export function persistClientContactPin(
   }
 }
 
+export {
+  isAppleIMessageDevice,
+  type AppleDeviceNavigatorLike,
+} from './imessage-device.ts'
+
 export { SMS_PIN_COOKIE_NAME, SMS_SEED_COOKIE_NAME, isContactChannelsExcludedRoute }

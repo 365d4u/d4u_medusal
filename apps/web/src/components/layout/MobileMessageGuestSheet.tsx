@@ -6,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ClipboardEvent,
   type Dispatch,
   type FormEvent,
@@ -35,6 +36,7 @@ import {
 } from '@/lib/account-api'
 import {
   getResolvedChannelDefinition,
+  isAppleIMessageDevice,
   type ContactChannelId,
 } from '@/lib/contact-channels'
 import { MOBILE_TABBAR_GOOGLE_LOGIN_HREF } from '@/lib/mobile-tabbar'
@@ -51,6 +53,18 @@ import {
 } from '@/lib/otp-cooldown-state'
 import { StoreApiError } from '@/lib/store-api'
 import { registerGuardedLinkClick, trackChatHistoryAuthClick, trackOpenContactWidget } from '@/lib/tracking'
+
+const noopSubscribe = () => () => {}
+
+function getClientIMessageSupport(): boolean {
+  return typeof isAppleIMessageDevice === 'function'
+    ? isAppleIMessageDevice()
+    : true
+}
+
+function getServerIMessageSupport(): boolean {
+  return true
+}
 
 type InlineAuthStep = 'email' | 'otp' | 'password'
 
@@ -80,6 +94,7 @@ export interface MobileMessageGuestSheetProps {
   id: string
   otpState?: OtpCooldownState
   setOtpState?: Dispatch<SetStateAction<OtpCooldownState>>
+  supportsIMessage?: boolean
   onClose: (restoreFocus?: boolean) => void
   onAuthenticated: (customer: AccountCustomerProfile) => Promise<void> | void
 }
@@ -100,6 +115,7 @@ export function MobileMessageGuestSheet({
   id,
   otpState: controlledOtpState,
   setOtpState: controlledSetOtpState,
+  supportsIMessage: supportsIMessageProp,
   onClose,
   onAuthenticated,
 }: MobileMessageGuestSheetProps) {
@@ -110,6 +126,15 @@ export function MobileMessageGuestSheet({
 
   const contactChannels = useContactChannels()
   const optInUrl = PROTECTED_CONTACT_CONFIG.smsConsent.href || '/sms-consent'
+  const detectedSupportsIMessage = useSyncExternalStore(
+    noopSubscribe,
+    getClientIMessageSupport,
+    getServerIMessageSupport
+  )
+  const supportsIMessage =
+    typeof supportsIMessageProp === 'boolean'
+      ? supportsIMessageProp
+      : detectedSupportsIMessage
 
   const [authStep, setAuthStep] = useState<InlineAuthStep>('email')
   const [email, setEmail] = useState('')
@@ -192,6 +217,9 @@ export function MobileMessageGuestSheet({
     const out: QuickSheetEntry[] = []
     for (const rawId of contactChannels.surfaces.quick) {
       const channelId = rawId as ContactChannelId
+      if (channelId === 'sms' && !supportsIMessage) {
+        continue
+      }
       if (
         channelId === 'sms' ||
         channelId === 'whatsapp' ||
@@ -205,7 +233,7 @@ export function MobileMessageGuestSheet({
       }
     }
     return out
-  }, [contactChannels])
+  }, [contactChannels, supportsIMessage])
 
   const normalizedEmail = normalizeAccountEmail(email)
   const loginOtpStatus = getOtpStatus(otpState, normalizedEmail, 'login', nowTickMs)

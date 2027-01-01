@@ -12,12 +12,50 @@ const origin = 'https://www.365d4u.com'
 const dist = join(import.meta.dirname, '../dist')
 const placement = 'floating_contact_widget'
 
+const APPLE_MAC_UA =
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+const IPHONE_SAFARI_UA =
+  'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1'
+const ANDROID_CHROME_UA =
+  'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.104 Mobile Safari/537.36'
+const WINDOWS_CHROME_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+
+async function configureDeviceEmulation(page, device) {
+  const cdp = await page.context().newCDPSession(page)
+  await cdp.send('Emulation.setUserAgentOverride', {
+    userAgent: device.userAgent,
+    platform: device.platform,
+    ...(device.userAgentMetadata ? { userAgentMetadata: device.userAgentMetadata } : {}),
+  })
+  if (typeof device.maxTouchPoints === 'number') {
+    await page.addInitScript(points => {
+      Object.defineProperty(Navigator.prototype, 'maxTouchPoints', {
+        get: () => points,
+        configurable: true,
+      })
+    }, device.maxTouchPoints)
+  }
+}
+
 for (const access of ['guest', 'order_required', 'eligible']) {
   test('Message Us through the LP island, Pixel, GA4, behavior and tracking BFF for ' + access, async t => {
     const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH })
     t.after(() => browser.close())
-    const page = await browser.newPage()
+    const context = await browser.newContext({ userAgent: APPLE_MAC_UA })
+    const page = await context.newPage()
     page.setDefaultTimeout(5000)
+    await configureDeviceEmulation(page, {
+      userAgent: APPLE_MAC_UA,
+      platform: 'MacIntel',
+      userAgentMetadata: {
+        platform: 'macOS',
+        platformVersion: '15.0.0',
+        architecture: 'arm',
+        model: '',
+        mobile: false,
+      },
+    })
     // Serve only local build assets. All API calls, pixels and navigation stay in the fixture.
     await page.route('**/*', route => {
       const { pathname } = new URL(route.request().url())
@@ -139,5 +177,131 @@ for (const access of ['guest', 'order_required', 'eligible']) {
       })
       assert.equal(bRes.status, 202)
     }
+  })
+}
+
+const LP_DEVICE_CASES = [
+  {
+    name: 'iPhone Safari shows iMessage',
+    viewport: { width: 393, height: 852 },
+    userAgent: IPHONE_SAFARI_UA,
+    platform: 'iPhone',
+    maxTouchPoints: 5,
+    userAgentMetadata: {
+      platform: 'iOS',
+      platformVersion: '18.1',
+      architecture: '',
+      model: 'iPhone',
+      mobile: true,
+    },
+    expectIMessage: true,
+  },
+  {
+    name: 'iPadOS 13+ desktop mode shows iMessage',
+    viewport: { width: 1024, height: 768 },
+    userAgent:
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15',
+    platform: 'MacIntel',
+    maxTouchPoints: 5,
+    expectIMessage: true,
+  },
+  {
+    name: 'Android Chrome hides iMessage and opens with WhatsApp',
+    viewport: { width: 393, height: 852 },
+    userAgent: ANDROID_CHROME_UA,
+    platform: 'Linux armv81',
+    maxTouchPoints: 5,
+    userAgentMetadata: {
+      platform: 'Android',
+      platformVersion: '14',
+      architecture: '',
+      model: 'Pixel 8',
+      mobile: true,
+    },
+    expectIMessage: false,
+  },
+  {
+    name: 'Windows Chrome hides iMessage and opens with WhatsApp',
+    viewport: { width: 1440, height: 900 },
+    userAgent: WINDOWS_CHROME_UA,
+    platform: 'Win32',
+    maxTouchPoints: 0,
+    userAgentMetadata: {
+      platform: 'Windows',
+      platformVersion: '15.0.0',
+      architecture: 'x86',
+      model: '',
+      mobile: false,
+    },
+    expectIMessage: false,
+  },
+]
+
+for (const tc of LP_DEVICE_CASES) {
+  test('Item 1190 LP Message Us Apple device gate: ' + tc.name, async t => {
+    const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH })
+    t.after(() => browser.close())
+    const context = await browser.newContext({
+      viewport: tc.viewport,
+      userAgent: tc.userAgent,
+    })
+    const page = await context.newPage()
+    page.setDefaultTimeout(5000)
+
+    const consoleErrors = []
+    const pageErrors = []
+    page.on('console', msg => {
+      if (msg.type() === 'error') consoleErrors.push(msg.text())
+    })
+    page.on('pageerror', err => pageErrors.push(String(err)))
+
+    await configureDeviceEmulation(page, tc)
+    await page.route('**/*', route => {
+      const { pathname } = new URL(route.request().url())
+      if (pathname === '/lp/custom-pendant/') return route.fulfill({ path: join(dist, pathname, 'index.html') })
+      if (pathname.startsWith('/lp/_astro/')) return route.fulfill({ path: join(dist, pathname) })
+      return route.abort()
+    })
+    await page.addInitScript(() => {
+      window.fetch = async url => {
+        if (url === '/account/api/auth/session') {
+          window.probed = true
+          return Response.json({ authenticated: false })
+        }
+        return new Response(null, { status: 204 })
+      }
+    })
+
+    await page.goto(origin + '/lp/custom-pendant/')
+    await page.waitForFunction(() => window.probed)
+    await page.getByTestId('lp-message-us-trigger').click()
+    await page.getByTestId('lp-message-us-panel').waitFor({ state: 'visible' })
+
+    const smsCount = await page.getByTestId('lp-message-us-channel-sms').count()
+    const imessageHrefCount = await page.locator('[data-testid="lp-message-us-panel"] a[href^="imessage:"]').count()
+    const channelIds = await page
+      .locator('[data-testid="lp-message-us-panel"] a[data-d4u-channel]')
+      .evaluateAll(nodes => nodes.map(n => n.getAttribute('data-d4u-channel')))
+
+    if (tc.expectIMessage) {
+      assert.equal(smsCount, 1)
+      assert.equal(imessageHrefCount, 1)
+      assert.equal(await page.getByTestId('lp-message-us-channel-sms').getAttribute('href'), 'imessage:+19298727151')
+      assert.deepEqual(channelIds, ['sms', 'whatsapp', 'phone', 'email'])
+    } else {
+      assert.equal(smsCount, 0)
+      assert.equal(imessageHrefCount, 0)
+      assert.deepEqual(channelIds, ['whatsapp', 'phone', 'email'])
+    }
+
+    // SMS Opt-in & Consent compliance link must remain visible across all devices
+    const consentLink = page.locator('[data-testid="lp-message-us-panel"] a[href="/sms-consent"]')
+    assert.equal(await consentLink.count(), 1)
+    assert.deepEqual(pageErrors, [])
+    assert.deepEqual(
+      consoleErrors.filter(text => /hydrat|mismatch|react/i.test(text)),
+      [],
+      'Zero React hydration warnings or errors allowed'
+    )
   })
 }

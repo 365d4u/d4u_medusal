@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { ChevronDown, ChevronRight, ChevronUp, Mail } from 'lucide-react'
 import {
   DEFAULT_CONTACT_CHANNELS_SETTINGS,
@@ -18,6 +18,7 @@ import {
   pickPoolNumber,
   useLpContactChannels,
 } from './contact-channels'
+import { isAppleIMessageDevice } from './imessage-device'
 
 export interface LpMessageUsIslandProps {
   slug?: string
@@ -34,15 +35,27 @@ interface ResolvedChannelItem {
 }
 
 const ACCOUNT_SESSION_ENDPOINT = '/account/api/auth/session'
+const noopSubscribe = () => () => {}
 
-function resolveChannelItems(settings: ContactChannelsPublicSettings): ResolvedChannelItem[] {
+function getClientIMessageSupport(): boolean {
+  return isAppleIMessageDevice()
+}
+
+function getServerIMessageSupport(): boolean {
+  return true
+}
+
+function resolveChannelItems(
+  settings: ContactChannelsPublicSettings,
+  supportsIMessage = true,
+): ResolvedChannelItem[] {
   const quickOrder = settings.surfaces.quick?.length
     ? settings.surfaces.quick
     : DEFAULT_CONTACT_CHANNELS_SETTINGS.surfaces.quick
   const items: ResolvedChannelItem[] = []
 
   for (const id of quickOrder) {
-    if (id === 'sms' && settings.channels.sms) {
+    if (id === 'sms' && supportsIMessage && settings.channels.sms) {
       const picked = pickPoolNumber(settings.channels.sms.numbers, SMS_PIN_COOKIE)
       const phone = picked ? normalizeContactPhone(picked.phone) : null
       if (picked && phone) {
@@ -190,6 +203,11 @@ export default function LpMessageUsIsland({
   disableTracking = false,
 }: LpMessageUsIslandProps) {
   const settings = useLpContactChannels()
+  const supportsIMessage = useSyncExternalStore(
+    noopSubscribe,
+    getClientIMessageSupport,
+    getServerIMessageSupport,
+  )
   const [chatAccess, setChatAccess] = useState<'guest' | 'eligible' | 'order_required'>('guest')
   const [open, setOpen] = useState(false)
   const rootRef = useRef<HTMLElement | null>(null)
@@ -309,7 +327,10 @@ export default function LpMessageUsIsland({
     }
   }, [open, closePanel])
 
-  const channels = useMemo(() => resolveChannelItems(settings), [settings])
+  const channels = useMemo(
+    () => resolveChannelItems(settings, supportsIMessage),
+    [settings, supportsIMessage],
+  )
 
   if (!settings.surfaces.floating_enabled) {
     return null

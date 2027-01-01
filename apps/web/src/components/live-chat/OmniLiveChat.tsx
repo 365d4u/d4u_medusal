@@ -8,6 +8,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ChangeEvent,
   type KeyboardEvent,
   type MouseEvent,
@@ -62,6 +63,7 @@ import { TrackedContactLink } from '@/components/tracking/TrackedContactLink'
 import { useOmniChat } from '@/hooks/useOmniChat'
 import {
   getResolvedChannelDefinition,
+  isAppleIMessageDevice,
   type ContactChannelId,
 } from '@/lib/contact-channels'
 import {
@@ -138,6 +140,18 @@ export interface OmniLiveChatProps {
   onClose?: () => void
 }
 
+const noopSubscribe = () => () => {}
+
+function getClientIMessageSupport(): boolean {
+  return typeof isAppleIMessageDevice === 'function'
+    ? isAppleIMessageDevice()
+    : true
+}
+
+function getServerIMessageSupport(): boolean {
+  return true
+}
+
 function QuickChannelsPopover({
   open,
   popoverRef,
@@ -156,6 +170,11 @@ function QuickChannelsPopover({
   onToggleMessageSound: () => void
 }) {
   const contactChannels = useContactChannels()
+  const supportsIMessage = useSyncExternalStore(
+    noopSubscribe,
+    getClientIMessageSupport,
+    getServerIMessageSupport
+  )
   const entries = useMemo(() => {
     const list: Array<{
       id: 'sms' | 'whatsapp' | 'phone' | 'email'
@@ -163,6 +182,9 @@ function QuickChannelsPopover({
     }> = []
     for (const rawId of contactChannels.surfaces.quick) {
       const channelId = rawId as ContactChannelId
+      if (channelId === 'sms' && !supportsIMessage) {
+        continue
+      }
       if (
         channelId === 'sms' ||
         channelId === 'whatsapp' ||
@@ -174,7 +196,7 @@ function QuickChannelsPopover({
       }
     }
     return list
-  }, [contactChannels])
+  }, [contactChannels, supportsIMessage])
 
   if (!open) return null
 
