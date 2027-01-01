@@ -99,7 +99,7 @@ export const storeAttribution = store(async (req,res,actor)=>{
 async function resolveViewedCard(db: TrackingDatabase, metadata: Record<string,string>) {
   // Older clients put the public number in payment_card_id. Invoice IDs are already stable.
   const number = metadata.payment_card_no ?? metadata.payment_card_id
-  if (!number || number.startsWith('order_')) return
+  if (!number || number.startsWith('order_') || number.startsWith('inv_')) return
   try {
     const {rows:[card]} = await db.query<{id:string;card_no:string}>(
       'SELECT id,card_no FROM d4u_custom_payment_card WHERE card_no=$1 AND deleted_at IS NULL LIMIT 1',[number])

@@ -29,6 +29,7 @@ import { CUSTOMER_EMAIL_PROVIDERS, customerEmailCutoff, customerPaidEmailEligibl
 import { reconcileSelfServe, verifySelfServe } from './self-serve-paid'
 import { validInvoiceEmail } from './invoice-note'
 import { loadPaidOrder } from './paid-order-reader'
+import { findD4uInvoiceById, hasD4uInvoiceTable, isD4uInvoiceId } from './invoice-pg'
 
 export { chinaTime, notificationKey, notificationTargets, paidEmail } from './payment-notification-outbox'
 
@@ -71,14 +72,16 @@ export async function enqueuePaidOrder(scope: any, orderId: string, pool?: Pool)
   if(!Number.isFinite(cutoff))throw new Error('A notification start time is required; historical orders are not backfilled')
   const conn = pool ?? db()
   let order: any
-  if (scope && typeof scope.resolve === 'function') {
+  if (isD4uInvoiceId(orderId)) {
+    order = await loadPaidOrder(conn, orderId)
+  } else if (scope && typeof scope.resolve === 'function') {
     const {invoiceOrder}:typeof import('./invoices')=require('./invoices')
     order=await invoiceOrder(scope,{order_id:orderId})
   } else {
     order=await loadPaidOrder(conn,orderId)
   }
-  if (isCustomNativeOrder(order.metadata) || (await conn.query(
-    'SELECT 1 FROM d4u_custom_order WHERE medusa_order_id=$1 LIMIT 1',[order.id])).rows.length) return false
+  if (!isD4uInvoiceId(orderId) && (isCustomNativeOrder(order.metadata) || (await conn.query(
+    'SELECT 1 FROM d4u_custom_order WHERE medusa_order_id=$1 LIMIT 1',[order.id])).rows.length)) return false
   const collections=order.payment_collections||[]
   if(Number(order.total)<=0||collections.reduce((n:number,c:any)=>n+Number(c.captured_amount||0),0)<Number(order.total))return false
   const payments=collections.flatMap((c:any)=>c.payments||[]).filter((p:any)=>p.captured_at&&Date.parse(p.captured_at)>=cutoff).sort((a:any,b:any)=>Date.parse(a.captured_at)-Date.parse(b.captured_at))
@@ -223,7 +226,28 @@ async function processPaidNotifications(pool:Pool,loadOrder:(id:string)=>Promise
         return await installmentNoticeCurrent(pool,p) ? null : p.channel.startsWith('klarna_') ? 'KLARNA_STATUS_CHANGED' : 'AFTERPAY_STATUS_CHANGED'
       if (p.self_serve_tranche_id) return verifySelfServe(pool,p)
       // Recheck the live link even for old envelopes missing custom metadata.
-      const row=await authoritativeOrder(pool,p.order_id,internalAccess)
+      let row: Row
+      if (isD4uInvoiceId(p.order_id)) {
+        const inv = await findD4uInvoiceById(pool, p.order_id)
+        if (!inv) throw new Quarantine('ORDER_NOT_FOUND')
+        if (p.channel === 'on_hold_email') return await holdStillActive(pool, p) ? null : 'HOLD_ENDED'
+        row = {
+          order_kind: 'invoice',
+          order_status: inv.status === 'canceled' ? 'cancelled' : inv.completed_at ? 'completed' : 'active',
+          native_status: inv.status === 'canceled' ? 'canceled' : inv.completed_at ? 'completed' : 'pending',
+          display_id: String(inv.display_id),
+          payment_status: inv.status === 'paid' && inv.captured_cents >= inv.amount_cents ? 'settled' : inv.status,
+          refund_status: inv.refunded_cents > 0 && inv.refunded_cents >= inv.captured_cents ? 'full' : inv.refunded_cents > 0 ? 'partial' : 'none',
+          priced: true,
+          busy_id: null,
+          reasons: ['INVOICE_MANUAL'],
+          currency_code: inv.currency_code,
+          minor_digits: 2,
+          total: inv.amount_cents,
+        }
+      } else {
+        row=await authoritativeOrder(pool,p.order_id,internalAccess)
+      }
       if (row.order_kind==='custom') return 'CUSTOM_ORDER_FORBIDDEN'
       if (p.channel==='on_hold_email') return await holdStillActive(pool,p) ? null : 'HOLD_ENDED'
       if (p.channel!=='customer_email') {
@@ -254,14 +278,22 @@ async function processPaidNotifications(pool:Pool,loadOrder:(id:string)=>Promise
     }})
 }
 
-export async function reconcilePaidNotifications(scope:any) {
-  if (process.env.PAID_NOTIFICATIONS_ENABLED!=='true') return
-  const cutoff=process.env.PAID_NOTIFICATIONS_START_AT
-  if (!cutoff || !Number.isFinite(Date.parse(cutoff))) throw new Error('Notification start time is required')
-  const customer=customerEmailCutoff()
-  const installment=await installmentMailStart(db(),notificationTargets().environment)
-  try {
-    return await scanNotifications(db(),'paid',`SELECT o.id,o.created_at,greatest(o.updated_at,max(p.updated_at))::text AS revision
+async function paidReconcileSourceSql(conn: Pool) {
+  const hasD4u = await hasD4uInvoiceTable(conn)
+  const d4uBranch = hasD4u ? `
+      UNION ALL
+      SELECT di.id, di.created_at, greatest(di.updated_at, u.updated_at)::text AS revision
+      FROM public.d4u_invoice di
+      JOIN d4u_payment_intent u ON u.id = di.paid_intent_id AND u.business_env = di.business_env
+      WHERE di.business_env = $1 AND di.deleted_at IS NULL
+        AND di.status = 'paid' AND di.captured_cents >= di.amount_cents
+        AND u.status = 'settled' AND di.paid_at >= $5::timestamptz
+        AND (NOT EXISTS(SELECT 1 FROM d4u_content_record r WHERE r.key='paid-notification:'||$1||':'||di.id||':email' AND r.deleted_at IS NULL)
+        OR NOT EXISTS(SELECT 1 FROM d4u_content_record r WHERE r.key='paid-notification:'||$1||':'||di.id||':queue' AND r.deleted_at IS NULL)
+        OR (((di.paid_at >= $6::timestamptz AND di.paid_provider_id=ANY($7::text[]))
+           OR (di.paid_at >= $8::timestamptz AND di.paid_provider_id=ANY($9::text[])))
+          AND NOT EXISTS(SELECT 1 FROM d4u_content_record r WHERE r.key='paid-notification:'||$1||':'||di.id||':customer_email' AND r.deleted_at IS NULL)))` : ''
+  return `SELECT o.id,o.created_at,greatest(o.updated_at,max(p.updated_at))::text AS revision
       FROM order_payment_collection l JOIN payment p ON p.payment_collection_id=l.payment_collection_id
       JOIN "order" o ON o.id=l.order_id AND o.deleted_at IS NULL
       WHERE ${ordinaryOrderSql} AND l.deleted_at IS NULL AND p.deleted_at IS NULL AND p.captured_at >= $5::timestamptz
@@ -271,7 +303,18 @@ export async function reconcilePaidNotifications(scope:any) {
          OR (p.captured_at >= $8::timestamptz AND p.provider_id=ANY($9::text[])))
         AND o.status::text NOT IN ('canceled','cancelled')
         AND NOT EXISTS(SELECT 1 FROM d4u_content_record r WHERE r.key='paid-notification:'||$1||':'||l.order_id||':customer_email' AND r.deleted_at IS NULL)))
-      GROUP BY o.id,o.created_at,o.updated_at`,[cutoff,customer===null?null:new Date(customer).toISOString(),CUSTOMER_EMAIL_PROVIDERS,
+      GROUP BY o.id,o.created_at,o.updated_at${d4uBranch}`
+}
+
+export async function reconcilePaidNotifications(scope:any) {
+  if (process.env.PAID_NOTIFICATIONS_ENABLED!=='true') return
+  const cutoff=process.env.PAID_NOTIFICATIONS_START_AT
+  if (!cutoff || !Number.isFinite(Date.parse(cutoff))) throw new Error('Notification start time is required')
+  const customer=customerEmailCutoff()
+  const installment=await installmentMailStart(db(),notificationTargets().environment)
+  const sourceSql = await paidReconcileSourceSql(db())
+  try {
+    return await scanNotifications(db(),'paid',sourceSql,[cutoff,customer===null?null:new Date(customer).toISOString(),CUSTOMER_EMAIL_PROVIDERS,
         new Date(installment).toISOString(),plans.map(p=>p.id)],
       async row=>{
         if (await enqueuePaidOrder(scope,row.id)===false) throw new Quarantine('CAPTURE_NOT_VERIFIABLE')
@@ -294,18 +337,9 @@ export async function reconcilePaidNotificationsWorker(pool:Pool,logger:{warn(me
   if (!cutoff || !Number.isFinite(Date.parse(cutoff))) throw new Error('Notification start time is required')
   const customer=customerEmailCutoff()
   const installment=await installmentMailStart(pool,notificationTargets().environment)
+  const sourceSql = await paidReconcileSourceSql(pool)
   try {
-    return await scanNotifications(pool,'paid',`SELECT o.id,o.created_at,greatest(o.updated_at,max(p.updated_at))::text AS revision
-      FROM order_payment_collection l JOIN payment p ON p.payment_collection_id=l.payment_collection_id
-      JOIN "order" o ON o.id=l.order_id AND o.deleted_at IS NULL
-      WHERE ${ordinaryOrderSql} AND l.deleted_at IS NULL AND p.deleted_at IS NULL AND p.captured_at >= $5::timestamptz
-      AND (NOT EXISTS(SELECT 1 FROM d4u_content_record r WHERE r.key='paid-notification:'||$1||':'||l.order_id||':email' AND r.deleted_at IS NULL)
-      OR NOT EXISTS(SELECT 1 FROM d4u_content_record r WHERE r.key='paid-notification:'||$1||':'||l.order_id||':queue' AND r.deleted_at IS NULL)
-      OR (((p.captured_at >= $6::timestamptz AND p.provider_id=ANY($7::text[]))
-         OR (p.captured_at >= $8::timestamptz AND p.provider_id=ANY($9::text[])))
-        AND o.status::text NOT IN ('canceled','cancelled')
-        AND NOT EXISTS(SELECT 1 FROM d4u_content_record r WHERE r.key='paid-notification:'||$1||':'||l.order_id||':customer_email' AND r.deleted_at IS NULL)))
-      GROUP BY o.id,o.created_at,o.updated_at`,[cutoff,customer===null?null:new Date(customer).toISOString(),CUSTOMER_EMAIL_PROVIDERS,
+    return await scanNotifications(pool,'paid',sourceSql,[cutoff,customer===null?null:new Date(customer).toISOString(),CUSTOMER_EMAIL_PROVIDERS,
         new Date(installment).toISOString(),plans.map(p=>p.id)],
       async row=>{
         if (await enqueuePaidOrder(null,row.id,pool)===false) throw new Quarantine('CAPTURE_NOT_VERIFIABLE')

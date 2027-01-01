@@ -1,4 +1,5 @@
 import type { TrackingDatabase } from '../../modules/tracking/service'
+import { buildD4uInvoiceOrderSnapshot, findD4uInvoiceById, isD4uInvoiceId } from '../invoice-pg'
 import type { TrackingReaders } from './dispatcher'
 
 // Minimal, read-only equivalents of the dispatcher graph projections. No
@@ -18,12 +19,27 @@ export function workerReaders(db: TrackingDatabase): TrackingReaders {
       return rows[0]
     },
     async order(id) {
+      if (isD4uInvoiceId(id)) {
+        const inv = await findD4uInvoiceById(db as any, id)
+        if (!inv) return undefined
+        return {
+          email: inv.payer_email || inv.email,
+          billing_address: inv.billing_address_json
+            ? { ...inv.billing_address_json, is_default_billing: true }
+            : null,
+        }
+      }
       const {rows} = await db.query(`SELECT o.email,${address} AS billing_address
         FROM "order" o LEFT JOIN order_address a ON a.id=o.billing_address_id AND a.deleted_at IS NULL
         WHERE o.id=$1 AND o.deleted_at IS NULL`,[id])
       return rows[0]
     },
     async invoice(id) {
+      if (isD4uInvoiceId(id)) {
+        const inv = await findD4uInvoiceById(db as any, id)
+        if (!inv) throw new Error('Tracking invoice unavailable')
+        return buildD4uInvoiceOrderSnapshot(db as any, inv, { includeProtection: false })
+      }
       // Preserve every live capture and the current order version. The shared
       // verifier still checks the single winner, contact, owner and amounts.
       const {rows:[order]} = await db.query(`SELECT o.id,o.customer_id,o.email,o.currency_code,o.metadata,

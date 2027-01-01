@@ -5,8 +5,10 @@ import type { GatewayNotification, VerifiedCapture } from '../../adapters/custom
 import type { TrackingClient } from '../tracking/service'
 import { checkoutProviderId } from '../../lib/custom-payment-policy'
 import { paymentAlert } from '../../lib/payment-alerts'
+import { notifyInvoiceHold } from '../../lib/invoice-hold-email'
+import { hasD4uInvoiceByDisplayId } from '../../lib/invoice-pg'
 import { notifyInstallmentChange } from '../../lib/klarna-notifications'
-import { buildOrderNotificationConsentRecord, ContractValidationError, formatCentsToMajorString, unifiedPaymentIntentResponseSchema, unifiedResolveResponseSchema,
+import { buildOrderNotificationConsentRecord, ContractValidationError, formatCentsToMajorString, parseUnifiedInvoiceDisplayId, unifiedPaymentIntentResponseSchema, unifiedResolveResponseSchema,
   type UnifiedConfirm, type UnifiedCreate, type UnifiedPaymentIntentResponse, type UnifiedResolve } from '../../shared/contracts'
 import { open, seal } from '../customer-account/cipher'
 import { CustomizationError, type Connection } from '../customization/store'
@@ -80,8 +82,22 @@ export class UnifiedPaymentCore {
       [this.env,id])
     return row?this.view(row):null
   }
+  private async targetEnabled(target: UnifiedResolve['target']): Promise<boolean> {
+    if (enabled(target.kind)) return true
+    // Carbon P0-02: Any link hitting d4u_invoice MUST stay on the unified payment
+    // flow even if UNIFIED_PAYMENT_INVOICE_ENABLED is misconfigured to false.
+    if (target.kind === 'invoice' || target.kind === 'legacy_invoice') {
+      const displayId = target.kind === 'legacy_invoice'
+        ? target.number
+        : parseUnifiedInvoiceDisplayId(target.token)
+      if (displayId !== null && await hasD4uInvoiceByDisplayId(this.ctx.pool, displayId)) {
+        return true
+      }
+    }
+    return false
+  }
   async resolve(r:UnifiedResolve) {
-    if (!enabled(r.target.kind)) absent()
+    if (!await this.targetEnabled(r.target)) absent()
     const q=await this.ctx.adapter(adapterType(r)).resolve(r)
     // A market hint only affects the preview. Creation uses the validated payer addresses.
     if (isCustom(q.type)) q.market=r.market??{shipping_country:'us',billing_country:'us'}
@@ -108,7 +124,7 @@ export class UnifiedPaymentCore {
       ...(q.card && {card:q.card}),...(q.invoice && {invoice:q.invoice}),current:row?this.view(row):null})
   }
   async create(r:UnifiedCreate,key:string):Promise<UnifiedPaymentIntentResponse> {
-    if (!enabled(r.target.kind)) absent()
+    if (!await this.targetEnabled(r.target)) absent()
     if (!/^[\x21-\x7e]{1,200}$/.test(key)) throw new PaymentError('IDEMPOTENCY_KEY_REQUIRED',400)
     const started=performance.now()
     const {pool,gateway}=this.ctx
@@ -493,6 +509,7 @@ export class UnifiedPaymentCore {
       return row
     }
     if (isPlan(i.channel)) await notifyInstallmentChange(pool,i.intent_no)
+    else if (i.target_type==='invoice' && row.clearing_kind==='paypal_pending') await notifyInvoiceHold(pool,row.intent_no)
     return row
   }
   private async captured(source:Intent,c:VerifiedCapture) {

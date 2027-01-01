@@ -18,7 +18,7 @@ export type Intent = {
   target_display_ref:string; target_revision:string; amount_cents:string; currency_code:string
   resource_keys:string[]; plan_json:Row; customer_id:string|null; owner_email:string|null; payer_email:string
   channel:UnifiedPaymentChannel; provider_id:string; status:UnifiedIntentStatus; platform:UnifiedCreate['platform']
-  clearing_kind:UnifiedPaymentIntentResponse['clearing_kind']; clearing_until:Date|null; authorized_trade:string|null
+  clearing_kind:UnifiedPaymentIntentResponse['clearing_kind']; clearing_until:Date|null; authorized_trade:string|null; authorized_at?:Date|null
   idempotency_key:string; request_fingerprint:string; payment_config_version:number; environment_config_json:Row|null
   provider_session_id:string|null; provider_payment_id:string|null; gateway_session_json:GatewaySession|null
   verified_capture_json:VerifiedCapture|null; capture_seq:number; capture_lease_until:Date|null; capture_lease_token:string|null

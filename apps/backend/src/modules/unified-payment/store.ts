@@ -101,6 +101,15 @@ export async function guardLegacy(db:Connection,q:Pick<Quote,'type'|'id'|'plan'>
     return
   }
   const cart=q.type==='cart'
+  if (!cart && (q.id.startsWith('inv_') || q.plan?.storage === 'd4u_invoice')) {
+    const {rows}=await db.query(`
+      SELECT 1 FROM d4u_content_record WHERE key=$1 AND deleted_at IS NULL AND (payload->>'until')::timestamptz>now()
+      UNION ALL SELECT 1 FROM d4u_payment_gateway_evidence WHERE business_env=$2 AND target_type='invoice'
+        AND target_ref=$3 AND allocation_status<>'resolved'
+      LIMIT 1`,[legacyClaimKey(invoiceKey(q.id)),businessEnvironment(),q.id])
+    if (rows.length) blocked()
+    return
+  }
   const sessions:Row[]=cutover?.retireSessions?(await db.query(`SELECT s.id,s.provider_id,s.data,s.status,s.amount,s.currency_code,
       s.payment_collection_id,NOT $2 AS invoice,s.xmin::text AS session_version,s.updated_at<now()-interval '2 minutes' AS stale,
       a.id AS attempt_id,a.state,a.xmin::text AS attempt_version,

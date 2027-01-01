@@ -14,6 +14,7 @@ import {
   type PayCliListQuery,
 } from '../../shared/contracts'
 import { validInvoiceEmail } from '../invoice-note'
+import { hasD4uInvoiceTable } from '../invoice-pg'
 import { billProjection } from '../payment-bills-sql'
 import { billSnapshot, cents, iso, paymentUrl, text } from '../payment-bills-view'
 
@@ -23,18 +24,71 @@ export interface PayQueryClient {
 
 const db = (): Pool => database(process.env.DATABASE_URL!)
 
-const LINE_ITEMS_HYDRATE = `LEFT JOIN LATERAL (
-  SELECT jsonb_agg(
-    jsonb_build_object('title', l.title, 'quantity', oi.quantity, 'unit_price', coalesce(oi.unit_price, l.unit_price))
-    ORDER BY oi.created_at, oi.id
-  ) AS items
-  FROM "order" o
-  JOIN order_item oi ON oi.order_id = o.id AND oi.version = o.version AND oi.deleted_at IS NULL
-  JOIN order_line_item l ON l.id = oi.item_id AND l.deleted_at IS NULL
-  WHERE o.id = p.medusa_id
-) lines ON true`
+function lineItemsHydrateSql(hasD4uInvoice: boolean) {
+  if (!hasD4uInvoice) {
+    return `LEFT JOIN LATERAL (
+      SELECT jsonb_agg(
+        jsonb_build_object('title', l.title, 'quantity', oi.quantity, 'unit_price', coalesce(oi.unit_price, l.unit_price))
+        ORDER BY oi.created_at, oi.id
+      ) AS items
+      FROM "order" o
+      JOIN order_item oi ON oi.order_id = o.id AND oi.version = o.version AND oi.deleted_at IS NULL
+      JOIN order_line_item l ON l.id = oi.item_id AND l.deleted_at IS NULL
+      WHERE o.id = p.medusa_id
+    ) lines ON true`
+  }
+  return `LEFT JOIN LATERAL (
+    SELECT CASE WHEN starts_with(p.medusa_id, 'inv_') THEN (
+      SELECT jsonb_agg(
+        jsonb_build_object('title', it.title, 'quantity', it.quantity, 'unit_price', it.unit_price_cents / 100.0)
+        ORDER BY it.sort_order, it.id
+      )
+      FROM public.d4u_invoice_item it
+      WHERE it.invoice_id = p.medusa_id
+    ) ELSE (
+      SELECT jsonb_agg(
+        jsonb_build_object('title', l.title, 'quantity', oi.quantity, 'unit_price', coalesce(oi.unit_price, l.unit_price))
+        ORDER BY oi.created_at, oi.id
+      )
+      FROM "order" o
+      JOIN order_item oi ON oi.order_id = o.id AND oi.version = o.version AND oi.deleted_at IS NULL
+      JOIN order_line_item l ON l.id = oi.item_id AND l.deleted_at IS NULL
+      WHERE o.id = p.medusa_id
+    ) END AS items
+  ) lines ON true`
+}
 
-const OWNED_MANUAL_INVOICE_CTE = `owned AS MATERIALIZED (
+function ownedManualInvoiceCte(hasD4uInvoice: boolean) {
+  const d4uBranch = hasD4uInvoice ? `
+  UNION ALL
+  SELECT b.*,
+    jsonb_build_object(
+      'storage_backend', 'd4u_invoice',
+      'order_id', di.id,
+      'display_id', di.display_id,
+      'token', di.access_token,
+      'amount', di.amount_cents / 100.0,
+      'currency_code', di.currency_code,
+      'created_by', di.created_by,
+      'note', di.note,
+      'customer_note', di.customer_note,
+      'email', di.recipient_email,
+      'invoice_email_recipient', di.recipient_email,
+      'invoice_email_enabled', di.invoice_email_enabled,
+      'contact_version', di.contact_version,
+      'target_order_id', di.target_order_id
+    ) AS payload
+  FROM bills b
+  JOIN public.d4u_invoice di
+    ON di.deleted_at IS NULL
+    AND di.id = b.medusa_id
+    AND di.business_env = $1
+  WHERE b.source = 'medusa_invoice'
+    AND b.origin = 'manual'
+    AND di.origin = 'manual'
+    AND di.created_by = $4
+    AND di.target_order_id IS NULL` : ''
+  return `owned AS MATERIALIZED (
   SELECT b.*, doc.payload
   FROM bills b
   JOIN d4u_content_record doc
@@ -44,8 +98,9 @@ const OWNED_MANUAL_INVOICE_CTE = `owned AS MATERIALIZED (
   WHERE b.source = 'medusa_invoice'
     AND b.origin = 'manual'
     AND doc.payload->>'created_by' = $4
-    AND coalesce(trim(doc.payload->>'target_order_id'), '') = ''
+    AND coalesce(trim(doc.payload->>'target_order_id'), '') = ''${d4uBranch}
 )`
+}
 
 export function isOwnedManualUnallocatedRecord(record: Row | null | undefined, actorUserId: string): boolean {
   if (!record || typeof record !== 'object') return false
@@ -159,17 +214,20 @@ export async function listCliPayInvoices(
   unifiedOverride?: boolean,
 ): Promise<PayCliListData> {
   const conn = client ?? db()
-  const unified = unifiedOverride ?? (await hasUnifiedPayments(conn as any))
+  const [unified, hasD4u] = await Promise.all([
+    unifiedOverride !== undefined ? Promise.resolve(unifiedOverride) : hasUnifiedPayments(conn as any),
+    hasD4uInvoiceTable(conn as any),
+  ])
   const search = Boolean(query.q)
   const normalizedQ = (query.q ?? '').replace(/^(?:#|INV-)(?=\d+$)/i, '')
   const mappedStatus = query.status ? PAY_CLI_STATUS_FILTER_MAP[query.status] : ''
   const emailFilter = query.email ? query.email.trim().toLowerCase() : ''
 
   // Hard filter to native manual invoices without target_order_id belonging to actorUserId BEFORE count & pagination.
-  const baseSql = billProjection(true, false, search, false, false, false, false, false, unified)
+  const baseSql = billProjection(true, false, search, false, false, false, false, false, unified, hasD4u)
   const order = 'paid_at DESC NULLS LAST, created_at DESC NULLS LAST, bill_key ASC'
   const sql = `${baseSql},
-    ${OWNED_MANUAL_INVOICE_CTE},
+    ${ownedManualInvoiceCte(hasD4u)},
     filtered AS MATERIALIZED (
       SELECT *
       FROM owned
@@ -186,7 +244,7 @@ export async function listCliPayInvoices(
     SELECT t.total, p.*, lines.items AS native_items
     FROM totals t
     LEFT JOIN page p ON true
-    ${LINE_ITEMS_HYDRATE}
+    ${lineItemsHydrateSql(hasD4u)}
     ORDER BY ${order}`
 
   const result = await conn.query(sql, [
@@ -216,13 +274,16 @@ export async function getCliPayInvoiceRow(
   unifiedOverride?: boolean,
 ): Promise<Row | null> {
   const conn = client ?? db()
-  const unified = unifiedOverride ?? (await hasUnifiedPayments(conn as any))
-  const baseSql = billProjection(true, false, false, false, false, false, false, false, unified)
+  const [unified, hasD4u] = await Promise.all([
+    unifiedOverride !== undefined ? Promise.resolve(unifiedOverride) : hasUnifiedPayments(conn as any),
+    hasD4uInvoiceTable(conn as any),
+  ])
+  const baseSql = billProjection(true, false, false, false, false, false, false, false, unified, hasD4u)
   const sql = `${baseSql},
-    ${OWNED_MANUAL_INVOICE_CTE}
+    ${ownedManualInvoiceCte(hasD4u)}
     SELECT p.*, lines.items AS native_items
     FROM owned p
-    ${LINE_ITEMS_HYDRATE}
+    ${lineItemsHydrateSql(hasD4u)}
     WHERE p.number = $5`
   const result = await conn.query(sql, [businessEnvironment(), '', [], actorUserId, invoiceNumber])
   if (result.rows.length !== 1) return null

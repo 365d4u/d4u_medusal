@@ -1,4 +1,6 @@
 import { ordinaryOrderSql } from '../../lib/custom-native-order'
+import { hasD4uInvoiceRefundTable, hasD4uInvoiceTable } from '../../lib/invoice-pg'
+import { businessEnvironment } from '../../modules/payment-shared/environment'
 import { database } from '../../modules/payment-shared/security'
 import { listOptions, localDate, wooError } from '../../lib/woocommerce-contract'
 import { requireWooMobileStaff, wooMobileReadOwner } from './auth'
@@ -164,6 +166,51 @@ function archiveEvents(dateType: DateType) {
   )`
 }
 
+function d4uInvoiceEvents(dateType: DateType, hasRefundTable: boolean, env = businessEnvironment()) {
+  const envLit = "'" + env.replace(/'/g, "''") + "'"
+  const dateExpr = dateType === 'date_paid'
+    ? 'di.paid_at'
+    : dateType === 'date_created'
+      ? 'di.created_at'
+      : 'COALESCE(di.completed_at, di.paid_at)'
+  const refundUnion = hasRefundTable ? `
+    UNION ALL
+    SELECT di.id, (di.amount_cents / 100.0)::numeric AS amount, di.qty, r.refunded_at AS event_at,
+      (r.amount_cents / 100.0)::numeric AS refund,
+      (sum(r.amount_cents) OVER (PARTITION BY di.id ORDER BY r.refunded_at, r.id ROWS UNBOUNDED PRECEDING) / 100.0)::numeric AS refunded
+    FROM d4u_recognized di
+    JOIN public.d4u_invoice_refund r ON r.invoice_id = di.id AND r.business_env = ${envLit}
+    WHERE di.sale_date IS NOT NULL AND r.refunded_at >= $1 AND r.refunded_at < $2 AND r.amount_cents > 0` : ''
+  return `d4u_recognized AS (
+    SELECT di.id, di.amount_cents, ${dateExpr} AS sale_date,
+      CASE WHEN di.origin IN ('crm', 'woo_mobile')
+             OR di.metadata_json->>'woo_compat' = 'true'
+             OR di.metadata_json ? 'woo_mobile_fees'
+           THEN 0
+           ELSE COALESCE((SELECT sum(it.quantity) FROM public.d4u_invoice_item it WHERE it.invoice_id = di.id), 0)
+      END AS qty
+    FROM public.d4u_invoice di
+    WHERE di.business_env = ${envLit} AND di.deleted_at IS NULL
+      AND di.status IN ('paid', 'refunded') AND di.captured_cents >= di.amount_cents AND di.paid_at IS NOT NULL
+      AND upper(di.currency_code) = $3
+      AND ($4::text IS NULL OR COALESCE(di.woo_mobile_staff_id, di.created_by) = $4)
+  ), d4u_rows AS (
+    SELECT di.id, (di.amount_cents / 100.0)::numeric AS amount, di.qty, di.sale_date AS event_at,
+      0::numeric AS refund, 0::numeric AS refunded
+    FROM d4u_recognized di
+    WHERE di.sale_date >= $1 AND di.sale_date < $2${refundUnion}
+  ), d4u_invoice_events AS (
+    SELECT event_at, (refund = 0)::int AS orders,
+      CASE WHEN refund = 0 THEN qty WHEN refunded >= amount AND refunded - refund < amount THEN -qty ELSE 0 END AS qty,
+      CASE WHEN refund = 0 THEN amount ELSE 0 END AS gross,
+      CASE WHEN refund = 0 THEN amount ELSE -refund END AS total,
+      CASE WHEN refund = 0 THEN amount ELSE least(amount, refunded - refund) - least(amount, refunded) END AS net,
+      CASE WHEN refund = 0 THEN amount ELSE 0 END AS order_net,
+      refund
+    FROM d4u_rows
+  )`
+}
+
 const noSales = { orders_count:0, num_items_sold:0, gross_sales:0, total_sales:0, net_revenue:0, avg_order_value:0, refunds:0 }
 export async function wooMobileStats(query: any, owner: string | undefined, zone=process.env.WOO_COMPAT_TIMEZONE || 'UTC', now=new Date()) {
   const opts = reportOptions(query, zone, now)
@@ -171,9 +218,14 @@ export async function wooMobileStats(query: any, owner: string | undefined, zone
   const descending = opts.order === 'desc'
   const step = `interval '1 ${interval}'`
   const minSeconds = {hour:3600,day:86400,week:604800,month:28*86400,year:365*86400}[interval]
-  const result = await database(process.env.DATABASE_URL!).query(`
-    WITH ${nativeEvents(dateType)}, ${archiveEvents(dateType)}, events AS (
-      SELECT * FROM native_events UNION ALL SELECT * FROM archive_events
+  const pool = database(process.env.DATABASE_URL!)
+  const hasD4u = await hasD4uInvoiceTable(pool)
+  const hasRefunds = hasD4u ? await hasD4uInvoiceRefundTable(pool) : false
+  const d4uCte = hasD4u ? `, ${d4uInvoiceEvents(dateType, hasRefunds)}` : ''
+  const d4uUnion = hasD4u ? ' UNION ALL SELECT * FROM d4u_invoice_events' : ''
+  const result = await pool.query(`
+    WITH ${nativeEvents(dateType)}, ${archiveEvents(dateType)}${d4uCte}, events AS (
+      SELECT * FROM native_events UNION ALL SELECT * FROM archive_events${d4uUnion}
     ), grouped AS (
       SELECT date_trunc($5,event_at AT TIME ZONE $6) AS bucket,
         jsonb_build_object('orders_count',COALESCE(sum(orders),0),'num_items_sold',COALESCE(sum(qty),0),

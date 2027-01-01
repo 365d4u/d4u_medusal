@@ -1,5 +1,6 @@
 import type { MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
 import { hasFinanceAccess } from '../../../../lib/staff-access'
+import { hasD4uInvoiceTable } from '../../../../lib/invoice-pg'
 import { businessEnvironment } from '../../../../modules/payment-shared/environment'
 import { database } from '../../../../modules/payment-shared/security'
 import { unifiedPaymentSchema } from '../../../../modules/payment-shared/target'
@@ -11,7 +12,22 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
   const offset = Math.max(0,Math.floor(Number(req.query.offset)||0))
   const q = typeof req.query.q === 'string' ? req.query.q.trim() : ''
   const db = database(process.env.DATABASE_URL!)
-  const uSchema = await unifiedPaymentSchema(db)
+  const [uSchema, hasD4u] = await Promise.all([
+    unifiedPaymentSchema(db),
+    hasD4uInvoiceTable(db),
+  ])
+  const d4uSettledExclusion = hasD4u
+    ? `AND NOT EXISTS (SELECT 1 FROM public.d4u_invoice di
+        WHERE di.payment_target_id=e.target_ref AND di.business_env=e.business_env AND di.deleted_at IS NULL
+          AND di.status IN ('paid','refunded') AND lower(di.currency_code)=e.currency_code
+          AND di.captured_cents>=di.amount_cents AND di.captured_cents>=e.amount_minor)`
+    : ''
+  const directUpiSettledExclusion = uSchema.installed && uSchema.hasIntentNo
+    ? `AND NOT EXISTS (SELECT 1 FROM d4u_payment_intent u
+        WHERE u.business_env=e.business_env AND u.target_type='invoice' AND u.target_id=e.target_ref
+          AND u.intent_no=e.session_id AND u.status='settled'
+          AND u.amount_cents>=e.amount_minor AND lower(u.currency_code)=e.currency_code)`
+    : ''
   const hasUpi = uSchema.installed && (uSchema.hasIntentNo || uSchema.hasGatewayOrderNo)
   const gwExpr = uSchema.hasGatewayOrderNo ? 'u.gateway_order_no' : 'NULL::text'
   const intentExpr = uSchema.hasIntentNo ? 'u.intent_no' : 'NULL::text'
@@ -41,6 +57,8 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
           ON pc.id=l.payment_collection_id AND pc.deleted_at IS NULL
           WHERE l.order_id=e.target_ref AND l.deleted_at IS NULL AND lower(pc.currency_code)=e.currency_code
             AND pc.captured_amount>=pc.amount AND pc.captured_amount*100>=e.amount_minor)
+        ${d4uSettledExclusion}
+        ${directUpiSettledExclusion}
       UNION ALL
       SELECT 'capture','paypal',r.payload->>'capture',coalesce(e.target_type,'paypal'),coalesce(e.target_ref,r.payload->>'resource'),
         coalesce(e.session_id,r.payload->>'session'),e.amount_minor,e.currency_code,'external_review',r.payload->>'event',NULL,r.updated_at

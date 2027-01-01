@@ -12,6 +12,7 @@ import { cleanNativeCustomer } from './native-order-owner'
 import { resolveRootCustomer, resolveOrderRoot } from './customer-root'
 import { accountDatabase } from './database'
 import { allocateNextOrderNo } from './order-number'
+import { hasD4uInvoiceTable } from '../../lib/invoice-pg'
 import { allocationRoot, eligibleTarget, allocations, nativeFacts, customFacts, type Fact, digest, lockFacts, lockOrders, refreshPaid, requireFact, sum,
   type Capture, type Claim, type Split, type VerifiedRefund } from './order-payment-links'
 
@@ -182,8 +183,21 @@ async function readFacts(db:Connection,source:Source,ref:string,mode:Mode,postin
     return [{...c,parts:[],refunds:[r]} as Fact]
   }
   if (source==='order') return nativeFacts(db,ref)
-  const {rows}=await db.query(source==='invoice'?
-    "SELECT payload->>'order_id' id FROM d4u_content_record WHERE key='invoice:'||$1 AND deleted_at IS NULL":
+  if (source==='invoice') {
+    if (/^[1-9]\d{0,17}$/.test(ref) && await hasD4uInvoiceTable(db)) {
+      const { rows: pgRows } = await db.query(
+        `SELECT id FROM public.d4u_invoice WHERE display_id=$1::bigint AND deleted_at IS NULL`,
+        [ref],
+      )
+      if (pgRows.length === 1) return nativeFacts(db, pgRows[0].id)
+    }
+    const { rows } = await db.query(
+      "SELECT payload->>'order_id' id FROM d4u_content_record WHERE key='invoice:'||$1 AND deleted_at IS NULL",
+      [ref],
+    )
+    return rows.length === 1 ? nativeFacts(db, rows[0].id) : []
+  }
+  const {rows}=await db.query(
     `SELECT l.order_id id FROM payment p JOIN order_payment_collection l USING(payment_collection_id)
       WHERE p.id=$1 AND p.deleted_at IS NULL AND l.deleted_at IS NULL`,[ref])
   return rows.length===1?nativeFacts(db,rows[0].id):[]

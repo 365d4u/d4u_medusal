@@ -28,6 +28,15 @@ import { isUnifiedInvoiceToken, parseUnifiedInvoiceDisplayId, UNIFIED_INVOICE_TO
 import { invoiceEvidence, invoiceProtection } from './invoice-payment-protection'
 import { requireMutableInvoice } from './invoice-mutations'
 import { canPayInvoice, currentInvoiceSession, invoiceAttemptFailed, invoiceAttemptKey, invoicePaymentState, installmentReturnSession } from './invoice-payment-status'
+import {
+  buildD4uInvoiceOrderSnapshot,
+  findD4uInvoiceByDisplayId,
+  findD4uInvoiceById,
+  InvoicePgError,
+  isD4uInvoiceId,
+  isD4uInvoiceRecord,
+  updateD4uInvoiceContactPg,
+} from './invoice-pg'
 
 export { currentInvoiceSession } from './invoice-payment-status'
 
@@ -81,6 +90,7 @@ export function invoiceReturnToken(record:InvoiceLink,expires=Math.floor(Date.no
   return 'irt_'+body+'.'+signature
 }
 export function invoicePaymentLock(record:any) {
+  if (isD4uInvoiceRecord(record)) return 'd4u-invoice:'+record.id
   return record.created_by==='api:woo-bill' ? 'woo-bill:'+record.display_id : 'invoice-payment:'+record.payment_collection_id
 }
 export function invoicePayPath(record: InvoiceLink) { return '/pay/' + invoiceUnifiedToken(record) }
@@ -112,7 +122,16 @@ export function validInvoiceKey(record:any,key:string){
 }
 export async function invoiceRecord(number:string,key?:string){
   if(!/^\d+$/.test(number))throw new MedusaError(MedusaError.Types.NOT_FOUND,"Invoice not found.")
-  const row=(await db().query("SELECT payload FROM d4u_content_record WHERE key=$1 AND deleted_at IS NULL",["invoice:"+number])).rows[0]?.payload
+  const conn=db()
+  const [pgRow, legacyRes] = await Promise.all([
+    findD4uInvoiceByDisplayId(conn, number),
+    conn.query("SELECT payload FROM d4u_content_record WHERE key=$1 AND deleted_at IS NULL",["invoice:"+number]),
+  ])
+  const legacyRow = legacyRes.rows[0]?.payload
+  if (pgRow && legacyRow) {
+    throw new MedusaError(MedusaError.Types.CONFLICT, 'Invoice display_id conflict across storage backends.')
+  }
+  const row = pgRow ?? legacyRow
   if(!row||(key!==undefined&&(String(row.display_id)!==number||!validInvoiceKey(row,key))))throw invalidLink()
   return row
 }
@@ -122,6 +141,11 @@ export async function invoiceRecordByToken(token: string) {
   return invoiceRecord(String(id), token)
 }
 export async function invoiceOrderSnapshot(scope:any,record:any,connection:Connection){
+  if (isD4uInvoiceRecord(record) || isD4uInvoiceId(record?.order_id)) {
+    const fresh = await findD4uInvoiceById(connection, record.order_id ?? record.id)
+    if (!fresh) throw new MedusaError(MedusaError.Types.NOT_FOUND, "Invoice order not found.")
+    return buildD4uInvoiceOrderSnapshot(connection, fresh, { includeProtection: false })
+  }
   const {data:[order]}=await scope.resolve("query").graph({entity:"order",filters:{id:record.order_id},fields:["id","display_id","status","created_at","customer_id","email","currency_code","total","metadata","items.*","items.tax_lines.*","items.adjustments.*","shipping_methods.*","shipping_methods.tax_lines.*","shipping_methods.adjustments.*","credit_lines.*","transactions.*","summary.*","shipping_address.*","billing_address.*","payment_collections.*","payment_collections.payment_sessions.*","payment_collections.payments.*","payment_collections.payments.captures.*"]})
   const collection=record.payment_collection_id && order?.payment_collections?.find((entry:any)=>entry.id===record.payment_collection_id)
   if(!order || order.id!==record.order_id || (record.payment_collection_id && !collection))
@@ -149,6 +173,13 @@ export async function invoiceOrderSnapshot(scope:any,record:any,connection:Conne
   return order
 }
 export async function invoiceOrder(scope:any,record:any){
+  if (isD4uInvoiceRecord(record) || isD4uInvoiceId(record?.order_id)) {
+    const conn = db()
+    const fresh = await findD4uInvoiceById(conn, record.order_id ?? record.id)
+    if (!fresh) throw new MedusaError(MedusaError.Types.NOT_FOUND, "Invoice order not found.")
+    const settings = await checkoutPaymentSettings()
+    return buildD4uInvoiceOrderSnapshot(conn, fresh, { includeProtection: true, paymentSettings: settings })
+  }
   const order=await invoiceOrderSnapshot(scope,record,db())
   order.payment_settings=await checkoutPaymentSettings()
   if (!record.payment_collection_id) return order
@@ -231,6 +262,24 @@ export async function createInvoice(scope:any,input:any,actor:string,requestId:s
 }
 export async function updateInvoiceContact(scope:any,record:any,input:any,actor:string){
  const {email,note}=validateInvoiceContact(input)
+ if (isD4uInvoiceRecord(record)) {
+   let updated: any
+   try {
+     updated = await accountDatabase(db()).run(w => w.transaction(tx =>
+       updateD4uInvoiceContactPg(tx, record, { email, note, contact_version: Number(input?.contact_version) }, actor)
+     ))
+   } catch (error) {
+     if (error instanceof InvoicePgError) {
+       if (error.httpStatus === 404) throw new MedusaError(MedusaError.Types.NOT_FOUND, error.message, error.code)
+       if (error.httpStatus === 400) throw invalid(error.message)
+       throw new MedusaError(MedusaError.Types.CONFLICT, error.message, error.code)
+     }
+     throw error
+   }
+   const view = invoiceView(updated, await invoiceOrder(scope, updated), true)
+   try { await enqueueInvoiceEmail(updated, view) } catch { scope?.resolve?.('logger')?.warn?.('Invoice email queue will be reconciled') }
+   return { invoice: view }
+ }
  return invoiceStaffWrite(scope,record,async record=>{
   const order=await invoiceOrder(scope,record)
   requireMutableInvoice(invoiceStatus(record,order))
@@ -452,6 +501,16 @@ function legacyInvoiceWrite<T>(scope:any,record:any,write:(current:any)=>Promise
       'Resolve the existing payment before changing this invoice.','INVOICE_ON_HOLD')
     throw new MedusaError(MedusaError.Types.CONFLICT,
       'Cancellation has not been confirmed. Check the payment status before paying again.','INVOICE_ON_HOLD')
+  }
+  if (isD4uInvoiceRecord(record)) {
+    const run = async () => {
+      const current = await invoiceRecord(String(record.display_id))
+      const targetId = isD4uInvoiceRecord(current) ? current.payment_target_id : current.order_id
+      return withLegacyClaim(db(), invoiceKey(targetId), busy, () => write(current), staff ? async tx => {
+        if (await invoiceEvidence(tx, targetId)) busy()
+      } : undefined, !staff)
+    }
+    return run()
   }
   return scope.resolve(Modules.LOCKING).execute(invoicePaymentLock(record),async()=>{
     const current=await invoiceRecord(String(record.display_id))

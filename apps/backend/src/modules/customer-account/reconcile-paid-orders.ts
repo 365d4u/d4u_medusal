@@ -6,7 +6,17 @@ import { projectPaidOrder } from './paid-order-projection'
 
 // Never lease or acknowledge delivery rows. A card can emit several events,
 // including one per tranche and one per delivery channel.
-const changes = `WITH events AS (
+function changesSql(hasD4uInvoice: boolean) {
+  const d4uBranch = hasD4uInvoice ? `
+  UNION ALL
+  SELECT 'order' kind, di.id, greatest(di.updated_at, u.updated_at, coalesce(e.updated_at, di.updated_at)) changed
+  FROM public.d4u_invoice di
+  JOIN d4u_payment_intent u ON u.id = di.paid_intent_id AND u.business_env = di.business_env
+  LEFT JOIN d4u_payment_gateway_evidence e ON e.session_id = u.intent_no AND e.business_env = $2
+  WHERE di.business_env = $2 AND di.deleted_at IS NULL
+    AND di.status IN ('paid', 'refunded') AND u.status = 'settled'
+    AND ($5::timestamptz IS NULL OR di.created_at >= $5)` : ''
+  return `WITH events AS (
   SELECT event_key,aggregate_id,max(updated_at) changed FROM d4u_custom_outbox_event
   WHERE deleted_at IS NULL AND event_type IN ('custom_order.payment_recorded','custom_payment_card.settled',
     'custom_order.refund_recorded','custom_payment_intent.refund_recorded') AND updated_at >= $1
@@ -25,6 +35,7 @@ const changes = `WITH events AS (
   LEFT JOIN d4u_payment_refund_guard g ON g.session_id=p.payment_session_id AND g.business_env=$2
   WHERE o.deleted_at IS NULL AND ($5::timestamptz IS NULL OR o.created_at>=$5)
     AND NOT EXISTS (SELECT 1 FROM d4u_custom_order c WHERE c.medusa_order_id=o.id)
+  ${d4uBranch}
   UNION ALL
   SELECT 'intent',i.id,greatest(i.updated_at,c.updated_at,t.updated_at,b.updated_at,r.updated_at,
     e.updated_at,o.updated_at,x.changed)
@@ -43,22 +54,42 @@ const changes = `WITH events AS (
 )
 SELECT kind,id,changed::text stamp,changed<now()-interval '15 minutes' late FROM distinct_sources
 WHERE (changed,kind||':'||id)>($3::timestamptz,$4) ORDER BY changed,kind||':'||id LIMIT 100`
+}
 
 export async function reconcilePaidOrders(full = false, scope?: MedusaContainer, pool?: Pool) {
   const db = pool ?? database(process.env.DATABASE_URL!)
+  let includeD4u = true
+  let sql = changesSql(true)
   const since = full ? '-infinity' : new Date(Date.now() - 48 * 3600000).toISOString()
   let stamp = since,
     cursor = '',
     review = 0,
     scanned = 0
   for (;;) {
-    const page = await db.query(changes, [
-      since,
-      businessEnvironment(),
-      stamp,
-      cursor,
-      process.env.PAID_ORDER_CUTOVER_AT,
-    ])
+    let page
+    try {
+      page = await db.query(sql, [
+        since,
+        businessEnvironment(),
+        stamp,
+        cursor,
+        process.env.PAID_ORDER_CUTOVER_AT,
+      ])
+    } catch (error) {
+      if (includeD4u && (error as { code?: string })?.code === '42P01') {
+        includeD4u = false
+        sql = changesSql(false)
+        page = await db.query(sql, [
+          since,
+          businessEnvironment(),
+          stamp,
+          cursor,
+          process.env.PAID_ORDER_CUTOVER_AT,
+        ])
+      } else {
+        throw error
+      }
+    }
     for (const row of page.rows) {
       scanned++
       stamp = row.stamp

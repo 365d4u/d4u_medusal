@@ -2,6 +2,12 @@ import type { Pool } from 'pg'
 import { receiptContact } from '../modules/payment-shared/payment-contact'
 import type { Row } from '../modules/customization/store'
 import { invoiceSharePath } from './invoice-links'
+import {
+  buildD4uInvoiceOrderSnapshot,
+  findD4uInvoiceById,
+  isD4uInvoiceId,
+  isD4uInvoiceRecord,
+} from './invoice-pg'
 
 const addressJson = (alias: string) => `CASE WHEN ${alias}.id IS NOT NULL THEN json_build_object(
   'first_name',${alias}.first_name,'last_name',${alias}.last_name,'company',${alias}.company,
@@ -11,6 +17,17 @@ const addressJson = (alias: string) => `CASE WHEN ${alias}.id IS NOT NULL THEN j
 
 // Pure-PG read-only snapshot used by worker 69 reconciliation crons (no Medusa container).
 export async function loadPaidOrder(db: Pool, orderId: string): Promise<Row> {
+  if (isD4uInvoiceId(orderId)) {
+    const inv = await findD4uInvoiceById(db, orderId)
+    if (!inv) throw new Error('Paid notification order unavailable')
+    const snapshot = await buildD4uInvoiceOrderSnapshot(db, inv, { includeProtection: false })
+    try {
+      const frozen = await receiptContact(db, snapshot)
+      return frozen.order
+    } catch {
+      return snapshot
+    }
+  }
   const {
     rows: [order],
   } = await db.query(
@@ -82,6 +99,21 @@ export async function loadPaidOrder(db: Pool, orderId: string): Promise<Row> {
 
 // Pure-PG invoice email snapshot used by worker 69 invoice reconciliation cron.
 export async function loadInvoiceEmailView(db: Pool, record: Row): Promise<Row> {
+  if (isD4uInvoiceRecord(record) || isD4uInvoiceId(record.order_id)) {
+    const inv = await findD4uInvoiceById(db, record.order_id ?? record.id)
+    if (!inv) throw new Error('Invoice order not found')
+    const origin = (process.env.STOREFRONT_URL || '').replace(/\/+$/, '')
+    return {
+      id: inv.id,
+      display_id: inv.display_id,
+      amount: inv.amount,
+      currency_code: inv.currency_code,
+      email: inv.email || '',
+      items: inv.items,
+      customer_note: inv.customer_note || '',
+      payment_url: origin + invoiceSharePath({ display_id: inv.display_id, token: inv.token }),
+    }
+  }
   const {
     rows: [order],
   } = await db.query(

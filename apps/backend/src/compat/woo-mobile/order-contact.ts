@@ -11,6 +11,14 @@ export function mobileOrderRepository(scope: any, pool?: any) {
 // Invoice checkout freezes addresses separately from order_address. Use the same
 // identity and capture checks as the receipt, without sending or queuing anything.
 export async function mobileInvoiceContact(pool: any, order: any, invoice: any, payments: any[]) {
+  if (order?.storage_backend === 'd4u_invoice' || invoice?.storage_backend === 'd4u_invoice') {
+    if (!payments.some(p => p.captured_at)) return null
+    return {
+      shipping_address: order.shipping_address ?? null,
+      billing_address: order.billing_address ?? null,
+      email: order.email || '',
+    }
+  }
   // Even when both addresses exist the invoice recipient can differ from the payer.
   if (order.metadata?.is_invoice !== true || invoice?.order_id !== order.id ||
       !invoice.payment_collection_id) return null

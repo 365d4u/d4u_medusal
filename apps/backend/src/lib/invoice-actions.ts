@@ -13,6 +13,7 @@ import { enqueueInvoiceEmail } from './invoice-email'
 import { requireMutableInvoice } from './invoice-mutations'
 import { invoiceAttemptFailed } from './invoice-payment-status'
 import { validInvoiceEmail } from './invoice-note'
+import { InvoicePgError, isD4uInvoiceRecord, voidD4uInvoicePg } from './invoice-pg'
 
 export interface InvoiceActionHooks {
   assertRecord?: (record: Row) => void | Promise<void>
@@ -38,6 +39,23 @@ function requireUnsettledOrder(row: Row) {
 // Medusa admin routes so the workflow can run without holding a pool client.
 async function voidInvoice(scope: MedusaContainer, record: Row, actor: string, hooks?: InvoiceActionHooks) {
   const db = database(process.env.DATABASE_URL!)
+  if (isD4uInvoiceRecord(record)) {
+    const claim = 'd4u_void_' + randomUUID() + ':' + record.id
+    try {
+      await accountDatabase(db).run(work => work.transaction(async tx => {
+        if (hooks?.onVoidClaimTx) await hooks.onVoidClaimTx(tx as unknown as PoolClient, record, claim)
+        await voidD4uInvoicePg(tx, record, actor)
+        if (hooks?.onVoidAppliedTx) await hooks.onVoidAppliedTx(tx as unknown as PoolClient, record, claim)
+      }))
+    } catch (error) {
+      if (error instanceof InvoicePgError) {
+        if (error.httpStatus === 404) throw new MedusaError(MedusaError.Types.NOT_FOUND, error.message, error.code)
+        throw new MedusaError(MedusaError.Types.CONFLICT, error.message, error.code)
+      }
+      throw error
+    }
+    return
+  }
   const id = record.order_id
   const claim = await accountDatabase(db).run(work => work.transaction(async tx => {
     const lock = await tx.query('SELECT pg_try_advisory_xact_lock(hashtextextended($1,0)) AS acquired',['oc:'+id])
@@ -92,7 +110,11 @@ export async function invoiceAction(scope: MedusaContainer, number: string, acto
     const invoice = invoiceView(record,order,true)
     if (action === 'void') return { invoice }
     requireMutableInvoice(invoice.status)
-    requireUnsettledOrder(await authoritativeOrder(db,record.order_id,internalAccess))
+    if (!isD4uInvoiceRecord(record)) {
+      requireUnsettledOrder(await authoritativeOrder(db,record.order_id,internalAccess))
+    } else if (record.status !== 'unpaid' || record.captured_cents !== 0 || record.paid_intent_id !== null) {
+      invalid('Only unpaid manual invoices without unresolved payments can be changed.')
+    }
     if (!requestId || !/^[a-f0-9-]{36}$/.test(requestId)) invalid('A valid request ID is required.')
     if (process.env.INVOICE_EMAIL_ENABLED !== 'true' || !validInvoiceEmail(record.email ?? ''))
       invalid('Enable invoice email and provide a valid recipient before resending.')
@@ -102,22 +124,25 @@ export async function invoiceAction(scope: MedusaContainer, number: string, acto
       record.invoice_email_recipient = record.email
     }
     const resend = sha256(actor + ':' + requestId)
+    const persistEnable = async (conn: { query: (sql: string, params?: any[]) => Promise<any> }) => {
+      if (!needsRecordUpdate) return
+      if (isD4uInvoiceRecord(record)) {
+        await conn.query('UPDATE public.d4u_invoice SET invoice_email_enabled=true, updated_at=now() WHERE id=$1 AND deleted_at IS NULL', [record.id])
+      } else {
+        await conn.query('UPDATE d4u_content_record SET payload=$2,updated_at=now() WHERE key=$1 AND deleted_at IS NULL',
+          ['invoice:'+number,JSON.stringify(record)])
+      }
+    }
     if (hooks?.onResendBeforeTx || hooks?.onResendAfterTx) {
       await enqueueInvoiceEmail(record,invoice,resend,{
         beforeTx: async tx => {
           if (hooks.onResendBeforeTx) await hooks.onResendBeforeTx(tx, record, resend)
-          if (needsRecordUpdate) {
-            await tx.query('UPDATE d4u_content_record SET payload=$2,updated_at=now() WHERE key=$1 AND deleted_at IS NULL',
-              ['invoice:'+number,JSON.stringify(record)])
-          }
+          await persistEnable(tx)
         },
         onTx: hooks.onResendAfterTx ? tx => hooks.onResendAfterTx!(tx, record, resend) : undefined,
       })
     } else {
-      if (needsRecordUpdate) {
-        await db.query('UPDATE d4u_content_record SET payload=$2,updated_at=now() WHERE key=$1 AND deleted_at IS NULL',
-          ['invoice:'+number,JSON.stringify(record)])
-      }
+      await persistEnable(db)
       await enqueueInvoiceEmail(record,invoice,resend)
     }
     return { invoice, queued: true }

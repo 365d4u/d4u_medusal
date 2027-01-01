@@ -2,6 +2,7 @@ import { randomInt, randomUUID } from 'node:crypto'
 import type { MedusaContainer } from '@medusajs/framework/types'
 import { Modules } from '@medusajs/framework/utils'
 import { ordinaryOrderSql } from '../../lib/custom-native-order'
+import { hasD4uInvoiceTable } from '../../lib/invoice-pg'
 import { database, sha256 } from '../../modules/payment-shared/security'
 import { createInvoice } from '../../lib/invoices'
 import { localDate, orderBase, positiveId, wooError, wpDate } from '../../lib/woocommerce-contract'
@@ -109,10 +110,22 @@ export class WooMobileOrders {
     let key = prefix + number
     if (Number(number) < draftBase) {
       if (Number(number) > 2147483647) return
-      const real = await this.pool.query(`SELECT metadata->>'woo_mobile_draft_id' AS draft_id FROM "order" o
-        WHERE ${ordinaryOrderSql} AND o.display_id=$1 AND metadata->>'woo_mobile_staff_id'=$2 AND deleted_at IS NULL`, [number, actor])
-      if (!real.rows[0]?.draft_id) return
-      key = prefix + real.rows[0].draft_id
+      let draftId: string | undefined
+      if (await hasD4uInvoiceTable(this.pool)) {
+        const pgRes = await this.pool.query(
+          `SELECT woo_mobile_draft_id AS draft_id FROM public.d4u_invoice
+            WHERE display_id=$1::bigint AND woo_mobile_staff_id=$2 AND deleted_at IS NULL`,
+          [number, actor],
+        )
+        draftId = pgRes.rows[0]?.draft_id ?? undefined
+      }
+      if (!draftId) {
+        const real = await this.pool.query(`SELECT metadata->>'woo_mobile_draft_id' AS draft_id FROM "order" o
+          WHERE ${ordinaryOrderSql} AND o.display_id=$1 AND metadata->>'woo_mobile_staff_id'=$2 AND deleted_at IS NULL`, [number, actor])
+        draftId = real.rows[0]?.draft_id ?? undefined
+      }
+      if (!draftId) return
+      key = prefix + draftId
     }
     return (await this.pool.query(`SELECT id,payload,created_at,updated_at FROM d4u_content_record
       WHERE key=$1 AND payload->>'actor'=$2 AND deleted_at IS NULL`, [key, actor])).rows[0]

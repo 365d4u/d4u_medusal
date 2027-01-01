@@ -66,7 +66,78 @@ const wooSearch = match(`n.number,n.transaction_id,n.method,n.attempt_ids,n.payp
 
 // Extend the existing running-sum report with the winning payment and its
 // timestamp provenance. Never join raw refunds to raw captures (fan-out).
-function nativeSql(search: boolean, unified: UnifiedFlags) {
+const d4uNativeSearch = match(`d.display_id,d.id,d.recipient_email,d.payer_email,d.note,d.customer_note,
+  d.crm_ref,d.woo_bill_number,d.paid_transaction_id,d.paid_paypal_order_id,d.paid_gateway_order_no,
+  d.metadata_json->>'_crm',d.metadata_json->>'crm_id',d.metadata_json->>'_respond',
+  d.metadata_json->>'cd_no',d.metadata_json->>'cdNo',d.metadata_json->>'delivery_no',d.metadata_json->>'tracking_number',
+  ${addressFields('d.billing_address_json')},${addressFields('d.shipping_address_json')},
+  ev.ids,upi_refs.search_ids,
+  (SELECT string_agg(it.title,' ') FROM public.d4u_invoice_item it WHERE it.invoice_id=d.id)`)
+
+function d4uNativeBranchSql(search: boolean, unified: UnifiedFlags) {
+  return `UNION ALL
+    SELECT d.id AS medusa_id, d.display_id::text AS number,
+      d.created_at, d.paid_at,
+      coalesce(d.paid_time_basis, CASE WHEN d.status IN ('paid','refunded') THEN 'payment_captured_at' ELSE 'unpaid' END) AS basis,
+      d.woo_bill_number AS woo_number,
+      d.origin,
+      coalesce(d.paid_provider_id, CASE WHEN upi.active THEN upi.provider_id END, d.payment_provider) AS gateway,
+      d.paid_transaction_id AS tx,
+      d.paid_paypal_order_id AS paypal,
+      coalesce(d.paid_gateway_order_no, upi_refs.gateway_order_no) AS gateway_order_no,
+      upi_refs.intent_no AS intent_no,
+      CASE WHEN d.paid_transaction_id IS NOT NULL THEN
+        ARRAY[(CASE WHEN d.paid_channel='paypal' THEN 'paypal:' ELSE 'ocean:' END)||d.paid_transaction_id]
+      END AS transactions,
+      (d.amount_cents / 100.0)::numeric AS gross,
+      (d.captured_cents / 100.0)::numeric AS captured,
+      (d.refunded_cents / 100.0)::numeric AS refunded,
+      CASE WHEN d.status='paid' AND d.captured_cents>=d.amount_cents THEN 'paid'
+           WHEN d.status='refunded' THEN 'paid'
+           WHEN d.status='canceled' THEN 'canceled'
+           WHEN d.captured_cents>0 THEN 'pending_review'
+           WHEN ev.unresolved THEN 'on_hold'
+           WHEN upi.protection IS NOT NULL THEN upi.protection
+           WHEN upi.status='failed' THEN 'failed'
+           ELSE 'unpaid' END AS state,
+      array_remove(ARRAY[
+        CASE WHEN d.captured_cents>d.amount_cents OR (d.captured_cents>0 AND d.captured_cents<d.amount_cents)
+          OR d.refunded_cents>d.captured_cents OR d.amount_cents<=0
+          THEN 'INVOICE_MISMATCH' END,
+        CASE WHEN ev.extra THEN 'UNALLOCATED_EXTRA_CAPTURE' END,
+        CASE WHEN ev.unresolved THEN 'UNRESOLVED_CAPTURE' END,
+        CASE WHEN EXISTS (SELECT 1 FROM d4u_notification_review v
+          WHERE v.business_env=$1 AND v.source_id=d.id AND v.job='receipt' AND v.state<>'resolved')
+          THEN 'CONTACT_CONFLICT' END
+      ], NULL) AS issues,
+      jsonb_build_object(
+        'storage_backend', 'd4u_invoice',
+        'billing', d.billing_address_json,
+        'shipping', d.shipping_address_json,
+        'payer', d.payer_email,
+        'order_status', CASE WHEN d.status='canceled' THEN 'canceled' WHEN d.completed_at IS NOT NULL THEN 'completed' ELSE 'pending' END,
+        'no_ocean_limit', d.no_ocean_limit,
+        'authorized', false,
+        'active', coalesce(upi.active, false),
+        'unified_active', coalesce(upi.active, false)
+      ) AS info,
+      ${search ? d4uNativeSearch : 'true'} AS matches
+    FROM public.d4u_invoice d
+    LEFT JOIN LATERAL (${unified.installed ? invoiceAttemptSql('d.payment_target_id') :
+      'SELECT NULL::text AS provider_id,NULL::text AS status,NULL::text AS protection,false AS active'}) upi ON true
+    LEFT JOIN LATERAL (${unifiedRefsLateral(unified, "u.target_type='invoice' AND u.target_id=d.payment_target_id")}) upi_refs ON true
+    LEFT JOIN LATERAL (
+      SELECT bool_or(e.allocation_status='unallocated_extra_capture') AS extra,
+        bool_or(e.allocation_status='manual_resolution_required') AS unresolved,
+        string_agg(e.psp_transaction_id,' ') AS ids
+      FROM d4u_payment_gateway_evidence e
+      WHERE e.business_env=$1 AND e.target_type='invoice' AND e.target_ref=d.payment_target_id
+        ${search ? '' : "AND e.allocation_status IN ('unallocated_extra_capture','manual_resolution_required')"}
+    ) ev ON true
+    WHERE d.business_env=$1 AND d.deleted_at IS NULL`
+}
+
+function nativeSql(search: boolean, unified: UnifiedFlags, hasD4uInvoice = false) {
   const currentAttempt = `coalesce(a.data->>'invoice_payment_version','0')=coalesce(i.payload->>'payment_version','0')
     AND (i.payload->>'payment_provider' IS NULL OR i.payload->>'payment_provider'=a.provider_id)`
   // A detail lookup still needs migration counterparts. Compute running
@@ -211,6 +282,7 @@ function nativeSql(search: boolean, unified: UnifiedFlags) {
       ) checked
     ) f ON true
     WHERE ${ordinaryOrderSql}
+    ${hasD4uInvoice ? d4uNativeBranchSql(search, unified) : ''}
   )`
 }
 
@@ -411,6 +483,9 @@ function withLinks(search:boolean,orders:boolean) {
         AND a.source_kind=CASE WHEN b.source='medusa_invoice' THEN 'invoice' ELSE 'native' END
       WHERE b.source IN ('medusa_invoice','standard_checkout') AND pc.order_id=b.medusa_id AND pc.deleted_at IS NULL
       UNION ALL
+      SELECT a.* FROM d4u_order_payment_link a
+      WHERE b.source='medusa_invoice' AND a.business_env=$1 AND a.source_kind='invoice' AND a.source_ref=b.medusa_id
+      UNION ALL
       SELECT a.* FROM d4u_order_source s JOIN d4u_order_payment_link a ON a.order_id=s.order_id AND a.business_env=$1
       WHERE b.source='self_serve_deposit' AND s.source_system='legacy_custom_order' AND s.source_key=b.ref
         AND a.external_tx_id=b.tx AND EXISTS (SELECT 1 FROM d4u_custom_payment_tranche t
@@ -423,14 +498,14 @@ function withLinks(search:boolean,orders:boolean) {
 // Migration decisions precede all filters, including source. A number alone is
 // never an association. An operator with just one grant only queries that source.
 export function billProjection(native: boolean, legacy: boolean, search: boolean, selected: boolean, deposits = false,
-  checkout = false, links = false, orders = false, unified: boolean | UnifiedFlags = false) {
+  checkout = false, links = false, orders = false, unified: boolean | UnifiedFlags = false, hasD4uInvoice = false) {
   const uFlags: UnifiedFlags = typeof unified === 'boolean'
     ? { installed: unified, hasIntentNo: false, hasGatewayOrderNo: false, hasOrderCart: false }
     : unified
   const both = native && legacy
   // Keep bind positions stable for both single-source variants.
   const args = 'args AS (SELECT $1::text AS env,$2::text AS term,$3::int[] AS numbers)'
-  const ctes = [native ? nativeSql(search,uFlags)+', '+args : 'WITH '+args]
+  const ctes = [native ? nativeSql(search,uFlags,hasD4uInvoice)+', '+args : 'WITH '+args]
   if (legacy) ctes.push(legacySql(search,both,selected))
   if (both) ctes.push(`migration AS (
     SELECT linked,min(number) AS number,bool_or(collected) AS paid,bool_or(receipt_debit AND NOT same_capture) AS different,

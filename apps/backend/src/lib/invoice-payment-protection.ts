@@ -4,8 +4,8 @@ import { hasUnifiedPayments } from '../modules/payment-shared/target'
 
 // Shared by the invoice detail, the rollback storefront and the staff bill list.
 // A later failed attempt must never hide an older debit or authorization.
-export function invoiceAttemptSql(order: '$2' | 'o.id') {
-  return `SELECT u.id,u.provider_id,u.status,u.amount_cents/100.0 AS amount,u.currency_code,
+export function invoiceAttemptSql(order: '$2' | 'o.id' | 'd.payment_target_id') {
+  return `SELECT u.id,u.provider_id,u.status,u.clearing_kind,u.amount_cents/100.0 AS amount,u.currency_code,
       u.created_at,u.authorized_at,u.captured_at,u.posting_session_id,
       u.status NOT IN ('failed','cancelled','expired') AS active,
       CASE WHEN u.status='awaiting_clearing' AND u.channel IN ('klarna','afterpay')
@@ -41,5 +41,7 @@ async function invoiceAttempt(db: Connection, order: string) {
 export async function invoiceProtection(db: Connection, order: string) {
   const attempt = await invoiceAttempt(db,order)
   const evidence = await invoiceEvidence(db,order)
-  return { attempt, status:evidence==='manual_resolution_required' ? 'on_hold' : attempt?.protection }
+  const status = evidence==='manual_resolution_required' ? 'on_hold' : attempt?.protection
+  const payment_reason = status==='on_hold' && attempt?.clearing_kind==='paypal_pending' ? ('echeck' as const) : undefined
+  return { attempt, status, ...(payment_reason ? { payment_reason } : {}) }
 }

@@ -12,6 +12,7 @@ import { buildInvoiceEmailTemplate, invoiceCopyEmail, invoiceEmailText } from '.
 import { mailEscape as esc } from './mail-escape'
 import { validInvoiceEmail } from './invoice-note'
 import { loadInvoiceEmailView } from './paid-order-reader'
+import { findD4uInvoiceById, hasD4uInvoiceTable, isD4uInvoiceId } from './invoice-pg'
 import { parseUnifiedInvoiceDisplayId } from '../shared/contracts'
 const db=()=>database(process.env.DATABASE_URL!)
 export function invoiceEmailSettings(env:NodeJS.ProcessEnv=process.env){
@@ -105,6 +106,18 @@ async function processInvoiceMail(pool:Pool,deliver:(p:any)=>Promise<unknown>,on
   return drainMailOutbox(pool,{prefix:'invoice-mail',environment:settings.environment!,recordId,invoice:onlyInvoice,logger,deliver,
     scheduleRetry:(tx,id,_channel,runAt)=>queueInvoice(tx,id,runAt),
     verify:async p=>{
+      if (isD4uInvoiceId(p.order_id)) {
+        const inv = await findD4uInvoiceById(pool, p.order_id)
+        if (!inv || String(inv.display_id) !== String(p.invoice_number) || !inv.invoice_email_enabled ||
+            inv.email !== p.customer_recipient || Number(inv.contact_version || 0) !== Number(p.contact_version || 0) ||
+            p.recipient !== (p.channel === 'customer' ? inv.email : settings.copy_to)) return 'RECIPIENT_CHANGED'
+        if (p.channel === 'admin_copy') return null
+        if (inv.status === 'canceled') return 'ORDER_CANCELLED'
+        if (inv.status === 'refunded' || (inv.captured_cents > 0 && inv.refunded_cents >= inv.captured_cents)) return 'FULL_REFUND'
+        if (inv.captured_cents > 0 || inv.status === 'paid') return 'PAYMENT_RECEIVED'
+        if (p.order_email !== String(inv.email ?? '').trim().toLowerCase()) return 'OWNER_CHANGED'
+        return null
+      }
       const {rows:[r]}=await pool.query(`SELECT i.payload,o.email AS order_email FROM d4u_content_record i
         JOIN "order" o ON o.id=i.payload->>'order_id' AND o.deleted_at IS NULL WHERE i.key=$1 AND i.deleted_at IS NULL`,
         ['invoice:'+p.invoice_number])
@@ -126,12 +139,35 @@ async function processInvoiceMail(pool:Pool,deliver:(p:any)=>Promise<unknown>,on
     }})
 }
 
-export async function reconcileInvoiceEmails(scope:any) {
-  if (process.env.INVOICE_EMAIL_ENABLED!=='true') return
-  const {invoiceOrder,invoiceView}=require('./invoices')
-  const logger=scope.resolve('logger')
-  try {
-    return await scanNotifications(db(),'invoice',`SELECT r.id,r.payload,coalesce(r.created_at,'epoch'::timestamptz) AS created_at,
+async function invoiceEmailReconcileSourceSql(conn: Pool) {
+  const hasD4u = await hasD4uInvoiceTable(conn)
+  const d4uBranch = hasD4u ? `
+      UNION ALL
+      SELECT di.id,
+        jsonb_build_object(
+          'storage_backend', 'd4u_invoice',
+          'order_id', di.id,
+          'display_id', di.display_id,
+          'token', di.access_token,
+          'amount', di.amount_cents / 100.0,
+          'currency_code', di.currency_code,
+          'email', di.recipient_email,
+          'invoice_email_recipient', di.recipient_email,
+          'invoice_email_enabled', di.invoice_email_enabled,
+          'contact_version', di.contact_version,
+          'customer_note', di.customer_note
+        ) AS payload,
+        di.created_at,
+        di.updated_at::text AS revision
+      FROM public.d4u_invoice di
+      WHERE di.business_env = $1 AND di.deleted_at IS NULL
+        AND di.status = 'unpaid' AND di.invoice_email_enabled = true
+        AND EXISTS (SELECT 1 FROM (VALUES ('customer'),('admin_copy')) AS channels(name)
+          WHERE NOT EXISTS(SELECT 1 FROM d4u_content_record m WHERE starts_with(m.key,'invoice-mail:'||$1||':')
+          AND m.payload->>'order_id'=di.id
+          AND m.payload->>'customer_recipient'=di.recipient_email
+          AND m.payload->>'channel'=channels.name AND m.deleted_at IS NULL))` : ''
+  return `SELECT r.id,r.payload,coalesce(r.created_at,'epoch'::timestamptz) AS created_at,
       coalesce(r.updated_at,r.created_at,'epoch'::timestamptz)::text AS revision
       FROM d4u_content_record r WHERE starts_with(r.key,'invoice:') AND r.deleted_at IS NULL
       AND r.payload->>'invoice_email_enabled'='true'
@@ -139,8 +175,18 @@ export async function reconcileInvoiceEmails(scope:any) {
         WHERE NOT EXISTS(SELECT 1 FROM d4u_content_record m WHERE starts_with(m.key,'invoice-mail:'||$1||':')
         AND m.payload->>'order_id'=r.payload->>'order_id'
         AND m.payload->>'customer_recipient'=r.payload->>'invoice_email_recipient'
-        AND m.payload->>'channel'=channels.name AND m.deleted_at IS NULL))`,[],async ({payload})=>{
-      if (!payload.order_id || !payload.display_id || !payload.payment_collection_id ||
+        AND m.payload->>'channel'=channels.name AND m.deleted_at IS NULL))${d4uBranch}`
+}
+
+export async function reconcileInvoiceEmails(scope:any) {
+  if (process.env.INVOICE_EMAIL_ENABLED!=='true') return
+  const {invoiceOrder,invoiceView}=require('./invoices')
+  const logger=scope.resolve('logger')
+  const sourceSql = await invoiceEmailReconcileSourceSql(db())
+  try {
+    return await scanNotifications(db(),'invoice',sourceSql,[],async ({payload})=>{
+      const isPg = payload.storage_backend === 'd4u_invoice' || isD4uInvoiceId(payload.order_id)
+      if (!payload.order_id || !payload.display_id || (!isPg && !payload.payment_collection_id) ||
           !validInvoiceEmail(payload.invoice_email_recipient??'')) throw new Quarantine('INVALID_INVOICE')
       const order=await invoiceOrder(scope,payload)
       await enqueueInvoiceEmail(payload,invoiceView(payload,order,true))
@@ -153,17 +199,11 @@ export async function reconcileInvoiceEmails(scope:any) {
 
 export async function reconcileInvoiceEmailsWorker(pool:Pool,logger:{warn(message:string):void}=console) {
   if (process.env.INVOICE_EMAIL_ENABLED!=='true') return
+  const sourceSql = await invoiceEmailReconcileSourceSql(pool)
   try {
-    return await scanNotifications(pool,'invoice',`SELECT r.id,r.payload,coalesce(r.created_at,'epoch'::timestamptz) AS created_at,
-      coalesce(r.updated_at,r.created_at,'epoch'::timestamptz)::text AS revision
-      FROM d4u_content_record r WHERE starts_with(r.key,'invoice:') AND r.deleted_at IS NULL
-      AND r.payload->>'invoice_email_enabled'='true'
-      AND EXISTS (SELECT 1 FROM (VALUES ('customer'),('admin_copy')) AS channels(name)
-        WHERE NOT EXISTS(SELECT 1 FROM d4u_content_record m WHERE starts_with(m.key,'invoice-mail:'||$1||':')
-        AND m.payload->>'order_id'=r.payload->>'order_id'
-        AND m.payload->>'customer_recipient'=r.payload->>'invoice_email_recipient'
-        AND m.payload->>'channel'=channels.name AND m.deleted_at IS NULL))`,[],async ({payload})=>{
-      if (!payload.order_id || !payload.display_id || !payload.payment_collection_id ||
+    return await scanNotifications(pool,'invoice',sourceSql,[],async ({payload})=>{
+      const isPg = payload.storage_backend === 'd4u_invoice' || isD4uInvoiceId(payload.order_id)
+      if (!payload.order_id || !payload.display_id || (!isPg && !payload.payment_collection_id) ||
           !validInvoiceEmail(payload.invoice_email_recipient??'')) throw new Quarantine('INVALID_INVOICE')
       const view=await loadInvoiceEmailView(pool,payload)
       await enqueueInvoiceEmail(payload,view)

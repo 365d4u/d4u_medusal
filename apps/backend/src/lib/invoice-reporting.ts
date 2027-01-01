@@ -1,6 +1,9 @@
 import { MedusaError } from '@medusajs/framework/utils'
 import { database } from '../modules/payment-shared/security'
 import { oceanPaidTimeSql } from '../modules/payment-shared/ocean-payment-time'
+import { businessEnvironment } from '../modules/payment-shared/environment'
+import { hasUnifiedPayments } from '../modules/payment-shared/target'
+import { hasD4uInvoiceTable, isD4uInvoiceRecord } from './invoice-pg'
 import { invoiceOrder,invoiceRecord,invoiceView } from './invoices'
 
 const db=()=>database(process.env.DATABASE_URL!)
@@ -37,17 +40,50 @@ export const invoiceReportCTE=invoiceCaptureCTE+`, invoice_report AS (
   SELECT min(c.paid_at) AS paid_at FROM cumulative c WHERE c.payment_collection_id=r.payload->>'payment_collection_id' AND c.running_amount >= (r.payload->>'amount')::numeric
  ) p ON true
 )`
+function buildInvoiceReportCTE(hasD4uInvoice: boolean) {
+  if (!hasD4uInvoice) return invoiceReportCTE
+  const envLit = "'" + businessEnvironment().replace(/'/g, "''") + "'"
+  return invoiceCaptureCTE + `, invoice_report AS (
+ SELECT r.payload, r.created_at, p.paid_at FROM records r LEFT JOIN LATERAL (
+  SELECT min(c.paid_at) AS paid_at FROM cumulative c WHERE c.payment_collection_id=r.payload->>'payment_collection_id' AND c.running_amount >= (r.payload->>'amount')::numeric
+ ) p ON true
+ UNION ALL
+ SELECT jsonb_build_object(
+   'storage_backend','d4u_invoice',
+   'order_id',di.id,
+   'display_id',di.display_id,
+   'token',di.access_token,
+   'amount',di.amount_cents / 100.0,
+   'currency_code',di.currency_code,
+   'created_by',di.created_by,
+   'note',di.note,
+   'customer_note',di.customer_note,
+   'email',di.recipient_email,
+   'contact_version',di.contact_version,
+   'target_order_id',di.target_order_id,
+   'created_at',di.created_at
+ ) AS payload, di.created_at, di.paid_at
+ FROM public.d4u_invoice di
+ WHERE di.business_env=${envLit} AND di.deleted_at IS NULL
+)`
+}
+
 export async function listInvoiceReport(scope:any,query:any){
  const date=invoiceReportDate(query.date),limit=Math.min(100,Math.max(1,Math.trunc(Number(query.limit)||20))),offset=Math.max(0,Math.trunc(Number(query.offset)||0)),search=String(query.search||'').replace(/^#/,''),paidOnly=query.paid_only==='true'
  const params=[search,paidOnly,date,INVOICE_TIMEZONE]
  const where=`($1='' OR payload->>'order_id'=$1 OR payload->>'display_id'=$1) AND (NOT $2::boolean OR (paid_at AT TIME ZONE $4)::date=$3::date)`
+ const hasD4u = await hasD4uInvoiceTable(db())
+ const cte = buildInvoiceReportCTE(hasD4u)
  const [page,totals]=await Promise.all([
-  db().query(invoiceReportCTE+` SELECT payload,paid_at FROM invoice_report WHERE ${where} ORDER BY created_at DESC,payload->>'display_id' DESC LIMIT $5 OFFSET $6`,[...params,limit,offset]),
-  db().query(invoiceReportCTE+` SELECT (SELECT count(*) FROM invoice_report WHERE ${where}) AS count,
+  db().query(cte+` SELECT payload,paid_at FROM invoice_report WHERE ${where} ORDER BY created_at DESC,payload->>'display_id' DESC LIMIT $5 OFFSET $6`,[...params,limit,offset]),
+  db().query(cte+` SELECT (SELECT count(*) FROM invoice_report WHERE ${where}) AS count,
    count(*) FILTER(WHERE (paid_at AT TIME ZONE $4)::date=$3::date) AS paid_count,
    COALESCE(sum((payload->>'amount')::numeric) FILTER(WHERE (paid_at AT TIME ZONE $4)::date=$3::date),0) AS total FROM invoice_report`,params)
  ])
- const invoices=await Promise.all(page.rows.map(async r=>({...invoiceView(r.payload,await invoiceOrder(scope,r.payload),true),paid_at:r.paid_at})))
+ const invoices=await Promise.all(page.rows.map(async r=>{
+  const rec = r.payload?.storage_backend==='d4u_invoice' ? await invoiceRecord(String(r.payload.display_id)) : r.payload
+  return {...invoiceView(rec,await invoiceOrder(scope,rec),true),paid_at:r.paid_at}
+ }))
  return {invoices,count:Number(totals.rows[0].count),limit,offset,summary:{date,time_zone:INVOICE_TIMEZONE,currency_code:'usd',paid_count:Number(totals.rows[0].paid_count),total:Number(totals.rows[0].total)}}
 }
 const pick=(value:any,keys:string[])=>Object.fromEntries(keys.filter(k=>value?.[k]!==undefined&&value?.[k]!==null).map(k=>[k,value[k]]))
@@ -88,6 +124,60 @@ export function invoiceNotifications(orderId:string){
 }
 export async function invoiceStaffDetail(scope:any,number:string,compactHistory=false){
  const record=await invoiceRecord(number),order=await invoiceOrder(scope,record)
+ if (isD4uInvoiceRecord(record)) {
+  const [intents, notifications, history, names] = await Promise.all([
+   (await hasUnifiedPayments(db()))
+    ? db().query(
+        `SELECT id, provider_id, (amount_cents / 100.0) AS amount, currency_code, status,
+                created_at, authorized_at, captured_at, intent_no AS payment_session_id,
+                jsonb_build_object(
+                  'capture_id', CASE WHEN channel='paypal' THEN provider_payment_id END,
+                  'ocean_payment_id', CASE WHEN channel<>'paypal' THEN provider_payment_id END,
+                  'binding', CASE WHEN channel='paypal' THEN jsonb_build_object('order_id', provider_session_id) END
+                ) AS data
+           FROM d4u_payment_intent
+          WHERE business_env=$1 AND target_type='invoice' AND target_id=$2
+          ORDER BY created_at DESC`,
+        [businessEnvironment(), record.payment_target_id],
+      )
+    : Promise.resolve({ rows: [] as any[] }),
+   invoiceNotifications(record.id),
+   invoiceHistory(number, undefined, compactHistory),
+   db().query("SELECT to_regprocedure('d4u_invoice_actor_name(text)') IS NOT NULL AS ready"),
+  ])
+  const creator = names.rows[0]?.ready
+    ? await db().query('SELECT d4u_invoice_actor_name($1) AS first_name', [record.created_by])
+    : { rows: [] }
+  const payments = (order.payment_collections?.[0]?.payments ?? []).map((p: any) => ({
+   ...paymentDetails(p, null),
+   captures: p.captures ?? [],
+  }))
+  const refunds = record.refunds.map(r => ({
+   id: r.id,
+   amount: Number(r.amount_cents) / 100,
+   created_at: r.refunded_at,
+   note: r.reason,
+   payment_id: record.paid_intent_id ?? record.id,
+  }))
+  return {
+   invoice: {
+    ...invoiceView(record, order, true),
+    shipping_address: address(order.shipping_address),
+    billing_address: address(order.billing_address),
+    paid_at: record.paid_at,
+    creator_name: creator.rows[0]?.first_name || record.created_by,
+    order_status: order.status,
+   },
+   payments,
+   attempts: intents.rows.map(p => paymentDetails(p, null)),
+   captured_amount: record.captured_cents / 100,
+   refunded_amount: record.refunded_cents / 100,
+   refunds,
+   notifications: notifications.rows,
+   history,
+   time_zone: INVOICE_TIMEZONE,
+  }
+ }
  const [sessions,payments,receipts,refunds,notifications,history,paid,captures]=await Promise.all([
   db().query('SELECT * FROM payment_session WHERE payment_collection_id=$1 ORDER BY created_at DESC',[record.payment_collection_id]),
   db().query('SELECT * FROM payment WHERE payment_collection_id=$1 ORDER BY created_at DESC',[record.payment_collection_id]),

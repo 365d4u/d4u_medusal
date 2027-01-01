@@ -6,10 +6,10 @@ type Collection = { captured_amount?: unknown; refunded_amount?: unknown; paymen
 type Receipt = { query_closed?:boolean; payment_details?: string; payment_status?: string; payment_authType?: string; status?: string; reason?: string }
 type InvoiceSelection = {
   amount: number
-  payment_provider?: string
+  payment_provider?: string | null
   payment_version?: number
-  klarna_return_session_id?: string
-  installment_return_session_id?: string
+  klarna_return_session_id?: string | null
+  installment_return_session_id?: string | null
 }
 
 export const KLARNA_INVOICE_PROVIDER = KLARNA_PROVIDER
@@ -49,7 +49,8 @@ export function installmentReturnSession(record: InvoiceSelection, sessions: Att
 }
 
 export function invoicePaymentState(record: InvoiceSelection, order: {
-  invoice_protection?: { status?: 'approved' | 'on_hold' | null }
+  storage_backend?: string
+  invoice_protection?: { status?: 'approved' | 'on_hold' | null; payment_reason?: 'echeck'; attempt?: { status?: string; failure_code?: string | null } }
   status: string; legacy_status?:InvoicePaymentState['status']; payment_collections?: Collection[]; invoice_receipts?: Record<string, Receipt>
 }): InvoicePaymentState {
   const collections = order.payment_collections ?? []
@@ -60,7 +61,13 @@ export function invoicePaymentState(record: InvoiceSelection, order: {
   if (captured >= Math.round(Number(record.amount) * 100)) return { status: 'paid' }
 
   if (order.legacy_status && order.legacy_status!=='unpaid') return {status:order.legacy_status}
-  if (order.invoice_protection?.status) return {status:order.invoice_protection.status}
+  if (order.invoice_protection?.status) return {
+    status:order.invoice_protection.status,
+    ...(order.invoice_protection.payment_reason ? { payment_reason: order.invoice_protection.payment_reason } : {}),
+  }
+  if (order.storage_backend==='d4u_invoice') {
+    return { status: order.invoice_protection?.attempt?.status === 'failed' ? 'failed' : 'unpaid' }
+  }
   const receipts = order.invoice_receipts ?? {}
   const sessions = collections.flatMap(collection => collection.payment_sessions ?? [])
   if (sessions.some(session => {

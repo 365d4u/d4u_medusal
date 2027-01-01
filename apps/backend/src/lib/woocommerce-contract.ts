@@ -1,6 +1,7 @@
 import { installmentProvider } from '../modules/oceanpayment/installments'
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { invoiceSharePath } from './invoice-links'
+import { centsToMajorNumber, parseMajorToCents } from './invoice-pg'
 
 export class WooError extends Error {
   constructor(public code:string, message:string, public status=400){super(message)}
@@ -53,14 +54,18 @@ export function statusIds(value:any){
 export function createInput(input:any){
   const name=text(input?.name).replace(/\s+/g,' '),note=text(input?.note)
   const raw=scalar(input?.amount).trim()
-  const amount=/^[0-9]+(?:\.[0-9]{1,2})?$/.test(raw)?Number(raw):0
+  let amountCents = 0
+  if (/^[0-9]+(?:\.[0-9]{1,2})?$/.test(raw)) {
+    try { amountCents = parseMajorToCents(raw) } catch { amountCents = 0 }
+  }
+  const amount = amountCents > 0 ? centsToMajorNumber(amountCents) : 0
   const respond_id=text(input?.respond_id),crm_id=text(input?.crm_id)
   if(!name||name==='0')throw wooError('invalid_name','name is required')
   if(!Number.isFinite(amount)||amount<=0)throw wooError('invalid_amount','Use a positive amount with at most two decimal places.')
   if(Boolean(respond_id)===Boolean(crm_id))throw wooError('invalid_source_id','Exactly one of respond_id or crm_id is required')
-  if(name.length>200||note.length>2000||respond_id.length>200||crm_id.length>200||amount>1000000)throw wooError('rest_invalid_param','Input exceeds the supported invoice limits.')
+  if(name.length>200||note.length>2000||respond_id.length>200||crm_id.length>200||amountCents>100000000)throw wooError('rest_invalid_param','Input exceeds the supported invoice limits.')
   const source=respond_id?'Respond':'CRM'
-  return {name,note,amount,source,metadata:{woo_compat:true,is_respond_order:respond_id?1:0,is_crm_order:crm_id?1:0,...(respond_id?{_respond:respond_id}:{_crm:crm_id}),_wc_order_attribution_source_type:'admin'}}
+  return {name,note,amount,amount_cents:amountCents,source,metadata:{woo_compat:true,is_respond_order:respond_id?1:0,is_crm_order:crm_id?1:0,...(respond_id?{_respond:respond_id}:{_crm:crm_id}),_wc_order_attribution_source_type:'admin'}}
 }
 const digest=(v:string)=>createHash('sha256').update(v).digest()
 export function authenticateWoo(headers:any,q:any,env:NodeJS.ProcessEnv=process.env){

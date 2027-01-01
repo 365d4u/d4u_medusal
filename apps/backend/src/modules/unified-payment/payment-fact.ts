@@ -62,8 +62,57 @@ export async function postingFact(db:Connection,session:string,orderId:string) {
   return rows.length===1?rows[0]:undefined
 }
 
+export async function invoiceSettledFact(db: Connection, intentId: string): Promise<PaymentFact | undefined> {
+  const { rows: [meta] } = await db.query<{ ready: boolean }>(
+    "SELECT to_regclass('public.d4u_invoice') IS NOT NULL AS ready",
+  )
+  if (!meta?.ready) return undefined
+  const { rows } = await db.query<PaymentFact>(
+    `SELECT u.intent_no AS source_session, NULL::text AS posting_session,
+            u.provider_id, u.channel, u.target_id, u.provider_payment_id AS transaction_id,
+            u.amount_cents::text, u.currency_code, coalesce(di.paid_at, u.captured_at) AS paid_at,
+            di.id AS order_id, di.owner_customer_id AS customer_id, u.status
+       FROM d4u_payment_intent u
+       JOIN public.d4u_invoice di ON di.paid_intent_id = u.id
+         AND di.payment_target_id = u.target_id
+         AND di.business_env = u.business_env
+         AND di.deleted_at IS NULL
+         AND di.status IN ('paid', 'refunded')
+         AND di.amount_cents = u.amount_cents
+         AND di.captured_cents >= di.amount_cents
+         AND lower(di.currency_code) = u.currency_code
+       JOIN d4u_payment_gateway_evidence e ON e.business_env = u.business_env
+         AND e.session_id = u.intent_no
+         AND e.psp_transaction_id = u.provider_payment_id
+         AND e.allocation_status = 'allocated'
+         AND e.gateway_family = CASE WHEN u.channel = 'paypal' THEN 'paypal' ELSE 'ocean' END
+         AND e.target_type = 'invoice'
+         AND e.target_ref = u.target_id
+         AND e.amount_minor = u.amount_cents
+         AND e.currency_code = u.currency_code
+       JOIN d4u_payment_contact f ON f.business_env = u.business_env
+         AND f.session_id = u.intent_no
+         AND f.target_type = 'invoice'
+         AND f.target_id = u.target_id
+         AND f.provider_id = u.provider_id
+      WHERE u.business_env = $1 AND u.id = $2
+        AND u.target_type = 'invoice'
+        AND u.status IN ('settled', 'captured_pending_fulfillment')
+        AND (u.fulfilled_order_id IS NULL OR u.fulfilled_order_id = di.id)`,
+    [businessEnvironment(), intentId],
+  )
+  return rows.length === 1 ? rows[0] : undefined
+}
+
 export async function paidFact(db:Connection,p:Row,orderId:string) {
   if (!p.data?.unified_posting) return
+  if (orderId.startsWith('inv_')) {
+    const fact = await invoiceSettledFact(db, String(p.data.unified_posting))
+    if (!fact || fact.status !== 'settled' || fact.order_id !== orderId || p.provider_id !== fact.provider_id ||
+        minorUnits(p.amount) !== BigInt(fact.amount_cents) || fact.transaction_id !==
+          (fact.channel === 'paypal' ? p.data.capture_id : p.data.ocean_payment_id)) return
+    return fact
+  }
   const fact=await postingFact(db,p.payment_session_id,orderId)
   if (!fact || fact.status!=='settled' || p.provider_id!==fact.provider_id ||
       minorUnits(p.amount)!==BigInt(fact.amount_cents) || fact.transaction_id!==
@@ -77,8 +126,10 @@ export async function paidFact(db:Connection,p:Row,orderId:string) {
 export async function installmentFacts(db:Connection,env:string,cutoff:string,session?:string,delivery=false) {
   if (session && !/^d4u_(pi|ci)_/.test(session)) return []
   const {rows:[schema]}=await db.query(`SELECT to_regclass('d4u_payment_intent') IS NOT NULL AS unified,
-    to_regclass('d4u_custom_payment_intent') IS NOT NULL AS legacy`)
+    to_regclass('d4u_custom_payment_intent') IS NOT NULL AS legacy,
+    to_regclass('public.d4u_invoice') IS NOT NULL AS d4u_invoice`)
   if (!schema?.legacy || !schema.unified) return []
+  const hasD4u = schema.d4u_invoice === true
   const unified=`UNION ALL
     SELECT u.target_id,u.target_type,u.intent_no,u.provider_id,u.channel,u.provider_session_id,
       u.target_display_ref,u.amount_cents,u.currency_code,u.authorized_at,u.status='failed',u.created_at,
@@ -90,6 +141,23 @@ export async function installmentFacts(db:Connection,env:string,cutoff:string,se
       AND ($3::text IS NULL OR u.intent_no=$3)`
   const newer=`AND NOT EXISTS (SELECT 1 FROM d4u_payment_intent u WHERE u.business_env=$1
     AND u.target_id=a.target_id AND u.intent_no<>a.session_id AND u.created_at>a.started)`
+  const d4uInvoiceJoin = hasD4u
+    ? `LEFT JOIN public.d4u_invoice dinv ON dinv.payment_target_id=a.target_id AND dinv.business_env=$1
+        AND dinv.deleted_at IS NULL AND a.target_type='invoice'`
+    : ''
+  const invoiceTokenExpr = hasD4u
+    ? `coalesce(dinv.access_token, inv.payload->>'token')`
+    : `inv.payload->>'token'`
+  const d4uRetryClause = hasD4u
+    ? `(dinv.id IS NOT NULL AND dinv.display_id::text=a.order_no AND dinv.status='unpaid'
+        AND dinv.captured_cents=0 AND dinv.paid_intent_id IS NULL
+        AND dinv.amount_cents=a.amount_cents AND lower(dinv.currency_code)=a.currency_code
+        AND dinv.payment_version::text=f.payment_version
+        AND dinv.access_token ~ '^[a-f0-9]{64}$'
+        AND NOT EXISTS (SELECT 1 FROM d4u_payment_intent other WHERE other.business_env=$1
+          AND other.target_type='invoice' AND other.target_id=a.target_id AND other.intent_no<>a.session_id
+          AND other.status IN ('settled','captured_pending_fulfillment','awaiting_clearing','manual_review_required'))) OR `
+    : ''
   const {rows}=await db.query(`WITH approvals AS (
     SELECT i.payment_card_id target_id,'payment_card' target_type,i.intent_no session_id,
       'pp_oceanpayment-'||i.payment_method||'_oceanpayment' provider_id,i.payment_method method,
@@ -109,19 +177,19 @@ export async function installmentFacts(db:Connection,env:string,cutoff:string,se
       f.contact_json,f.contact_json->>'email' payer,f.payment_version,f.contact_json->>'amount' amount,
       upper(a.currency_code) currency,f.contact_json->'shipping_address' shipping_address,
       f.contact_json->'billing_address' billing_address,
-      CASE WHEN a.target_type='invoice' THEN inv.payload->>'token' ELSE card.access_token END token,
+      CASE WHEN a.target_type='invoice' THEN ${invoiceTokenExpr} ELSE card.access_token END token,
       (a.failed AND CASE a.target_type
         WHEN 'payment_card' THEN card.status='open' AND (card.expires_at IS NULL OR card.expires_at>now())
           AND lower(card.customer_email)=f.contact_json->>'email' AND card.customer_id=f.contact_json->>'customer_id'
           AND card.access_token ~ '^[a-zA-Z0-9_-]{43}$'
           AND NOT EXISTS (SELECT 1 FROM d4u_custom_payment_intent n WHERE n.payment_card_id=card.id AND n.created_at>a.started)
-        WHEN 'invoice' THEN inv.payload->>'order_id'=a.target_id AND coalesce(inv.payload->>'payment_version','0')=f.payment_version
+        WHEN 'invoice' THEN (${d4uRetryClause}(inv.payload->>'order_id'=a.target_id AND coalesce(inv.payload->>'payment_version','0')=f.payment_version
           AND inv.payload->>'payment_collection_id'=f.collection_id
           AND EXISTS (SELECT 1 FROM "order" o JOIN order_payment_collection op ON op.order_id=o.id AND op.deleted_at IS NULL
             JOIN payment_collection pc ON pc.id=op.payment_collection_id AND pc.id=f.collection_id
             WHERE o.id=a.target_id AND o.deleted_at IS NULL AND o.status='pending' AND coalesce(pc.captured_amount,0)=0
               AND coalesce(pc.authorized_amount,0)=0 AND o.metadata->>'is_invoice'='true'
-              AND pc.amount*100=a.amount_cents AND lower(pc.currency_code)=a.currency_code AND pc.deleted_at IS NULL)
+              AND pc.amount*100=a.amount_cents AND lower(pc.currency_code)=a.currency_code AND pc.deleted_at IS NULL)))
         WHEN 'cart' THEN EXISTS (SELECT 1 FROM cart t WHERE t.id=a.target_id AND t.deleted_at IS NULL
           AND t.completed_at IS NULL AND lower(trim(t.email))=f.contact_json->>'email'
           AND t.customer_id IS NOT DISTINCT FROM (f.contact_json->>'customer_id'))
@@ -133,6 +201,7 @@ export async function installmentFacts(db:Connection,env:string,cutoff:string,se
       AND f.target_type=CASE WHEN a.target_type='custom_order' THEN 'payment_card' ELSE a.target_type END
     LEFT JOIN d4u_custom_payment_card card ON card.id=a.target_id AND card.deleted_at IS NULL AND a.target_type='payment_card'
     LEFT JOIN d4u_content_record inv ON inv.key='invoice:'||a.order_no AND inv.deleted_at IS NULL AND a.target_type='invoice'
+    ${d4uInvoiceJoin}
     WHERE NOT EXISTS (SELECT 1 FROM d4u_payment_gateway_evidence e WHERE e.business_env=$1 AND
       (e.session_id=a.session_id OR (a.target_type<>'custom_order' AND e.target_ref=a.target_id)) AND e.allocation_status<>'resolved')
   ) SELECT * FROM facts a WHERE $4 OR NOT EXISTS (SELECT 1 FROM d4u_content_record n WHERE n.deleted_at IS NULL

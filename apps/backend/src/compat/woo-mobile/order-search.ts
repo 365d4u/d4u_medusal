@@ -26,7 +26,7 @@ export function mobileOrderSearchOptions(query: Record<string, unknown>) {
 // Use only customer-facing order fields from the current order version or the
 // returned archive snapshot. Private metadata, processor payloads and tokens
 // must never become searchable. strpos treats % and _ as literal characters.
-export function orderSearchPredicate(search: string, params: any[]) {
+export function orderSearchPredicate(search: string, params: any[], hasD4uInvoice = false) {
   const placeholder = (value: string) => '$' + params.push(value)
   if (/^#\d+$/.test(search)) {
     const id = placeholder(search.slice(1))
@@ -40,6 +40,8 @@ export function orderSearchPredicate(search: string, params: any[]) {
   const addressText = (fields:string[]) => contains(`concat_ws(' ',${fields.join(',')})`)
   const nativeAddress = addressText(['a.first_name','a.last_name','a.company','a.address_1','a.address_2','a.city',
     'a.province','a.postal_code','a.country_code','a.phone'])
+  const jsonbAddress = (col: string) => addressText(['first_name','last_name','company','address_1','address_2','city',
+    'province','postal_code','country_code','phone'].map(field => `${col}->>'${field}'`))
   const archivedAddress = addressText(['first_name','last_name','company','address_1','address_2','city','state','postcode',
     'country','email','phone'].map(field=>`a->>'${field}'`))
   // Match the transaction_id exposed by nativeOrder, including its payment selection
@@ -48,6 +50,16 @@ export function orderSearchPredicate(search: string, params: any[]) {
     FROM order_payment_collection l JOIN payment p ON p.payment_collection_id=l.payment_collection_id
     WHERE l.order_id=o.id AND l.deleted_at IS NULL AND p.deleted_at IS NULL
     ORDER BY p.captured_at DESC NULLS LAST, (p.captured_at IS NULL AND p.canceled_at IS NOT NULL),p.created_at DESC,p.id LIMIT 1)`
+  const d4uInvoiceSearch = hasD4uInvoice ? ` OR EXISTS (
+      SELECT 1 FROM public.d4u_invoice di WHERE di.id=orders.id AND di.deleted_at IS NULL AND (
+        ${contains('di.recipient_email')}
+        OR ${contains('di.payer_email')}
+        OR ${contains('di.paid_transaction_id')}
+        OR (${jsonbAddress('di.shipping_address_json')}${phone("di.shipping_address_json->>'phone'")})
+        OR (${jsonbAddress('di.billing_address_json')}${phone("di.billing_address_json->>'phone'")})
+        OR EXISTS (SELECT 1 FROM public.d4u_invoice_item it WHERE it.invoice_id=di.id AND ${contains('it.title')})
+      )
+    )` : ''
   const legacyAddresses = `CASE WHEN jsonb_typeof(payload->'woo_rest')='object' THEN
     jsonb_build_array(payload#>'{woo_rest,billing}',payload#>'{woo_rest,shipping}')
     WHEN jsonb_typeof(payload->'addresses')='array' THEN payload->'addresses' ELSE '[]'::jsonb END`
@@ -56,7 +68,7 @@ export function orderSearchPredicate(search: string, params: any[]) {
     (${array("payload#>'{woo_rest,line_items}'")}) || (${array("payload#>'{woo_rest,fee_lines}'")})
     ELSE ${array("payload->'items'")} END`
   return `(number=${term} OR (
-    source='medusa' AND EXISTS (
+    source='medusa' AND (EXISTS (
       SELECT 1 FROM "order" o WHERE o.id=orders.id AND (
         ${contains('o.email')}
         OR EXISTS (SELECT 1 FROM order_address a WHERE a.id IN (o.billing_address_id,o.shipping_address_id)
@@ -66,7 +78,7 @@ export function orderSearchPredicate(search: string, params: any[]) {
           WHERE oi.order_id=o.id AND oi.version=o.version AND oi.deleted_at IS NULL
           AND (${contains('li.title')} OR ${contains('li.product_title')} OR ${contains('li.variant_title')}))
       )
-    )
+    )${d4uInvoiceSearch})
   ) OR (source='wordpress' AND (
     lower(payload#>>'{woo_rest,number}')=lower(${term})
     OR ${contains("CASE WHEN jsonb_typeof(payload->'woo_rest')='object' THEN payload#>>'{woo_rest,transaction_id}' ELSE payload->>'transaction_id' END")}

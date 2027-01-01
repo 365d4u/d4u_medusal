@@ -21,8 +21,8 @@ export default {
       '/payit/[^/]+/[^/]+/thank-you/$',
       '/checkout/order-pay/[^/]+/$',
       '/payment/return/$',
-      '/pay/irt_[a-z0-9]{1,11}[.][0-9]{10}[.][a-z0-9_-]{24}/$',
-      '/pay/inv_[a-z0-9]{1,11}[.][a-z0-9_-]{24}/$',
+      '/pay/irt_[a-z0-9]{1,11}[.][0-9]{10}[.][a-zA-Z0-9_-]{24}/$',
+      '/pay/inv_[a-z0-9]{1,11}[.][a-zA-Z0-9_-]{24}/$',
       '/semi-custom/$',
       '/full-custom/$',
       // Flat 1-segment non-root category aliases (e.g. /product-category/ring/, /logo/, /others-pendant/, /name-pendants/, /woman/)

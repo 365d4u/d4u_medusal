@@ -1,4 +1,5 @@
 import { actualCardProvider, customCaptureChannel, postingFact } from '../unified-payment/payment-fact'
+import { hasD4uInvoiceTable, isD4uInvoiceId } from '../../lib/invoice-pg'
 import { nativeLineColumns, nativeLineTables } from './order-products'
 import { shipping, total } from './native-order-backfill'
 import { nativeProductLedger } from '../../adapters/order-center-ledgers'
@@ -186,16 +187,28 @@ export async function refreshPaid(db:Connection,orders:Row[],changes=new Map<str
 }
 
 export async function paymentLinks(db:Connection,scope:{order?:string,invoice?:string,custom?:string}) {
+  const hasD4u = await hasD4uInvoiceTable(db)
+  const d4uJoin = hasD4u
+    ? `LEFT JOIN public.d4u_invoice di ON di.id=l.source_ref AND l.source_kind='invoice' AND di.deleted_at IS NULL`
+    : ''
+  const channelExpr = hasD4u
+    ? `coalesce(CASE di.paid_channel WHEN 'applepay_hosted' THEN 'apple_pay' ELSE di.paid_channel END, ${customCaptureChannel})`
+    : customCaptureChannel
+  const invoiceRefExpr = hasD4u
+    ? `CASE WHEN l.source_kind='invoice' THEN coalesce(di.display_id::text, n.display_id::text) END`
+    : `CASE WHEN l.source_kind='invoice' THEN n.display_id::text END`
+  const invoiceMatch = hasD4u ? `(n.id=$3 OR di.id=$3)` : `n.id=$3`
   const {rows}=await db.query<OrderPaymentLink>(`SELECT l.id,l.gateway_family,l.entry_kind,l.target_kind,
-    ${customCaptureChannel} AS channel,
+    ${channelExpr} AS channel,
     l.order_id,o.order_no,l.delta_cents::text,l.currency_code,l.occurred_at,
     l.manual_refund,
-    CASE WHEN l.source_kind='invoice' THEN n.display_id::text END invoice_ref
+    ${invoiceRefExpr} invoice_ref
     FROM d4u_order_payment_link l LEFT JOIN d4u_order o ON o.id=l.order_id
     LEFT JOIN payment p ON p.id=l.source_ref AND l.source_kind IN ('invoice','native')
     LEFT JOIN order_payment_collection pc ON pc.payment_collection_id=p.payment_collection_id AND pc.deleted_at IS NULL
     LEFT JOIN "order" n ON n.id=pc.order_id
-    WHERE l.business_env=$1 AND (l.order_id=$2 OR n.id=$3 OR EXISTS (
+    ${d4uJoin}
+    WHERE l.business_env=$1 AND (l.order_id=$2 OR ${invoiceMatch} OR EXISTS (
       SELECT 1 FROM d4u_custom_payment_tranche t WHERE t.custom_order_id=$4 AND
         ((l.source_kind='card' AND t.payment_card_id=l.source_ref) OR (l.source_kind='tranche' AND t.id=l.source_ref))))
     ORDER BY l.occurred_at,l.id`,[businessEnvironment(),scope.order,scope.invoice,scope.custom])
@@ -255,7 +268,68 @@ WHERE NOT (c.invalid OR c.drift OR c.bad_currency OR c.bad_link OR c.open_author
   AND e.target_type=CASE WHEN b.order_kind='invoice' THEN 'invoice' ELSE 'storefront_checkout' END
 ORDER BY a.allocation_id`
 
+export async function d4uInvoiceFacts(db: Connection, id: string): Promise<Fact[]> {
+  if (!isD4uInvoiceId(id) || !await hasD4uInvoiceTable(db)) return []
+  const env = businessEnvironment()
+  const { rows } = await db.query(
+    `SELECT di.id, di.display_id::text AS display, di.owner_customer_id AS owner,
+            di.target_order_id AS target, di.amount_cents::text AS amount,
+            di.captured_cents::text AS captured, di.paid_at AS at,
+            di.paid_transaction_id AS tx, e.gateway_family AS family
+       FROM public.d4u_invoice di
+       JOIN d4u_payment_intent u ON u.id = di.paid_intent_id
+         AND u.business_env = di.business_env
+         AND u.target_type = 'invoice'
+         AND u.target_id = di.payment_target_id
+         AND u.status = 'settled'
+         AND u.amount_cents = di.amount_cents
+         AND lower(u.currency_code) = lower(di.currency_code)
+         AND u.provider_payment_id = di.paid_transaction_id
+       JOIN d4u_payment_gateway_evidence e ON e.business_env = u.business_env
+         AND e.session_id = u.intent_no
+         AND e.psp_transaction_id = u.provider_payment_id
+         AND e.target_type = 'invoice'
+         AND e.target_ref = di.payment_target_id
+         AND e.allocation_status = 'allocated'
+         AND e.amount_minor = di.amount_cents
+         AND lower(e.currency_code) = lower(di.currency_code)
+       JOIN d4u_payment_contact f ON f.business_env = u.business_env
+         AND f.session_id = u.intent_no
+         AND f.target_type = 'invoice'
+         AND f.target_id = di.payment_target_id
+         AND f.provider_id = u.provider_id
+      WHERE di.business_env = $1 AND di.id = $2 AND di.deleted_at IS NULL
+        AND di.status IN ('paid', 'refunded')
+        AND lower(di.currency_code) = 'usd'
+        AND di.captured_cents = di.amount_cents
+        AND di.amount_cents > 0
+        AND NOT EXISTS (
+          SELECT 1 FROM d4u_payment_gateway_evidence x
+           WHERE x.business_env = $1 AND x.target_type = 'invoice'
+             AND x.target_ref = di.payment_target_id
+             AND x.allocation_status NOT IN ('allocated', 'resolved')
+        )`,
+    [env, id],
+  )
+  if (rows.length !== 1) return []
+  const r = rows[0]
+  return [{
+    family: r.family,
+    tx: r.tx,
+    kind: 'invoice',
+    ref: r.id,
+    amount: r.captured,
+    at: r.at,
+    owner: r.owner ?? undefined,
+    target: r.target ?? undefined,
+    display: r.display,
+    refunds: [],
+    parts: [],
+  }]
+}
+
 export async function nativeFacts(db:Connection,id:string):Promise<Fact[]> {
+  if (isD4uInvoiceId(id)) return d4uInvoiceFacts(db, id)
   const {rows}=await db.query(nativeSql,[businessEnvironment(),id])
   if (!rows.length) return []
   for (const row of rows) if (row.posting) {
@@ -379,10 +453,16 @@ export async function assertPaymentCurrent(db:Connection,id:string,paid:string) 
   const {rows:[order]}=await db.query(`SELECT detail_json->>'payment_basis' basis,
     detail_json#>>'{classification,pending}' pending,customer_no FROM d4u_order WHERE id=$1`,[id])
   requireFact(order.pending!=='true' && order.basis!=='snapshot','PAYMENT_REVIEW_REQUIRED')
+  const hasD4u = await hasD4uInvoiceTable(db)
+  const d4uJoin = hasD4u
+    ? `LEFT JOIN public.d4u_invoice di ON l.source_kind='invoice' AND di.id=l.source_ref AND di.deleted_at IS NULL`
+    : ''
+  const nativeIdExpr = hasD4u ? `coalesce(di.id, pc.order_id)` : `pc.order_id`
   const {rows}=await db.query(`SELECT DISTINCT l.source_kind,l.source_ref,l.gateway_family,l.external_tx_id,
-    pc.order_id native_id,i.id intent FROM d4u_order_payment_link l
+    ${nativeIdExpr} native_id,i.id intent FROM d4u_order_payment_link l
     LEFT JOIN payment p ON l.source_kind IN ('native','invoice') AND p.id=l.source_ref AND p.deleted_at IS NULL
     LEFT JOIN order_payment_collection pc ON pc.payment_collection_id=p.payment_collection_id AND pc.deleted_at IS NULL
+    ${d4uJoin}
     LEFT JOIN d4u_custom_payment_tranche t ON l.source_kind='tranche' AND t.id=l.source_ref AND t.deleted_at IS NULL
     LEFT JOIN d4u_custom_payment_intent i ON i.provider_payment_id=l.external_tx_id AND i.deleted_at IS NULL
       AND ((l.source_kind='card' AND i.payment_card_id=l.source_ref) OR i.custom_order_id=t.custom_order_id)

@@ -9,6 +9,7 @@ import { unifiedPaymentSchema } from '../modules/payment-shared/target'
 import { oceanPaidTimeSql, oceanHeldTimeSql } from '../modules/payment-shared/ocean-payment-time'
 import type { PaymentBillAttempt, PaymentBillAuditValue, PaymentBillDetail } from '../shared/contracts'
 import { invoiceHistory, invoiceNotifications, paymentDetails } from './invoice-reporting'
+import { findD4uInvoiceById, isD4uInvoiceId } from './invoice-pg'
 import { selectedBills, type BillAccess } from './payment-bills-query'
 import { billItem, billSnapshot, cents, iso, paymentUrl, text } from './payment-bills-view'
 
@@ -109,6 +110,119 @@ export async function paymentBillDetail(access: BillAccess, params: Row, before?
       method:e.method,transaction_id:e.transaction_id,state:e.state,amount_cents:cents(e.amount),created_at:iso(e.created_at),
       time_basis:e.state==='captured' ? (e.created_at ? 'receipt_received_at' : 'missing_review') : 'unpaid',
     }))
+    return detail
+  }
+  if (item.source==='medusa_invoice' && isD4uInvoiceId(row.medusa_id)) {
+    const inv = await findD4uInvoiceById(db, row.medusa_id)
+    if (!inv) throw new MedusaError(MedusaError.Types.NOT_FOUND, 'Payment bill not found.')
+    const uSchema = await unifiedPaymentSchema(db)
+    const [intents, notifications, history, names] = await Promise.all([
+      uSchema.installed
+        ? db.query(
+            `SELECT id, intent_no, gateway_order_no, provider_id, channel, status, amount_cents,
+                    currency_code, provider_session_id, provider_payment_id, created_at, authorized_at, captured_at
+               FROM d4u_payment_intent
+              WHERE business_env = $1 AND target_type = 'invoice' AND target_id = $2
+              ORDER BY created_at DESC, id DESC`,
+            [businessEnvironment(), inv.payment_target_id],
+          )
+        : Promise.resolve({ rows: [] as Row[] }),
+      invoiceNotifications(inv.id),
+      invoiceHistory(row.number, before),
+      db.query("SELECT to_regprocedure('d4u_invoice_actor_name(text)') IS NOT NULL AS ready"),
+    ])
+    if (names.rows[0]?.ready && item.created_by) {
+      const result = await db.query('SELECT d4u_invoice_actor_name($1) AS name', [item.created_by])
+      detail.creator_name = result.rows[0]?.name || item.created_by
+    }
+    detail.contact_version = inv.contact_version
+    detail.no_ocean_limit = inv.no_ocean_limit
+    detail.attempts = intents.rows.map(u => ({
+      id: u.id,
+      provider_id: u.provider_id,
+      payment_session_id: text(u.intent_no),
+      amount_cents: Number(u.amount_cents),
+      currency_code: u.currency_code,
+      status: text(u.status),
+      created_at: iso(u.created_at),
+      authorized_at: iso(u.authorized_at),
+      captured_at: iso(u.captured_at),
+      canceled_at: null,
+      deleted_at: null,
+      transaction_id: text(u.provider_payment_id),
+      gateway_order_no: text(u.gateway_order_no),
+      intent_no: text(u.intent_no),
+      paypal_order_id: u.channel === 'paypal' ? text(u.provider_session_id) : null,
+      refund_id: null,
+      receipt: null,
+    }))
+    if (inv.paid_at && inv.paid_provider_id) {
+      const paidPaymentId = inv.paid_intent_id ?? inv.id
+      detail.payments = [{
+        id: paidPaymentId,
+        provider_id: inv.paid_provider_id,
+        payment_session_id: text(intents.rows.find(u => u.id === inv.paid_intent_id)?.intent_no),
+        amount_cents: inv.captured_cents,
+        currency_code: inv.currency_code,
+        status: 'captured',
+        created_at: inv.paid_at,
+        authorized_at: inv.held_at,
+        captured_at: inv.paid_at,
+        canceled_at: null,
+        deleted_at: null,
+        transaction_id: text(inv.paid_transaction_id),
+        gateway_order_no: text(inv.paid_gateway_order_no),
+        intent_no: text(intents.rows.find(u => u.id === inv.paid_intent_id)?.intent_no),
+        paypal_order_id: text(inv.paid_paypal_order_id),
+        refund_id: null,
+        receipt: null,
+      }]
+      detail.captures = [{
+        id: inv.paid_transaction_id ?? paidPaymentId,
+        payment_id: paidPaymentId,
+        amount_cents: inv.captured_cents,
+        created_at: inv.paid_at,
+      }]
+      if (inv.held_at) {
+        detail.receipt_events.push({
+          state: 'pending',
+          method: inv.paid_provider_id,
+          transaction_id: inv.paid_transaction_id ?? '',
+          amount_cents: inv.captured_cents,
+          created_at: inv.held_at,
+          time_basis: inv.paid_time_basis ?? 'receipt_received_at',
+        })
+      }
+      detail.receipt_events.push({
+        state: 'captured',
+        method: inv.paid_provider_id,
+        transaction_id: inv.paid_transaction_id ?? '',
+        amount_cents: inv.captured_cents,
+        created_at: inv.paid_at,
+        time_basis: inv.paid_time_basis ?? 'payment_captured_at',
+      })
+    }
+    for (const r of inv.refunds) {
+      detail.refunds.push({
+        id: r.id,
+        payment_id: inv.paid_intent_id ?? inv.id,
+        status: 'manual',
+        note: text(r.reason),
+        amount_cents: Number(r.amount_cents),
+        created_at: iso(r.refunded_at),
+        provider_refund_id: text(r.external_refund_ref),
+      })
+    }
+    detail.notifications = notifications.rows.map(n => ({
+      type: n.type, channel: n.channel, recipient: n.recipient, state: n.state,
+      attempts: Number(n.attempts ?? 0), sent_at: iso(n.sent_at), last_error: text(n.last_error),
+    }))
+    detail.audit_history = history.events.map(h => ({
+      id: String(h.id), occurred_at: iso(h.occurred_at)!, source: h.source,
+      operation: h.operation, actor: text(h.actor), actor_name: text(h.actor_name), provenance: text(h.provenance),
+      before_value: auditValue(h.before_value), after_value: auditValue(h.after_value),
+    }))
+    detail.audit_next_cursor = text(history.next_cursor)
     return detail
   }
   const checkout=item.source==='standard_checkout'

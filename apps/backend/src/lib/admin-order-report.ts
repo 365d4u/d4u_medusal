@@ -7,6 +7,7 @@ import {invoiceStaffDetail,paymentDetails} from './invoice-reporting'
 import {ordinaryOrderSql,isCustomNativeOrder} from './custom-native-order'
 import {oceanCapturedSql,oceanDeclinedSql} from '../modules/payment-shared/ocean-finality'
 import {businessEnvironment} from '../modules/payment-shared/environment'
+import {findD4uInvoiceById,hasD4uInvoiceTable,isD4uInvoiceId} from './invoice-pg'
 
 // This compatibility report has no custom ledger columns. Keep both its rows
 // and its detail/PDF routes restricted to ordinary orders and legacy history.
@@ -63,15 +64,41 @@ export function reportFilter(q:any){
  const where=`($2='' OR number=$2 OR email ILIKE '%'||$2||'%' OR transaction_id ILIKE '%'||$2||'%' OR delivery_no ILIKE '%'||$2||'%' OR cd_no ILIKE '%'||$2||'%') AND ($3='' OR status=$3) AND ($4='' OR source=$4) AND ($5='' OR method=$5) AND ($6::date IS NULL OR (CASE WHEN $8='paid' THEN paid_at ELSE created_at END AT TIME ZONE 'Asia/Shanghai')::date >= $6::date) AND ($7::date IS NULL OR (CASE WHEN $8='paid' THEN paid_at ELSE created_at END AT TIME ZONE 'Asia/Shanghai')::date <= $7::date)`
  return {params,where}
 }
+function buildOrderReportCTE(hasD4uInvoice: boolean) {
+ if (!hasD4uInvoice) return orderReportCTE
+ return orderReportCTE.slice(0, -1) + `
+ UNION ALL
+ SELECT di.id, di.display_id::text AS number, 'medusa'::text AS source,
+   COALESCE(NULLIF(di.payer_email,''), di.recipient_email) AS email,
+   di.created_at, di.paid_at,
+   (di.amount_cents / 100.0)::numeric AS amount, di.currency_code,
+   CASE WHEN di.status='canceled' THEN 'canceled'
+        WHEN di.captured_cents>0 AND di.refunded_cents>=di.captured_cents THEN 'refunded'
+        WHEN di.refunded_cents>0 THEN 'partially_refunded'
+        WHEN di.status='paid' AND di.captured_cents>=di.amount_cents THEN 'paid'
+        ELSE 'pending' END AS status,
+   COALESCE(di.paid_provider_id,'') AS method,
+   COALESCE(di.paid_transaction_id,'') AS transaction_id,
+   COALESCE(di.metadata_json->>'cd_no', di.metadata_json->>'cdNo', '') AS cd_no,
+   COALESCE(di.metadata_json->>'delivery_no', '') AS delivery_no,
+   COALESCE(di.metadata_json->>'source_type', 'Invoice') AS origin,
+   COALESCE(di.metadata_json->>'export_status', '') AS export_status
+ FROM public.d4u_invoice di
+ WHERE di.business_env=$1 AND di.deleted_at IS NULL
+)`
+}
+
 export async function listAdminOrders(q:any){
  const {where,params}=reportFilter(q),limit=Math.min(100,Math.max(1,Math.trunc(Number(q.limit)||25))),offset=Math.max(0,Math.trunc(Number(q.offset)||0))
  const sort=q.sort==='amount'?'amount':q.sort==='number'?'number::bigint':q.sort==='created'?'created_at':'paid_at',direction=q.direction==='asc'?'ASC':'DESC'
  const env=businessEnvironment()
+ const hasD4u = await hasD4uInvoiceTable(managementDb())
+ const cte = buildOrderReportCTE(hasD4u)
  const [page,count,counts,methods]=await Promise.all([
-  managementDb().query(orderReportCTE+` SELECT * FROM all_orders WHERE ${where} ORDER BY ${sort} ${direction} NULLS LAST,created_at DESC,number::bigint DESC LIMIT $9 OFFSET $10`,[env,...params,limit,offset]),
-  managementDb().query(orderReportCTE+` SELECT count(*) AS count FROM all_orders WHERE ${where}`,[env,...params]),
-  managementDb().query(orderReportCTE+` SELECT status,count(*) AS count FROM all_orders WHERE ($2='' OR source=$2) GROUP BY status`,[env,params[2]]),
-  managementDb().query(orderReportCTE+` SELECT DISTINCT method FROM all_orders WHERE method<>'' ORDER BY method`,[env])
+  managementDb().query(cte+` SELECT * FROM all_orders WHERE ${where} ORDER BY ${sort} ${direction} NULLS LAST,created_at DESC,number::bigint DESC LIMIT $9 OFFSET $10`,[env,...params,limit,offset]),
+  managementDb().query(cte+` SELECT count(*) AS count FROM all_orders WHERE ${where}`,[env,...params]),
+  managementDb().query(cte+` SELECT status,count(*) AS count FROM all_orders WHERE ($2='' OR source=$2) GROUP BY status`,[env,params[2]]),
+  managementDb().query(cte+` SELECT DISTINCT method FROM all_orders WHERE method<>'' ORDER BY method`,[env])
  ])
  return {orders:page.rows,count:Number(count.rows[0].count),counts:Object.fromEntries(counts.rows.map(r=>[r.status,Number(r.count)])),methods:methods.rows.map(r=>r.method),limit,offset,time_zone:'Asia/Shanghai'}
 }
@@ -79,6 +106,13 @@ export async function adminOrderDetail(scope:any,id:string){
  if(id.startsWith('legacy:')){
   const record=await contentRecord('order:'+id.slice(7));if(!record)throw bad('Order not found.')
   return {legacy:true,order:{id,display_id:record.id,status:record.status,created_at:record.date_created_gmt?record.date_created_gmt.replace(' ','T')+'Z':null,email:record.billing_email,total:record.total_amount,currency_code:record.currency,metadata:{cd_no:record.cd_no,delivery_no:record.delivery_no,origin:record.origin,export_status:record.export_status},shipping_address:record.addresses.find((a:any)=>a.address_type==='shipping'),billing_address:record.addresses.find((a:any)=>a.address_type==='billing'),items:record.items.filter((i:any)=>['line_item','fee'].includes(i.type)).map((i:any)=>({title:i.name,quantity:Number(i.metadata._qty||1),unit_price:Number(i.metadata._line_total||i.metadata._fee_amount||0)/Number(i.metadata._qty||1)}))},note:record.customer_note,payments:[{provider_id:record.payment_method,transaction_id:record.transaction_id,captured_at:record.payment_date}],history:{events:record.notes||[]}}
+ }
+ if (isD4uInvoiceId(id)) {
+  const inv = await findD4uInvoiceById(managementDb(), id)
+  if (!inv) throw bad('Order not found.')
+  const raw = await invoiceOrder(scope, inv)
+  const { payment_collections, payment_settings, ...order } = raw
+  return { order, ...await invoiceStaffDetail(scope, String(inv.display_id), true), legacy: false }
  }
  const raw=await invoiceOrder(scope,{order_id:id})
  if(isCustomNativeOrder(raw.metadata)||(await managementDb().query(

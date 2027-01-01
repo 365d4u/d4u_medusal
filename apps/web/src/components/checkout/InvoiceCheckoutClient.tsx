@@ -105,7 +105,7 @@ const options = {
   afterpay: ['pp_oceanpayment-afterpay_oceanpayment', 'Continue to Afterpay'],
 } as const satisfies Record<UnifiedPaymentChannel, [InvoiceProviderId, string]>
 
-function invoiceView(quote: UnifiedResolveResponse | undefined, token: string): PublicInvoiceView | undefined {
+export function invoiceView(quote: UnifiedResolveResponse | undefined, token: string): PublicInvoiceView | undefined {
   if (!quote?.invoice) return
   const { invoice, current } = quote
   const provider = options[current?.channel ?? 'paypal'][0]
@@ -113,7 +113,13 @@ function invoiceView(quote: UnifiedResolveResponse | undefined, token: string): 
     ...invoice, display_id: Number(quote.display_ref), amount: quote.amount_cents / 100,
     currency_code: quote.currency_code, payment_choice: { provider_id: provider, version: 0 },
     ocean_allowed: true, payment_path: '/pay/' + token,
-    receipt_payment: current?.receipt ? { paid_at: current.receipt.paid_at, provider_id: provider } : invoice.receipt_payment,
+    receipt_payment: current?.receipt
+      ? {
+          ...invoice.receipt_payment,
+          paid_at: current.receipt.paid_at,
+          provider_id: invoice.receipt_payment?.provider_id ?? provider,
+        }
+      : invoice.receipt_payment,
   }
 }
 

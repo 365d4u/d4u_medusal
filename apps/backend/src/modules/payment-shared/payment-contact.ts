@@ -128,13 +128,15 @@ export async function receiptContact(db:Connection, order:Row) {
   if (!f) throw new Quarantine('MISSING_SESSION_CONTACT')
   const c=f.contact_json
   const invoice=f.target_type==='invoice'
+  const expectedTargetId=order.storage_backend==='d4u_invoice' ? (order.payment_target_id ?? order.id) : order.id
+  const expectedOwnerEmail=order.storage_backend==='d4u_invoice' ? order.owner_email : order.email
   if (f.target_type==='payment_card' || f.conflict || f.provider_id!==p.provider_id || f.collection_id!==p.collection_id ||
-    invoice!==(order.metadata?.is_invoice===true) || (invoice ? f.target_id!==order.id : !f.cart_match) ||
+    invoice!==(order.metadata?.is_invoice===true) || (invoice ? f.target_id!==expectedTargetId : !f.cart_match) ||
     c.currency_code!==order.currency_code || !f.payment_version ||
     (invoice && String(p.data?.invoice_payment_version??0)!==f.payment_version) ||
     c.amount!==decimal(p.amount) || c.amount!==decimal(order.total))
     throw new Quarantine('SESSION_BINDING_CONFLICT')
-  if (c.customer_id!==(order.customer_id??null) || c.owner_email!==email(order.email) ||
+  if (c.customer_id!==(order.customer_id??null) || c.owner_email!==email(expectedOwnerEmail) ||
     (!invoice && c.email!==email(order.email))) throw new Quarantine('OWNER_CHANGED')
   if (!invoice && c.customer_id) {
     const {rows:[owner]}=await db.query('SELECT email,has_account FROM customer WHERE id=$1 AND deleted_at IS NULL',[c.customer_id])

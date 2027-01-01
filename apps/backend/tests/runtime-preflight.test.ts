@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto'
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { Pool } from 'pg'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -6,6 +9,27 @@ import { invoiceAuditHealthy, runtimeIssues, runtimePreflight } from '../src/lib
 import { allowsStaffRequest, requireStaffAccess, staffAccessEnabled } from '../src/lib/staff-access'
 import { POST } from '../src/api/admin/store-management/[section]/route'
 import { GET } from '../src/api/ready/route'
+
+function appliedMigrationRows() {
+  const dir = join(__dirname, '../src/db/migrations')
+  return readdirSync(dir)
+    .filter((name) => /^\d{14}_[a-z0-9_]+\.sql$/i.test(name))
+    .sort()
+    .map((name) => {
+      const sql = readFileSync(join(dir, name), 'utf8').replace(/\r\n/g, '\n')
+      return {
+        version: name.slice(0, 14),
+        checksum_sha256: createHash('sha256').update(sql).digest('hex'),
+      }
+    })
+}
+
+function healthyWithMigrations(healthy: boolean) {
+  return async (sql: string) => {
+    if (sql.includes('d4u_schema_migrations')) return { rows: appliedMigrationRows() }
+    return { rows: [{ healthy }] }
+  }
+}
 
 function healthyWithoutMigrations(healthy: boolean) {
   return async (sql: string) => {
@@ -36,7 +60,8 @@ test('production preflight validates the exact proxy list, origins and independe
   t.after(()=>pg.close())
   assert.equal(await invoiceAuditHealthy(pg),false)
   await assert.rejects(runtimePreflight(env,pg),{message:'invoice-audit'})
-  await runtimePreflight(env, { query: healthyWithoutMigrations(true) } as any)
+  await runtimePreflight(env, { query: healthyWithMigrations(true) } as any)
+  await assert.rejects(runtimePreflight(env, { query: healthyWithoutMigrations(true) } as any), /Missing public\.d4u_schema_migrations; pending: 00000000000000/)
   await assert.rejects(runtimePreflight(env, { query: async (sql: string) => ({
     rows: sql.includes('d4u_schema_migrations') ? [] : [{ healthy: true }],
   }) } as any), /pending: 00000000000000/)
@@ -133,7 +158,7 @@ test('readiness returns only status on failed audit or missing config',async t=>
   assert.equal(res['Cache-Control'],'private, no-store')
   process.env.CUSTOMER_AUTH_OTP_SECRET=env.CUSTOMER_AUTH_OTP_SECRET
   let healthy=false
-  t.mock.method(Pool.prototype,'query',async (sql: string) => healthyWithoutMigrations(healthy)(sql))
+  t.mock.method(Pool.prototype,'query',async (sql: string) => healthyWithMigrations(healthy)(sql))
   await GET({} as any,res)
   assert.equal(res.code,503)
   healthy=true

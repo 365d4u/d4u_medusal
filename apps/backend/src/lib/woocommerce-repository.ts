@@ -5,11 +5,17 @@ import { hasUnifiedPayments } from '../modules/payment-shared/target'
 import { isCustomNativeOrder, ordinaryOrderSql } from './custom-native-order'
 import { database } from '../modules/payment-shared/security'
 import { invoiceCompatKey } from './invoices'
+import {
+  buildD4uInvoiceOrderSnapshot,
+  findD4uInvoiceById,
+  hasD4uInvoiceTable,
+  isD4uInvoiceId,
+} from './invoice-pg'
 import { legacyOrder, nativeOrder, orderSource, metaObject, wooError, wpDate } from './woocommerce-contract'
 
 type OrderSearch = {
   term: string
-  predicate: (term: string, params: any[]) => string
+  predicate: (term: string, params: any[], hasD4uInvoice?: boolean) => string
 }
 
 type ContactResolver = (pool:any, order:any, invoice:any, payments:any[]) =>
@@ -17,8 +23,8 @@ type ContactResolver = (pool:any, order:any, invoice:any, payments:any[]) =>
 
 const sqlLiteral = (value: string) => "'" + value.replace(/'/g, "''") + "'"
 
-// Both namespaces retain their existing IDs. A collision fails closed; neither wins silently.
-export function buildWooOrdersCTE(unifiedTablePresent: boolean, env = businessEnvironment()) {
+// All three namespaces retain their existing IDs. A collision fails closed; neither wins silently.
+export function buildWooOrdersCTE(unifiedTablePresent: boolean, env = businessEnvironment(), hasD4uInvoice = false) {
   const unifiedApproved = unifiedTablePresent ? `, (
    SELECT u.provider_id FROM d4u_payment_intent u
    WHERE u.business_env=${sqlLiteral(env)}
@@ -31,6 +37,44 @@ export function buildWooOrdersCTE(unifiedTablePresent: boolean, env = businessEn
      AND lower(u.currency_code)=lower(o.currency_code)
    ORDER BY u.authorized_at DESC NULLS LAST,u.created_at DESC,u.id DESC LIMIT 1
  )` : ''
+
+  const d4uInvoiceBranch = hasD4uInvoice ? `
+ UNION ALL
+ SELECT di.id, di.display_id::text AS number, 'medusa'::text AS source,
+   coalesce(di.metadata_json, '{}'::jsonb) || jsonb_strip_nulls(jsonb_build_object(
+     'is_invoice', true,
+     'invoice_created_by', di.created_by,
+     'woo_mobile_staff_id', di.woo_mobile_staff_id,
+     'woo_mobile_draft_id', di.woo_mobile_draft_id,
+     'woo_bill_number', di.woo_bill_number,
+     '_crm', di.crm_ref
+   )) AS metadata,
+   di.created_at, di.updated_at,
+   (di.amount_cents / 100.0)::numeric AS amount,
+   CASE WHEN di.status IN ('paid','refunded') AND di.captured_cents >= di.amount_cents THEN di.paid_at ELSE NULL END AS paid_at,
+   CASE WHEN di.captured_cents > 0 AND di.refunded_cents >= di.captured_cents THEN 'refunded'
+        WHEN di.status = 'canceled' THEN 'cancelled'
+        WHEN di.status = 'paid' AND di.captured_cents >= di.amount_cents THEN
+          CASE WHEN di.completed_at IS NOT NULL THEN 'completed'
+               WHEN di.paid_channel IN ('klarna','afterpay') THEN 'paid'
+               ELSE 'processing' END
+        ${unifiedTablePresent ? `WHEN d4u_upi.installment_approved_provider IS NOT NULL THEN 'paid'
+        WHEN d4u_upi.on_hold THEN 'on-hold'` : ''}
+        ELSE 'pending' END AS status,
+   ${unifiedTablePresent ? 'd4u_upi.installment_approved_provider' : 'NULL::text'} AS installment_approved_provider,
+   NULL::jsonb AS payload
+ FROM public.d4u_invoice di
+ ${unifiedTablePresent ? `LEFT JOIN LATERAL (
+   SELECT
+     (array_agg(u.provider_id ORDER BY u.authorized_at DESC NULLS LAST, u.created_at DESC, u.id DESC)
+       FILTER (WHERE u.status='awaiting_clearing' AND u.channel IN ('klarna','afterpay') AND u.clearing_kind='ocean_80000'
+         AND u.amount_cents=di.amount_cents AND lower(u.currency_code)=lower(di.currency_code)))[1] AS installment_approved_provider,
+     bool_or(u.status IN ('awaiting_clearing','captured_pending_fulfillment','manual_review_required')) AS on_hold
+   FROM d4u_payment_intent u
+   WHERE u.business_env=${sqlLiteral(env)} AND u.target_type='invoice' AND u.target_id=di.payment_target_id
+ ) d4u_upi ON true` : ''}
+ WHERE di.business_env=${sqlLiteral(env)} AND di.deleted_at IS NULL` : ''
+
   return `WITH native AS (
  SELECT o.id,o.display_id::text AS number,'medusa'::text AS source,o.metadata,o.created_at,o.updated_at,
  COALESCE((s.totals->>'current_order_total')::numeric,p.amount,0) AS amount,
@@ -79,7 +123,7 @@ export function buildWooOrdersCTE(unifiedTablePresent: boolean, env = businessEn
       WHEN installment_approved_provider IS NOT NULL THEN 'paid'
       WHEN authorized>0 OR captured>0 THEN 'on-hold' ELSE 'pending' END AS status,
  installment_approved_provider,NULL::jsonb AS payload
- FROM native
+ FROM native${d4uInvoiceBranch}
  UNION ALL
  SELECT id,payload->>'id','wordpress',COALESCE(payload->'woo_rest','{}'::jsonb),
  NULLIF(COALESCE(payload->'woo_rest'->>'date_created_gmt',payload->>'date_created_gmt'),'')::timestamp AT TIME ZONE 'UTC',
@@ -100,12 +144,15 @@ export async function queryWithWooOrdersCTE<T = any>(
   buildSql: (cte: string) => string,
   params: any[]
 ): Promise<{ rows: T[] }> {
-  const unified = await hasUnifiedPayments(client)
+  const [unified, hasD4u] = await Promise.all([
+    hasUnifiedPayments(client),
+    hasD4uInvoiceTable(client),
+  ])
   try {
-    return await client.query(buildSql(buildWooOrdersCTE(unified)), params)
+    return await client.query(buildSql(buildWooOrdersCTE(unified, businessEnvironment(), hasD4u)), params)
   } catch (error) {
-    if (unified && (error as { code?: string }).code === '42P01') {
-      return await client.query(buildSql(buildWooOrdersCTE(false)), params)
+    if ((unified || hasD4u) && (error as { code?: string }).code === '42P01') {
+      return await client.query(buildSql(buildWooOrdersCTE(false, businessEnvironment(), false)), params)
     }
     throw error
   }
@@ -114,12 +161,16 @@ export async function queryWithWooOrdersCTE<T = any>(
 export class WooRepository {
   constructor(private scope:any,private pool:any=database(process.env.DATABASE_URL!),private zone=process.env.WOO_COMPAT_TIMEZONE||'UTC',
     private readonly resolveContact?: ContactResolver){}
-  private async assertUnique(client:any,ids?:string[],mobileStaffId?:string){
+  private async assertUnique(client:any,ids?:string[],mobileStaffId?:string,hasD4uOverride?:boolean){
+    const hasD4u = hasD4uOverride ?? await hasD4uInvoiceTable(client)
     const params:any[]=ids?[ids]:[]
     const visible=mobileStaffId===undefined?'':` AND bool_or(owner=$${params.push(mobileStaffId)})`
+    const d4uUnion = hasD4u
+      ? ` UNION ALL SELECT display_id::text AS number, COALESCE(woo_mobile_staff_id, created_by) AS owner FROM public.d4u_invoice WHERE business_env=${sqlLiteral(businessEnvironment())} AND deleted_at IS NULL`
+      : ''
     // A number check does not require payment totals, timestamps or order snapshots.
     const result=await client.query(`SELECT number FROM (
-      SELECT display_id::text AS number,COALESCE(metadata->>'woo_mobile_staff_id',metadata->>'invoice_created_by') AS owner FROM "order" o WHERE NOT o.is_draft_order AND o.deleted_at IS NULL AND ${ordinaryOrderSql}
+      SELECT display_id::text AS number,COALESCE(metadata->>'woo_mobile_staff_id',metadata->>'invoice_created_by') AS owner FROM "order" o WHERE NOT o.is_draft_order AND o.deleted_at IS NULL AND ${ordinaryOrderSql}${d4uUnion}
       UNION ALL SELECT payload->>'id',NULL FROM d4u_content_record WHERE key LIKE 'order:%' AND deleted_at IS NULL AND COALESCE(payload->>'type','shop_order')='shop_order' AND payload->>'medusa_invoice_id' IS NULL
       ) numbers ${ids?'WHERE number=ANY($1::text[])':''} GROUP BY number HAVING count(*)>1${visible} LIMIT 1`,params)
     if(result.rows.length)throw wooError('woocommerce_order_id_conflict','An order number exists in both order sources. Resolve the mapping before serving this number.',409)
@@ -146,34 +197,37 @@ export class WooRepository {
   async list(options:any, mobileStaffId?:string, search?:OrderSearch){
     const {status,after,before,page,per_page,order,orderby}=options
     const column=orderby==='id'?'number::bigint':orderby==='modified'?'updated_at':'created_at'
-    let where=`($1='any' OR status=ANY(string_to_array($1,','))) AND ($2::timestamptz IS NULL OR created_at>$2) AND ($3::timestamptz IS NULL OR created_at<$3)`
-    const params:any[]=[status,after,before]
-    if(mobileStaffId !== undefined){
-      where+=" AND source='medusa' AND COALESCE(metadata->>'woo_mobile_staff_id',metadata->>'invoice_created_by')=$4"
-      params.push(mobileStaffId)
-    }
-    if(options.modifiedAfter)where+=` AND updated_at>$${params.push(options.modifiedAfter)}::timestamptz`
-    if(options.include?.length)where+=` AND number=ANY($${params.push(options.include)}::text[])`
-    if(options.exclude?.length)where+=` AND NOT (number=ANY($${params.push(options.exclude)}::text[]))`
-    if(search?.term)where+=' AND '+search.predicate(search.term,params)
-    const direction=order==='asc'?'ASC':'DESC'
-    const exact=search && /^\d+$/.test(search.term)?'$'+params.push(search.term):null
-    const sorted=(prefix:string)=>`${prefix}${column} ${direction} NULLS LAST, ${prefix}number::bigint ${direction}`
-    // Staff entering an existing order number expect that single order. A number
-    // found only in another employee's orders must not suppress visible phone or postcode hits.
-    const visibleResults=exact?'preferred':'filtered'
-    const exactLookup=exact?`, preferred AS (
-      SELECT * FROM filtered WHERE number=${exact} OR NOT EXISTS (SELECT 1 FROM filtered WHERE number=${exact})
-    )`:''
     const client=await this.pool.connect()
     let rows:any[],total:number
     try{
       await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
-      await this.assertUnique(client,undefined,mobileStaffId)
+      const [unified, hasD4u] = await Promise.all([
+        hasUnifiedPayments(client),
+        hasD4uInvoiceTable(client),
+      ])
+      await this.assertUnique(client,undefined,mobileStaffId,hasD4u)
+      let where=`($1='any' OR status=ANY(string_to_array($1,','))) AND ($2::timestamptz IS NULL OR created_at>$2) AND ($3::timestamptz IS NULL OR created_at<$3)`
+      const params:any[]=[status,after,before]
+      if(mobileStaffId !== undefined){
+        where+=" AND source='medusa' AND COALESCE(metadata->>'woo_mobile_staff_id',metadata->>'invoice_created_by')=$4"
+        params.push(mobileStaffId)
+      }
+      if(options.modifiedAfter)where+=` AND updated_at>$${params.push(options.modifiedAfter)}::timestamptz`
+      if(options.include?.length)where+=` AND number=ANY($${params.push(options.include)}::text[])`
+      if(options.exclude?.length)where+=` AND NOT (number=ANY($${params.push(options.exclude)}::text[]))`
+      if(search?.term)where+=' AND '+search.predicate(search.term,params,hasD4u)
+      const direction=order==='asc'?'ASC':'DESC'
+      const exact=search && /^\d+$/.test(search.term)?'$'+params.push(search.term):null
+      const sorted=(prefix:string)=>`${prefix}${column} ${direction} NULLS LAST, ${prefix}number::bigint ${direction}`
+      // Staff entering an existing order number expect that single order. A number
+      // found only in another employee's orders must not suppress visible phone or postcode hits.
+      const visibleResults=exact?'preferred':'filtered'
+      const exactLookup=exact?`, preferred AS (
+        SELECT * FROM filtered WHERE number=${exact} OR NOT EXISTS (SELECT 1 FROM filtered WHERE number=${exact})
+      )`:''
       // Match once for both totals and pagination. Only the requested page needs
       // archived documents. Android's first (timestamp-only) pass needs none.
-      const unified = await hasUnifiedPayments(client)
-      const pageRows=await client.query(buildWooOrdersCTE(unified)+`, filtered AS MATERIALIZED (
+      const pageRows=await client.query(buildWooOrdersCTE(unified,businessEnvironment(),hasD4u)+`, filtered AS MATERIALIZED (
           SELECT id,number,source,created_at,updated_at,amount,status,paid_at,installment_approved_provider,
             source='wordpress' AND NOT (payload ? 'woo_rest') AS partial FROM orders WHERE ${where}
         )${exactLookup} SELECT page.*, counts.total AS match_count ${options.summaryOnly?'':', archive.payload'}
@@ -195,6 +249,19 @@ export class WooRepository {
   }
   private async serialize(row:any){
     if(row.source==='wordpress')return {order:legacyOrder(row.payload,this.zone),partial:!row.payload.woo_rest}
+    if(isD4uInvoiceId(row.id)){
+      const inv=await findD4uInvoiceById(this.pool,row.id)
+      if(inv){
+        const snapshot=await buildD4uInvoiceOrderSnapshot(this.pool,inv,{includeProtection:false})
+        const payments=snapshot.payment_collections?.[0]?.payments??[]
+        const orderView=nativeOrder(snapshot,row,inv,payments,invoiceCompatKey(inv.token),process.env.STOREFRONT_URL||'',this.zone)
+        if(inv.completed_at){
+          orderView.date_completed_gmt=wpDate(inv.completed_at)
+          orderView.date_completed=orderView.date_completed_gmt?nativeOrder({...snapshot,updated_at:inv.completed_at},{...row,status:'completed'},inv,payments,invoiceCompatKey(inv.token),process.env.STOREFRONT_URL||'',this.zone).date_completed:null
+        }
+        return {order:orderView,partial:false}
+      }
+    }
     const {data}=await this.scope.resolve('query').graph({entity:'order',filters:{id:row.id},fields:['id','display_id','status','created_at','updated_at','email','customer_id','currency_code','total','tax_total','discount_total','shipping_total','metadata','items.*','items.tax_lines.*','items.adjustments.*','shipping_methods.*','shipping_methods.tax_lines.*','shipping_methods.adjustments.*','credit_lines.*','summary.*','shipping_address.*','billing_address.*']})
     if(!data[0]||isCustomNativeOrder(data[0].metadata))throw wooError('woocommerce_rest_shop_order_invalid_id','Invalid ID.',404)
     const invoice=(await this.pool.query("SELECT payload FROM d4u_content_record WHERE key=$1 AND deleted_at IS NULL",['invoice:'+row.number])).rows[0]?.payload

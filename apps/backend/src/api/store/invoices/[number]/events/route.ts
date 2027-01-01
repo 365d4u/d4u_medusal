@@ -4,7 +4,10 @@ import { subscribeToInvoicePayment } from '../../../../../lib/invoice-payment-ev
 import { database } from '../../../../../modules/payment-shared/security'
 import { invoiceProtection } from '../../../../../lib/invoice-payment-protection'
 import { invoicePaymentState } from '../../../../../lib/invoice-payment-status'
+import { isD4uInvoiceRecord } from '../../../../../lib/invoice-pg'
 import { invoiceOrderSnapshot, invoiceRecord } from '../../../../../lib/invoices'
+import { businessEnvironment } from '../../../../../modules/payment-shared/environment'
+import { hasUnifiedPayments } from '../../../../../modules/payment-shared/target'
 
 export const AUTHENTICATE = false
 
@@ -66,6 +69,37 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
       const current = await invoiceRecord(req.params.number, key)
       if (closed()) return
       const db = database(process.env.DATABASE_URL!)
+      if (isD4uInvoiceRecord(current)) {
+        const { rows: invRows } = await db.query(
+          `SELECT id, xmin::text AS inv_xmin, status, captured_cents::text, refunded_cents::text, version
+             FROM public.d4u_invoice WHERE id = $1 AND deleted_at IS NULL`,
+          [current.id],
+        )
+        const intentRows = (await hasUnifiedPayments(db))
+          ? (await db.query(
+              `SELECT id, xmin::text AS intent_xmin, status, clearing_kind, version
+                 FROM d4u_payment_intent
+                WHERE business_env = $1 AND target_type = 'invoice' AND target_id = $2
+                ORDER BY id`,
+              [businessEnvironment(), current.payment_target_id],
+            )).rows
+          : []
+        if (closed()) return
+        const protection = await invoiceProtection(db, current.payment_target_id)
+        const next = JSON.stringify([protection.status, protection.payment_reason, current.payment_version,
+          current.payment_provider, current.amount_cents, invRows, intentRows])
+        if (version === next) return
+        const order = await invoiceOrderSnapshot(req.scope, current, db)
+        order.invoice_protection = protection
+        version = next
+        const { status, payment_reason } = invoicePaymentState(current, order)
+        const data = JSON.stringify({ status, payment_reason })
+        if (closed() || data === lastStatus) return
+        lastStatus = data
+        const written = res.write(`event: payment-status\ndata: ${data}\n\n`)
+        if (!written || !['unpaid', 'on_hold', 'approved'].includes(status)) end()
+        return
+      }
       // xmin changes even if another writer leaves updated_at untouched.
       // Read only indexed rows and version stamps on idle heartbeats.
       const {rows} = await db.query(`SELECT o.xmin::text AS ord, p.xmin::text AS collection,
@@ -95,7 +129,8 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
   }
 
   try {
-    unsubscribe = await subscribeToInvoicePayment(process.env.DATABASE_URL!, record.payment_collection_id, {
+    const channelId = isD4uInvoiceRecord(record) ? record.id : record.payment_collection_id
+    unsubscribe = await subscribeToInvoicePayment(process.env.DATABASE_URL!, channelId, {
       changed: sendStatus,
       disconnected: end,
     })

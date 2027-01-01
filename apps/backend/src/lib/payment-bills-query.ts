@@ -8,6 +8,7 @@ import {
   type PaymentBillRef, type PaymentBillsListResponse, type PaymentBillSource,
 } from '../shared/contracts'
 import { invoiceReportDate, INVOICE_TIMEZONE } from './invoice-reporting'
+import { hasD4uInvoiceTable } from './invoice-pg'
 import { unifiedPaymentSchema } from '../modules/payment-shared/target'
 import { billProjection } from './payment-bills-sql'
 import { billItem, cents } from './payment-bills-view'
@@ -88,27 +89,83 @@ async function projection(access: BillAccess, search: boolean, selected?: Paymen
   const legacy = invoices && access.sources.includes('woo_legacy') && (await db().query(`SELECT
     to_regclass('public.d4u_woo_receipt') IS NOT NULL AND
     to_regclass('public.d4u_woo_payment_link') IS NOT NULL AS ready`)).rows[0].ready
-  const unified = (native || deposits || checkout)
-    ? await unifiedPaymentSchema(db())
-    : { installed: false, hasIntentNo: false, hasGatewayOrderNo: false, hasOrderCart: false }
-  return {legacy,sql:native || legacy || deposits || checkout ? billProjection(native,legacy,search,!!selected,deposits,checkout,true,orders,unified) : null}
+  const [unified, hasD4u] = await Promise.all([
+    (native || deposits || checkout)
+      ? unifiedPaymentSchema(db())
+      : Promise.resolve({ installed: false, hasIntentNo: false, hasGatewayOrderNo: false, hasOrderCart: false }),
+    native ? hasD4uInvoiceTable(db()) : Promise.resolve(false),
+  ])
+  return {
+    legacy,
+    hasD4u,
+    sql: native || legacy || deposits || checkout
+      ? billProjection(native, legacy, search, !!selected, deposits, checkout, true, orders, unified, hasD4u)
+      : null,
+  }
 }
 
 // Restrict large JSON snapshots and line-item lookups to the requested page.
 // Snapshot contents stay private to the allowlisted DTO mapper.
-const hydrate = `LEFT JOIN d4u_content_record doc ON doc.deleted_at IS NULL AND doc.key=
-    (CASE WHEN p.source='medusa_invoice' THEN 'invoice:' WHEN p.source='woo_legacy' THEN 'order:' END)||p.number
-  LEFT JOIN LATERAL (
-    SELECT jsonb_agg(jsonb_build_object('title',l.title,'quantity',oi.quantity,'unit_price',coalesce(oi.unit_price,l.unit_price))
-      ORDER BY oi.created_at,oi.id) AS items
-    FROM "order" o JOIN order_item oi ON oi.order_id=o.id AND oi.version=o.version AND oi.deleted_at IS NULL
-    JOIN order_line_item l ON l.id=oi.item_id AND l.deleted_at IS NULL
-    WHERE p.source IN ('medusa_invoice','standard_checkout') AND o.id=p.medusa_id
-  ) lines ON true`
+function hydrateSql(hasD4u: boolean) {
+  if (!hasD4u) {
+    return {
+      selectPayload: 'doc.payload',
+      joins: `LEFT JOIN d4u_content_record doc ON doc.deleted_at IS NULL AND doc.key=
+          (CASE WHEN p.source='medusa_invoice' THEN 'invoice:' WHEN p.source='woo_legacy' THEN 'order:' END)||p.number
+        LEFT JOIN LATERAL (
+          SELECT jsonb_agg(jsonb_build_object('title',l.title,'quantity',oi.quantity,'unit_price',coalesce(oi.unit_price,l.unit_price))
+            ORDER BY oi.created_at,oi.id) AS items
+          FROM "order" o JOIN order_item oi ON oi.order_id=o.id AND oi.version=o.version AND oi.deleted_at IS NULL
+          JOIN order_line_item l ON l.id=oi.item_id AND l.deleted_at IS NULL
+          WHERE p.source IN ('medusa_invoice','standard_checkout') AND o.id=p.medusa_id
+        ) lines ON true`,
+    }
+  }
+  return {
+    selectPayload: `CASE WHEN p.source='medusa_invoice' AND starts_with(p.medusa_id,'inv_') THEN d4u_doc.payload ELSE doc.payload END AS payload`,
+    joins: `LEFT JOIN d4u_content_record doc ON doc.deleted_at IS NULL AND NOT starts_with(coalesce(p.medusa_id,''),'inv_') AND doc.key=
+        (CASE WHEN p.source='medusa_invoice' THEN 'invoice:' WHEN p.source='woo_legacy' THEN 'order:' END)||p.number
+      LEFT JOIN LATERAL (
+        SELECT jsonb_build_object(
+          'storage_backend','d4u_invoice',
+          'order_id',di.id,
+          'display_id',di.display_id,
+          'token',di.access_token,
+          'amount',di.amount_cents / 100.0,
+          'currency_code',di.currency_code,
+          'created_by',di.created_by,
+          'note',di.note,
+          'customer_note',di.customer_note,
+          'email',di.recipient_email,
+          'invoice_email_recipient',di.recipient_email,
+          'invoice_email_enabled',di.invoice_email_enabled,
+          'contact_version',di.contact_version,
+          'target_order_id',di.target_order_id,
+          'paypal_order_id',di.paid_paypal_order_id
+        ) AS payload
+        FROM public.d4u_invoice di
+        WHERE p.source='medusa_invoice' AND starts_with(p.medusa_id,'inv_') AND di.id=p.medusa_id AND di.deleted_at IS NULL
+      ) d4u_doc ON true
+      LEFT JOIN LATERAL (
+        SELECT CASE WHEN p.source='medusa_invoice' AND starts_with(p.medusa_id,'inv_') THEN (
+          SELECT jsonb_agg(jsonb_build_object('title',it.title,'quantity',it.quantity,'unit_price',it.unit_price_cents / 100.0)
+            ORDER BY it.sort_order,it.id)
+          FROM public.d4u_invoice_item it WHERE it.invoice_id=p.medusa_id
+        ) ELSE (
+          SELECT jsonb_agg(jsonb_build_object('title',l.title,'quantity',oi.quantity,'unit_price',coalesce(oi.unit_price,l.unit_price))
+            ORDER BY oi.created_at,oi.id)
+          FROM "order" o JOIN order_item oi ON oi.order_id=o.id AND oi.version=o.version AND oi.deleted_at IS NULL
+          JOIN order_line_item l ON l.id=oi.item_id AND l.deleted_at IS NULL
+          WHERE p.source IN ('medusa_invoice','standard_checkout') AND o.id=p.medusa_id
+        ) END AS items
+      ) lines ON true`,
+  }
+}
 
 export async function listPaymentBills(access: BillAccess, input: Row): Promise<PaymentBillsListResponse> {
   const q = parseBillQuery(input)
-  const {sql} = await projection(access,!!q.q)
+  const {sql, hasD4u} = await projection(access,!!q.q)
+  const hyd = hydrateSql(hasD4u)
   const order = (q.sort==='paid_desc' ? 'paid_at DESC NULLS LAST,' : q.sort==='amount_desc' ? 'gross DESC,' :
     q.sort==='number_desc' ? "CASE WHEN number ~ '^[0-9]{1,18}$' THEN number::bigint END DESC NULLS LAST,coalesce(number,info->>'custom_order_no') DESC," : '')+'created_at DESC NULLS LAST,bill_key ASC'
   const result = sql ? await db().query(sql + `, scoped AS MATERIALIZED (
@@ -135,8 +192,8 @@ export async function listPaymentBills(access: BillAccess, input: Row): Promise<
     ), page AS (
       SELECT * FROM scoped WHERE included ORDER BY ${order} LIMIT $12 OFFSET $13
     )
-    SELECT t.*,p.*,doc.payload,lines.items AS native_items FROM totals t LEFT JOIN page p ON true
-    ${hydrate} ORDER BY ${order}`,
+    SELECT t.*,p.*,${hyd.selectPayload},lines.items AS native_items FROM totals t LEFT JOIN page p ON true
+    ${hyd.joins} ORDER BY ${order}`,
     [businessEnvironment(),q.q,[],q.today,q.status,q.risk,q.source,q.origin,q.gateway,q.start,q.end,q.limit,q.offset]) : { rows: [] }
   const t = result.rows[0] ?? {}
   const a = {count:Number(t.a_count ?? 0),gross_cents:cents(t.a_gross)}
@@ -157,15 +214,18 @@ export async function listPaymentBills(access: BillAccess, input: Row): Promise<
 // Resolve both migration directions once per batch. Only these candidates and
 // explicit Woo refs need receipt aggregation and snapshot expansion. An empty
 // array must stay restricted, even when the requested invoice has no migration.
-async function selectedWooNumbers(refs: PaymentBillRef[]) {
+async function selectedWooNumbers(refs: PaymentBillRef[], hasD4u = false) {
   const woo = refs.filter(r=>r.source==='woo_legacy').map(r=>r.ref.split('~')[0])
   const native = refs.filter(r=>r.source==='medusa_invoice').map(r=>r.ref)
   if (!native.length) return woo
+  const d4uTargets = hasD4u
+    ? ` UNION ALL SELECT di.id, di.woo_bill_number AS number FROM public.d4u_invoice di WHERE di.display_id=ANY($1::bigint[]) AND di.deleted_at IS NULL`
+    : ''
   const {rows} = await db().query(`WITH targets AS MATERIALIZED (
       SELECT o.id,CASE WHEN i.payload->>'created_by'='api:woo-bill' THEN o.metadata->>'woo_bill_number' END AS number
       FROM "order" o JOIN d4u_content_record i ON i.key='invoice:'||o.display_id AND i.deleted_at IS NULL
         AND i.payload->>'order_id'=o.id
-      WHERE o.display_id=ANY($1::bigint[]) AND o.deleted_at IS NULL
+      WHERE o.display_id=ANY($1::bigint[]) AND o.deleted_at IS NULL${d4uTargets}
     )
     SELECT number FROM targets WHERE number IS NOT NULL
     UNION ALL
@@ -180,11 +240,12 @@ async function selectedWooNumbers(refs: PaymentBillRef[]) {
 
 export async function selectedBills(access: BillAccess, input: unknown) {
   const refs = billRefs(input,access)
-  const {sql,legacy} = await projection(access,false,refs)
-  const woo = legacy ? await selectedWooNumbers(refs) : []
+  const {sql,legacy,hasD4u} = await projection(access,false,refs)
+  const hyd = hydrateSql(hasD4u)
+  const woo = legacy ? await selectedWooNumbers(refs, hasD4u) : []
   const keys = refs.map(r=>r.source+':'+r.ref)
   const result = sql ? await db().query(sql + `
-    SELECT p.*,doc.payload,lines.items AS native_items FROM bills p ${hydrate}
+    SELECT p.*,${hyd.selectPayload},lines.items AS native_items FROM bills p ${hyd.joins}
     WHERE p.bill_key=ANY($4::text[]) OR (p.source='woo_legacy' AND 'woo_legacy:'||p.number=ANY($4::text[]))`,
     [businessEnvironment(),'',woo,keys]) : { rows: [] }
   return keys.map(key => {

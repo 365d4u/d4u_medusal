@@ -1,7 +1,10 @@
 import { ordinaryOrderSql } from '../../lib/custom-native-order'
+import { hasD4uInvoiceTable, isD4uInvoiceId } from '../../lib/invoice-pg'
 import { localDate, wooError, wpDate } from '../../lib/woocommerce-contract'
 import { installmentProvider } from '../../modules/oceanpayment/installments'
+import { businessEnvironment } from '../../modules/payment-shared/environment'
 import { sha256 } from '../../modules/payment-shared/security'
+import { hasUnifiedPayments } from '../../modules/payment-shared/target'
 import { archivedContactNote, contactNote, mobileInvoiceContact } from './order-contact'
 
 type Note = {
@@ -21,7 +24,23 @@ function eventId(orderId: string, key: string) {
 
 // Bind imported comments to the archived row, not just its display number.
 // A promoted archive is history for exactly one native order, never a second order.
-const sourceSql = `
+function buildSourceSql(hasD4uInvoice: boolean) {
+  const d4uNativeUnion = hasD4uInvoice ? `
+    UNION ALL
+    SELECT di.id, di.created_at, NULL::text AS checkout_note,
+      di.note AS invoice_note, di.customer_note AS customer_note,
+      COALESCE(di.contact_updated_at, di.created_at)::text AS invoice_date,
+      di.shipping_address_json AS shipping_address, di.billing_address_json AS billing_address,
+      di.owner_customer_id AS customer_id, COALESCE(di.payer_email, di.recipient_email) AS email,
+      di.currency_code, jsonb_build_object('is_invoice', true) AS metadata,
+      true AS staff_issued, (di.amount_cents / 100.0)::text AS total,
+      jsonb_build_object('storage_backend', 'd4u_invoice', 'order_id', di.id,
+        'payment_collection_id', NULL, 'amount', di.amount_cents / 100.0) AS invoice
+    FROM public.d4u_invoice di
+    WHERE di.display_id::text=$1 AND di.deleted_at IS NULL
+      AND ($2::text IS NULL OR COALESCE(di.woo_mobile_staff_id, di.created_by)=$2)
+      AND ($3::text IS NULL OR (di.woo_mobile_draft_id=$3 AND di.woo_mobile_staff_id=$2))` : ''
+  return `
   WITH archive AS (
     SELECT r.id,r.created_at,r.payload AS doc,r.payload->>'medusa_invoice_id' AS promoted,n.payload->'notes' AS notes
     FROM d4u_content_record r
@@ -48,6 +67,7 @@ const sourceSql = `
     WHERE o.display_id::text=$1 AND o.deleted_at IS NULL AND NOT o.is_draft_order AND ${ordinaryOrderSql}
       AND ($2::text IS NULL OR COALESCE(o.metadata->>'woo_mobile_staff_id',o.metadata->>'invoice_created_by')=$2)
       AND ($3::text IS NULL OR (o.metadata->>'woo_mobile_draft_id'=$3 AND o.metadata->>'woo_mobile_staff_id'=$2))
+    ${d4uNativeUnion}
   )
   SELECT o.*,a.notes,a.id AS archive_id,a.created_at AS imported_at,
     COALESCE(NULLIF(a.doc#>>'{woo_rest,date_created_gmt}',''),a.doc->>'date_created_gmt') AS archive_date,
@@ -60,6 +80,7 @@ const sourceSql = `
     ) END AS archive_contact
   FROM native o FULL JOIN archive a ON a.promoted=o.id
   WHERE o.id IS NOT NULL OR (a.promoted IS NULL AND $2::text IS NULL AND $3::text IS NULL)`
+}
 
 // A verified gateway receipt is a notification, not by itself a Medusa capture.
 // Only select the fields needed to render an event. Never send gateway payloads.
@@ -89,7 +110,8 @@ const paymentSql = `
       THEN (r.payload->>'order_amount')::numeric=c.amount ELSE false END`
 
 export async function readOrderNotes(pool: any, number: string, owner?: string, alias?: string) {
-  const {rows} = await pool.query(sourceSql, [number, owner ?? null, alias ?? null])
+  const hasD4u = await hasD4uInvoiceTable(pool)
+  const {rows} = await pool.query(buildSourceSql(hasD4u), [number, owner ?? null, alias ?? null])
   if (!rows.length) throw wooError('woocommerce_rest_shop_order_invalid_id','Invalid order ID.',404)
   if (rows.length > 1) throw wooError('woocommerce_order_id_conflict','Duplicate order number.',409)
   const order = rows[0]
@@ -124,6 +146,35 @@ export async function readOrderNotes(pool: any, number: string, owner?: string, 
     add(eventId(sourceId,'shipping'),archiveDate,archivedContactNote(order.archive_contact),'收件信息')
   }
   if (order.id) {
+    if (isD4uInvoiceId(order.id)) {
+      const { rows: [di] } = await pool.query(
+        `SELECT id, payment_target_id, paid_at, paid_provider_id, paid_intent_id, payer_email,
+                shipping_address_json, billing_address_json
+           FROM public.d4u_invoice WHERE id = $1 AND deleted_at IS NULL`,
+        [order.id],
+      )
+      if (di?.paid_at) {
+        add(eventId(order.id, 'shipping'), di.paid_at,
+          contactNote(di.shipping_address_json, di.billing_address_json, di.payer_email), '收件信息')
+        add(eventId(order.id, 'payment:' + (di.paid_intent_id ?? di.id)), di.paid_at, 'Medusa 已登记收款。')
+      }
+      if (di && await hasUnifiedPayments(pool)) {
+        const { rows: intents } = await pool.query(
+          `SELECT id, provider_id, status, updated_at FROM d4u_payment_intent
+            WHERE business_env=$1 AND target_type='invoice' AND target_id=$2
+              AND channel IN ('klarna','afterpay') AND status IN ('failed','settled')`,
+          [businessEnvironment(), di.payment_target_id],
+        )
+        for (const row of intents) {
+          const plan = installmentProvider(row.provider_id)
+          if (!plan) continue
+          if (row.status === 'failed') {
+            add(eventId(order.id, 'payment:' + row.id), row.updated_at, `已收到 ${plan.label} 的支付失败通知。`)
+          }
+        }
+      }
+      return notes.sort((a,b) => b.date_created_gmt.localeCompare(a.date_created_gmt) || b.id - a.id)
+    }
     const payments = await pool.query(paymentSql, [order.id])
     const captures = payments.rows.filter((row:any) => row.event === 'captured')
       .map((row:any) => ({...row, captured_at:row.at}))

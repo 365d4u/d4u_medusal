@@ -12,7 +12,9 @@ import type { Connection, Row } from '../customization/store'
 import { pendingIntent } from '../customization/card-recovery'
 import { cardSharePath } from '../customization/payment-urls'
 import { invoicePayPath } from '../../lib/invoices'
+import { hasD4uInvoiceTable } from '../../lib/invoice-pg'
 import { businessEnvironment } from '../payment-shared/environment'
+import { hasUnifiedPayments } from '../payment-shared/target'
 import { resolveOrderRoot, type CustomerRoot } from './customer-root'
 import type { AccountWork } from './database'
 import { AccountError } from './errors'
@@ -134,6 +136,25 @@ async function pending(db:Connection,r:Row,root:CustomerRoot):Promise<StorePendi
   ORDER BY created_at DESC,id`,[root.all_customer_nos,['bespoke'],root.active_medusa_customer_ids,r.id,...protection.params])
   // A targeted invoice can have no customer, or a guest contact created by Medusa from the billing email.
   // Older invoices still require the native source and a matching member.
+  const hasD4u = await hasD4uInvoiceTable(db)
+  const hasUnified = hasD4u ? await hasUnifiedPayments(db) : false
+  const d4uPendingUnion = hasD4u ? `
+    UNION ALL
+    SELECT di.display_id, di.access_token AS token, di.amount_cents::text AS amount
+    FROM public.d4u_invoice di
+    WHERE di.business_env=$4 AND di.deleted_at IS NULL
+      AND di.target_order_id=$1
+      AND (di.owner_customer_id IS NULL OR di.owner_customer_id=ANY($2::text[])
+        OR EXISTS (SELECT 1 FROM customer c WHERE c.id=di.owner_customer_id AND NOT c.has_account AND c.deleted_at IS NULL))
+      AND di.status='unpaid' AND di.currency_code='usd'
+      AND di.amount_cents BETWEEN 1 AND $3::bigint
+      AND di.captured_cents=0 AND di.paid_intent_id IS NULL
+      AND di.access_token ~ '^[0-9a-f]{64}$' AND di.display_id BETWEEN 1 AND 9007199254740991
+      ${hasUnified ? `AND NOT EXISTS (SELECT 1 FROM d4u_payment_intent u WHERE u.business_env=$4
+        AND u.target_type='invoice' AND u.target_id=di.payment_target_id
+        AND u.status IN ('awaiting_clearing','captured_pending_fulfillment','manual_review_required','settled'))` : ''}
+      AND NOT EXISTS (SELECT 1 FROM d4u_payment_gateway_evidence e WHERE e.business_env=$4
+        AND e.target_type='invoice' AND e.target_ref=di.payment_target_id AND e.allocation_status<>'resolved')` : ''
   const {rows:invoices}=await db.query(`SELECT n.display_id,i.payload->>'token' token,(pc.amount*100)::bigint::text amount
     FROM "order" n
     JOIN d4u_content_record i ON i.key='invoice:'||n.display_id AND i.deleted_at IS NULL AND i.payload->>'order_id'=n.id
@@ -157,7 +178,7 @@ async function pending(db:Connection,r:Row,root:CustomerRoot):Promise<StorePendi
       AND NOT EXISTS (SELECT 1 FROM payment_session ps WHERE ps.payment_collection_id=pc.id
         AND ps.deleted_at IS NULL AND ps.status NOT IN ('error','canceled'))
       AND NOT EXISTS (SELECT 1 FROM d4u_payment_gateway_evidence e WHERE e.business_env=$4
-        AND e.target_type='invoice' AND e.target_ref=n.id AND e.allocation_status<>'resolved')`,[...args,businessEnvironment()])
+        AND e.target_type='invoice' AND e.target_ref=n.id AND e.allocation_status<>'resolved')${d4uPendingUnion}`,[...args,businessEnvironment()])
   const links:StorePendingPayment[]=[]
   for (const card of cards) {
     if (await pendingIntent(db,card.id,card.targets)) continue

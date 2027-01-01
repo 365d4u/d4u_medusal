@@ -13,6 +13,7 @@ import {
   beginInvoicePayment, changeInvoicePaymentMethod, completeInvoicePayment,
   invoiceOrder, invoiceRecord, invoiceRecordByToken, invoiceView,
 } from './invoices'
+import { d4uInvoiceReceiptPayment, isD4uInvoiceRecord } from './invoice-pg'
 
 // Both link formats authorize the invoice itself, independent of the payer's account.
 export function storeInvoiceEndpoint(link: 'token' | 'number', action: 'view' | 'method' | 'payment' | 'complete') {
@@ -41,9 +42,13 @@ export function storeInvoiceEndpoint(link: 'token' | 'number', action: 'view' | 
       const order = await invoiceOrder(scope, record)
       const invoice = invoiceView(record, order)
       if (invoice.status === 'paid') {
-        const collections = order.payment_collections ?? []
-        const times = await oceanPaidTimes(database(process.env.DATABASE_URL!), capturedSessions(order))
-        invoice.receipt_payment = invoiceReceiptPayment(collections, invoice.amount, times)
+        if (isD4uInvoiceRecord(record)) {
+          invoice.receipt_payment = d4uInvoiceReceiptPayment(record)
+        } else {
+          const collections = order.payment_collections ?? []
+          const times = await oceanPaidTimes(database(process.env.DATABASE_URL!), capturedSessions(order))
+          invoice.receipt_payment = invoiceReceiptPayment(collections, invoice.amount, times)
+        }
         const purchases = capturedPurchases(order,'invoice')
         if (purchases.length) invoice.tracking_purchases = purchases
       }
