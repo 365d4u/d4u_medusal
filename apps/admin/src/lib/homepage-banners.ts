@@ -8,6 +8,17 @@ import type { AdminLocale } from './i18n'
 
 export type HomepageBannerClickAction = 'link' | 'contact_menu' | 'none'
 export type HomepageBannerStatus = 'live' | 'scheduled' | 'ended' | 'disabled'
+export type HomeBannerFilterTab = 'active' | 'archived' | 'all'
+
+export const BANNER_SEARCH_MIN_COUNT = 6
+
+export interface IndexedHomeBanner {
+  draft: HomeBannerDraft
+  realIndex: number
+  status: HomepageBannerStatus
+  /** 1-based display priority in `active` or `all` tabs; null in `archived` tab */
+  displayOrder: number | null
+}
 
 export interface HomeBannerDraft {
   id: string
@@ -594,4 +605,240 @@ export function buildHomeBannersSavePayload(
       slides: [...slides],
     },
   }
+}
+
+export function isBannerStatusActive(status: HomepageBannerStatus): boolean {
+  return status === 'live' || status === 'scheduled'
+}
+
+export function getBannerTabCounts(
+  drafts: readonly HomeBannerDraft[],
+  serverNowMs: number
+): {
+  active: number
+  archived: number
+  all: number
+  byStatus: Record<HomepageBannerStatus, number>
+} {
+  const byStatus: Record<HomepageBannerStatus, number> = {
+    live: 0,
+    scheduled: 0,
+    ended: 0,
+    disabled: 0,
+  }
+  for (const draft of drafts) {
+    const status = resolveBannerDraftStatus(draft, serverNowMs)
+    byStatus[status] += 1
+  }
+  const active = byStatus.live + byStatus.scheduled
+  const archived = byStatus.ended + byStatus.disabled
+  return {
+    active,
+    archived,
+    all: drafts.length,
+    byStatus,
+  }
+}
+
+function matchesBannerSearchQuery(draft: HomeBannerDraft, normalizedQuery: string): boolean {
+  if (!normalizedQuery) return true
+  const fields = [
+    draft.title,
+    draft.alt,
+    draft.eyebrow,
+    draft.subtitle,
+    draft.ctaLabel,
+    draft.linkUrl,
+  ]
+  return fields.some(field => field.toLowerCase().includes(normalizedQuery))
+}
+
+/**
+ * Filters banners for the segmented tab (`active` | `archived` | `all`) and optional search query,
+ * preserving each banner's real array index and computing storefront priority numbering.
+ */
+export function filterHomeBanners(
+  drafts: readonly HomeBannerDraft[],
+  options: {
+    tab: HomeBannerFilterTab
+    query?: string
+    serverNowMs: number
+    pinnedDraftId?: string | null
+  }
+): IndexedHomeBanner[] {
+  const { tab, serverNowMs, pinnedDraftId } = options
+  const normalizedQuery = (options.query ?? '').trim().toLowerCase()
+
+  const result: IndexedHomeBanner[] = []
+  let activePriority = 0
+
+  for (let realIndex = 0; realIndex < drafts.length; realIndex++) {
+    const draft = drafts[realIndex]
+    const status = resolveBannerDraftStatus(draft, serverNowMs)
+    const active = isBannerStatusActive(status)
+    if (active) {
+      activePriority += 1
+    }
+
+    const isPinned = Boolean(pinnedDraftId && draft.id === pinnedDraftId)
+    const inTab =
+      tab === 'all'
+        ? true
+        : tab === 'active'
+          ? active || isPinned
+          : !active || isPinned
+
+    if (!inTab) continue
+    if (!matchesBannerSearchQuery(draft, normalizedQuery)) continue
+
+    const displayOrder =
+      tab === 'active'
+        ? active
+          ? activePriority
+          : null
+        : tab === 'all'
+          ? realIndex + 1
+          : null
+
+    result.push({
+      draft,
+      realIndex,
+      status,
+      displayOrder,
+    })
+  }
+
+  return result
+}
+
+/**
+ * Reorders a banner up or down within a filtered tab view by moving it to the real array index
+ * of its immediate visible neighbor so every click visibly changes relative priority without
+ * disturbing surrounding banners' relative order.
+ */
+export function moveBannerInVisibleList(
+  drafts: readonly HomeBannerDraft[],
+  visibleRealIndices: readonly number[],
+  visiblePos: number,
+  direction: -1 | 1
+): HomeBannerDraft[] {
+  const targetVisiblePos = visiblePos + direction
+  if (
+    visiblePos < 0 ||
+    targetVisiblePos < 0 ||
+    visiblePos >= visibleRealIndices.length ||
+    targetVisiblePos >= visibleRealIndices.length
+  ) {
+    return [...drafts]
+  }
+  const fromRealIndex = visibleRealIndices[visiblePos]
+  const toRealIndex = visibleRealIndices[targetVisiblePos]
+  return reorderHomeBanners(drafts, fromRealIndex, toRealIndex)
+}
+
+/**
+ * Re-enables a disabled or ended banner. If its scheduled end time has already passed,
+ * clears `endsAtBeijing` so the banner becomes active instead of remaining stuck in `ended`.
+ */
+export function reactivateArchivedBannerDraft(
+  draft: HomeBannerDraft,
+  serverNowMs: number
+): { next: HomeBannerDraft; clearedExpiredEnd: boolean } {
+  const parsedEnd = parseBeijingInputToUtcIso(draft.endsAtBeijing)
+  const isEndExpired = Boolean(
+    parsedEnd.ok && parsedEnd.iso && Date.parse(parsedEnd.iso) <= serverNowMs
+  )
+  return {
+    next: {
+      ...draft,
+      enabled: true,
+      ...(isEndExpired ? { endsAtBeijing: '' } : {}),
+    },
+    clearedExpiredEnd: isEndExpired,
+  }
+}
+
+function parseBeijingParts(raw: string): {
+  year: number
+  month: number
+  day: number
+  hour: string
+  minute: string
+} | null {
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  const match = BEIJING_DATETIME_RE.exec(trimmed)
+  if (!match) return null
+  return {
+    year: Number(match[1]),
+    month: Number(match[2]),
+    day: Number(match[3]),
+    hour: match[4],
+    minute: match[5],
+  }
+}
+
+function formatShortBeijingParts(
+  parts: { year: number; month: number; day: number; hour: string; minute: string },
+  includeYear: boolean
+): string {
+  const datePart = includeYear
+    ? `${parts.year}/${parts.month}/${parts.day}`
+    : `${parts.month}/${parts.day}`
+  return `${datePart} ${parts.hour}:${parts.minute}`
+}
+
+/**
+ * Compact schedule summary for list rows, e.g.:
+ * - `1/1 09:30 – 1/1 12:30 BJT`
+ * - `长期生效` / `Always on`
+ */
+export function formatCompactBannerSchedule(
+  draft: Pick<HomeBannerDraft, 'startsAtBeijing' | 'endsAtBeijing'>,
+  locale: AdminLocale = 'zh-CN'
+): string {
+  const isEn = locale === 'en'
+  const start = parseBeijingParts(draft.startsAtBeijing)
+  const end = parseBeijingParts(draft.endsAtBeijing)
+
+  if (!start && !end) {
+    return isEn ? 'Always on' : '长期生效'
+  }
+  if (start && end) {
+    const crossYear = start.year !== end.year
+    return `${formatShortBeijingParts(start, crossYear)} – ${formatShortBeijingParts(end, crossYear)} BJT`
+  }
+  if (start) {
+    const label = formatShortBeijingParts(start, false)
+    return isEn ? `From ${label} BJT` : `${label} 起 BJT`
+  }
+  const endLabel = formatShortBeijingParts(end!, false)
+  return isEn ? `Until ${endLabel} BJT` : `至 ${endLabel} BJT`
+}
+
+export function formatCompactBannerAction(
+  draft: Pick<HomeBannerDraft, 'clickAction' | 'linkUrl'>,
+  locale: AdminLocale = 'zh-CN'
+): string {
+  const isEn = locale === 'en'
+  if (draft.clickAction === 'contact_menu') {
+    return isEn ? 'Open contact menu' : '呼出联系菜单'
+  }
+  if (draft.clickAction === 'none') {
+    return isEn ? 'Display only' : '纯展示'
+  }
+  const link = draft.linkUrl.trim()
+  if (!link) {
+    return isEn ? 'Link (empty)' : '跳转链接（未填）'
+  }
+  return isEn ? `Link ${link}` : `跳转 ${link}`
+}
+
+export function getBannerDisplayTitle(
+  draft: Pick<HomeBannerDraft, 'title' | 'alt' | 'eyebrow'>,
+  locale: AdminLocale = 'zh-CN'
+): string {
+  const primary = draft.title.trim() || draft.alt.trim() || draft.eyebrow.trim()
+  if (primary) return primary
+  return locale === 'en' ? 'Image-only Banner' : '纯图活动 Banner'
 }

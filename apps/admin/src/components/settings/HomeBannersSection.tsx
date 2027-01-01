@@ -4,9 +4,11 @@ import * as React from 'react'
 import { toast } from 'sonner'
 import {
   AlertTriangle,
+  Archive,
   ArrowDown,
   ArrowUp,
   CalendarClock,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Image as ImageIcon,
@@ -19,25 +21,30 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  Search,
   Trash2,
-  Upload,
   X,
 } from 'lucide-react'
 import { AdminApiError, uploadAdminImageDirect } from '@/lib/api-client'
 import {
+  BANNER_SEARCH_MIN_COUNT,
   bannerPreviewSrc,
   buildHomeBannersSavePayload,
   createEmptyBannerDraft,
   extractHomepageBannersFromValue,
+  filterHomeBanners,
   formatBeijingTimeFromUtcIso,
-  formatNewYorkTimeFromBeijingInput,
+  formatCompactBannerAction,
+  formatCompactBannerSchedule,
+  getBannerDisplayTitle,
   getBannerScheduleRangeError,
-  reorderHomeBanners,
-  resolveBannerDraftStatus,
+  getBannerTabCounts,
+  moveBannerInVisibleList,
+  reactivateArchivedBannerDraft,
   translateBannerStatus,
   validateAndSerializeHomeBanners,
   type HomeBannerDraft,
-  type HomepageBannerClickAction,
+  type HomeBannerFilterTab,
   type HomepageBannerStatus,
 } from '@/lib/homepage-banners'
 import { useAdminI18n } from '@/lib/i18n'
@@ -51,9 +58,17 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
+import { HomeBannerRowEditor } from './HomeBannerRowEditor'
 
 export interface HomeBannersSavedPayload {
   value: Record<string, unknown>
@@ -104,11 +119,11 @@ function statusBadgeClass(status: HomepageBannerStatus): string {
     case 'live':
       return 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-800/70 dark:bg-emerald-950/60 dark:text-emerald-300'
     case 'scheduled':
-      return 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/60 dark:text-amber-300'
+      return 'border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-800/70 dark:bg-blue-950/60 dark:text-blue-300'
     case 'ended':
-      return 'border-border bg-muted text-muted-foreground'
+      return 'border-stone-300 bg-stone-100 text-stone-600 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-300'
     case 'disabled':
-      return 'border-zinc-200 bg-zinc-100 text-zinc-600 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-300'
+      return 'border-zinc-200 bg-zinc-50 text-zinc-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400'
   }
 }
 
@@ -117,22 +132,22 @@ function statusDotClass(status: HomepageBannerStatus): string {
     case 'live':
       return 'bg-emerald-600 dark:bg-emerald-400'
     case 'scheduled':
-      return 'bg-amber-500 dark:bg-amber-400'
+      return 'bg-blue-600 dark:bg-blue-400'
     case 'ended':
-      return 'bg-muted-foreground'
+      return 'bg-stone-500 dark:bg-zinc-400'
     case 'disabled':
       return 'bg-zinc-400 dark:bg-zinc-500'
   }
 }
 
-function hasAnyOptionalCopy(draft: HomeBannerDraft): boolean {
-  return Boolean(
-    draft.alt.trim() ||
-      draft.eyebrow.trim() ||
-      draft.title.trim() ||
-      draft.subtitle.trim() ||
-      draft.ctaLabel.trim()
-  )
+function ActionMetaIcon({ action }: { action: HomeBannerDraft['clickAction'] }) {
+  if (action === 'contact_menu') {
+    return <MessageSquare className="h-3 w-3 shrink-0 text-muted-foreground" />
+  }
+  if (action === 'none') {
+    return <MinusCircle className="h-3 w-3 shrink-0 text-muted-foreground" />
+  }
+  return <Link2 className="h-3 w-3 shrink-0 text-muted-foreground" />
 }
 
 export function HomeBannersSection({
@@ -148,12 +163,19 @@ export function HomeBannersSection({
   const [drafts, setDrafts] = React.useState<HomeBannerDraft[]>(() =>
     extractHomepageBannersFromValue(record.value)
   )
+  const [activeTab, setActiveTab] = React.useState<HomeBannerFilterTab>('active')
+  const [searchQuery, setSearchQuery] = React.useState('')
+  const [expandedId, setExpandedId] = React.useState<string | null>(null)
+  const [pinnedInTabId, setPinnedInTabId] = React.useState<string | null>(null)
+  const [expandedTextIds, setExpandedTextIds] = React.useState<Record<string, boolean>>({})
+  const [pendingDeleteId, setPendingDeleteId] = React.useState<string | null>(null)
+
   const [dirty, setDirty] = React.useState(false)
   const [saving, setSaving] = React.useState(false)
   const [reloading, setReloading] = React.useState(false)
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null)
+  const [savedFeedback, setSavedFeedback] = React.useState<string | null>(null)
   const [hasConflict, setHasConflict] = React.useState(false)
-  const [expandedTextIds, setExpandedTextIds] = React.useState<Record<string, boolean>>({})
   const [uploadingSlots, setUploadingSlots] = React.useState<Record<string, boolean>>({})
   const [clockOffsetMs, setClockOffsetMs] = React.useState<number>(() => {
     const serverMs = record.server_now ? Date.parse(record.server_now) : Number.NaN
@@ -166,6 +188,8 @@ export function HomeBannersSection({
   const dirtyRef = React.useRef(dirty)
   dirtyRef.current = dirty
   const uploadControllersRef = React.useRef<Map<string, AbortController>>(new Map())
+  const rowRefs = React.useRef<Map<string, HTMLDivElement>>(new Map())
+  const pendingScrollIdRef = React.useRef<string | null>(null)
 
   // Keep server-aligned clock accurate as time advances
   React.useEffect(() => {
@@ -195,9 +219,30 @@ export function HomeBannersSection({
       setDirty(false)
       setHasConflict(false)
       setErrorMessage(null)
+      setPinnedInTabId(null)
       lastSyncedRevisionRef.current = recordRevision
     }
   }, [record.value, recordRevision])
+
+  // Clear search automatically if banner total drops below the search threshold
+  React.useEffect(() => {
+    if (drafts.length < BANNER_SEARCH_MIN_COUNT && searchQuery) {
+      setSearchQuery('')
+    }
+  }, [drafts.length, searchQuery])
+
+  // Scroll newly added or reactivated banner row into view cleanly
+  React.useEffect(() => {
+    const targetId = pendingScrollIdRef.current
+    if (!targetId) return
+    const node = rowRefs.current.get(targetId)
+    if (node) {
+      pendingScrollIdRef.current = null
+      window.requestAnimationFrame(() => {
+        node.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+      })
+    }
+  }, [drafts, activeTab, expandedId])
 
   // Abort active image uploads on unmount
   React.useEffect(() => {
@@ -212,63 +257,154 @@ export function HomeBannersSection({
 
   const serverNowMs = nowTickMs + clockOffsetMs
 
-  const statusCounts = React.useMemo(() => {
-    const counts: Record<HomepageBannerStatus, number> = {
-      live: 0,
-      scheduled: 0,
-      ended: 0,
-      disabled: 0,
-    }
-    for (const draft of drafts) {
-      const status = resolveBannerDraftStatus(draft, serverNowMs)
-      counts[status] += 1
-    }
-    return counts
-  }, [drafts, serverNowMs])
+  const tabCounts = React.useMemo(
+    () => getBannerTabCounts(drafts, serverNowMs),
+    [drafts, serverNowMs]
+  )
 
-  const updateDraft = (index: number, updater: (prev: HomeBannerDraft) => HomeBannerDraft) => {
-    setDrafts(prev => prev.map((item, idx) => (idx === index ? updater(item) : item)))
+  const showSearch = drafts.length >= BANNER_SEARCH_MIN_COUNT
+  const effectiveSearchQuery = showSearch ? searchQuery : ''
+
+  const visibleItems = React.useMemo(
+    () =>
+      filterHomeBanners(drafts, {
+        tab: activeTab,
+        query: effectiveSearchQuery,
+        serverNowMs,
+        pinnedDraftId: pinnedInTabId,
+      }),
+    [drafts, activeTab, effectiveSearchQuery, serverNowMs, pinnedInTabId]
+  )
+
+  const visibleRealIndices = React.useMemo(
+    () => visibleItems.map(item => item.realIndex),
+    [visibleItems]
+  )
+
+  const pendingDeleteDraft = React.useMemo(
+    () => (pendingDeleteId ? drafts.find(d => d.id === pendingDeleteId) ?? null : null),
+    [drafts, pendingDeleteId]
+  )
+
+  const markDirty = () => {
     setDirty(true)
     setErrorMessage(null)
+    setSavedFeedback(null)
+  }
+
+  const handleSelectTab = (nextTab: HomeBannerFilterTab) => {
+    setActiveTab(nextTab)
+    setPinnedInTabId(null)
+    setExpandedId(null)
+  }
+
+  const updateDraft = (realIndex: number, updater: (prev: HomeBannerDraft) => HomeBannerDraft) => {
+    setDrafts(prev => prev.map((item, idx) => (idx === realIndex ? updater(item) : item)))
+    markDirty()
+  }
+
+  const handleToggleEnabled = (realIndex: number, draft: HomeBannerDraft, checked: boolean) => {
+    setDrafts(prev =>
+      prev.map((item, idx) => (idx === realIndex ? { ...item, enabled: checked } : item))
+    )
+    markDirty()
+    if (!checked && activeTab === 'active') {
+      if (expandedId === draft.id) setExpandedId(null)
+      if (pinnedInTabId === draft.id) setPinnedInTabId(null)
+      toast.info(
+        t(
+          '已设为下架并移至「已下架与已结束」，请点击顶部「保存并生效」',
+          'Moved to Archived. Click "Save & Publish" above to apply.'
+        )
+      )
+    }
+  }
+
+  const handleReactivateArchived = (realIndex: number, draft: HomeBannerDraft) => {
+    const { next, clearedExpiredEnd } = reactivateArchivedBannerDraft(draft, serverNowMs)
+    setDrafts(prev => prev.map((item, idx) => (idx === realIndex ? next : item)))
+    markDirty()
+    if (clearedExpiredEnd) {
+      setActiveTab('active')
+      setSearchQuery('')
+      setExpandedId(next.id)
+      setPinnedInTabId(next.id)
+      pendingScrollIdRef.current = next.id
+      toast.info(
+        t(
+          '已重新启用并清除过期下架时间，可按需调整排期后保存生效',
+          'Re-enabled and cleared expired end time. Adjust schedule if needed, then save.'
+        )
+      )
+    } else {
+      if (expandedId === draft.id) setExpandedId(null)
+      if (pinnedInTabId === draft.id) setPinnedInTabId(null)
+      toast.info(
+        t(
+          '已重新启用并移至「进行中与待上线」，点击顶部保存后生效',
+          'Re-enabled and moved to Active & Scheduled. Save above to apply.'
+        )
+      )
+    }
+  }
+
+  const handleToggleExpand = (draftId: string) => {
+    setExpandedId(prev => {
+      const next = prev === draftId ? null : draftId
+      setPinnedInTabId(next)
+      return next
+    })
   }
 
   const handleAddBanner = () => {
     const next = createEmptyBannerDraft()
     setDrafts(prev => [...prev, next])
-    setDirty(true)
-    setErrorMessage(null)
+    setActiveTab('active')
+    setSearchQuery('')
+    setExpandedId(next.id)
+    setPinnedInTabId(next.id)
+    pendingScrollIdRef.current = next.id
+    markDirty()
   }
 
-  const handleDeleteBanner = (index: number) => {
-    setDrafts(prev => prev.filter((_, idx) => idx !== index))
-    setDirty(true)
-    setErrorMessage(null)
+  const handleConfirmDelete = () => {
+    if (!pendingDeleteId) return
+    setDrafts(prev => prev.filter(item => item.id !== pendingDeleteId))
+    if (expandedId === pendingDeleteId) setExpandedId(null)
+    if (pinnedInTabId === pendingDeleteId) setPinnedInTabId(null)
+    setPendingDeleteId(null)
+    markDirty()
   }
 
-  const handleMoveBanner = (from: number, to: number) => {
-    setDrafts(prev => reorderHomeBanners(prev, from, to))
-    setDirty(true)
-    setErrorMessage(null)
+  const handleMoveVisibleBanner = (visiblePos: number, direction: -1 | 1) => {
+    setDrafts(prev => moveBannerInVisibleList(prev, visibleRealIndices, visiblePos, direction))
+    markDirty()
   }
 
   const handleReset = () => {
     setDrafts(extractHomepageBannersFromValue(record.value))
     setDirty(false)
     setErrorMessage(null)
+    setSavedFeedback(null)
     setHasConflict(false)
+    setExpandedId(null)
+    setPinnedInTabId(null)
     lastSyncedRevisionRef.current = recordRevision
-    toast.info(t('已还原为当前已保存的 Banner 排期', 'Reverted to last saved banner schedule'))
+    toast.info(t('已放弃本地修改，恢复为当前线上配置', 'Discarded local edits'))
   }
 
   const handleRefreshLatest = async () => {
     if (reloading) return
     setReloading(true)
     setErrorMessage(null)
+    setSavedFeedback(null)
     forceSyncOnNextRecordRef.current = true
     try {
       await onReloadWebsite()
       setDirty(false)
       setHasConflict(false)
+      setExpandedId(null)
+      setPinnedInTabId(null)
       toast.info(t('已刷新最新首页 Banner 配置', 'Refreshed latest homepage banners'))
     } finally {
       setReloading(false)
@@ -276,14 +412,12 @@ export function HomeBannersSection({
   }
 
   const handleImageUpload = async (
-    index: number,
+    draftId: string,
     slot: 'pc' | 'mobile',
     file: File | null | undefined
   ) => {
     if (!file || !canWrite || saving) return
-    const draft = drafts[index]
-    if (!draft) return
-    const slotKey = `${draft.id}:${slot}`
+    const slotKey = `${draftId}:${slot}`
     const prevController = uploadControllersRef.current.get(slotKey)
     if (prevController) {
       prevController.abort()
@@ -296,15 +430,17 @@ export function HomeBannersSection({
       const uploaded = await uploadAdminImageDirect(file, { signal: controller.signal })
       setDrafts(prev =>
         prev.map(item =>
-          item.id === draft.id
+          item.id === draftId
             ? {
                 ...item,
-                ...(slot === 'pc' ? { pcImageUrl: uploaded.url } : { mobileImageUrl: uploaded.url }),
+                ...(slot === 'pc'
+                  ? { pcImageUrl: uploaded.url }
+                  : { mobileImageUrl: uploaded.url }),
               }
             : item
         )
       )
-      setDirty(true)
+      markDirty()
       toast.success(
         slot === 'pc'
           ? t('电脑端封面图已上传', 'Desktop banner image uploaded')
@@ -354,6 +490,7 @@ export function HomeBannersSection({
       setDrafts(nextDrafts)
       setDirty(false)
       setHasConflict(false)
+      setPinnedInTabId(null)
       if (nextServerNow && Number.isFinite(Date.parse(nextServerNow))) {
         setClockOffsetMs(Date.parse(nextServerNow) - Date.now())
         setNowTickMs(Date.now())
@@ -363,6 +500,14 @@ export function HomeBannersSection({
         revision: nextRevision,
         server_now: nextServerNow,
       })
+      const savedTime = formatBeijingTimeFromUtcIso(
+        nextServerNow || new Date(Date.now() + clockOffsetMs).toISOString()
+      )
+      setSavedFeedback(
+        savedTime
+          ? t(`已保存并立即生效（北京时间 ${savedTime}）`, `Saved & live (${savedTime} BJT)`)
+          : t('首页 Banner 配置已保存并立即生效', 'Homepage banners saved and live')
+      )
       toast.success(t('首页 Banner 轮播与排期已保存生效', 'Homepage banner schedule saved'))
     } catch (err) {
       if (isWebsiteVersionConflictError(err)) {
@@ -382,858 +527,758 @@ export function HomeBannersSection({
   }
 
   const serverBeijingNowLabel = formatBeijingTimeFromUtcIso(new Date(serverNowMs).toISOString())
+  const canReorderInCurrentView =
+    (activeTab === 'active' || activeTab === 'all') && effectiveSearchQuery.trim() === ''
+
+  const tabs: Array<{
+    key: HomeBannerFilterTab
+    zh: string
+    en: string
+    count: number
+  }> = [
+    { key: 'active', zh: '进行中与待上线', en: 'Active & Scheduled', count: tabCounts.active },
+    { key: 'archived', zh: '已下架与已结束', en: 'Hidden & Ended', count: tabCounts.archived },
+    { key: 'all', zh: '全部', en: 'All', count: tabCounts.all },
+  ]
 
   return (
-    <Card
-      className="border-border bg-card text-card-foreground shadow-none"
-      data-testid="home-banners-section"
-    >
-      <CardHeader className="border-b border-border pb-4">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-          <div className="space-y-1">
-            <CardTitle className="flex flex-wrap items-center gap-2 text-base font-semibold tracking-tight text-foreground">
-              <ImageIcon className="h-4 w-4 text-foreground" />
-              {t('首页 Banner 轮播与定时排期', 'Homepage Hero Banners & Schedule')}
-            </CardTitle>
-            <CardDescription className="text-xs leading-relaxed text-muted-foreground">
-              {t(
-                '按列表顺序在前台首页轮播展示，支持一键上下架及按北京时间定时自动切换，保存后立即生效。',
-                'Displayed in order on the storefront homepage with one-click visibility and scheduled go-live/end times.'
-              )}
-            </CardDescription>
-            <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] text-muted-foreground">
-              <span className="inline-flex items-center gap-1 rounded-full border border-border bg-muted px-2.5 py-0.5 font-medium text-foreground tabular-nums">
-                {t(`共 ${drafts.length} 张`, `${drafts.length} total`)}
-              </span>
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 font-medium text-emerald-800 dark:border-emerald-800/70 dark:bg-emerald-950/60 dark:text-emerald-300 tabular-nums">
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-600 dark:bg-emerald-400" />
-                {t(`展示中 ${statusCounts.live}`, `${statusCounts.live} live`)}
-              </span>
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 font-medium text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/60 dark:text-amber-300 tabular-nums">
-                <span className="h-1.5 w-1.5 rounded-full bg-amber-500 dark:bg-amber-400" />
-                {t(`待上线 ${statusCounts.scheduled}`, `${statusCounts.scheduled} scheduled`)}
-              </span>
-              {statusCounts.ended > 0 && (
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-muted px-2.5 py-0.5 font-medium text-muted-foreground tabular-nums">
-                  {t(`已结束 ${statusCounts.ended}`, `${statusCounts.ended} ended`)}
-                </span>
-              )}
-              {statusCounts.disabled > 0 && (
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-zinc-200 bg-zinc-100 px-2.5 py-0.5 font-medium text-zinc-600 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-300 tabular-nums">
-                  {t(`已下架 ${statusCounts.disabled}`, `${statusCounts.disabled} hidden`)}
-                </span>
-              )}
+    <>
+      <Card
+        className="border-border bg-card text-card-foreground shadow-none"
+        data-testid="home-banners-section"
+      >
+        {/* Unified Top Header Action Bar */}
+        <CardHeader className="border-b border-border pb-4">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+            <div className="space-y-1">
+              <CardTitle className="flex flex-wrap items-center gap-2 text-base font-semibold tracking-tight text-foreground">
+                <ImageIcon className="h-4 w-4 text-foreground" />
+                {t('首页 Banner 轮播与排期', 'Homepage Hero Banners')}
+              </CardTitle>
+              <CardDescription className="text-xs leading-relaxed text-muted-foreground">
+                {t(
+                  '按顺序在前台首页轮播展示，支持快捷上下架与定时切换，历史项自动归档。',
+                  'Displayed in priority order on the storefront homepage with scheduled Beijing-time go-live and archive tabs.'
+                )}
+              </CardDescription>
               {serverBeijingNowLabel && (
-                <span className="text-muted-foreground tabular-nums">
-                  {t(`当前北京时间：${serverBeijingNowLabel}`, `Beijing time: ${serverBeijingNowLabel}`)}
-                </span>
+                <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[11px] text-muted-foreground tabular-nums">
+                  <span>
+                    {t(
+                      `当前北京时间：${serverBeijingNowLabel}`,
+                      `Beijing time: ${serverBeijingNowLabel}`
+                    )}
+                  </span>
+                  {savedFeedback && !dirty && (
+                    <span
+                      className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-medium text-emerald-800 dark:border-emerald-800/70 dark:bg-emerald-950/60 dark:text-emerald-300"
+                      data-testid="home-banners-saved-feedback"
+                    >
+                      <CheckCircle2 className="h-3 w-3" />
+                      {savedFeedback}
+                    </span>
+                  )}
+                </div>
               )}
             </div>
-          </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={reloading || saving}
-              onClick={() => void handleRefreshLatest()}
-              className="border-border bg-background text-foreground hover:bg-muted"
-              data-testid="home-banners-refresh-btn"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${reloading ? 'animate-spin' : ''}`} />
-              {t('刷新最新', 'Refresh')}
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              disabled={!canWrite || saving || hasConflict}
-              onClick={handleAddBanner}
-              className="bg-primary text-primary-foreground hover:bg-primary/90"
-              data-testid="home-banners-add-btn"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              {t('新增 Banner', 'Add Banner')}
-            </Button>
-          </div>
-        </div>
-      </CardHeader>
-
-      <CardContent className="space-y-4 pt-5">
-        {hasConflict && (
-          <Alert
-            variant="warning"
-            className="border-amber-300 bg-amber-50 text-amber-950 dark:border-amber-800/70 dark:bg-amber-950/60 dark:text-amber-200"
-            data-testid="home-banners-conflict-alert"
-          >
-            <AlertTriangle className="h-4 w-4 text-amber-700 dark:text-amber-400" />
-            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-              <div>
-                <AlertTitle className="text-sm font-semibold text-amber-950 dark:text-amber-200">
-                  {t('配置已被他人更新，请先刷新最新数据', 'Configuration updated elsewhere')}
-                </AlertTitle>
-                <AlertDescription className="text-xs text-amber-900 dark:text-amber-300">
-                  {t(
-                    '为避免覆盖同事刚刚保存的首页排期，当前保存已暂停。请先刷新最新数据，核对后再重新保存。',
-                    'Saving is paused to avoid overwriting recent changes. Refresh to load the latest data first.'
-                  )}
-                </AlertDescription>
-              </div>
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
               <Button
                 type="button"
                 size="sm"
                 variant="outline"
-                disabled={reloading}
+                disabled={reloading || saving}
                 onClick={() => void handleRefreshLatest()}
-                className="shrink-0 border-amber-400 bg-background text-amber-950 hover:bg-amber-100 dark:border-amber-700 dark:text-amber-200 dark:hover:bg-amber-950"
-                data-testid="home-banners-conflict-refresh-btn"
+                className="border-border bg-background text-foreground hover:bg-muted"
+                data-testid="home-banners-refresh-btn"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${reloading ? 'animate-spin' : ''}`} />
-                {t('刷新最新数据', 'Refresh Latest')}
+                {t('刷新最新', 'Refresh')}
               </Button>
-            </div>
-          </Alert>
-        )}
-
-        {errorMessage && !hasConflict && (
-          <Alert variant="destructive" data-testid="home-banners-error-alert">
-            <AlertTriangle className="h-4 w-4" />
-            <AlertDescription>{errorMessage}</AlertDescription>
-          </Alert>
-        )}
-
-        {drafts.length === 0 ? (
-          <div
-            className="rounded-lg border border-dashed border-border bg-muted/60 px-6 py-10 text-center"
-            data-testid="home-banners-empty"
-          >
-            <p className="text-sm font-medium text-foreground">
-              {t('当前暂无首页 Banner', 'No homepage banners yet')}
-            </p>
-            <p className="mt-1 text-xs text-muted-foreground">
-              {t(
-                '点击右上角「新增 Banner」上传活动主图并设定上下架排期。',
-                'Click "Add Banner" to upload artwork and schedule display dates.'
-              )}
-            </p>
-          </div>
-        ) : (
-          <div className="space-y-4">
-            {drafts.map((draft, idx) => {
-              const status = resolveBannerDraftStatus(draft, serverNowMs)
-              const startNy = formatNewYorkTimeFromBeijingInput(draft.startsAtBeijing)
-              const endNy = formatNewYorkTimeFromBeijingInput(draft.endsAtBeijing)
-              const rangeError = getBannerScheduleRangeError(draft, locale)
-              const pcSlotKey = `${draft.id}:pc`
-              const mobileSlotKey = `${draft.id}:mobile`
-              const pcUploading = Boolean(uploadingSlots[pcSlotKey])
-              const mobileUploading = Boolean(uploadingSlots[mobileSlotKey])
-              const hasCopy = hasAnyOptionalCopy(draft)
-              const showTextFields = Boolean(expandedTextIds[draft.id])
-              const mobilePreviewSrc = draft.mobileImageUrl.trim() || draft.pcImageUrl.trim()
-
-              return (
-                <div
-                  key={draft.id}
-                  className="rounded-xl border border-border bg-card overflow-hidden"
-                  data-testid={`home-banner-card-${idx}`}
-                  data-banner-id={draft.id}
-                  data-banner-status={status}
+              <Button
+                type="button"
+                size="sm"
+                variant={dirty ? 'outline' : 'default'}
+                disabled={!canWrite || saving || hasConflict}
+                onClick={handleAddBanner}
+                className={
+                  dirty
+                    ? 'border-border bg-background text-foreground hover:bg-muted'
+                    : 'bg-primary text-primary-foreground hover:bg-primary/90'
+                }
+                data-testid="home-banners-add-btn"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                {t('新增 Banner', 'Add Banner')}
+              </Button>
+              {!dirty && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled
+                  className="border-border bg-muted/50 text-muted-foreground"
+                  data-testid="home-banners-save-btn"
                 >
-                  {/* Card Header: Order, 4-State Status Badge, One-Click Toggle, Sort & Delete */}
-                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border bg-muted/60 px-4 py-3">
-                    <div className="flex flex-wrap items-center gap-2.5">
-                      <span className="inline-flex h-6 min-w-7 items-center justify-center rounded-md border border-border bg-background px-1.5 text-xs font-semibold text-foreground tabular-nums">
-                        #{idx + 1}
-                      </span>
-                      <Badge
+                  <Save className="h-3.5 w-3.5" />
+                  {t('保存 Banner 配置', 'Save Banners')}
+                </Button>
+              )}
+            </div>
+          </div>
+        </CardHeader>
+
+        <CardContent className="space-y-4 pt-4">
+          {/* Sticky Top Unsaved Changes Bar (clears 54px admin shell sticky header) */}
+          {dirty && !hasConflict && (
+            <div
+              className="sticky top-[62px] z-20 flex flex-col gap-2.5 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-amber-950 shadow-sm sm:flex-row sm:items-center sm:justify-between dark:border-amber-800/70 dark:bg-amber-950 dark:text-amber-100"
+              data-testid="home-banners-unsaved-bar"
+            >
+              <div
+                className="flex items-center gap-2 text-xs font-medium"
+                data-testid="home-banners-dirty-badge"
+              >
+                <span className="h-2 w-2 shrink-0 rounded-full bg-amber-500" />
+                <span>
+                  {t(
+                    '有未保存的 Banner 更改，点击保存后前台立即生效',
+                    'You have unsaved banner changes. Save to publish immediately on the storefront.'
+                  )}
+                </span>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={!canWrite || saving}
+                  onClick={handleReset}
+                  className="border-amber-300 bg-white text-amber-950 hover:bg-amber-100 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-100 dark:hover:bg-amber-900"
+                  data-testid="home-banners-reset-btn"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  {t('放弃更改', 'Discard')}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={!canWrite || saving || hasConflict}
+                  onClick={() => void handleSave()}
+                  className="bg-primary text-primary-foreground hover:bg-primary/90"
+                  data-testid="home-banners-save-btn"
+                >
+                  {saving ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Save className="h-3.5 w-3.5" />
+                  )}
+                  {saving ? t('保存中...', 'Saving...') : t('保存并生效', 'Save & Publish')}
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {/* 409 Optimistic Lock Conflict Alert */}
+          {hasConflict && (
+            <Alert
+              variant="warning"
+              className="border-amber-300 bg-amber-50 text-amber-950 dark:border-amber-800/70 dark:bg-amber-950/60 dark:text-amber-200"
+              data-testid="home-banners-conflict-alert"
+            >
+              <AlertTriangle className="h-4 w-4 text-amber-700 dark:text-amber-400" />
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <AlertTitle className="text-sm font-semibold text-amber-950 dark:text-amber-200">
+                    {t('配置已被他人更新，请先刷新最新数据', 'Configuration updated elsewhere')}
+                  </AlertTitle>
+                  <AlertDescription className="text-xs text-amber-900 dark:text-amber-300">
+                    {t(
+                      '为避免覆盖同事刚刚保存的首页排期，当前保存已暂停。请先刷新最新数据，核对后再重新保存。',
+                      'Saving is paused to avoid overwriting recent changes. Refresh to load the latest data first.'
+                    )}
+                  </AlertDescription>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={reloading}
+                  onClick={() => void handleRefreshLatest()}
+                  className="shrink-0 border-amber-400 bg-background text-amber-950 hover:bg-amber-100 dark:border-amber-700 dark:text-amber-200 dark:hover:bg-amber-950"
+                  data-testid="home-banners-conflict-refresh-btn"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${reloading ? 'animate-spin' : ''}`} />
+                  {t('刷新最新数据', 'Refresh Latest')}
+                </Button>
+              </div>
+            </Alert>
+          )}
+
+          {/* Validation / Save Error Alert */}
+          {errorMessage && !hasConflict && (
+            <Alert variant="destructive" data-testid="home-banners-error-alert">
+              <AlertTriangle className="h-4 w-4" />
+              <AlertDescription>{errorMessage}</AlertDescription>
+            </Alert>
+          )}
+
+          {/* Segmented Status Tabs + Conditional Quick Search (>= 6 banners) */}
+          <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+            <div
+              className="inline-flex flex-wrap items-center gap-1 rounded-lg border border-border bg-muted p-1"
+              role="tablist"
+              aria-label={t('Banner 状态筛选', 'Filter banners by status')}
+              data-testid="home-banners-tabs"
+            >
+              {tabs.map(tab => {
+                const selected = activeTab === tab.key
+                return (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    role="tab"
+                    aria-selected={selected}
+                    onClick={() => handleSelectTab(tab.key)}
+                    data-testid={`home-banners-tab-${tab.key}`}
+                    className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                      selected
+                        ? 'border border-border bg-background text-foreground shadow-2xs'
+                        : 'border border-transparent text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    <span>{t(tab.zh, tab.en)}</span>
+                    <span
+                      className={`inline-flex h-4 min-w-[18px] items-center justify-center rounded-full px-1.5 text-[10px] font-semibold tabular-nums ${
+                        selected
+                          ? 'bg-primary text-primary-foreground'
+                          : 'bg-background/80 text-muted-foreground border border-border/70'
+                      }`}
+                      data-testid={`home-banners-tab-count-${tab.key}`}
+                    >
+                      {tab.count}
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+
+            {showSearch && (
+              <div className="relative w-full sm:w-[230px]">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  value={searchQuery}
+                  onChange={e => setSearchQuery(e.target.value)}
+                  placeholder={t('按标题或链接搜索...', 'Search title or link...')}
+                  className="h-8 border-border bg-background pl-8 pr-7 text-xs"
+                  data-testid="home-banners-search-input"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    aria-label={t('清空搜索', 'Clear search')}
+                    onClick={() => setSearchQuery('')}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer text-muted-foreground hover:text-foreground"
+                    data-testid="home-banners-search-clear"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Empty States vs Compact Banner List */}
+          {visibleItems.length === 0 ? (
+            <div
+              className="rounded-xl border border-dashed border-border bg-muted/40 px-6 py-10 text-center"
+              data-testid="home-banners-empty"
+            >
+              {effectiveSearchQuery.trim() ? (
+                <div className="space-y-2.5">
+                  <p className="text-sm font-medium text-foreground">
+                    {t('未找到匹配的 Banner', 'No matching banners')}
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    {t(
+                      '当前分组下没有包含该关键词的记录，可清空搜索或切换到「全部」查看。',
+                      'No banners in this tab match your search.'
+                    )}
+                  </p>
+                  <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setSearchQuery('')}
+                    >
+                      {t('清空搜索', 'Clear Search')}
+                    </Button>
+                    {activeTab !== 'all' && (
+                      <Button
+                        type="button"
+                        size="sm"
                         variant="outline"
-                        className={`gap-1.5 font-medium ${statusBadgeClass(status)}`}
-                        data-testid={`home-banner-status-${idx}`}
+                        onClick={() => handleSelectTab('all')}
                       >
-                        <span className={`h-1.5 w-1.5 rounded-full ${statusDotClass(status)}`} />
-                        {translateBannerStatus(status, locale)}
-                      </Badge>
-                      {draft.title.trim() ? (
-                        <span className="max-w-[260px] truncate text-xs font-medium text-foreground">
-                          {draft.title.trim()}
-                        </span>
-                      ) : draft.alt.trim() ? (
-                        <span className="max-w-[260px] truncate text-xs text-muted-foreground">
-                          {draft.alt.trim()}
-                        </span>
-                      ) : (
-                        <span className="text-xs text-muted-foreground">
-                          {t('纯图片 Banner', 'Image-only Banner')}
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-3">
-                      <label
-                        htmlFor={`banner-enabled-${draft.id}`}
-                        className="inline-flex items-center gap-2 rounded-full border border-border bg-background px-3 py-1 text-xs font-medium text-foreground cursor-pointer"
+                        {t('查看全部 Banner', 'View All Banners')}
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              ) : activeTab === 'active' ? (
+                <div className="space-y-2.5">
+                  <p className="text-sm font-medium text-foreground">
+                    {drafts.length === 0
+                      ? t('当前暂无首页 Banner', 'No homepage banners yet')
+                      : t(
+                          '当前没有展示中或待上线的首页 Banner',
+                          'No live or scheduled homepage banners'
+                        )}
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    {drafts.length === 0
+                      ? t(
+                          '点击下方按钮新增首页主图并设定上下架排期。',
+                          'Add a homepage banner to upload artwork and schedule display dates.'
+                        )
+                      : t(
+                          `现有 ${tabCounts.archived} 条历史记录收纳在「已下架与已结束」分组，可一键重新启用或新增 Banner。`,
+                          `${tabCounts.archived} historical banner(s) are archived. Re-enable one or add a new banner.`
+                        )}
+                  </p>
+                  <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                    {tabCounts.archived > 0 && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => handleSelectTab('archived')}
+                        className="border-border bg-background text-foreground hover:bg-muted"
+                        data-testid="home-banners-empty-view-archived"
                       >
-                        <span>{draft.enabled ? t('已上架', 'On') : t('已下架', 'Off')}</span>
-                        <Switch
-                          id={`banner-enabled-${draft.id}`}
-                          checked={draft.enabled}
-                          disabled={!canWrite || saving}
-                          onCheckedChange={checked =>
-                            updateDraft(idx, prev => ({ ...prev, enabled: checked }))
-                          }
-                          data-testid={`home-banner-toggle-${idx}`}
-                        />
-                      </label>
+                        <Archive className="h-3.5 w-3.5" />
+                        {t('查看已下架记录', 'View Archived')}
+                      </Button>
+                    )}
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={!canWrite || saving || hasConflict}
+                      onClick={handleAddBanner}
+                      className="bg-primary text-primary-foreground hover:bg-primary/90"
+                      data-testid="home-banners-empty-add-btn"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      {t('新增首页 Banner', 'Add Homepage Banner')}
+                    </Button>
+                  </div>
+                </div>
+              ) : activeTab === 'archived' ? (
+                <div className="space-y-1.5">
+                  <p className="text-sm font-medium text-foreground">
+                    {t('暂无已下架或已结束的 Banner', 'No hidden or ended banners')}
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    {t(
+                      '手动下架或到点自动结束的历史 Banner 会集中收纳于此。',
+                      'Manually disabled or expired banners will appear here.'
+                    )}
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  <p className="text-sm font-medium text-foreground">
+                    {t('当前暂无首页 Banner', 'No homepage banners yet')}
+                  </p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={!canWrite || saving || hasConflict}
+                    onClick={handleAddBanner}
+                    className="bg-primary text-primary-foreground hover:bg-primary/90"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    {t('新增首页 Banner', 'Add Homepage Banner')}
+                  </Button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-2.5" data-testid="home-banners-list">
+              {visibleItems.map((item, visiblePos) => {
+                const { draft, realIndex, status, displayOrder } = item
+                const isExpanded = expandedId === draft.id
+                const pcSlotKey = `${draft.id}:pc`
+                const mobileSlotKey = `${draft.id}:mobile`
+                const pcUploading = Boolean(uploadingSlots[pcSlotKey])
+                const mobileUploading = Boolean(uploadingSlots[mobileSlotKey])
+                const thumbSrc = draft.pcImageUrl.trim() || draft.mobileImageUrl.trim()
+                const hasDualArtwork = Boolean(draft.mobileImageUrl.trim())
+                const primaryTitle = getBannerDisplayTitle(draft, locale)
+                const isFallbackTitle =
+                  !draft.title.trim() && !draft.alt.trim() && !draft.eyebrow.trim()
+                const scheduleSummary = formatCompactBannerSchedule(draft, locale)
+                const actionSummary = formatCompactBannerAction(draft, locale)
+                const rangeError = getBannerScheduleRangeError(draft, locale)
 
-                      <div className="flex items-center gap-1">
+                return (
+                  <div
+                    key={draft.id}
+                    ref={node => {
+                      if (node) rowRefs.current.set(draft.id, node)
+                      else rowRefs.current.delete(draft.id)
+                    }}
+                    className={`overflow-hidden rounded-xl border bg-card transition-colors ${
+                      isExpanded
+                        ? 'border-foreground/30 shadow-xs'
+                        : 'border-border hover:border-foreground/20'
+                    }`}
+                    data-testid={`home-banner-card-${realIndex}`}
+                    data-banner-id={draft.id}
+                    data-banner-status={status}
+                  >
+                    {/* Compact High-Density Summary Row (~90px) */}
+                    <div className="flex flex-col gap-3 px-3.5 py-3 md:flex-row md:items-center md:gap-3.5">
+                      {/* Left: Priority Index + Thumbnail */}
+                      <div className="flex min-w-0 flex-1 items-center gap-3">
+                        {displayOrder !== null && (
+                          <span
+                            className="inline-flex h-6 min-w-7 shrink-0 items-center justify-center rounded-md border border-border bg-muted px-1.5 text-[11px] font-semibold text-foreground tabular-nums"
+                            data-testid={`home-banner-order-${realIndex}`}
+                          >
+                            #{displayOrder}
+                          </span>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => handleToggleExpand(draft.id)}
+                          aria-label={t('展开或收起编辑', 'Toggle editor')}
+                          className="relative aspect-[2000/888] w-[124px] shrink-0 cursor-pointer overflow-hidden rounded-md border border-border bg-muted text-left sm:w-[140px]"
+                        >
+                          {thumbSrc ? (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img
+                              src={bannerPreviewSrc(thumbSrc)}
+                              alt={primaryTitle}
+                              className="h-full w-full object-cover"
+                            />
+                          ) : (
+                            <div className="flex h-full w-full items-center justify-center gap-1 text-muted-foreground">
+                              <ImageIcon className="h-3.5 w-3.5" />
+                              <span className="text-[10px]">
+                                {t('待传主图', 'No image')}
+                              </span>
+                            </div>
+                          )}
+                          {hasDualArtwork && (
+                            <span
+                              className="absolute bottom-1 right-1 rounded bg-[#0b0b0b] px-1.5 py-0.5 text-[10px] font-medium leading-none text-white"
+                              data-testid={`home-banner-dual-badge-${realIndex}`}
+                            >
+                              {t('双端', '2x')}
+                            </span>
+                          )}
+                        </button>
+
+                        {/* Middle: Title + Status Pill + Compact Meta */}
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              className={`max-w-[280px] truncate text-sm font-semibold sm:max-w-[360px] ${
+                                isFallbackTitle
+                                  ? 'font-medium text-muted-foreground'
+                                  : 'text-foreground'
+                              }`}
+                            >
+                              {primaryTitle}
+                            </span>
+                            <Badge
+                              variant="outline"
+                              className={`gap-1.5 px-2 py-0 text-[11px] font-medium ${statusBadgeClass(status)}`}
+                              data-testid={`home-banner-status-${realIndex}`}
+                            >
+                              <span
+                                className={`h-1.5 w-1.5 rounded-full ${statusDotClass(status)}`}
+                              />
+                              {translateBannerStatus(status, locale)}
+                            </Badge>
+                            {draft.showDuringLiveSale && (
+                              <span className="inline-flex items-center gap-1 rounded-full border border-border bg-muted px-2 py-0.5 text-[10px] font-medium text-foreground">
+                                <Radio className="h-2.5 w-2.5" />
+                                {t('直播保留', 'Live Sale')}
+                              </span>
+                            )}
+                            {rangeError && (
+                              <span className="inline-flex items-center gap-1 rounded-full border border-red-200 bg-red-50 px-2 py-0.5 text-[10px] font-medium text-red-700 dark:border-red-800/70 dark:bg-red-950/60 dark:text-red-300">
+                                <AlertTriangle className="h-2.5 w-2.5" />
+                                {t('排期有误', 'Invalid dates')}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-muted-foreground">
+                            <span className="inline-flex items-center gap-1 tabular-nums">
+                              <CalendarClock className="h-3 w-3 shrink-0" />
+                              {scheduleSummary}
+                            </span>
+                            <span aria-hidden="true" className="text-border">
+                              ·
+                            </span>
+                            <span className="inline-flex min-w-0 max-w-[260px] items-center gap-1 truncate">
+                              <ActionMetaIcon action={draft.clickAction} />
+                              <span className="truncate">{actionSummary}</span>
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Right: Quick Action Controls */}
+                      <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5 border-t border-border/60 pt-2.5 md:border-t-0 md:pt-0">
+                        {activeTab === 'archived' ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={!canWrite || saving || hasConflict}
+                            onClick={() => handleReactivateArchived(realIndex, draft)}
+                            className="h-8 border-border bg-background px-2.5 text-xs text-foreground hover:bg-muted"
+                            data-testid={`home-banner-reactivate-${realIndex}`}
+                          >
+                            <RotateCcw className="h-3.5 w-3.5" />
+                            {t('重新启用', 'Re-enable')}
+                          </Button>
+                        ) : (
+                          <>
+                            <div className="flex items-center gap-1">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={
+                                  !canWrite ||
+                                  !canReorderInCurrentView ||
+                                  visiblePos === 0 ||
+                                  saving
+                                }
+                                onClick={() => handleMoveVisibleBanner(visiblePos, -1)}
+                                aria-label={t('上移', 'Move up')}
+                                title={
+                                  !canReorderInCurrentView
+                                    ? t('清空搜索后可调整排序', 'Clear search to reorder')
+                                    : t('上移', 'Move up')
+                                }
+                                className="h-8 w-8 border-border bg-background p-0 text-foreground hover:bg-muted"
+                                data-testid={`home-banner-up-${realIndex}`}
+                              >
+                                <ArrowUp className="h-3.5 w-3.5" />
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={
+                                  !canWrite ||
+                                  !canReorderInCurrentView ||
+                                  visiblePos === visibleItems.length - 1 ||
+                                  saving
+                                }
+                                onClick={() => handleMoveVisibleBanner(visiblePos, 1)}
+                                aria-label={t('下移', 'Move down')}
+                                title={
+                                  !canReorderInCurrentView
+                                    ? t('清空搜索后可调整排序', 'Clear search to reorder')
+                                    : t('下移', 'Move down')
+                                }
+                                className="h-8 w-8 border-border bg-background p-0 text-foreground hover:bg-muted"
+                                data-testid={`home-banner-down-${realIndex}`}
+                              >
+                                <ArrowDown className="h-3.5 w-3.5" />
+                              </Button>
+                            </div>
+
+                            {status === 'ended' ? (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={!canWrite || saving || hasConflict}
+                                onClick={() => handleReactivateArchived(realIndex, draft)}
+                                className="h-8 border-border bg-background px-2.5 text-xs text-foreground hover:bg-muted"
+                                data-testid={`home-banner-reactivate-${realIndex}`}
+                              >
+                                <RotateCcw className="h-3.5 w-3.5" />
+                                {t('重新启用', 'Re-enable')}
+                              </Button>
+                            ) : (
+                              <label
+                                htmlFor={`banner-enabled-${draft.id}`}
+                                className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-border bg-background px-2.5 text-xs font-medium text-foreground"
+                                title={
+                                  draft.enabled
+                                    ? t('点击快速下架', 'Click to hide')
+                                    : t('点击快速上架', 'Click to enable')
+                                }
+                              >
+                                <span className="text-[11px] text-muted-foreground">
+                                  {draft.enabled ? t('上架', 'On') : t('下架', 'Off')}
+                                </span>
+                                <Switch
+                                  id={`banner-enabled-${draft.id}`}
+                                  checked={draft.enabled}
+                                  disabled={!canWrite || saving}
+                                  onCheckedChange={checked =>
+                                    handleToggleEnabled(realIndex, draft, checked)
+                                  }
+                                  data-testid={`home-banner-toggle-${realIndex}`}
+                                />
+                              </label>
+                            )}
+                          </>
+                        )}
+
                         <Button
                           type="button"
                           size="sm"
-                          variant="outline"
-                          disabled={!canWrite || idx === 0 || saving}
-                          onClick={() => handleMoveBanner(idx, idx - 1)}
-                          aria-label={t('上移', 'Move up')}
-                          className="h-8 w-8 border-border bg-background p-0 text-foreground hover:bg-muted"
-                          data-testid={`home-banner-up-${idx}`}
+                          variant={isExpanded ? 'secondary' : 'outline'}
+                          onClick={() => handleToggleExpand(draft.id)}
+                          aria-expanded={isExpanded}
+                          className="h-8 border-border px-2.5 text-xs"
+                          data-testid={`home-banner-edit-toggle-${realIndex}`}
                         >
-                          <ArrowUp className="h-3.5 w-3.5" />
+                          {isExpanded ? (
+                            <>
+                              <ChevronUp className="h-3.5 w-3.5" />
+                              {t('收起', 'Close')}
+                            </>
+                          ) : (
+                            <>
+                              <ChevronDown className="h-3.5 w-3.5" />
+                              {t('编辑', 'Edit')}
+                            </>
+                          )}
                         </Button>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          disabled={!canWrite || idx === drafts.length - 1 || saving}
-                          onClick={() => handleMoveBanner(idx, idx + 1)}
-                          aria-label={t('下移', 'Move down')}
-                          className="h-8 w-8 border-border bg-background p-0 text-foreground hover:bg-muted"
-                          data-testid={`home-banner-down-${idx}`}
-                        >
-                          <ArrowDown className="h-3.5 w-3.5" />
-                        </Button>
+
                         <Button
                           type="button"
                           size="sm"
                           variant="outline"
                           disabled={!canWrite || saving}
-                          onClick={() => handleDeleteBanner(idx)}
-                          aria-label={t('删除 Banner', 'Delete banner')}
+                          onClick={() => setPendingDeleteId(draft.id)}
+                          aria-label={t('彻底删除 Banner', 'Delete banner')}
+                          title={t('彻底删除', 'Delete')}
                           className="h-8 w-8 border-border bg-background p-0 text-red-600 hover:border-red-200 hover:bg-red-50 dark:text-red-400 dark:hover:border-red-800/70 dark:hover:bg-red-950/60"
-                          data-testid={`home-banner-delete-${idx}`}
+                          data-testid={`home-banner-delete-${realIndex}`}
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </Button>
                       </div>
                     </div>
-                  </div>
 
-                  {/* Card Body */}
-                  <div className="space-y-4 p-4">
-                    {/* 1. Desktop & Mobile Artwork Uploads + Previews */}
-                    <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]">
-                      {/* Desktop Cover (2000×888) */}
-                      <div className="space-y-2 rounded-lg border border-border bg-card p-3">
-                        <div className="flex items-center justify-between gap-2">
-                          <div>
-                            <div className="text-xs font-semibold text-foreground">
-                              {t('电脑端封面图', 'Desktop Artwork')}
-                            </div>
-                            <div className="text-[11px] text-muted-foreground">
-                              {t('推荐尺寸 2000 × 888', 'Recommended 2000 × 888')}
-                            </div>
-                          </div>
-                          <label className="inline-flex shrink-0">
-                            <input
-                              type="file"
-                              accept="image/*"
-                              className="sr-only"
-                              disabled={!canWrite || saving || pcUploading}
-                              onChange={e => {
-                                const file = e.target.files?.[0]
-                                e.target.value = ''
-                                void handleImageUpload(idx, 'pc', file)
-                              }}
-                              data-testid={`home-banner-pc-file-${idx}`}
-                            />
-                            <span
-                              className={`inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-md border border-border bg-muted px-2.5 text-xs font-medium text-foreground transition-colors ${
-                                !canWrite || saving || pcUploading
-                                  ? 'opacity-50 pointer-events-none'
-                                  : 'cursor-pointer hover:border-primary hover:bg-primary hover:text-primary-foreground'
-                              }`}
-                            >
-                              {pcUploading ? (
-                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                              ) : (
-                                <Upload className="h-3.5 w-3.5" />
-                              )}
-                              {pcUploading ? t('上传中...', 'Uploading...') : t('上传图片', 'Upload')}
-                            </span>
-                          </label>
-                        </div>
-
-                        <div className="relative aspect-[2000/888] w-full overflow-hidden rounded-md border border-border bg-muted">
-                          {draft.pcImageUrl.trim() ? (
-                            // eslint-disable-next-line @next/next/no-img-element
-                            <img
-                              src={bannerPreviewSrc(draft.pcImageUrl.trim())}
-                              alt={draft.alt.trim() || `Desktop Banner #${idx + 1}`}
-                              className="h-full w-full object-cover"
-                            />
-                          ) : (
-                            <div className="flex h-full w-full flex-col items-center justify-center gap-1 text-muted-foreground">
-                              <ImageIcon className="h-5 w-5" />
-                              <span className="text-[11px]">
-                                {t('暂未设置电脑端图片（2000×888）', 'No desktop image yet (2000×888)')}
-                              </span>
-                            </div>
-                          )}
-                        </div>
-
-                        <Input
-                          value={draft.pcImageUrl}
-                          disabled={!canWrite || saving}
-                          placeholder={t('或粘贴电脑端图片链接（https://...）', 'Or paste desktop image URL')}
-                          onChange={e => {
-                            const val = e.target.value
-                            updateDraft(idx, prev => ({ ...prev, pcImageUrl: val }))
-                          }}
-                          className="h-8 border-border bg-background text-xs"
-                          data-testid={`home-banner-pc-url-${idx}`}
-                        />
-                      </div>
-
-                      {/* Mobile Cover (1200×1200) */}
-                      <div className="space-y-2 rounded-lg border border-border bg-card p-3">
-                        <div className="flex items-center justify-between gap-2">
-                          <div>
-                            <div className="text-xs font-semibold text-foreground">
-                              {t('手机端封面图', 'Mobile Artwork')}
-                            </div>
-                            <div className="text-[11px] text-muted-foreground">
-                              {t('推荐尺寸 1200 × 1200（留空沿用电脑端）', 'Recommended 1200 × 1200 (optional)')}
-                            </div>
-                          </div>
-                          <label className="inline-flex shrink-0">
-                            <input
-                              type="file"
-                              accept="image/*"
-                              className="sr-only"
-                              disabled={!canWrite || saving || mobileUploading}
-                              onChange={e => {
-                                const file = e.target.files?.[0]
-                                e.target.value = ''
-                                void handleImageUpload(idx, 'mobile', file)
-                              }}
-                              data-testid={`home-banner-mobile-file-${idx}`}
-                            />
-                            <span
-                              className={`inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-md border border-border bg-muted px-2.5 text-xs font-medium text-foreground transition-colors ${
-                                !canWrite || saving || mobileUploading
-                                  ? 'opacity-50 pointer-events-none'
-                                  : 'cursor-pointer hover:border-primary hover:bg-primary hover:text-primary-foreground'
-                              }`}
-                            >
-                              {mobileUploading ? (
-                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                              ) : (
-                                <Upload className="h-3.5 w-3.5" />
-                              )}
-                              {mobileUploading ? t('上传中...', 'Uploading...') : t('上传图片', 'Upload')}
-                            </span>
-                          </label>
-                        </div>
-
-                        <div className="flex items-center gap-3">
-                          <div className="relative h-[108px] w-[108px] shrink-0 overflow-hidden rounded-md border border-border bg-muted">
-                            {mobilePreviewSrc ? (
-                              // eslint-disable-next-line @next/next/no-img-element
-                              <img
-                                src={bannerPreviewSrc(mobilePreviewSrc)}
-                                alt={draft.alt.trim() || `Mobile Banner #${idx + 1}`}
-                                className="h-full w-full object-cover"
-                              />
-                            ) : (
-                              <div className="flex h-full w-full flex-col items-center justify-center gap-1 text-muted-foreground">
-                                <ImageIcon className="h-4 w-4" />
-                                <span className="text-[10px]">1200×1200</span>
-                              </div>
-                            )}
-                          </div>
-                          <div className="flex-1 space-y-1.5 min-w-0">
-                            <p className="text-[11px] leading-relaxed text-muted-foreground">
-                              {draft.mobileImageUrl.trim()
-                                ? t('已配置独立手机端方图。', 'Using dedicated 1:1 mobile artwork.')
-                                : draft.pcImageUrl.trim()
-                                  ? t('当前留空，手机端将自动沿用电脑端图片。', 'Blank — mobile will fall back to desktop artwork.')
-                                  : t('上传 1:1 方图可让手机首屏文字更清晰。', 'Upload a 1:1 square image for crisp mobile display.')}
-                            </p>
-                            <Input
-                              value={draft.mobileImageUrl}
-                              disabled={!canWrite || saving}
-                              placeholder={t('或粘贴手机端图片链接（可选）', 'Or paste mobile image URL (optional)')}
-                              onChange={e => {
-                                const val = e.target.value
-                                updateDraft(idx, prev => ({ ...prev, mobileImageUrl: val }))
-                              }}
-                              className="h-8 border-border bg-background text-xs"
-                              data-testid={`home-banner-mobile-url-${idx}`}
-                            />
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* 2. Scheduling Panel (Beijing Time UTC+8 -> Real-time US Eastern EST/EDT) */}
-                    <div className="rounded-lg border border-border bg-muted/60 p-3.5 space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
-                          <CalendarClock className="h-3.5 w-3.5 text-foreground" />
-                          {t('定时上下架排期（按北京时间 UTC+8 设置）', 'Schedule (Beijing Time, UTC+8)')}
-                        </div>
-                        <span className="text-[11px] text-muted-foreground">
-                          {t(
-                            '实时对照美东时间（自动适配冬/夏令时），到点前台自动切换',
-                            'Live US Eastern (EST/EDT) preview — storefront switches automatically on time'
-                          )}
-                        </span>
-                      </div>
-
-                      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                        {/* Starts At */}
-                        <div className="space-y-1.5 rounded-md border border-border bg-card p-3">
-                          <div className="flex items-center justify-between gap-2">
-                            <Label
-                              htmlFor={`banner-start-${draft.id}`}
-                              className="text-xs font-medium text-foreground"
-                            >
-                              {t('定时上架时间（北京时间）', 'Start Time (Beijing)')}
-                            </Label>
-                            {draft.startsAtBeijing && canWrite && !saving && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  updateDraft(idx, prev => ({ ...prev, startsAtBeijing: '' }))
-                                }
-                                className="inline-flex items-center gap-0.5 text-[11px] font-medium text-muted-foreground hover:text-foreground cursor-pointer"
-                                data-testid={`home-banner-start-clear-${idx}`}
-                              >
-                                <X className="h-3 w-3" />
-                                {t('清除', 'Clear')}
-                              </button>
-                            )}
-                          </div>
-                          <Input
-                            id={`banner-start-${draft.id}`}
-                            type="datetime-local"
-                            value={draft.startsAtBeijing}
-                            disabled={!canWrite || saving}
-                            onChange={e => {
-                              const val = e.target.value
-                              updateDraft(idx, prev => ({ ...prev, startsAtBeijing: val }))
-                            }}
-                            className="h-8 border-border bg-background text-xs tabular-nums"
-                            data-testid={`home-banner-start-${idx}`}
-                          />
-                          <div
-                            className="text-[11px] text-muted-foreground tabular-nums"
-                            data-testid={`home-banner-start-ny-${idx}`}
-                          >
-                            {startNy ? (
-                              <span className="inline-flex items-center gap-1 font-medium text-foreground">
-                                <span className="text-muted-foreground font-normal">
-                                  {t('对应美东时间：', 'US Eastern: ')}
-                                </span>
-                                {startNy}
-                              </span>
-                            ) : (
-                              <span className="text-muted-foreground">
-                                {t('留空 = 保存后立即生效', 'Leave blank to go live immediately')}
-                              </span>
-                            )}
-                          </div>
-                        </div>
-
-                        {/* Ends At */}
-                        <div className="space-y-1.5 rounded-md border border-border bg-card p-3">
-                          <div className="flex items-center justify-between gap-2">
-                            <Label
-                              htmlFor={`banner-end-${draft.id}`}
-                              className="text-xs font-medium text-foreground"
-                            >
-                              {t('定时下架时间（北京时间）', 'End Time (Beijing)')}
-                            </Label>
-                            {draft.endsAtBeijing && canWrite && !saving && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  updateDraft(idx, prev => ({ ...prev, endsAtBeijing: '' }))
-                                }
-                                className="inline-flex items-center gap-0.5 text-[11px] font-medium text-muted-foreground hover:text-foreground cursor-pointer"
-                                data-testid={`home-banner-end-clear-${idx}`}
-                              >
-                                <X className="h-3 w-3" />
-                                {t('清除', 'Clear')}
-                              </button>
-                            )}
-                          </div>
-                          <Input
-                            id={`banner-end-${draft.id}`}
-                            type="datetime-local"
-                            value={draft.endsAtBeijing}
-                            disabled={!canWrite || saving}
-                            onChange={e => {
-                              const val = e.target.value
-                              updateDraft(idx, prev => ({ ...prev, endsAtBeijing: val }))
-                            }}
-                            className="h-8 border-border bg-background text-xs tabular-nums"
-                            data-testid={`home-banner-end-${idx}`}
-                          />
-                          <div
-                            className="text-[11px] text-muted-foreground tabular-nums"
-                            data-testid={`home-banner-end-ny-${idx}`}
-                          >
-                            {endNy ? (
-                              <span className="inline-flex items-center gap-1 font-medium text-foreground">
-                                <span className="text-muted-foreground font-normal">
-                                  {t('对应美东时间：', 'US Eastern: ')}
-                                </span>
-                                {endNy}
-                              </span>
-                            ) : (
-                              <span className="text-muted-foreground">
-                                {t('留空 = 长期展示直至手动下架', 'Leave blank to display indefinitely')}
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-
-                      {rangeError && (
-                        <p
-                          className="text-xs font-medium text-red-600 dark:text-red-400"
-                          data-testid={`home-banner-range-error-${idx}`}
-                        >
-                          {rangeError}
-                        </p>
-                      )}
-                    </div>
-
-                    {/* 3. Click Action & Live Sale Toggle */}
-                    <div className="grid grid-cols-1 gap-3 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-start">
-                      <div className="space-y-2.5">
-                        <div className="text-xs font-semibold text-foreground">
-                          {t('点击行为', 'Click Behavior')}
-                        </div>
-                        <div
-                          className="flex flex-wrap gap-2"
-                          role="radiogroup"
-                          aria-label={t('点击行为', 'Click Behavior')}
-                        >
-                          {(
-                            [
-                              {
-                                value: 'link',
-                                icon: Link2,
-                                zh: '跳转链接',
-                                en: 'Open Link',
-                              },
-                              {
-                                value: 'contact_menu',
-                                icon: MessageSquare,
-                                zh: '呼出 Message Us 联系菜单',
-                                en: 'Open Message Us Menu',
-                              },
-                              {
-                                value: 'none',
-                                icon: MinusCircle,
-                                zh: '纯展示（不可点击）',
-                                en: 'Display Only',
-                              },
-                            ] as const
-                          ).map(option => {
-                            const Icon = option.icon
-                            const active = draft.clickAction === option.value
-                            return (
-                              <button
-                                key={option.value}
-                                type="button"
-                                role="radio"
-                                aria-checked={active}
-                                disabled={!canWrite || saving}
-                                onClick={() =>
-                                  updateDraft(idx, prev => ({
-                                    ...prev,
-                                    clickAction: option.value as HomepageBannerClickAction,
-                                  }))
-                                }
-                                data-testid={`home-banner-action-${idx}-${option.value}`}
-                                className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 ${
-                                  active
-                                    ? 'border-primary bg-primary text-primary-foreground'
-                                    : 'border-border bg-background text-foreground hover:bg-muted'
-                                }`}
-                              >
-                                <Icon className="h-3.5 w-3.5" />
-                                {t(option.zh, option.en)}
-                              </button>
-                            )
-                          })}
-                        </div>
-
-                        {draft.clickAction === 'link' ? (
-                          <div className="space-y-1">
-                            <Label
-                              htmlFor={`banner-link-${draft.id}`}
-                              className="text-[11px] text-muted-foreground"
-                            >
-                              {t('跳转地址（必填，支持站内路径如 /shop 或完整网址）', 'Destination Link (required, e.g. /shop or https://...)')}
-                            </Label>
-                            <Input
-                              id={`banner-link-${draft.id}`}
-                              value={draft.linkUrl}
-                              disabled={!canWrite || saving}
-                              placeholder="/shop"
-                              onChange={e => {
-                                const val = e.target.value
-                                updateDraft(idx, prev => ({ ...prev, linkUrl: val }))
-                              }}
-                              className="h-8 border-border bg-background text-xs"
-                              data-testid={`home-banner-link-${idx}`}
-                            />
-                          </div>
-                        ) : draft.clickAction === 'contact_menu' ? (
-                          <p className="text-[11px] text-muted-foreground">
-                            {t(
-                              '访客点击 Banner 时留在首页，直接弹出右下角 Message Us 联系菜单。',
-                              'Clicking the banner opens the Message Us contact menu right on the homepage.'
-                            )}
-                          </p>
-                        ) : (
-                          <p className="text-[11px] text-muted-foreground">
-                            {t(
-                              '纯视觉海报展示，前台不绑定点击跳转，不会自动附加默认链接。',
-                              'Pure visual display — no click link or default fallback will be added.'
-                            )}
-                          </p>
-                        )}
-                      </div>
-
-                      {/* Live Sale Switch */}
-                      <div className="rounded-lg border border-border bg-muted/60 px-3.5 py-2.5 lg:min-w-[240px]">
-                        <div className="flex items-center justify-between gap-3">
-                          <Label
-                            htmlFor={`banner-live-sale-${draft.id}`}
-                            className="flex items-center gap-1.5 text-xs font-medium text-foreground cursor-pointer"
-                          >
-                            <Radio className="h-3.5 w-3.5 text-foreground" />
-                            {t('直播专场时保留展示', 'Keep During Live Sale')}
-                          </Label>
-                          <Switch
-                            id={`banner-live-sale-${draft.id}`}
-                            checked={draft.showDuringLiveSale}
-                            disabled={!canWrite || saving}
-                            onCheckedChange={checked =>
-                              updateDraft(idx, prev => ({
-                                ...prev,
-                                showDuringLiveSale: checked,
-                              }))
-                            }
-                            data-testid={`home-banner-live-sale-${idx}`}
-                          />
-                        </div>
-                        <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
-                          {t(
-                            '开启后，官网有直播热卖商品时该 Banner 仍保留展示。',
-                            'When enabled, this banner remains visible while Live Sale products are active.'
-                          )}
-                        </p>
-                      </div>
-                    </div>
-
-                    {/* 4. Optional Collapsible Text Overlay & Accessibility Copy */}
-                    <div className="border-t border-border pt-3">
-                      <button
-                        type="button"
-                        onClick={() =>
+                    {/* Accordion Expanded Single-Item Editor */}
+                    {isExpanded && (
+                      <HomeBannerRowEditor
+                        draft={draft}
+                        realIndex={realIndex}
+                        canWrite={canWrite}
+                        saving={saving}
+                        pcUploading={pcUploading}
+                        mobileUploading={mobileUploading}
+                        showTextFields={Boolean(expandedTextIds[draft.id])}
+                        onToggleTextFields={() =>
                           setExpandedTextIds(prev => ({
                             ...prev,
-                            [draft.id]: !showTextFields,
+                            [draft.id]: !prev[draft.id],
                           }))
                         }
-                        className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground cursor-pointer"
-                        data-testid={`home-banner-copy-toggle-${idx}`}
-                      >
-                        {showTextFields ? (
-                          <ChevronUp className="h-3.5 w-3.5" />
-                        ) : (
-                          <ChevronDown className="h-3.5 w-3.5" />
-                        )}
-                        {t(
-                          '可选文字与无障碍说明（纯图 Banner 可全部留空）',
-                          'Optional Copy & Alt Text (leave blank for image-only banners)'
-                        )}
-                        {hasCopy && !showTextFields && (
-                          <span className="ml-1 rounded-full border border-border bg-muted px-2 py-0.5 text-[10px] font-medium text-foreground">
-                            {t('已填说明', 'Filled')}
-                          </span>
-                        )}
-                      </button>
-
-                      {showTextFields && (
-                        <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
-                          <div className="space-y-1 md:col-span-2">
-                            <Label
-                              htmlFor={`banner-alt-${draft.id}`}
-                              className="text-[11px] text-muted-foreground"
-                            >
-                              {t('图片说明（无障碍与搜索描述）', 'Image Description (Alt Text)')}
-                            </Label>
-                            <Input
-                              id={`banner-alt-${draft.id}`}
-                              value={draft.alt}
-                              disabled={!canWrite || saving}
-                              placeholder={t('例如：2027 新年定制活动主图', 'e.g. New Year Custom Jewelry Campaign')}
-                              onChange={e => {
-                                const val = e.target.value
-                                updateDraft(idx, prev => ({ ...prev, alt: val }))
-                              }}
-                              className="h-8 border-border bg-background text-xs"
-                              data-testid={`home-banner-alt-${idx}`}
-                            />
-                          </div>
-                          <div className="space-y-1">
-                            <Label
-                              htmlFor={`banner-eyebrow-${draft.id}`}
-                              className="text-[11px] text-muted-foreground"
-                            >
-                              {t('眉标（可选）', 'Eyebrow (Optional)')}
-                            </Label>
-                            <Input
-                              id={`banner-eyebrow-${draft.id}`}
-                              value={draft.eyebrow}
-                              disabled={!canWrite || saving}
-                              placeholder={t('留空则不显示', 'Optional')}
-                              onChange={e => {
-                                const val = e.target.value
-                                updateDraft(idx, prev => ({ ...prev, eyebrow: val }))
-                              }}
-                              className="h-8 border-border bg-background text-xs"
-                            />
-                          </div>
-                          <div className="space-y-1">
-                            <Label
-                              htmlFor={`banner-title-${draft.id}`}
-                              className="text-[11px] text-muted-foreground"
-                            >
-                              {t('主标题（可选）', 'Headline (Optional)')}
-                            </Label>
-                            <Input
-                              id={`banner-title-${draft.id}`}
-                              value={draft.title}
-                              disabled={!canWrite || saving}
-                              placeholder={t('留空则不显示', 'Optional')}
-                              onChange={e => {
-                                const val = e.target.value
-                                updateDraft(idx, prev => ({ ...prev, title: val }))
-                              }}
-                              className="h-8 border-border bg-background text-xs"
-                              data-testid={`home-banner-title-${idx}`}
-                            />
-                          </div>
-                          <div className="space-y-1">
-                            <Label
-                              htmlFor={`banner-subtitle-${draft.id}`}
-                              className="text-[11px] text-muted-foreground"
-                            >
-                              {t('副标题（可选）', 'Subtitle (Optional)')}
-                            </Label>
-                            <Input
-                              id={`banner-subtitle-${draft.id}`}
-                              value={draft.subtitle}
-                              disabled={!canWrite || saving}
-                              placeholder={t('留空则不显示', 'Optional')}
-                              onChange={e => {
-                                const val = e.target.value
-                                updateDraft(idx, prev => ({ ...prev, subtitle: val }))
-                              }}
-                              className="h-8 border-border bg-background text-xs"
-                            />
-                          </div>
-                          <div className="space-y-1">
-                            <Label
-                              htmlFor={`banner-cta-${draft.id}`}
-                              className="text-[11px] text-muted-foreground"
-                            >
-                              {t('按钮文案（可选）', 'Button Label (Optional)')}
-                            </Label>
-                            <Input
-                              id={`banner-cta-${draft.id}`}
-                              value={draft.ctaLabel}
-                              disabled={!canWrite || saving}
-                              placeholder={t('留空则不显示', 'Optional')}
-                              onChange={e => {
-                                const val = e.target.value
-                                updateDraft(idx, prev => ({ ...prev, ctaLabel: val }))
-                              }}
-                              className="h-8 border-border bg-background text-xs"
-                            />
-                          </div>
-                        </div>
-                      )}
-                    </div>
+                        onUpdate={updater => updateDraft(realIndex, updater)}
+                        onUploadImage={(slot, file) => void handleImageUpload(draft.id, slot, file)}
+                        onCollapse={() => {
+                          setExpandedId(null)
+                          setPinnedInTabId(null)
+                        }}
+                      />
+                    )}
                   </div>
-                </div>
-              )
-            })}
-          </div>
-        )}
+                )
+              })}
+            </div>
+          )}
+        </CardContent>
+      </Card>
 
-        {/* Sticky Footer Action Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
-          <div className="flex items-center gap-2">
-            {dirty && (
-              <Badge
-                variant="warning"
-                data-testid="home-banners-dirty-badge"
-              >
-                {t('有未保存的 Banner 排期修改', 'Unsaved banner changes')}
-              </Badge>
-            )}
-          </div>
-          <div className="flex items-center gap-2">
+      {/* Delete Confirmation Dialog */}
+      <Dialog
+        open={Boolean(pendingDeleteDraft)}
+        onOpenChange={open => {
+          if (!open) setPendingDeleteId(null)
+        }}
+      >
+        <DialogContent className="max-w-md" data-testid="home-banner-delete-dialog">
+          <DialogHeader>
+            <DialogTitle>{t('确认彻底删除该 Banner？', 'Delete this banner?')}</DialogTitle>
+            <DialogDescription>
+              {t(
+                '删除后需点击顶部「保存并生效」才会同步到官网；未保存前可随时点击「放弃更改」恢复。',
+                'Changes apply to the storefront after you click "Save & Publish". You can discard before saving.'
+              )}
+            </DialogDescription>
+          </DialogHeader>
+
+          {pendingDeleteDraft && (
+            <div className="flex items-center gap-3 rounded-lg border border-border bg-muted/40 p-2.5">
+              <div className="aspect-[2000/888] w-24 shrink-0 overflow-hidden rounded border border-border bg-muted">
+                {pendingDeleteDraft.pcImageUrl.trim() || pendingDeleteDraft.mobileImageUrl.trim() ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={bannerPreviewSrc(
+                      pendingDeleteDraft.pcImageUrl.trim() ||
+                        pendingDeleteDraft.mobileImageUrl.trim()
+                    )}
+                    alt={getBannerDisplayTitle(pendingDeleteDraft, locale)}
+                    className="h-full w-full object-cover"
+                  />
+                ) : (
+                  <div className="flex h-full w-full items-center justify-center text-muted-foreground">
+                    <ImageIcon className="h-4 w-4" />
+                  </div>
+                )}
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-xs font-semibold text-foreground">
+                  {getBannerDisplayTitle(pendingDeleteDraft, locale)}
+                </div>
+                <div className="mt-0.5 text-[11px] text-muted-foreground tabular-nums">
+                  {formatCompactBannerSchedule(pendingDeleteDraft, locale)}
+                </div>
+              </div>
+            </div>
+          )}
+
+          <DialogFooter>
             <Button
               type="button"
               size="sm"
               variant="outline"
-              disabled={!canWrite || !dirty || saving}
-              onClick={handleReset}
-              className="border-border bg-background text-foreground hover:bg-muted"
-              data-testid="home-banners-reset-btn"
+              onClick={() => setPendingDeleteId(null)}
+              data-testid="home-banner-delete-cancel-btn"
             >
-              <RotateCcw className="h-3.5 w-3.5" />
-              {t('还原更改', 'Reset')}
+              {t('取消', 'Cancel')}
             </Button>
             <Button
               type="button"
               size="sm"
-              disabled={!canWrite || saving || hasConflict || !dirty}
-              onClick={() => void handleSave()}
-              className="bg-primary text-primary-foreground hover:bg-primary/90"
-              data-testid="home-banners-save-btn"
+              variant="destructive"
+              onClick={handleConfirmDelete}
+              data-testid="home-banner-delete-confirm-btn"
             >
-              {saving ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Save className="h-3.5 w-3.5" />
-              )}
-              {saving
-                ? t('保存中...', 'Saving...')
-                : t('保存 Banner 排期', 'Save Banner Schedule')}
+              <Trash2 className="h-3.5 w-3.5" />
+              {t('确认删除', 'Delete Banner')}
             </Button>
-          </div>
-        </div>
-      </CardContent>
-    </Card>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
   )
 }

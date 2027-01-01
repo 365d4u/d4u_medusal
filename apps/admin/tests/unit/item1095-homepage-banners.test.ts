@@ -5,15 +5,23 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { AdminApiError } from '../../src/lib/api-client'
 import {
+  BANNER_SEARCH_MIN_COUNT,
   bannerPreviewSrc,
   buildHomeBannersSavePayload,
   createEmptyBannerDraft,
   extractHomepageBannersFromValue,
+  filterHomeBanners,
   formatBeijingTimeFromUtcIso,
+  formatCompactBannerAction,
+  formatCompactBannerSchedule,
   formatNewYorkTimeFromBeijingInput,
   formatNewYorkTimeFromUtcIso,
+  getBannerDisplayTitle,
   getBannerScheduleRangeError,
+  getBannerTabCounts,
+  moveBannerInVisibleList,
   parseBeijingInputToUtcIso,
+  reactivateArchivedBannerDraft,
   reorderHomeBanners,
   resolveBannerDraftStatus,
   translateBannerStatus,
@@ -258,22 +266,265 @@ test('Item 1095 Admin UI guards: zero backdrop-blur, zero technical jargon, and 
     path.join(ADMIN_SRC, 'components/settings/HomeBannersSection.tsx'),
     'utf8'
   )
+  const editorSrc = readFileSync(
+    path.join(ADMIN_SRC, 'components/settings/HomeBannerRowEditor.tsx'),
+    'utf8'
+  )
 
-  // Zero backdrop-blur / backdrop-filter
-  assert.equal(/backdrop-blur|backdrop-filter/i.test(sectionSrc), false)
-
-  // Must NOT expose forbidden technical terms in UI copy
-  for (const forbidden of ['R2', '预签名', 'JSONB', 'presigned']) {
+  for (const [name, src] of [
+    ['HomeBannersSection.tsx', sectionSrc],
+    ['HomeBannerRowEditor.tsx', editorSrc],
+  ] as const) {
+    // Zero backdrop-blur / backdrop-filter
     assert.equal(
-      sectionSrc.includes(forbidden),
+      /backdrop-blur|backdrop-filter/i.test(src),
       false,
-      `HomeBannersSection.tsx must not mention technical term "${forbidden}"`
+      `${name} must not use backdrop-blur or backdrop-filter`
     )
+
+    // Must NOT expose forbidden technical terms
+    for (const forbidden of [
+      'JSON',
+      'Schema',
+      'R2',
+      'Cron',
+      'extraFields',
+      '预签名',
+      'JSONB',
+      'presigned',
+    ]) {
+      assert.equal(
+        src.includes(forbidden),
+        false,
+        `${name} must not mention technical term "${forbidden}"`
+      )
+    }
   }
 
-  // Must reuse uploadAdminImageDirect, slides-only payload builder, and conflict refresh guard
+  // Must reuse uploadAdminImageDirect, slides-only payload builder, conflict refresh guard,
+  // segmented tabs, sticky unsaved bar, and 2-step delete confirmation dialog
   assert.ok(sectionSrc.includes('uploadAdminImageDirect'))
   assert.ok(sectionSrc.includes('buildHomeBannersSavePayload'))
   assert.ok(sectionSrc.includes('isWebsiteVersionConflictError'))
   assert.ok(sectionSrc.includes('配置已被他人更新，请先刷新最新数据'))
+  assert.ok(sectionSrc.includes('home-banners-tab-'))
+  assert.ok(sectionSrc.includes('home-banners-unsaved-bar'))
+  assert.ok(sectionSrc.includes('home-banner-delete-dialog'))
+  assert.ok(sectionSrc.includes('BANNER_SEARCH_MIN_COUNT'))
+})
+
+test('Banner List UX: tab counts, active priority numbering, search filtering & pinned editing', () => {
+  const nowMs = Date.parse('2027-01-01T02:00:00.000Z') // 2027-01-01 10:00 Beijing
+
+  const drafts: HomeBannerDraft[] = [
+    {
+      ...createEmptyBannerDraft('ended-1'),
+      enabled: true,
+      title: 'Black Friday Archive',
+      startsAtBeijing: '2026-11-20T00:00',
+      endsAtBeijing: '2026-11-30T23:59',
+      linkUrl: '/shop?tag=bf',
+    },
+    {
+      ...createEmptyBannerDraft('live-1'),
+      enabled: true,
+      title: 'New Year Custom Grillz',
+      startsAtBeijing: '2027-01-01T09:30',
+      endsAtBeijing: '2027-01-01T12:30',
+      clickAction: 'contact_menu',
+    },
+    {
+      ...createEmptyBannerDraft('disabled-1'),
+      enabled: false,
+      title: 'Draft Summer Promo',
+      linkUrl: '/shop/summer',
+    },
+    {
+      ...createEmptyBannerDraft('sched-1'),
+      enabled: true,
+      title: 'Spring Drop Preview',
+      startsAtBeijing: '2027-01-05T09:00',
+      endsAtBeijing: '',
+      linkUrl: '/shop/spring',
+    },
+    {
+      ...createEmptyBannerDraft('ended-2'),
+      enabled: true,
+      title: 'Christmas Limited',
+      startsAtBeijing: '2026-12-20T00:00',
+      endsAtBeijing: '2026-12-26T00:00',
+      clickAction: 'none',
+    },
+    {
+      ...createEmptyBannerDraft('disabled-2'),
+      enabled: false,
+      alt: 'Hidden VIP Banner',
+      linkUrl: '/vip',
+    },
+  ]
+
+  assert.equal(BANNER_SEARCH_MIN_COUNT, 6)
+
+  const counts = getBannerTabCounts(drafts, nowMs)
+  assert.equal(counts.active, 2)
+  assert.equal(counts.archived, 4)
+  assert.equal(counts.all, 6)
+  assert.deepEqual(counts.byStatus, { live: 1, scheduled: 1, ended: 2, disabled: 2 })
+
+  // Default active tab: only live & scheduled, priority #1 & #2 with preserved realIndex
+  const activeItems = filterHomeBanners(drafts, { tab: 'active', serverNowMs: nowMs })
+  assert.deepEqual(
+    activeItems.map(i => ({ id: i.draft.id, realIndex: i.realIndex, order: i.displayOrder })),
+    [
+      { id: 'live-1', realIndex: 1, order: 1 },
+      { id: 'sched-1', realIndex: 3, order: 2 },
+    ]
+  )
+
+  // Archived tab: only ended & disabled, no priority badge
+  const archivedItems = filterHomeBanners(drafts, { tab: 'archived', serverNowMs: nowMs })
+  assert.deepEqual(
+    archivedItems.map(i => ({ id: i.draft.id, status: i.status, order: i.displayOrder })),
+    [
+      { id: 'ended-1', status: 'ended', order: null },
+      { id: 'disabled-1', status: 'disabled', order: null },
+      { id: 'ended-2', status: 'ended', order: null },
+      { id: 'disabled-2', status: 'disabled', order: null },
+    ]
+  )
+
+  // All tab: complete array with 1..6 real numbering
+  const allItems = filterHomeBanners(drafts, { tab: 'all', serverNowMs: nowMs })
+  assert.deepEqual(
+    allItems.map(i => i.displayOrder),
+    [1, 2, 3, 4, 5, 6]
+  )
+
+  // Search matches title, alt, and linkUrl case-insensitively
+  const searchByLink = filterHomeBanners(drafts, {
+    tab: 'archived',
+    query: '/VIP',
+    serverNowMs: nowMs,
+  })
+  assert.deepEqual(
+    searchByLink.map(i => i.draft.id),
+    ['disabled-2']
+  )
+
+  // Pinned draft stays visible while editing even if its date temporarily transitions to ended
+  const pinnedInActive = filterHomeBanners(drafts, {
+    tab: 'active',
+    serverNowMs: nowMs,
+    pinnedDraftId: 'ended-1',
+  })
+  assert.deepEqual(
+    pinnedInActive.map(i => ({ id: i.draft.id, order: i.displayOrder })),
+    [
+      { id: 'ended-1', order: null },
+      { id: 'live-1', order: 1 },
+      { id: 'sched-1', order: 2 },
+    ]
+  )
+})
+
+test('Banner List UX: cross-array reordering inside filtered active tab preserves surrounding order', () => {
+  const drafts: HomeBannerDraft[] = [
+    createEmptyBannerDraft('ended-0'),
+    createEmptyBannerDraft('live-1'),
+    createEmptyBannerDraft('disabled-2'),
+    createEmptyBannerDraft('sched-3'),
+    createEmptyBannerDraft('ended-4'),
+  ]
+  const activeRealIndices = [1, 3]
+
+  // Move second active item ('sched-3') UP -> moves right before 'live-1'
+  const movedUp = moveBannerInVisibleList(drafts, activeRealIndices, 1, -1)
+  assert.deepEqual(
+    movedUp.map(d => d.id),
+    ['ended-0', 'sched-3', 'live-1', 'disabled-2', 'ended-4']
+  )
+
+  // Move first active item ('live-1') DOWN -> moves right after 'sched-3'
+  const movedDown = moveBannerInVisibleList(drafts, activeRealIndices, 0, 1)
+  assert.deepEqual(
+    movedDown.map(d => d.id),
+    ['ended-0', 'disabled-2', 'sched-3', 'live-1', 'ended-4']
+  )
+
+  // Out-of-bounds move is a safe no-op
+  const noop = moveBannerInVisibleList(drafts, activeRealIndices, 0, -1)
+  assert.deepEqual(
+    noop.map(d => d.id),
+    drafts.map(d => d.id)
+  )
+})
+
+test('Banner List UX: reactivating disabled vs ended banners and compact row summaries', () => {
+  const nowMs = Date.parse('2027-01-01T02:00:00.000Z') // 2027-01-01 10:00 Beijing
+
+  // 1. Disabled banner with future end time keeps its schedule when reactivated
+  const disabledFuture: HomeBannerDraft = {
+    ...createEmptyBannerDraft('d-future'),
+    enabled: false,
+    startsAtBeijing: '2027-01-01T09:30',
+    endsAtBeijing: '2027-01-02T12:30',
+  }
+  const resFuture = reactivateArchivedBannerDraft(disabledFuture, nowMs)
+  assert.equal(resFuture.clearedExpiredEnd, false)
+  assert.equal(resFuture.next.enabled, true)
+  assert.equal(resFuture.next.endsAtBeijing, '2027-01-02T12:30')
+  assert.equal(resolveBannerDraftStatus(resFuture.next, nowMs), 'live')
+
+  // 2. Ended banner clears expired endsAtBeijing so it becomes live immediately
+  const endedPast: HomeBannerDraft = {
+    ...createEmptyBannerDraft('ended-past'),
+    enabled: true,
+    startsAtBeijing: '2026-12-20T00:00',
+    endsAtBeijing: '2026-12-31T23:59',
+  }
+  const resEnded = reactivateArchivedBannerDraft(endedPast, nowMs)
+  assert.equal(resEnded.clearedExpiredEnd, true)
+  assert.equal(resEnded.next.enabled, true)
+  assert.equal(resEnded.next.endsAtBeijing, '')
+  assert.equal(resolveBannerDraftStatus(resEnded.next, nowMs), 'live')
+
+  // 3. Compact schedule & click action summaries
+  assert.equal(
+    formatCompactBannerSchedule({ startsAtBeijing: '', endsAtBeijing: '' }, 'zh-CN'),
+    '长期生效'
+  )
+  assert.equal(
+    formatCompactBannerSchedule(
+      { startsAtBeijing: '2027-01-01T09:30', endsAtBeijing: '2027-01-01T12:30' },
+      'zh-CN'
+    ),
+    '1/1 09:30 – 1/1 12:30 BJT'
+  )
+  assert.equal(
+    formatCompactBannerSchedule(
+      { startsAtBeijing: '2026-12-31T20:00', endsAtBeijing: '2027-01-02T10:00' },
+      'zh-CN'
+    ),
+    '2026/12/31 20:00 – 2027/1/2 10:00 BJT'
+  )
+  assert.equal(
+    formatCompactBannerAction({ clickAction: 'contact_menu', linkUrl: '' }, 'zh-CN'),
+    '呼出联系菜单'
+  )
+  assert.equal(
+    formatCompactBannerAction({ clickAction: 'link', linkUrl: '/shop' }, 'zh-CN'),
+    '跳转 /shop'
+  )
+  assert.equal(
+    formatCompactBannerAction({ clickAction: 'none', linkUrl: '' }, 'zh-CN'),
+    '纯展示'
+  )
+  assert.equal(
+    getBannerDisplayTitle({ title: '', alt: 'Alt Label', eyebrow: 'Eyebrow' }, 'zh-CN'),
+    'Alt Label'
+  )
+  assert.equal(
+    getBannerDisplayTitle({ title: '', alt: '', eyebrow: '' }, 'zh-CN'),
+    '纯图活动 Banner'
+  )
 })
