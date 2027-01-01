@@ -274,6 +274,7 @@ test('all 21 backend reason_code values have non-empty Chinese business descript
 test('static check: media-sync UI files contain zero backdrop-blur and zero forbidden technical terms', () => {
   const uiFiles = [
     path.join(ADMIN_SRC_DIR, 'app/(console)/settings/media-sync/page.tsx'),
+    path.join(ADMIN_SRC_DIR, 'app/(console)/settings/sync/page.tsx'),
     path.join(ADMIN_SRC_DIR, 'components/settings/media-sync-logs-panel.tsx'),
   ]
   for (const filePath of uiFiles) {

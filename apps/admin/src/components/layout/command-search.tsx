@@ -4,15 +4,23 @@ import * as React from 'react'
 import { useRouter } from 'next/navigation'
 import { toast } from 'sonner'
 import {
+  BarChart3,
+  Box,
+  CreditCard,
   FolderSync,
   Headset,
   LayoutDashboard,
   Link2,
   Mail,
+  Megaphone,
+  MessageSquare,
   ReceiptText,
   Scale,
   Send,
+  Shield,
   ShoppingBag,
+  Tag,
+  UserCog,
   Users,
 } from 'lucide-react'
 import {
@@ -168,20 +176,12 @@ export function CommandSearch({
         icon: <Send className="h-4 w-4 text-muted-foreground" />,
       })
     }
-    if (permissions.canAccessPromotions) {
+    if (permissions.canAccessProducts) {
       items.push({
-        label: t('促销与价目表', 'Promotions & Price Lists'),
-        keywords: 'promotions discounts pricing 促销 优惠码 特价 价目表',
-        href: '/marketing/promotions',
-        icon: <ReceiptText className="h-4 w-4 text-muted-foreground" />,
-      })
-    }
-    if (permissions.canAccessShortLinks) {
-      items.push({
-        label: t('短链管理', 'Short Links'),
-        keywords: 'short links url redirect 短链 短链管理 收款链接 推广',
-        href: '/short-links',
-        icon: <Link2 className="h-4 w-4 text-muted-foreground" />,
+        label: t('商品与分类', 'Products'),
+        keywords: 'products catalog categories sku variants 商品 分类 选项 库存',
+        href: '/products',
+        icon: <Box className="h-4 w-4 text-muted-foreground" />,
       })
     }
     if (permissions.canAccessCustomers) {
@@ -192,12 +192,52 @@ export function CommandSearch({
         icon: <Users className="h-4 w-4 text-muted-foreground" />,
       })
     }
+    if (permissions.canAccessReviews) {
+      items.push({
+        label: t('评价与问答', 'Reviews & Q&A'),
+        keywords: 'reviews comments qa moderation 评价 评论 问答 审核 敏感词',
+        href: '/reviews',
+        icon: <MessageSquare className="h-4 w-4 text-muted-foreground" />,
+      })
+    }
+    if (permissions.canAccessPromotions) {
+      items.push({
+        label: t('促销与特价', 'Promotions & Pricing'),
+        keywords: 'promotions discounts pricing 促销 优惠码 特价 价目表',
+        href: '/marketing/promotions',
+        icon: <Tag className="h-4 w-4 text-muted-foreground" />,
+      })
+    }
+    if (permissions.canAccessShortLinks) {
+      items.push({
+        label: t('短链管理', 'Short Links'),
+        keywords: 'short links url redirect 短链 短链管理 收款链接 推广',
+        href: '/short-links',
+        icon: <Link2 className="h-4 w-4 text-muted-foreground" />,
+      })
+    }
     if (permissions.canAccessFinance) {
       items.push({
         label: t('收款对账与异常', 'Payment Reconciliation'),
         keywords: 'finance reconciliation refund outbox 财务 对账 异常 退款',
         href: '/finance/reconciliation',
         icon: <Scale className="h-4 w-4 text-muted-foreground" />,
+      })
+    }
+    if (permissions.canAccessAnalytics) {
+      items.push({
+        label: t('流量与归因', 'Traffic & Attribution'),
+        keywords: 'analytics tracking attribution ga4 meta feeds 流量 归因 追踪 事件 渠道',
+        href: '/analytics/tracking',
+        icon: <BarChart3 className="h-4 w-4 text-muted-foreground" />,
+      })
+    }
+    if (permissions.canAccessSettingsStorefront) {
+      items.push({
+        label: t('首页与公告装修', 'Storefront & Banners'),
+        keywords: 'settings storefront banners top ads livestream website 首页 公告 装修 轮播 直播 官网配置',
+        href: '/settings/storefront',
+        icon: <Megaphone className="h-4 w-4 text-muted-foreground" />,
       })
     }
     if (permissions.canReadContactChannels) {
@@ -216,12 +256,34 @@ export function CommandSearch({
         icon: <Mail className="h-4 w-4 text-muted-foreground" />,
       })
     }
-    if (permissions.canReadMediaSyncLogs) {
+    if (permissions.canAccessSettingsPayments) {
       items.push({
-        label: t('素材同步日志', 'Media Sync Logs'),
-        keywords: 'media sync logs drive design finished 素材同步日志 同步日志 网盘 设计稿 成品',
-        href: '/settings/media-sync',
+        label: t('支付方式配置', 'Payment Methods'),
+        keywords: 'settings payment methods checkout paypal card apple pay 支付方式 结账 排序 开关',
+        href: '/settings/payments',
+        icon: <CreditCard className="h-4 w-4 text-muted-foreground" />,
+      })
+      items.push({
+        label: t('支付网关凭据', 'Payment Gateways'),
+        keywords: 'settings payment gateways connections paypal oceanpayment apple pay webhook 支付网关 凭据 密钥 回调',
+        href: '/settings/payment-gateways',
+        icon: <Shield className="h-4 w-4 text-muted-foreground" />,
+      })
+    }
+    if (permissions.canAccessSettingsSync) {
+      items.push({
+        label: t('数据与素材同步', 'Data & Media Sync'),
+        keywords: 'settings sync media logs drive daily shipments feishu 数据同步 素材同步日志 网盘 飞书 每日出货',
+        href: '/settings/sync',
         icon: <FolderSync className="h-4 w-4 text-muted-foreground" />,
+      })
+    }
+    if (permissions.canAccessSettingsStaff) {
+      items.push({
+        label: t('员工与权限', 'Staff & Roles'),
+        keywords: 'settings staff roles permissions audit 员工 权限 角色 审计日志',
+        href: '/settings/staff',
+        icon: <UserCog className="h-4 w-4 text-muted-foreground" />,
       })
     }
     if (!trimmedQuery) return items

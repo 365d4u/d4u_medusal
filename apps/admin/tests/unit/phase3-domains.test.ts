@@ -581,7 +581,16 @@ test('Item 372 Store Settings cleanup: website saves omit frozen contact fields,
   // 3. Solid surface / zero backdrop-blur guardrail across Store Settings & Contact Channels components
   const adminRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
   for (const rel of [
-    'src/components/settings/store-settings-panel.tsx',
+    'src/app/(console)/settings/layout.tsx',
+    'src/app/(console)/settings/page.tsx',
+    'src/app/(console)/settings/storefront/page.tsx',
+    'src/app/(console)/settings/payments/page.tsx',
+    'src/app/(console)/settings/payment-gateways/page.tsx',
+    'src/app/(console)/settings/sync/page.tsx',
+    'src/app/(console)/settings/store/page.tsx',
+    'src/components/settings/storefront-settings-panel.tsx',
+    'src/components/settings/payment-methods-panel.tsx',
+    'src/components/settings/payment-gateways-panel.tsx',
     'src/components/settings/contact-channels-panel.tsx',
     'src/components/settings/contact-number-pool-editor.tsx',
     'src/components/ui/switch.tsx',

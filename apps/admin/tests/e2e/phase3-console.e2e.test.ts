@@ -1721,40 +1721,40 @@ test('Admin Console Phase 3 R2 E2E Suite (All 3 P0 + 9 P1 + 4 P2 Regressions)', 
       await assertVisualHealth('staff-r2')
     })
 
-    await t.test('3. Store Settings & Email Log: P0-3, P1-4, P1-5 no-loop, P1-8 extra fields, P1-9 drafts & locale, jump cards, P2-2 mask, P2-3 401', async () => {
-      // P1-4: Non-superadmin with store-settings + reviews sees read-only alerts and disabled Save buttons (0 POSTs!)
+    await t.test('3. Storefront, Payments, Gateways & Legacy Redirects: P0-3, P1-4, P1-5 no-loop, P1-8 extra fields, P1-9 drafts & locale, single save bar, P2-2 mask, P2-3 401', async () => {
+      // P1-4: Non-superadmin with store-settings + reviews redirects /settings/store -> /settings/storefront in read-only mode
       await signIn('sam@365d4u.com')
       await page.goto(`${baseUrl}/settings/store`, { waitUntil: 'networkidle' })
+      await page.waitForURL(u => u.pathname === '/settings/storefront')
       await page.waitForSelector('[data-testid="store-website-readonly-alert"]')
-      // Item 372: Old Crisp & SMS editors MUST be retired from /settings/store; compact jump cards replace them!
+      // Retired Crisp & SMS editors AND retired jump cards are completely removed from Storefront
       assert.equal(await page.locator('[data-testid="crisp-toggle-card"]').count(), 0)
       assert.equal(await page.locator('[data-testid="sms-rotation-editor"]').count(), 0)
-      await page.waitForSelector('[data-testid="store-contact-live-chat-jump-card"]')
-      await page.waitForSelector('[data-testid="store-contact-sms-jump-card"]')
-      assert.equal(
-        await page.locator('[data-testid="store-jump-contact-live-chat"]').getAttribute('href'),
-        '/settings/contact-channels#live-chat'
-      )
-      assert.equal(
-        await page.locator('[data-testid="store-jump-contact-sms"]').getAttribute('href'),
-        '/settings/contact-channels#sms'
-      )
+      assert.equal(await page.locator('[data-testid="store-contact-live-chat-jump-card"]').count(), 0)
+      assert.equal(await page.locator('[data-testid="store-contact-sms-jump-card"]').count(), 0)
+      await page.waitForSelector('[data-testid="settings-subnav-contact-channels"]')
+      await page.click('[data-testid="storefront-tab-bars"]')
+      await page.waitForSelector('[data-testid="top-ads-editor-card"]')
+      assert.equal(await page.locator('[data-testid="livestream-save-btn"]').count(), 0)
       assert.equal(await page.locator('[data-testid="top-ads-save-btn"]').isDisabled(), true)
       assert.equal(await page.locator('#livestream-enabled').isDisabled(), true)
-      assert.equal(await page.getByTestId('livestream-save-btn').isDisabled(), true)
-      await page.click('[data-testid="store-subtab-moderation"]')
-      await page.waitForSelector('[data-testid="store-moderation-readonly-alert"]')
-      assert.equal(await page.locator('[data-testid="moderation-reviews-save-btn"]').isDisabled(), true)
+
+      // Legacy ?tab=moderation redirects to /reviews (single authoritative moderation entry)
+      await page.goto(`${baseUrl}/settings/store?tab=moderation`, { waitUntil: 'networkidle' })
+      await page.waitForURL(u => u.pathname === '/reviews')
 
       // P0-3: Missing `value` on homepage_settings blocks save and shows corrupted card!
       await signIn('wilson@365d4u.com')
       state.omitHomepageValueInNextGet = true
       await page.goto(`${baseUrl}/settings/store`, { waitUntil: 'networkidle' })
+      await page.waitForURL(u => u.pathname === '/settings/storefront')
       await page.waitForSelector('[data-testid="store-website-corrupted-card"]')
       assert.equal(await page.locator('[data-testid="top-ads-save-btn"]').count(), 0)
 
-      // Reload valid website settings
+      // Reload valid website settings, then switch to Top Bar & Livestream tab
       await page.click('[data-testid="store-website-corrupted-retry-btn"]')
+      await page.waitForSelector('[data-testid="home-banners-section"]')
+      await page.click('[data-testid="storefront-tab-bars"]')
       await page.waitForSelector('[data-testid="top-ads-editor-card"]')
       assert.equal(await page.locator('[data-testid="crisp-toggle-card"]').count(), 0)
       assert.equal(await page.locator('[data-testid="sms-rotation-editor"]').count(), 0)
@@ -1762,19 +1762,20 @@ test('Admin Console Phase 3 R2 E2E Suite (All 3 P0 + 9 P1 + 4 P2 Regressions)', 
       assert.equal(await page.locator('#livestream-enabled').getAttribute('aria-checked'), 'false')
       await page.click('#livestream-enabled')
       await page.fill('#livestream-url', 'javascript:alert(1)')
-      await page.getByTestId('livestream-save-btn').click()
+      await page.click('[data-testid="top-ads-save-btn"]')
       await page.getByTestId('store-website-error').waitFor()
       assert.equal(state.capturedWebsitePosts.length, 0)
       const live = { enabled: true, label: 'Watch live', url: 'https://live.example.test/watch?channel=studio' }
       await page.fill('#livestream-url', live.url)
       await page.fill('#livestream-label', live.label)
 
-      // P1-9: Edit both top_ad and contact_email -> switch section & back -> switch locale -> drafts preserved & 0 refetches!
+      // P1-9: Edit both top_ad and contact_email -> switch tab & back -> switch locale -> drafts preserved & 0 refetches!
       assert.equal(await page.locator('[data-testid="hp-field-contact_email"]').inputValue(), 'support@365d4u.com')
       await page.fill('[data-testid="top-ad-text-0"]', 'VIP Express Insured Shipping')
       await page.fill('[data-testid="hp-field-contact_email"]', 'vip@365d4u.com')
+      await page.click('[data-testid="storefront-tab-advanced"]')
       await page.click('[data-testid="website-section-btn-waterfall_ads"]')
-      await page.click('[data-testid="website-section-btn-homepage_settings"]')
+      await page.click('[data-testid="storefront-tab-bars"]')
       assert.equal(await page.locator('[data-testid="top-ad-text-0"]').inputValue(), 'VIP Express Insured Shipping')
       assert.equal(await page.locator('[data-testid="hp-field-contact_email"]').inputValue(), 'vip@365d4u.com')
 
@@ -1801,20 +1802,21 @@ test('Admin Console Phase 3 R2 E2E Suite (All 3 P0 + 9 P1 + 4 P2 Regressions)', 
       assert.equal(savedAds[0].id, 'banner_01', 'P1-8: unknown field id must be preserved')
       assert.equal(savedAds[0].color, '#111111', 'P1-8: unknown field color must be preserved')
 
-      // P1-B: Edit homepage_settings unsaved draft -> switch to waterfall_ads -> edit & save ONLY waterfall_ads
+      // P1-B: Edit homepage_settings unsaved draft -> switch to advanced waterfall_ads -> edit & save ONLY waterfall_ads
       // -> homepage_settings unsaved draft & dirty dot MUST be preserved!
       await page.fill('[data-testid="top-ad-text-0"]', 'UNSAVED draft banner')
       await page.fill('[data-testid="hp-field-contact_email"]', 'draft@example.test')
+      await page.click('[data-testid="storefront-tab-advanced"]')
       await page.click('[data-testid="website-section-btn-waterfall_ads"]')
-      await page.locator('[data-testid="store-section-website"] textarea').fill('{"items":["wf_1"]}')
+      await page.locator('[data-testid="advanced-section-textarea"]').fill('{"items":["wf_1"]}')
       await page.waitForSelector('[data-testid="website-section-dirty-homepage_settings"]')
       await page.waitForSelector('[data-testid="website-section-dirty-waterfall_ads"]')
-      await page.locator('[data-testid="store-section-website"] button:has-text("Save Section"), [data-testid="store-section-website"] button:has-text("保存配置")').click()
+      await page.click('[data-testid="advanced-section-save-btn"]')
       await page.waitForTimeout(250)
       assert.equal(state.capturedWebsitePosts.length, 2)
       assert.equal(state.capturedWebsitePosts[1].key, 'waterfall_ads')
-      // Switch back to homepage_settings: unsaved draft MUST still be intact!
-      await page.click('[data-testid="website-section-btn-homepage_settings"]')
+      // Switch back to bars tab: unsaved draft MUST still be intact!
+      await page.click('[data-testid="storefront-tab-bars"]')
       assert.equal(
         await page.locator('[data-testid="top-ad-text-0"]').inputValue(),
         'UNSAVED draft banner',
@@ -1836,31 +1838,34 @@ test('Admin Console Phase 3 R2 E2E Suite (All 3 P0 + 9 P1 + 4 P2 Regressions)', 
           contact_email: 'remote-updated@365d4u.com',
         },
       }
+      await page.click('[data-testid="storefront-tab-advanced"]')
       await page.click('[data-testid="website-section-btn-waterfall_ads"]')
-      await page.locator('[data-testid="store-section-website"] textarea').fill('{"items":["wf_1","wf_2"]}')
-      await page.locator('[data-testid="store-section-website"] button:has-text("Save Section"), [data-testid="store-section-website"] button:has-text("保存配置")').click()
+      await page.locator('[data-testid="advanced-section-textarea"]').fill('{"items":["wf_1","wf_2"]}')
+      await page.click('[data-testid="advanced-section-save-btn"]')
       await page.waitForTimeout(250)
-      await page.click('[data-testid="website-section-btn-homepage_settings"]')
+      await page.click('[data-testid="storefront-tab-bars"]')
       await page.waitForSelector('[data-testid="website-remote-conflict-alert"]')
       assert.equal(await page.locator('[data-testid="top-ad-text-0"]').inputValue(), 'UNSAVED draft banner')
       await page.click('[data-testid="website-conflict-accept-remote-btn"]')
       assert.equal(await page.locator('[data-testid="hp-field-contact_email"]').inputValue(), 'remote-updated@365d4u.com')
 
-      // P2: Payment label 80 'A's + trailing space trims consistently in validation & POST (accepted 200!)
-      await page.click('[data-testid="store-subtab-payments"]')
+      // P2: Legacy /settings/store?tab=payments redirects to /settings/payments & trims 80-char label consistently
+      await page.goto(`${baseUrl}/settings/store?tab=payments`, { waitUntil: 'networkidle' })
+      await page.waitForURL(u => u.pathname === '/settings/payments')
       await page.waitForSelector('[data-testid="store-section-payments"] input')
       const eightyPlusSpace = `${'A'.repeat(80)} `
       await page.locator('[data-testid="store-section-payments"] table input').first().fill(eightyPlusSpace)
-      await page.locator('[data-testid="store-section-payments"] button:has-text("Save Payment"), [data-testid="store-section-payments"] button:has-text("保存支付配置")').click()
+      await page.click('[data-testid="store-payments-save-btn"]')
       await page.waitForTimeout(250)
       assert.equal(state.capturedPaymentPosts.length, 1, 'P2: trimmed 80-char label must pass and submit 200')
       const postedMethods = state.capturedPaymentPosts[0].methods as Array<{ label: string }>
       assert.equal(postedMethods[0].label, 'A'.repeat(80), 'P2: POST payload must send exact trimmed 80-char label')
 
-      // P1-5: Payment connections 503 MUST NOT enter an infinite retry loop!
+      // P1-5: Legacy /settings/store?tab=connections redirects to /settings/payment-gateways; 503 MUST NOT loop!
       state.connectionsGetCount = 0
       state.failConnectionsGet503Count = 1
-      await page.click('[data-testid="store-subtab-connections"]')
+      await page.goto(`${baseUrl}/settings/store?tab=connections`, { waitUntil: 'networkidle' })
+      await page.waitForURL(u => u.pathname === '/settings/payment-gateways')
       await page.waitForSelector('[data-testid="store-connections-load-error"]')
       await page.waitForTimeout(350)
       assert.equal(state.connectionsGetCount, 1, 'P1-5: failed section must NOT auto-retry in a loop')
@@ -1940,13 +1945,15 @@ test('Admin Console Phase 3 R2 E2E Suite (All 3 P0 + 9 P1 + 4 P2 Regressions)', 
       }
       page.on('console', onConsole)
       try {
-        // 5a. Email-log only user MUST NOT see Contact Channels in sidebar and is DENIED on direct route!
+        // 5a. Email-log only user sees unified Settings entry, MUST NOT see Contact Channels in settings subnav and is DENIED on direct route!
         await signIn('maya@365d4u.com')
         await page.waitForSelector('[data-testid="nav-section-settings"]')
-        assert.equal(await page.locator('[data-testid="nav-settings-contact-channels"]').count(), 0)
+        await page.waitForSelector('[data-testid="nav-settings"]')
         const getsBeforeDenied = state.contactChannelsGetCount
         await page.goto(`${baseUrl}/settings/contact-channels`, { waitUntil: 'networkidle' })
         await page.waitForSelector('[data-testid="contact-channels-forbidden-card"]')
+        await page.waitForSelector('[data-testid="settings-subnav-comms"]')
+        assert.equal(await page.locator('[data-testid="settings-subnav-contact-channels"]').count(), 0)
         assert.equal(state.contactChannelsGetCount, getsBeforeDenied)
 
         // 5b. Finance-only user is also DENIED on direct route!
@@ -1954,24 +1961,26 @@ test('Admin Console Phase 3 R2 E2E Suite (All 3 P0 + 9 P1 + 4 P2 Regressions)', 
         await page.goto(`${baseUrl}/settings/contact-channels`, { waitUntil: 'networkidle' })
         await page.waitForSelector('[data-testid="contact-channels-forbidden-card"]')
 
-        // 5c. store-settings-only user sees Contact Channels in read-only mode with disabled controls!
+        // 5c. store-settings-only user navigates via Settings subnav to Contact Channels in read-only mode with disabled controls!
         await signIn('sam@365d4u.com')
         await page.goto(`${baseUrl}/settings/store`, { waitUntil: 'networkidle' })
-        await page.waitForSelector('[data-testid="store-jump-contact-live-chat"]')
-        await page.click('[data-testid="store-jump-contact-live-chat"]')
+        await page.waitForURL(u => u.pathname === '/settings/storefront')
+        await page.waitForSelector('[data-testid="settings-subnav-contact-channels"]')
+        await page.click('[data-testid="settings-subnav-contact-channels"]')
         await page.waitForURL(u => u.pathname === '/settings/contact-channels')
         await page.waitForSelector('[data-testid="contact-channels-readonly-alert"]')
         assert.equal(await page.locator('[data-testid="live-chat-enabled-switch"]').isDisabled(), true)
         assert.equal(await page.locator('[data-testid="contact-channels-save-btn"]').isDisabled(), true)
         assert.equal(await page.locator('[data-testid="sms-display-0"]').inputValue(), 'VIP Line +1 929-872-7151')
 
-        // 5d. Narrow `contact-channels-edit` user sees Settings -> Contact Channels (NOT Store & Email) and can edit & publish!
+        // 5d. Narrow `contact-channels-edit` user clicks unified Settings -> lands on Contact Channels (NOT Storefront) and can edit & publish!
         await signIn('chloe@365d4u.com')
-        await page.waitForSelector('[data-testid="nav-settings-contact-channels"]')
-        assert.equal(await page.locator('[data-testid="nav-settings-store"]').count(), 0)
-        await page.click('[data-testid="nav-settings-contact-channels"]')
+        await page.waitForSelector('[data-testid="nav-settings"]')
+        await page.click('[data-testid="nav-settings"]')
         await page.waitForURL(u => u.pathname === '/settings/contact-channels')
         await page.waitForSelector('[data-testid="contact-channels-panel"]')
+        await page.waitForSelector('[data-testid="settings-subnav-contact-channels"]')
+        assert.equal(await page.locator('[data-testid="settings-subnav-storefront"]').count(), 0)
 
         // Initial inherited state badges, propagation note, protected boundaries banner & preserved custom display
         assert.match(

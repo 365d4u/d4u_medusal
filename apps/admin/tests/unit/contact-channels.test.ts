@@ -130,8 +130,10 @@ test('Item 372 RBAC matrix: narrow contact-channels read/write permissions never
   assert.equal(storeNav.canReadContactChannels, true)
   assert.equal(storeNav.canWriteContactChannels, false)
 
-  // email-log only: DENIED both read and write even though canAccessSettingsStore is true!
-  assert.equal(resolveNavPermissions(emailLogOnly).canAccessSettingsStore, true)
+  // email-log only: can access Settings (Comms only), NOT Store Settings and NOT Contact Channels!
+  assert.equal(resolveNavPermissions(emailLogOnly).canAccessSettings, true)
+  assert.equal(resolveNavPermissions(emailLogOnly).canAccessComms, true)
+  assert.equal(resolveNavPermissions(emailLogOnly).canAccessSettingsStore, false)
   assert.equal(canReadContactChannels(emailLogOnly), false)
   assert.equal(canWriteContactChannels(emailLogOnly), false)
   assert.equal(canReadContactChannels(makeSession(emailLogOnly)), false)

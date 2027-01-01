@@ -1121,25 +1121,22 @@ test('Admin Console Subpath (NEXT_PUBLIC_BASE_PATH=/test-admin) E2E Suite & Same
         'Expected /test-admin/api/admin/staff-access/employees 200'
       )
 
-      // 3d. Store Settings jump links -> Contact Channels Hub under basePath (zero duplicate editors!)
+      // 3d. Legacy /settings/store redirects to /settings/storefront under basePath -> Settings subnav -> Contact Channels Hub
       await page.goto(`${subpathBaseUrl}/settings/store`, { waitUntil: 'networkidle' })
-      assert.equal(new URL(page.url()).pathname, `${BASE_PATH}/settings/store`)
+      await page.waitForURL(u => u.pathname === `${BASE_PATH}/settings/storefront`)
       assert.ok(
         seenApiRequests.some(r => r.pathname === `${BASE_PATH}/api/admin/store-management/website` && r.status === 200),
         `Expected ${BASE_PATH}/api/admin/store-management/website 200`
       )
       assert.equal(await page.locator('[data-testid="crisp-toggle-card"]').count(), 0)
       assert.equal(await page.locator('[data-testid="sms-rotation-editor"]').count(), 0)
-      await page.waitForSelector('[data-testid="store-jump-contact-live-chat"]')
+      assert.equal(await page.locator('[data-testid="store-contact-live-chat-jump-card"]').count(), 0)
+      await page.waitForSelector('[data-testid="settings-subnav-contact-channels"]')
       assert.equal(
-        await page.locator('[data-testid="store-jump-contact-live-chat"]').getAttribute('href'),
-        `${BASE_PATH}/settings/contact-channels#live-chat`
+        await page.locator('[data-testid="settings-subnav-contact-channels"]').getAttribute('href'),
+        `${BASE_PATH}/settings/contact-channels`
       )
-      assert.equal(
-        await page.locator('[data-testid="store-jump-contact-sms"]').getAttribute('href'),
-        `${BASE_PATH}/settings/contact-channels#sms`
-      )
-      await page.click('[data-testid="store-jump-contact-live-chat"]')
+      await page.click('[data-testid="settings-subnav-contact-channels"]')
       await page.waitForURL(u => u.pathname === `${BASE_PATH}/settings/contact-channels`)
       await page.waitForSelector('[data-testid="contact-channels-panel"]')
       assert.ok(

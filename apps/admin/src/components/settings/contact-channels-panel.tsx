@@ -578,7 +578,7 @@ export function ContactChannelsPanel() {
             </p>
           </div>
         </div>
-        {permissions.canAccessSettingsStore && (
+        {permissions.canAccessSettingsStorefront && (
           <Button
             type="button"
             size="sm"
@@ -586,8 +586,8 @@ export function ContactChannelsPanel() {
             asChild
             className="shrink-0 border-[#E5E2DC] bg-[#F7F6F3] dark:border-zinc-700 dark:bg-zinc-900"
           >
-            <Link href="/settings/store" data-testid="contact-channels-link-store">
-              {t('前往店铺设置（公告 / 直播）', 'Store Settings (Ads / Livestream)')}
+            <Link href="/settings/storefront?tab=bars" data-testid="contact-channels-link-store">
+              {t('前往官网装修（公告 / 直播）', 'Storefront (Ads / Livestream)')}
             </Link>
           </Button>
         )}

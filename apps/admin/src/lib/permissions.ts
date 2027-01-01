@@ -42,8 +42,12 @@ export interface NavPermissions {
   canManageEmail: boolean
   canManageTracking: boolean
   canAccessAnalytics: boolean
+  canAccessSettings: boolean
   canAccessSettingsStaff: boolean
   canAccessSettingsStore: boolean
+  canAccessSettingsStorefront: boolean
+  canAccessSettingsPayments: boolean
+  canAccessSettingsSync: boolean
   canReadMediaSyncLogs: boolean
   canReadContactChannels: boolean
   canWriteContactChannels: boolean
@@ -100,6 +104,23 @@ export function canReadContactChannels(input: StaffGrantOrSession): boolean {
   if (grant.super_admin === true) return true
   const pages = grant.pages || []
   return pages.includes('store-settings-edit') || pages.includes('store-settings') || pages.includes('contact-channels-edit')
+}
+
+export function canReadStorefront(input: StaffGrantOrSession): boolean {
+  const grant = extractActiveGrant(input)
+  if (!grant) return false
+  if (grant.super_admin === true) return true
+  const pages = grant.pages || []
+  return pages.includes('store-settings') || pages.includes('store-settings-edit')
+}
+
+export function canReadPaymentSettings(input: StaffGrantOrSession): boolean {
+  const grant = extractActiveGrant(input)
+  if (!grant) return false
+  if (grant.super_admin === true) return true
+  if (canAccessFinance(grant)) return true
+  const pages = grant.pages || []
+  return pages.includes('store-settings') || pages.includes('store-settings-edit')
 }
 
 export function canReadMediaSyncLogs(input: StaffGrantOrSession): boolean {
@@ -190,8 +211,12 @@ export function resolveNavPermissions(grant: StaffGrant | null | undefined): Nav
       canManageEmail: false,
       canManageTracking: false,
       canAccessAnalytics: false,
+      canAccessSettings: false,
       canAccessSettingsStaff: false,
       canAccessSettingsStore: false,
+      canAccessSettingsStorefront: false,
+      canAccessSettingsPayments: false,
+      canAccessSettingsSync: false,
       canReadMediaSyncLogs: false,
       canReadContactChannels: false,
       canWriteContactChannels: false,
@@ -230,10 +255,22 @@ export function resolveNavPermissions(grant: StaffGrant | null | undefined): Nav
   const publishProducts = superAdmin || pages.has('products-publish')
   const customers = superAdmin || pages.has('customers')
   const reviews = superAdmin || pages.has('reviews') || pages.has('product-reviews')
-  const settingsStore = finance || pages.has('email-manage') || pages.has('store-settings-edit') || pages.has('store-settings') || pages.has('email-log')
+  const writeWebsite = superAdmin || pages.has('store-settings-edit')
+  const accessComms = superAdmin || pages.has('email-log') || pages.has('email-manage')
+  const settingsStorefront = superAdmin || pages.has('store-settings') || pages.has('store-settings-edit')
+  const settingsPayments = superAdmin || finance || settingsStorefront
+  const settingsStore = settingsStorefront || settingsPayments
   const readMediaSyncLogs = canReadMediaSyncLogs(grant)
+  const settingsSync = readMediaSyncLogs || writeWebsite
   const readContactChannels = canReadContactChannels(grant)
   const writeContactChannels = superAdmin || pages.has('contact-channels-edit')
+  const accessSettings =
+    superAdmin ||
+    settingsStorefront ||
+    settingsPayments ||
+    readContactChannels ||
+    accessComms ||
+    settingsSync
 
   return {
     hasActiveGrant: true,
@@ -260,8 +297,8 @@ export function resolveNavPermissions(grant: StaffGrant | null | undefined): Nav
     canAccessCustomers: customers,
     canAccessReviews: reviews,
     canWriteNativeProducts: products,
-    canWriteWebsite: superAdmin || pages.has('store-settings-edit'),
-    canAccessComms: superAdmin || pages.has('email-log') || pages.has('email-manage'),
+    canWriteWebsite: writeWebsite,
+    canAccessComms: accessComms,
     canManageEmail: superAdmin || pages.has('email-manage'),
     canManageTracking: superAdmin || pages.has('tracking-manage'),
     canPublishProducts: publishProducts,
@@ -273,8 +310,12 @@ export function resolveNavPermissions(grant: StaffGrant | null | undefined): Nav
     canAccessFinance: finance,
     canAdminCustomOrders: adminRole,
     canAccessAnalytics: analytics,
+    canAccessSettings: accessSettings,
     canAccessSettingsStaff: superAdmin,
     canAccessSettingsStore: settingsStore,
+    canAccessSettingsStorefront: settingsStorefront,
+    canAccessSettingsPayments: settingsPayments,
+    canAccessSettingsSync: settingsSync,
     canReadMediaSyncLogs: readMediaSyncLogs,
     canReadContactChannels: readContactChannels,
     canWriteContactChannels: writeContactChannels,
@@ -291,13 +332,7 @@ export function getVisibleNavSections(grant: StaffGrant | null | undefined): Nav
   if (perms.canAccessFinance || perms.canAccessAnalytics) {
     sections.push('finance_data')
   }
-  if (
-    perms.canAccessSettingsStaff ||
-    perms.canAccessSettingsStore ||
-    perms.canReadMediaSyncLogs ||
-    perms.canAccessComms ||
-    perms.canReadContactChannels
-  ) {
+  if (perms.canAccessSettings) {
     sections.push('settings')
   }
   return sections

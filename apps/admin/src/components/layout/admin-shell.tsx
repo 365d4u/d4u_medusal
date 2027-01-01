@@ -7,12 +7,9 @@ import {
   BarChart3,
   Box,
   ChevronsUpDown,
-  FolderSync,
-  Headset,
   LayoutGrid,
   Link2,
   LogOut,
-  Mail,
   MessageSquare,
   Plus,
   ReceiptText,
@@ -24,7 +21,6 @@ import {
   ShoppingBag,
   Tag,
   Users,
-  UserCog,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useAdminI18n } from '@/lib/i18n'
@@ -89,19 +85,24 @@ function resolveBreadcrumbs(
   if (pathname.startsWith('/orders/')) return [{ label: t('产品订单', 'Product Orders'), href: '/unified-orders' }, { label: t('订单详情', 'Order Detail') }]
   if (pathname === '/order-progress' || pathname === '/progress-links')
     return [{ label: t('订单推进', 'Order Progress') }]
-  if (pathname === '/short-links') return [{ label: t('短链管理', 'Short Links') }]
-  if (pathname === '/products') return [{ label: t('日常运营', 'Operations') }, { label: t('商品与分类', 'Products') }]
+  if (pathname === '/short-links') return [{ label: t('商品与增长', 'Catalog & Growth') }, { label: t('短链管理', 'Short Links') }]
+  if (pathname === '/products') return [{ label: t('商品与增长', 'Catalog & Growth') }, { label: t('商品与分类', 'Products') }]
   if (pathname === '/customers' || pathname === '/customer-profiles')
-    return [{ label: t('日常运营', 'Operations') }, { label: t('客户', 'Customers') }]
-  if (pathname === '/reviews') return [{ label: t('日常运营', 'Operations') }, { label: t('评价与问答', 'Reviews & Q&A') }]
-  if (pathname === '/marketing/promotions') return [{ label: t('日常运营', 'Operations') }, { label: t('促销与特价', 'Promotions & Pricing') }]
+    return [{ label: t('商品与增长', 'Catalog & Growth') }, { label: t('客户', 'Customers') }]
+  if (pathname === '/reviews') return [{ label: t('商品与增长', 'Catalog & Growth') }, { label: t('评价与问答', 'Reviews & Q&A') }]
+  if (pathname === '/marketing/promotions') return [{ label: t('商品与增长', 'Catalog & Growth') }, { label: t('促销与特价', 'Promotions & Pricing') }]
   if (pathname === '/finance/reconciliation') return [{ label: t('财务与数据', 'Finance & Data') }, { label: t('收款对账与异常', 'Reconciliation') }]
   if (pathname === '/analytics/tracking') return [{ label: t('财务与数据', 'Finance & Data') }, { label: t('流量与归因', 'Traffic & Attribution') }]
-  if (pathname === '/settings/staff') return [{ label: t('系统设置', 'Settings') }, { label: t('员工与权限', 'Staff & Roles') }]
-  if (pathname === '/settings/contact-channels') return [{ label: t('系统设置', 'Settings') }, { label: t('联系渠道', 'Contact Channels') }]
-  if (pathname === '/settings/comms') return [{ label: t('系统设置', 'Settings') }, { label: t('短信与邮件中心', 'SMS & Email Center') }]
-  if (pathname === '/settings/media-sync') return [{ label: t('系统设置', 'Settings') }, { label: t('素材同步日志', 'Media Sync Logs') }]
-  if (pathname === '/settings/store') return [{ label: t('系统设置', 'Settings') }, { label: t('店铺设置', 'Store Settings') }]
+  if (pathname === '/settings') return [{ label: t('系统设置', 'Settings') }]
+  if (pathname === '/settings/storefront') return [{ label: t('系统设置', 'Settings'), href: '/settings' }, { label: t('首页与公告装修', 'Storefront & Banners') }]
+  if (pathname === '/settings/contact-channels') return [{ label: t('系统设置', 'Settings'), href: '/settings' }, { label: t('联系渠道', 'Contact Channels') }]
+  if (pathname === '/settings/comms') return [{ label: t('系统设置', 'Settings'), href: '/settings' }, { label: t('短信与邮件中心', 'SMS & Email Center') }]
+  if (pathname === '/settings/payments') return [{ label: t('系统设置', 'Settings'), href: '/settings' }, { label: t('支付方式配置', 'Payment Methods') }]
+  if (pathname === '/settings/payment-gateways') return [{ label: t('系统设置', 'Settings'), href: '/settings' }, { label: t('支付网关凭据', 'Payment Gateways') }]
+  if (pathname === '/settings/sync' || pathname === '/settings/media-sync')
+    return [{ label: t('系统设置', 'Settings'), href: '/settings' }, { label: t('数据与素材同步', 'Data & Media Sync') }]
+  if (pathname === '/settings/staff') return [{ label: t('系统设置', 'Settings'), href: '/settings' }, { label: t('员工与权限', 'Staff & Roles') }]
+  if (pathname === '/settings/store') return [{ label: t('系统设置', 'Settings'), href: '/settings' }, { label: t('店铺设置', 'Store Settings') }]
   return [{ label: t('运营台', 'Console') }]
 }
 
@@ -154,6 +155,13 @@ function AdminSidebarBody() {
   }, [permissions.roleLabelKey, t])
 
   const isOrdersSection = pathname.startsWith('/orders') || pathname.startsWith('/unified-orders')
+  const isSettingsSection = pathname === '/settings' || pathname.startsWith('/settings/')
+  const hasCatalogGrowthAccess =
+    permissions.canAccessProducts ||
+    permissions.canAccessCustomers ||
+    permissions.canAccessReviews ||
+    permissions.canAccessPromotions ||
+    permissions.canAccessShortLinks
 
   return (
     <>
@@ -193,9 +201,9 @@ function AdminSidebarBody() {
       </SidebarHeader>
 
       <SidebarContent>
-        {/* Daily Operations */}
-        <SidebarGroup>
-          <SidebarGroupLabel>{t('日常运营', 'Operations')}</SidebarGroupLabel>
+        {/* 1. Transactions & Fulfillment (4) */}
+        <SidebarGroup data-testid="nav-section-fulfillment">
+          <SidebarGroupLabel>{t('交易与履约', 'Orders & Fulfillment')}</SidebarGroupLabel>
           <SidebarMenu>
             <SidebarMenuItem>
               <SidebarMenuButton
@@ -250,78 +258,88 @@ function AdminSidebarBody() {
                 </SidebarMenuButton>
               </SidebarMenuItem>
             )}
-
-            {permissions.canAccessShortLinks && (
-              <SidebarMenuItem>
-                <SidebarMenuButton
-                  active={pathname === '/short-links'}
-                  tooltip={t('短链管理', 'Short Links')}
-                  onClick={() => navigate('/short-links')}
-                  data-testid="nav-short-links"
-                >
-                  <Link2 className="h-4 w-4 shrink-0" />
-                  {open && <span className="truncate">{t('短链管理', 'Short Links')}</span>}
-                </SidebarMenuButton>
-              </SidebarMenuItem>
-            )}
-
-            {permissions.canAccessProducts && (
-              <SidebarMenuItem>
-                <SidebarMenuButton
-                  active={pathname === '/products'}
-                  tooltip={t('商品与分类', 'Products')}
-                  onClick={() => navigate('/products')}
-                >
-                  <Box className="h-4 w-4 shrink-0" />
-                  {open && <span className="truncate">{t('商品与分类', 'Products')}</span>}
-                </SidebarMenuButton>
-              </SidebarMenuItem>
-            )}
-
-            {permissions.canAccessCustomers && (
-              <SidebarMenuItem>
-                <SidebarMenuButton
-                  active={pathname === '/customer-profiles' || pathname === '/customers'}
-                  tooltip={t('客户', 'Customers')}
-                  onClick={() => navigate('/customer-profiles')}
-                  data-testid="nav-customer-profiles"
-                >
-                  <Users className="h-4 w-4 shrink-0" />
-                  {open && <span className="truncate">{t('客户', 'Customers')}</span>}
-                </SidebarMenuButton>
-              </SidebarMenuItem>
-            )}
-
-            {permissions.canAccessReviews && (
-              <SidebarMenuItem>
-                <SidebarMenuButton
-                  active={pathname === '/reviews'}
-                  tooltip={t('评价与问答', 'Reviews & Q&A')}
-                  onClick={() => navigate('/reviews')}
-                >
-                  <MessageSquare className="h-4 w-4 shrink-0" />
-                  {open && <span className="truncate">{t('评价与问答', 'Reviews & Q&A')}</span>}
-                </SidebarMenuButton>
-              </SidebarMenuItem>
-            )}
-
-            {permissions.canAccessPromotions && (
-              <SidebarMenuItem>
-                <SidebarMenuButton
-                  active={pathname === '/marketing/promotions'}
-                  tooltip={t('促销与特价', 'Promotions & Pricing')}
-                  onClick={() => navigate('/marketing/promotions')}
-                  data-testid="nav-marketing-promotions"
-                >
-                  <Tag className="h-4 w-4 shrink-0" />
-                  {open && <span className="truncate">{t('促销与特价', 'Promotions')}</span>}
-                </SidebarMenuButton>
-              </SidebarMenuItem>
-            )}
           </SidebarMenu>
         </SidebarGroup>
 
-        {/* Finance & Data (role-gated) */}
+        {/* 2. Catalog & Growth (5) */}
+        {hasCatalogGrowthAccess && (
+          <SidebarGroup data-testid="nav-section-catalog-growth">
+            <SidebarGroupLabel>{t('商品与增长', 'Catalog & Growth')}</SidebarGroupLabel>
+            <SidebarMenu>
+              {permissions.canAccessProducts && (
+                <SidebarMenuItem>
+                  <SidebarMenuButton
+                    active={pathname === '/products'}
+                    tooltip={t('商品与分类', 'Products')}
+                    onClick={() => navigate('/products')}
+                    data-testid="nav-products"
+                  >
+                    <Box className="h-4 w-4 shrink-0" />
+                    {open && <span className="truncate">{t('商品与分类', 'Products')}</span>}
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+              )}
+
+              {permissions.canAccessCustomers && (
+                <SidebarMenuItem>
+                  <SidebarMenuButton
+                    active={pathname === '/customer-profiles' || pathname === '/customers'}
+                    tooltip={t('客户', 'Customers')}
+                    onClick={() => navigate('/customer-profiles')}
+                    data-testid="nav-customer-profiles"
+                  >
+                    <Users className="h-4 w-4 shrink-0" />
+                    {open && <span className="truncate">{t('客户', 'Customers')}</span>}
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+              )}
+
+              {permissions.canAccessReviews && (
+                <SidebarMenuItem>
+                  <SidebarMenuButton
+                    active={pathname === '/reviews'}
+                    tooltip={t('评价与问答', 'Reviews & Q&A')}
+                    onClick={() => navigate('/reviews')}
+                    data-testid="nav-reviews"
+                  >
+                    <MessageSquare className="h-4 w-4 shrink-0" />
+                    {open && <span className="truncate">{t('评价与问答', 'Reviews & Q&A')}</span>}
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+              )}
+
+              {permissions.canAccessPromotions && (
+                <SidebarMenuItem>
+                  <SidebarMenuButton
+                    active={pathname === '/marketing/promotions'}
+                    tooltip={t('促销与特价', 'Promotions & Pricing')}
+                    onClick={() => navigate('/marketing/promotions')}
+                    data-testid="nav-marketing-promotions"
+                  >
+                    <Tag className="h-4 w-4 shrink-0" />
+                    {open && <span className="truncate">{t('促销与特价', 'Promotions')}</span>}
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+              )}
+
+              {permissions.canAccessShortLinks && (
+                <SidebarMenuItem>
+                  <SidebarMenuButton
+                    active={pathname === '/short-links'}
+                    tooltip={t('短链管理', 'Short Links')}
+                    onClick={() => navigate('/short-links')}
+                    data-testid="nav-short-links"
+                  >
+                    <Link2 className="h-4 w-4 shrink-0" />
+                    {open && <span className="truncate">{t('短链管理', 'Short Links')}</span>}
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+              )}
+            </SidebarMenu>
+          </SidebarGroup>
+        )}
+
+        {/* 3. Finance & Data (2, role-gated) */}
         {(permissions.canAccessFinance || permissions.canAccessAnalytics) && (
           <SidebarGroup data-testid="nav-section-finance">
             <SidebarGroupLabel>{t('财务与数据', 'Finance & Data')}</SidebarGroupLabel>
@@ -364,6 +382,7 @@ function AdminSidebarBody() {
                     active={pathname === '/analytics/tracking'}
                     tooltip={t('流量与归因', 'Traffic & Attribution')}
                     onClick={() => navigate('/analytics/tracking')}
+                    data-testid="nav-analytics-tracking"
                   >
                     <BarChart3 className="h-4 w-4 shrink-0" />
                     {open && <span className="truncate">{t('流量与归因', 'Attribution')}</span>}
@@ -374,86 +393,22 @@ function AdminSidebarBody() {
           </SidebarGroup>
         )}
 
-        {/* Settings (role-gated) */}
-        {(permissions.canAccessSettingsStaff ||
-          permissions.canAccessSettingsStore ||
-          permissions.canReadMediaSyncLogs ||
-          permissions.canAccessComms ||
-          permissions.canReadContactChannels) && (
+        {/* 4. System (1 unified entry, role-gated) */}
+        {permissions.canAccessSettings && (
           <SidebarGroup data-testid="nav-section-settings">
-            <SidebarGroupLabel>{t('系统设置', 'Settings')}</SidebarGroupLabel>
+            <SidebarGroupLabel>{t('系统', 'System')}</SidebarGroupLabel>
             <SidebarMenu>
-              {permissions.canAccessSettingsStaff && (
-                <SidebarMenuItem>
-                  <SidebarMenuButton
-                    active={pathname === '/settings/staff'}
-                    tooltip={t('员工与权限', 'Staff & Roles')}
-                    onClick={() => navigate('/settings/staff')}
-                    data-testid="nav-settings-staff"
-                  >
-                    <UserCog className="h-4 w-4 shrink-0" />
-                    {open && <span className="truncate">{t('员工与权限', 'Staff & Roles')}</span>}
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
-              )}
-              {permissions.canReadContactChannels && (
-                <SidebarMenuItem>
-                  <SidebarMenuButton
-                    active={pathname === '/settings/contact-channels'}
-                    tooltip={t('联系渠道', 'Contact Channels')}
-                    onClick={() => navigate('/settings/contact-channels')}
-                    data-testid="nav-settings-contact-channels"
-                  >
-                    <Headset className="h-4 w-4 shrink-0" />
-                    {open && <span className="truncate">{t('联系渠道', 'Contact Channels')}</span>}
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
-              )}
-              {permissions.canAccessComms && (
-                <SidebarMenuItem>
-                  <SidebarMenuButton
-                    active={pathname === '/settings/comms'}
-                    tooltip={t('短信与邮件中心', 'SMS & Email Center')}
-                    onClick={() => navigate('/settings/comms')}
-                    data-testid="nav-settings-comms"
-                  >
-                    <Mail className="h-4 w-4 shrink-0" />
-                    {open && (
-                      <span className="truncate">{t('短信与邮件中心', 'SMS & Email Center')}</span>
-                    )}
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
-              )}
-              {permissions.canReadMediaSyncLogs && (
-                <SidebarMenuItem>
-                  <SidebarMenuButton
-                    active={pathname === '/settings/media-sync'}
-                    tooltip={t('素材同步日志', 'Media Sync Logs')}
-                    onClick={() => navigate('/settings/media-sync')}
-                    data-testid="nav-settings-media-sync"
-                  >
-                    <FolderSync className="h-4 w-4 shrink-0" />
-                    {open && (
-                      <span className="truncate">{t('素材同步日志', 'Media Sync Logs')}</span>
-                    )}
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
-              )}
-              {permissions.canAccessSettingsStore && (
-                <SidebarMenuItem>
-                  <SidebarMenuButton
-                    active={pathname === '/settings/store'}
-                    tooltip={t('店铺设置', 'Store Settings')}
-                    onClick={() => navigate('/settings/store')}
-                    data-testid="nav-settings-store"
-                  >
-                    <Settings className="h-4 w-4 shrink-0" />
-                    {open && (
-                      <span className="truncate">{t('店铺设置', 'Store Settings')}</span>
-                    )}
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
-              )}
+              <SidebarMenuItem>
+                <SidebarMenuButton
+                  active={isSettingsSection}
+                  tooltip={t('系统设置', 'Settings')}
+                  onClick={() => navigate('/settings')}
+                  data-testid="nav-settings"
+                >
+                  <Settings className="h-4 w-4 shrink-0" />
+                  {open && <span className="truncate">{t('系统设置', 'Settings')}</span>}
+                </SidebarMenuButton>
+              </SidebarMenuItem>
             </SidebarMenu>
           </SidebarGroup>
         )}

@@ -813,9 +813,10 @@ test('Item 899 Stage 2 Comms Center E2E: 3 tabs, SMS phone/host/segment checks, 
 
     await loginAs(page, baseUrl, 'manager@365d4u.com')
 
-    // Verify /settings/store no longer has duplicate email tab, and legacy bookmarks redirect to /settings/comms
+    // Verify /settings/store redirects cleanly to /settings/storefront and legacy email bookmarks redirect to /settings/comms
     await page.goto(`${baseUrl}/settings/store`, { waitUntil: 'networkidle' })
-    await page.waitForSelector('[data-testid="store-settings-page"]')
+    await page.waitForURL(url => url.pathname.endsWith('/settings/storefront'))
+    await page.waitForSelector('[data-testid="storefront-settings-page"]')
     assert.equal(await page.locator('[data-testid="store-tab-email"]').count(), 0)
     assert.equal(await page.locator('[data-testid="email-log-panel"]').count(), 0)
 
@@ -1172,7 +1173,7 @@ test('Item 899 Stage 2 Comms Center E2E: 3 tabs, SMS phone/host/segment checks, 
     await loginAs(viewerPage, baseUrl, 'viewer@365d4u.com')
     await viewerPage.goto(`${baseUrl}/`, { waitUntil: 'networkidle' })
 
-    await viewerPage.click('[data-testid="nav-settings-comms"]')
+    await viewerPage.click('[data-testid="nav-settings"]')
     await viewerPage.waitForURL(url => url.pathname.endsWith('/settings/comms'))
     await viewerPage.waitForSelector('[data-testid="comms-readonly-badge"]')
     await viewerPage.waitForSelector('[data-testid="comms-email-preview-iframe"]')
@@ -1233,7 +1234,7 @@ test('Item 899 Stage 2 Comms Center E2E: 3 tabs, SMS phone/host/segment checks, 
     const ordersPage = await ordersContext.newPage()
     await loginAs(ordersPage, baseUrl, 'orders@365d4u.com')
     await ordersPage.goto(`${baseUrl}/`, { waitUntil: 'networkidle' })
-    assert.equal(await ordersPage.locator('[data-testid="nav-settings-comms"]').count(), 0)
+    assert.equal(await ordersPage.locator('[data-testid="nav-settings"]').count(), 0)
     await ordersPage.goto(`${baseUrl}/settings/comms`, { waitUntil: 'networkidle' })
     await ordersPage.waitForSelector('[data-testid="comms-forbidden-card"]')
     assert.deepEqual(mock.captured.forbiddenOrUnexpectedStatuses, [])
