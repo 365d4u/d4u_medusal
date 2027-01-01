@@ -31,6 +31,7 @@ export function mediaHosts(env:NodeJS.ProcessEnv = process.env) {
 const items = pinItemsSchema(mediaHosts)
 type Daily = Extract<z.infer<typeof items>[number],{kind:'daily_story'}>
 const dimension = z.number().int().min(1).max(8192).nullish()
+const duration = z.number().positive().max(36000)
 const version = z.number().int().positive()
 const locks = { expected_revision:z.number().int().nonnegative().optional(),expected_live_version:version.nullish() }
 const change = z.strictObject(locks)
@@ -67,21 +68,31 @@ export function dailyMedia(file:any,hosts:Set<string>) {
     /\.(mp4|mov|webm|m4v|m3u8)$/i.test(url)
   const width = dimension.safeParse(file.width).data ?? null
   const height = dimension.safeParse(file.height).data ?? null
-  return {url,width,height,video,poster_url:highCustomPinMediaUrl(file.poster_url ?? file.thumbnail,hosts)}
+  const duration_sec = video ? duration.safeParse(file.duration_sec).data : undefined
+  return {url,width,height,video,duration_sec,poster_url:highCustomPinMediaUrl(file.poster_url ?? file.thumbnail,hosts)}
 }
 
 async function dailyLookup(db:Reader,hosts:Set<string>) {
   const records = await dailyRecords(db)
   return (row:Daily) => {
-    const file = records.get(String(row.daily_record_id))?.media[row.media_index ?? 0]
-    const media = dailyMedia(file,hosts)
-    if (!media) return null
-    const {url,video,width,height} = media
+    const files = records.get(String(row.daily_record_id))?.media
+    if (!files) return null
+    // Keep source indices intact. A newly prepended cover can shift a pinned video.
+    const media = files.map(file=>dailyMedia(file,hosts))
+    const index = row.media_index ?? 0
+    const selected = media[index]
+    const matched = media.find(item=>item?.video && item.url === row.full_video_url)
+      ?? media.find(item=>item?.video && item.url === row.cover_video_url)
+    if (!matched && !selected) return null
+    // Only the leading image auto-pairs. Other image selections stay image-only.
+    const video = matched ?? (selected?.video ? selected : index === 0 ? media.find(item=>item?.video) : null)
+    const image = video ? media.find(item=>item && !item.video) : selected
     return {
       from_daily:true as const,
-      cover_image_url:video ? null : url, cover_image_width:video ? null : width, cover_image_height:video ? null : height,
+      cover_image_url:image?.url ?? null, cover_image_width:image?.width ?? null, cover_image_height:image?.height ?? null,
       cover_video_url:null,cover_video_width:null,cover_video_height:null,
-      full_video_url:video ? url : null, full_video_width:video ? width : null, full_video_height:video ? height : null,
+      full_video_url:video?.url ?? null, full_video_width:video?.width ?? null, full_video_height:video?.height ?? null,
+      duration_sec:video ? video.duration_sec ?? row.duration_sec ?? null : null,
     }
   }
 }

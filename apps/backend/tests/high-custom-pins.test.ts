@@ -361,6 +361,54 @@ test('Daily links use live media only, honor no post and withdrawal, and expose 
   await assert.rejects(change('prepend',{items:[story]}))
 })
 
+test('Daily pins follow the saved video across cover insertion and video reordering',async t=>{
+  const {pg,publish,read,change} = await fixture(t)
+  const cover = {media_url:'https://img.3654u.top/cover.webp',width:800,height:900}
+  const original = {media_url:'https://img.3654u.top/original.mp4',width:720,height:1280,duration_sec:12}
+  const other = {media_url:'https://img.3654u.top/other.mp4',width:640,height:960,duration_sec:5}
+  const payload = (media:object[])=>JSON.stringify({items:[{record_id:'abc',fields:{'每日出货素材':media}}]})
+  await pg.query("INSERT INTO d4u_content_record VALUES ('live','feishu_daily_shipments',$1,null)",[payload([original,other])])
+  await publish('ring',[{kind:'daily_story',daily_record_id:'abc',media_index:0,from_daily:true,full_video_url:original.media_url}])
+  for (const media of [[cover,original,other],[cover,other,original]]) {
+    await pg.query('UPDATE d4u_content_record SET payload=$1',[payload(media)])
+    for (const category of ['ring',null]) {
+      const [pin] = (await read(category)).items
+      assert.equal(pin.kind,'daily_story')
+      assert.deepEqual([pin.cover_image_url,pin.cover_image_width,pin.cover_image_height,pin.cover_video_url],
+        [cover.media_url,800,900,null])
+      assert.deepEqual([pin.full_video_url,pin.full_video_width,pin.full_video_height,pin.duration_sec],
+        [original.media_url,720,1280,12])
+    }
+  }
+  await change('rollback',{version:1})
+  const [restored] = (await read()).items
+  assert.equal(restored.kind,'daily_story')
+  assert.equal(restored.full_video_url,original.media_url)
+})
+
+test('Daily validation pairs leading covers and selected videos while preserving image choices',async t=>{
+  const {pg,service} = await fixture(t)
+  const url = (file:string)=>'https://img.3654u.top/'+file
+  const records = [
+    ['cover.webp','first.mp4'],['one.webp','two.webp'],['cover.webp','first.mp4','second.mp4','photo.webp'],
+  ].map((files,i)=>({record_id:String(i),fields:{'每日出货素材':files.map(file=>({media_url:url(file)}))}}))
+  await pg.query("INSERT INTO d4u_content_record VALUES ('live','feishu_daily_shipments',$1,null)",[JSON.stringify({items:records})])
+  const ref = {kind:'daily_story',from_daily:true,media_index:0}
+  const {items} = await service.validate('ring',{items:[
+    {...ref,daily_record_id:'0'},{...ref,daily_record_id:'1'},
+    {...ref,daily_record_id:'2',media_index:2},{...ref,daily_record_id:'2',media_index:3},
+    {...ref,daily_record_id:'2',cover_video_url:url('second.mp4')},
+  ]})
+  assert.deepEqual(items.map(pin=>{
+    assert.equal(pin.kind,'daily_story')
+    return [pin.cover_image_url,pin.cover_video_url,pin.full_video_url]
+  }),[
+    [url('cover.webp'),null,url('first.mp4')],[url('one.webp'),null,null],
+    [url('cover.webp'),null,url('second.mp4')],[url('photo.webp'),null,null],
+    [url('cover.webp'),null,url('second.mp4')],
+  ])
+})
+
 const manualStory = (title:string)=>({kind:'daily_story',pin_id:title,title,cover_video_url:story.cover_video_url})
 
 test('Store reads ten placements once, then manual first and nine children in fixed round-robin order',async t=>{
