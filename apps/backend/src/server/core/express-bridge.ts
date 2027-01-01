@@ -1,5 +1,6 @@
 import { STATUS_CODES, type ServerResponse } from 'node:http'
 import type { FastifyReply, FastifyRequest } from 'fastify'
+import type { PublishableKeyContext } from './publishable-key'
 import type { StaffGrant } from '../../lib/staff-access'
 
 export interface ExpressCookieOptions {
@@ -19,6 +20,8 @@ export interface ExpressBridgeRequest {
   readonly protocol: 'http' | 'https'
   readonly secure: boolean
   readonly headers: FastifyRequest['headers']
+  readonly publishable_key_context?: PublishableKeyContext
+  readonly ip: string
   readonly socket: FastifyRequest['raw']['socket']
   readonly query: Record<string, unknown>
   readonly params: Record<string, unknown>
@@ -219,6 +222,12 @@ export function getExpressRequest(request: FastifyRequest): ExpressBridgeRequest
     },
     get headers() {
       return request.headers
+    },
+    get publishable_key_context() {
+      return request.publishableKeyContext
+    },
+    get ip() {
+      return request.ip
     },
     get socket() {
       return request.raw.socket

@@ -2,8 +2,12 @@ import type { FastifyInstance, FastifyReply } from 'fastify'
 import { z } from 'zod'
 import { createPgSnapshotReader, runPgTransaction } from '../../db/pg-reader'
 import { sharedPool } from '../../db/pool'
+import { resolveOrEnsureCustomerPg } from '../../lib/auth/pg-customer-master'
+import { denyTransition, FlowTransitionError, requireProgressPayment } from '../../lib/flow-transition-guards'
 import {
+  issueProgressLink,
   listProgressLinks,
+  progressInput,
   revokeProgressLink,
   searchProgressCustomers,
 } from '../../modules/customer-account/order-progress'
@@ -18,7 +22,7 @@ import {
   ContractValidationError,
   orderProgressFocusStages,
 } from '../../shared/contracts'
-import { getExpressRequest } from '../core/express-bridge'
+import { createExpressResponse, getExpressRequest } from '../core/express-bridge'
 
 const linkFiltersSchema = z.object({
   customer_no: z
@@ -58,12 +62,50 @@ function sendCustomizationError(reply: FastifyReply, error: unknown) {
   })
 }
 
-/**
- * Pure PG Admin order-progress routes (6 endpoints).
- * Note: POST /admin/order-progress and POST /admin/order-progress-links stay on Express
- * in Step 4A and are queued for Fastify migration in Step 4B.
- */
+function hasPositiveAmount(item: unknown) {
+  const fields = item as { amount_cents?: unknown; next_amount_cents?: unknown }
+  return [fields?.amount_cents, fields?.next_amount_cents].some(
+    value => (typeof value === 'number' || typeof value === 'string') && Number(value) > 0,
+  )
+}
+
 export async function registerAdminOrderProgressRoutes(app: FastifyInstance): Promise<void> {
+  // The parent Admin plugin has already verified IAM and the grant for this exact URL.
+  for (const path of ['/admin/order-progress', '/admin/order-progress-links']) {
+    app.post(path, { bodyLimit: 16 * 1024 }, async (request, reply) => {
+      reply.header('cache-control', 'private, no-store')
+      const req = getExpressRequest(request)
+      try {
+        const actor = req.auth_context
+        if (actor?.actor_type !== 'user' || !actor.actor_id) {
+          throw new CustomizationError(401, 'UNAUTHORIZED', 'Sign-in required')
+        }
+        const body = request.body ?? {}
+        if (typeof body !== 'object' || Array.isArray(body)) {
+          throw new CustomizationError(400, 'INVALID_BODY', 'Expected a JSON object')
+        }
+        const parsed = progressInput.safeParse({ ...body, created_by: actor.actor_id })
+        if (!parsed.success) {
+          // Conflicting aliases and out-of-schema amounts must still hit the policy guard.
+          const { items } = body as { items?: unknown }
+          if (hasPositiveAmount(body) || (Array.isArray(items) && items.some(hasPositiveAmount))) {
+            requireProgressPayment()
+          }
+          throw new CustomizationError(400, 'INVALID_REQUEST', 'Select 1–20 products and valid milestone terms')
+        }
+        const db = sharedPool()
+        const link = await issueProgressLink(db, parsed.data,
+          input => resolveOrEnsureCustomerPg(db, input), runPgTransaction)
+        return reply.code(201).send(link)
+      } catch (error) {
+        if (error instanceof FlowTransitionError) {
+          return void denyTransition(req, createExpressResponse(reply) as any, error.reason)
+        }
+        return sendCustomizationError(reply, error)
+      }
+    })
+  }
+
   // 1. GET /admin/order-progress-links
   app.get('/admin/order-progress-links', async (request, reply) => {
     reply.header('cache-control', 'private, no-store')

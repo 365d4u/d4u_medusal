@@ -35,16 +35,10 @@ export const STEP2A_FASTIFY_ROUTES: readonly FastifyRouteEntry[] = [
 
 /**
  * Step 2B-1 pure PG domain routes (63 path entries / 71 method+path endpoints).
- * Remaining Express routes queued for Step 4B / Step 3-5 migration:
- * - GET /auth/staff/iam/callback (unlocked in Step 4A, queued for Step 4B)
- * - POST /internal/order-progress-links (unlocked in Step 4A, queued for Step 4B)
- * - POST /admin/order-progress & POST /admin/order-progress-links (unlocked in Step 4A, queued for Step 4B)
- * - POST /store/track/confirm (product + query graph dependency via issueFlowCard)
- * - POST /store/review-media-upload/{prepare,complete} & POST /store/review-video-upload
- *   (unlocked in Step 4A, queued for Fastify customer bearer auth in Step 4B)
+ * POST /store/track/confirm remains on Express (product + query graph dependency).
  */
 export const STEP2B1_FASTIFY_ROUTES: readonly FastifyRouteEntry[] = [
-  // Auth: /auth/staff/iam/* (7 entries / 7 endpoints; callback stays in Express)
+  // Auth: /auth/staff/iam/* (7 entries / 7 endpoints; callback added in Step 4B)
   { pattern: '/auth/staff/iam/config', methods: ['GET'], corsScope: 'auth' },
   { pattern: '/auth/staff/iam/start', methods: ['GET'], corsScope: 'auth' },
   { pattern: '/auth/staff/iam/logout', methods: ['POST'], corsScope: 'auth' },
@@ -122,7 +116,7 @@ export const STEP2B1_FASTIFY_ROUTES: readonly FastifyRouteEntry[] = [
   { pattern: '/admin/r2-media-upload/complete', methods: ['POST'], corsScope: 'admin' },
   { pattern: '/admin/r2-video-upload', methods: ['POST'], corsScope: 'admin' },
 
-  // Store: /store/track/resolve (1 entry / 1 endpoint; confirm & review-*-upload stay in Express)
+  // Store: /store/track/resolve (1 entry / 1 endpoint; confirm stays in Express)
   { pattern: '/store/track/resolve', methods: ['POST'], corsScope: 'store' },
 ] as const
 
@@ -142,7 +136,6 @@ export const STEP2B1_FASTIFY_ROUTES: readonly FastifyRouteEntry[] = [
  * - POST /admin/tracking/dispatch & POST /admin/tracking/events/:id/replay (dispatcher(req.scope) -> Query graph & invoiceOrderSnapshot)
  * - GET /admin/tracking/feeds/{status,audit,sample} & POST /admin/tracking/feeds/refresh (feeds -> storefrontChannel & catalogVariantBatch)
  * - POST /store/tracking/attribution (req.scope.resolve('query').graph + validateCartBearer customer auth)
- * - POST /store/tracking/events (validateCartBearer Medusa customer auth + accounts(req.scope))
  * - POST /admin/catalog-cli/landing/{validate,preview} & POST /admin/catalog-cli/landing/:id/refresh (landingContext -> storefrontChannel/storefrontCatalog)
  * - POST /admin/catalog-cli/tracking/events/:id/replay & /admin/catalog-cli/tracking/feeds/{status,audit,sample,refresh} (same req.scope deps as /admin/tracking)
  * - All excluded Medusa commerce/pay/category catalog-cli subdomains (products, catalog, categories, pay, media, taxonomy, storefront, whoami)
@@ -211,7 +204,7 @@ export const STEP2B2_FASTIFY_ROUTES: readonly FastifyRouteEntry[] = [
   { pattern: '/admin/tracking/rules/rollback', methods: ['POST'], corsScope: 'admin' },
   { pattern: '/admin/tracking/inquiry-summary', methods: ['GET'], corsScope: 'admin' },
 
-  // Store: /store/tracking/behavior (1 entry / 1 endpoint; attribution & events stay in Express)
+  // Store: /store/tracking/behavior (1 entry / 1 endpoint; attribution stays in Express)
   { pattern: '/store/tracking/behavior', methods: ['POST'], corsScope: 'store' },
 
   // Webhooks: /webhooks/tracking/crm-inquiry (1 entry / 1 endpoint)
@@ -289,9 +282,55 @@ export const STEP2B2_FASTIFY_ROUTES: readonly FastifyRouteEntry[] = [
   { pattern: '/admin/catalog-cli/tracking/schema', methods: ['GET'], corsScope: 'admin' },
 ] as const
 
+/** Step 4B adds 40 entries / 44 endpoints. Payment requests remain on Express. */
+export const STEP4B_FASTIFY_ROUTES: readonly FastifyRouteEntry[] = [
+  { pattern: '/store/account/profile', methods: ['GET', 'PATCH'], corsScope: 'store' },
+  { pattern: '/store/account/password', methods: ['POST'], corsScope: 'store' },
+  { pattern: '/store/account/password/otp', methods: ['POST'], corsScope: 'store' },
+  { pattern: '/store/account/addresses', methods: ['GET', 'POST'], corsScope: 'store' },
+  { pattern: '/store/account/addresses/:addressId', methods: ['PATCH', 'DELETE'], corsScope: 'store' },
+  { pattern: '/store/account/auth/otp/request', methods: ['POST'], corsScope: 'store' },
+  { pattern: '/store/account/auth/otp/verify', methods: ['POST'], corsScope: 'store' },
+  { pattern: '/store/account/auth/password/login', methods: ['POST'], corsScope: 'store' },
+  { pattern: '/store/account/auth/password/reset', methods: ['POST'], corsScope: 'store' },
+  { pattern: '/store/account/auth/google/challenge', methods: ['POST'], corsScope: 'store' },
+  { pattern: '/store/account/auth/google', methods: ['POST'], corsScope: 'store' },
+  { pattern: '/store/account/auth/refresh', methods: ['POST'], corsScope: 'store' },
+  { pattern: '/store/account/auth/logout', methods: ['POST'], corsScope: 'store' },
+  { pattern: '/store/account/orders', methods: ['GET'], corsScope: 'store' },
+  { pattern: '/store/account/orders/unified', methods: ['GET'], corsScope: 'store' },
+  { pattern: '/store/account/orders/unified/:id', methods: ['GET'], corsScope: 'store' },
+  { pattern: '/store/account/orders/studio', methods: ['GET'], corsScope: 'store' },
+  { pattern: '/store/account/orders/studio/detail', methods: ['GET'], corsScope: 'store' },
+  { pattern: '/store/account/studio-orders/:orderNo', methods: ['GET'], corsScope: 'store' },
+  { pattern: '/store/account/products', methods: ['GET'], corsScope: 'store' },
+  { pattern: '/store/account/products/detail', methods: ['GET'], corsScope: 'store' },
+  { pattern: '/store/account/products/:orderNo', methods: ['GET'], corsScope: 'store' },
+  { pattern: '/store/account/chat-history', methods: ['GET'], corsScope: 'store' },
+  { pattern: '/store/account/chat-history/media', methods: ['GET'], corsScope: 'store' },
+  { pattern: '/store/account/chat-session', methods: ['POST'], corsScope: 'store' },
+  { pattern: '/store/account/chat-notice/:token', methods: ['GET'], corsScope: 'store' },
+  { pattern: '/store/account/chat-notice/:token/guest-session', methods: ['POST'], corsScope: 'store' },
+  { pattern: '/store/account/chat-notice/otp/request', methods: ['POST'], corsScope: 'store' },
+  { pattern: '/store/account/chat-notice/otp/verify', methods: ['POST'], corsScope: 'store' },
+
+  { pattern: '/store/customers/me/legacy-orders', methods: ['GET'], corsScope: 'store' },
+  { pattern: '/store/customers/me/wishlist', methods: ['GET', 'POST'], corsScope: 'store' },
+  { pattern: '/store/customers/me/wishlist/merge-guest', methods: ['POST'], corsScope: 'store' },
+  { pattern: '/store/review-media-upload/prepare', methods: ['POST'], corsScope: 'store' },
+  { pattern: '/store/review-media-upload/complete', methods: ['POST'], corsScope: 'store' },
+  { pattern: '/store/review-video-upload', methods: ['POST'], corsScope: 'store' },
+  { pattern: '/store/tracking/events', methods: ['POST'], corsScope: 'store' },
+
+  { pattern: '/auth/staff/iam/callback', methods: ['GET'], corsScope: 'auth' },
+  { pattern: '/admin/order-progress', methods: ['POST'], corsScope: 'admin' },
+  { pattern: '/admin/order-progress-links', methods: ['POST'], corsScope: 'admin' },
+  { pattern: '/internal/order-progress-links', methods: ['POST'] },
+] as const
+
 /**
  * Complete deterministic manifest of all routes owned by the Fastify coprocess
- * (Step 2A + Step 2B-1 + Step 2B-2). Only requests matching an entry here (and matching an
+ * (Step 2A + Step 2B-1 + Step 2B-2 + Step 4B). Only requests matching an entry here (and matching an
  * allowed method or CORS preflight for an allowed method) are dispatched to Fastify;
  * every other request passes untouched to Medusa's Express stack.
  */
@@ -299,6 +338,7 @@ export const FASTIFY_COPROCESS_ROUTES: readonly FastifyRouteEntry[] = [
   ...STEP2A_FASTIFY_ROUTES,
   ...STEP2B1_FASTIFY_ROUTES,
   ...STEP2B2_FASTIFY_ROUTES,
+  ...STEP4B_FASTIFY_ROUTES,
 ] as const
 
 interface CompiledRoute {

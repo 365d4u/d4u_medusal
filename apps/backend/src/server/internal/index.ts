@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from 'node:crypto'
 import type { FastifyInstance } from 'fastify'
 import { runPgTransaction } from '../../db/pg-reader'
 import { sharedPool } from '../../db/pool'
+import { resolveOrEnsureCustomerPg } from '../../lib/auth/pg-customer-master'
 import { progressAccess, progressError } from '../../lib/order-progress-http'
 import {
   exchangePreviewCode,
@@ -11,7 +12,7 @@ import {
 } from '../../lib/storefront-preview'
 import { syncCroperMedia } from '../../modules/customer-account/croper-stage-media-import'
 import { accountDatabase } from '../../modules/customer-account/database'
-import { revokeProgressLink } from '../../modules/customer-account/order-progress'
+import { internalProgressInput, issueProgressLink, revokeProgressLink } from '../../modules/customer-account/order-progress'
 import type { CustomizationRuntime } from '../../modules/customization/store'
 import { receiveRevocation } from '../../modules/staff-iam/http'
 import {
@@ -47,10 +48,7 @@ function rejectCompressedBody(encoding: string | string[] | undefined): boolean 
  * - /api/internal/iam/session-revoked (raw Buffer HMAC verification)
  * - /api/internal/storefront-preview/* (11 routes behind guardPreview)
  * - /internal/croper/stage-media/sync (machine token auth, 512 KiB JSON)
- * - /internal/order-progress-links/:id/revoke (machine token auth, pure PG tx)
- *
- * Note: POST /internal/order-progress-links remains on Express in Step 4A
- * (customer provisioning unlocked to pure PG) and is queued for Step 4B.
+ * - /internal/order-progress-links and /:id/revoke (machine token auth)
  */
 export async function registerInternalRoutes(
   app: FastifyInstance,
@@ -186,6 +184,23 @@ export async function registerInternalRoutes(
         }
       },
     )
+  })
+
+  app.post('/internal/order-progress-links', { bodyLimit: 16 * 1024 }, async (request, reply) => {
+    const req = getExpressRequest(request)
+    const res = createExpressResponse(reply)
+    if (!progressAccess(req as any, res as any)) return
+    const parsed = internalProgressInput.safeParse(request.body)
+    if (!req.is('application/json') || Object.keys(req.query).length || !parsed.success) {
+      return reply.code(400).send({ code: 'INVALID_REQUEST' })
+    }
+    try {
+      const db = sharedPool()
+      const link = await issueProgressLink(db, parsed.data, input => resolveOrEnsureCustomerPg(db, input))
+      return reply.code(201).send(link)
+    } catch (error) {
+      progressError(res as any, error)
+    }
   })
 
   // 4. POST /internal/order-progress-links/:id/revoke (2 KiB JSON, machine secret token, pure PG tx)

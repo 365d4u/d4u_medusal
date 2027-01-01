@@ -55,7 +55,7 @@ async function shorten(input: {ttl_days:number;created_by:string}, id: string, t
 
 export async function issueProgressLink(db:Connection,raw:unknown,
   ensure?:CustomizationRuntime['acl']['resolveOrEnsureCustomer'],
-  transaction?:CustomizationRuntime['transaction'],deferNotification=false):Promise<AdminOrderProgressCreateResponse & { deferredShortLink?: boolean }> {
+  transaction?:<T>(run:(tx:Connection)=>Promise<T>)=>Promise<T>,deferNotification=false):Promise<AdminOrderProgressCreateResponse & { deferredShortLink?: boolean }> {
   const parsed = internalProgressInput.safeParse(raw)
   if (!parsed.success) fail(400,'INVALID_REQUEST','Select 1–20 orders with valid stages and amounts')
   const input = parsed.data

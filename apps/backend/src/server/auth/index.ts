@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify'
 import { logoutCli, pollCli, startCli } from '../../modules/staff-iam/cli'
 import {
+  callback,
   endpoint,
   exchangeConsoleHandoff,
   logout,
@@ -17,8 +18,6 @@ const cliLogoutHandler = endpoint(logoutCli)
 
 /**
  * Isolated Auth namespace for pure PG Staff IAM endpoints.
- * Note: GET /auth/staff/iam/callback remains on Express in Step 4A (unlocked via pure PG
- * user master) and is queued for Fastify migration in Step 4B.
  */
 export async function registerAuthRoutes(
   app: FastifyInstance,
@@ -31,6 +30,8 @@ export async function registerAuthRoutes(
   app.get('/auth/staff/iam/start', async (request, reply) => {
     await runExpressHandler(start, request, reply)
   })
+
+  app.get('/auth/staff/iam/callback', (request, reply) => runExpressHandler(callback, request, reply))
 
   app.post('/auth/staff/iam/logout', async (request, reply) => {
     await runExpressHandler(logout, request, reply)

@@ -669,11 +669,9 @@ test('Step 2B-1 static architecture guards: 0 @medusajs/* in server/**, namespac
     /^\/webhooks\/oceanpayment/,
     /^\/webhooks\/woo-legacy/,
     /^\/hooks\/payment/,
-    /^\/auth\/staff\/iam\/callback$/,
     /^\/store\/track\/confirm$/,
-    /^\/store\/review-media-upload/,
-    /^\/store\/review-video-upload$/,
-    /^\/admin\/order-progress$/,
+    /^\/store\/account\/orders\/payment-requests$/,
+    /^\/store\/customers\/me\/active-cart$/,
   ]
   for (const entry of FASTIFY_COPROCESS_ROUTES) {
     for (const pattern of forbiddenPatterns) {
@@ -684,19 +682,10 @@ test('Step 2B-1 static architecture guards: 0 @medusajs/* in server/**, namespac
       )
     }
   }
-  // Also verify POST /internal/order-progress-links and POST /admin/order-progress-links stay on Express.
-  assert.equal(
-    FASTIFY_COPROCESS_ROUTES.some(
-      r => r.pattern === '/internal/order-progress-links' && r.methods.includes('POST'),
-    ),
-    false,
-  )
-  assert.equal(
-    FASTIFY_COPROCESS_ROUTES.some(
-      r => r.pattern === '/admin/order-progress-links' && r.methods.includes('POST'),
-    ),
-    false,
-  )
+  // Step 4B adds both issuers while the original GET remains in Step 2B-1.
+  for (const path of ['/internal/order-progress-links', '/admin/order-progress', '/admin/order-progress-links']) {
+    assert.ok(FASTIFY_COPROCESS_ROUTES.some(r => r.pattern === path && r.methods.includes('POST')))
+  }
 
   // Every migrated Step 2B-1 route must still have its Express src/api/**/route.ts fallback intact.
   const toFallbackRouteFile = (pattern: string) => {
@@ -1075,10 +1064,10 @@ test('real http.Server Step 2B-1 coprocess: all migrated namespaces, rawBody HMA
     assert.equal(crmAuth.status, 403)
     assert.equal((await crmAuth.json() as any).code, 'CRM_SCOPE_FORBIDDEN')
 
-    // GET /auth/staff/iam/callback stays on Express (Modules.USER dependency)
-    const callbackRes = await fetch(`${base}/auth/staff/iam/callback?state=s1&code=c1`)
-    assert.equal(callbackRes.status, 200)
-    assert.equal((await callbackRes.json() as any).handled_by, 'express')
+    // Missing transaction cookie is rejected by the Step 4B callback.
+    const callbackRes = await fetch(`${base}/auth/staff/iam/callback?state=s1&code=c1`, { redirect: 'manual' })
+    assert.equal(callbackRes.status, 302)
+    assert.match(callbackRes.headers.get('location')!, /iam_error=invalid_state$/)
   }
 
   // --- 2. Internal: /api/internal/iam/session-revoked (rawBody Buffer HMAC) ---
@@ -1276,14 +1265,13 @@ test('real http.Server Step 2B-1 coprocess: all migrated namespaces, rawBody HMA
     assert.equal(revokeBody.id, 'opl_internal_1')
     assert.equal(revokeBody.short_link_revoked, false)
 
-    // POST /internal/order-progress-links stays on Express (Modules.CUSTOMER dependency)
-    const issuePassthrough = await fetch(`${base}/internal/order-progress-links`, {
+    const issueUnauth = await fetch(`${base}/internal/order-progress-links`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: '{}',
     })
-    assert.equal(issuePassthrough.status, 200)
-    assert.equal((await issuePassthrough.json() as any).handled_by, 'express')
+    assert.equal(issueUnauth.status, 401)
+    assert.deepEqual(await issueUnauth.json(), { code: 'UNAUTHORIZED' })
   }
 
   // --- 5. Webhooks: /webhooks/comms/crm-status & /webhooks/comms/telnyx (rawBody HMAC + Ed25519) ---
@@ -1470,7 +1458,7 @@ test('real http.Server Step 2B-1 coprocess: all migrated namespaces, rawBody HMA
     assert.equal(searchBody.customers[0].id, 'cus_2b1_1')
   }
 
-  // --- 9. Admin: /admin/order-progress* (pure PG routes vs Express passthrough writes) ---
+  // --- 9. Admin: /admin/order-progress* (pure PG reads and writes) ---
   {
     assert.equal((await fetch(`${base}/admin/order-progress-links`)).status, 401)
     assert.equal(
@@ -1508,20 +1496,20 @@ test('real http.Server Step 2B-1 coprocess: all migrated namespaces, rawBody HMA
     assert.equal(revokeAdminRes.status, 200)
     assert.equal((await revokeAdminRes.json() as any).id, 'opl_admin_1')
 
-    // POST /admin/order-progress and POST /admin/order-progress-links pass through to Express!
+    // Both Step 4B writes inherit Admin IAM.
     const postProgress = await fetch(`${base}/admin/order-progress`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: '{}',
     })
-    assert.equal((await postProgress.json() as any).handled_by, 'express')
+    assert.equal(postProgress.status, 401)
 
     const postLinks = await fetch(`${base}/admin/order-progress-links`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: '{}',
     })
-    assert.equal((await postLinks.json() as any).handled_by, 'express')
+    assert.equal(postLinks.status, 401)
   }
 
   // --- 10. Admin: /admin/r2-media-upload/* & /admin/r2-video-upload ---
@@ -1570,7 +1558,7 @@ test('real http.Server Step 2B-1 coprocess: all migrated namespaces, rawBody HMA
     assert.equal(bigMedia.status, 413)
   }
 
-  // --- 11. Store: /store/track/resolve (migrated) & Express passthrough for confirm + review-*-upload ---
+  // --- 11. Store: /store/track/resolve (migrated) & review uploads and Express passthrough for confirm ---
   {
     const noKey = await fetch(`${base}/store/track/resolve`, {
       method: 'POST',
@@ -1620,7 +1608,7 @@ test('real http.Server Step 2B-1 coprocess: all migrated namespaces, rawBody HMA
     assert.equal(resolveMissing.status, 404)
     assert.deepEqual(await resolveMissing.json(), { status: 'not_found' })
 
-    // Retained Express routes (confirm + review-*-upload) pass through untouched
+    // Only confirm is still handled by Express.
     for (const path of [
       '/store/track/confirm',
       '/store/review-media-upload/prepare',
@@ -1635,8 +1623,13 @@ test('real http.Server Step 2B-1 coprocess: all migrated namespaces, rawBody HMA
         },
         body: '{}',
       })
-      assert.equal(res.status, 200)
-      assert.equal((await res.json() as any).handled_by, 'express', `Expected Express passthrough for ${path}`)
+      if (path === '/store/track/confirm') {
+        assert.equal(res.status, 200)
+        assert.equal((await res.json() as any).handled_by, 'express')
+      } else {
+        assert.equal(res.status, 401)
+        assert.deepEqual(await res.json(), { message: 'Unauthorized' })
+      }
     }
   }
 

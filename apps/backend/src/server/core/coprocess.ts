@@ -143,7 +143,7 @@ export function createFastifyCoprocess(options: FastifyCoprocessOptions = {}): F
 export interface InstallFastifyCoprocessOptions extends FastifyCoprocessOptions {
   /**
    * When true (default for Medusa startup via instrumentation.ts), intercepts the
-   * next `http.createServer(listener)` call made by `@medusajs/medusa/dist/commands/start.js`
+   * next `http.createServer(listener)` call made by the Medusa startup command
    * and immediately restores `http.createServer`.
    */
   once?: boolean

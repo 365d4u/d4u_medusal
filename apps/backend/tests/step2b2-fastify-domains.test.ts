@@ -748,7 +748,7 @@ test('Step 2B-2 static architecture guards, manifest precision, fallback files, 
     }
   }
 
-  // Verify exact counts (Step 2A + 2B-1 + 2B-2).
+  // Verify Step 2 counts and the cumulative manifest including Step 4B.
   const countEndpoints = (entries: readonly { methods: readonly string[] }[]) =>
     entries.reduce((sum, e) => sum + e.methods.length, 0)
   assert.equal(STEP2A_FASTIFY_ROUTES.length, 13)
@@ -757,8 +757,8 @@ test('Step 2B-2 static architecture guards, manifest precision, fallback files, 
   assert.equal(countEndpoints(STEP2B1_FASTIFY_ROUTES), 71)
   assert.equal(STEP2B2_FASTIFY_ROUTES.length, 113)
   assert.equal(countEndpoints(STEP2B2_FASTIFY_ROUTES), 122)
-  assert.equal(FASTIFY_COPROCESS_ROUTES.length, 189)
-  assert.equal(countEndpoints(FASTIFY_COPROCESS_ROUTES), 208)
+  assert.equal(FASTIFY_COPROCESS_ROUTES.length, 229)
+  assert.equal(countEndpoints(FASTIFY_COPROCESS_ROUTES), 252)
 
   // Every migrated Step 2B-2 route must retain its Express src/api/**/route.ts fallback intact.
   const toFallbackRouteFile = (pattern: string) => {
@@ -790,7 +790,6 @@ test('Step 2B-2 static architecture guards, manifest precision, fallback files, 
     ['GET', '/admin/tracking/feeds/sample'],
     ['POST', '/admin/tracking/feeds/refresh'],
     ['POST', '/store/tracking/attribution'],
-    ['POST', '/store/tracking/events'],
     ['POST', '/admin/catalog-cli/landing/validate'],
     ['POST', '/admin/catalog-cli/landing/preview'],
     ['POST', '/admin/catalog-cli/landing/ld_123/refresh'],
@@ -1402,7 +1401,7 @@ test('real http.Server Step 2B-2 coprocess: unified-orders, order-media, marketi
     assert.equal(stBehLimited.headers.get('retry-after'), '42')
     assert.equal(((await stBehLimited.json()) as any).code, 'RATE_LIMITED')
 
-    // Store tracking req.scope/customer-auth routes stay on Express
+    // Attribution stays on Express. Events now require a Store publishable key.
     const stAttr = await fetch(`${base}/store/tracking/attribution`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -1414,7 +1413,8 @@ test('real http.Server Step 2B-2 coprocess: unified-orders, order-media, marketi
       headers: { 'content-type': 'application/json' },
       body: '{}',
     })
-    assert.equal(((await stEvt.json()) as any).handled_by, 'express')
+    assert.equal(stEvt.status, 400)
+    assert.equal(((await stEvt.json()) as any).type, 'not_allowed')
 
     // Webhook: POST /webhooks/tracking/crm-inquiry (HMAC-SHA256 over rawBody)
     const ts = String(Math.floor(Date.now() / 1000))

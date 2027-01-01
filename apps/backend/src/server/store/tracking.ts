@@ -1,9 +1,10 @@
-import type { FastifyInstance } from 'fastify'
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { sharedPool } from '../../db/pool'
 import { storeBehavior } from '../../lib/tracking/behavior-http'
 import { channelRows, storeConfig } from '../../lib/tracking/channels'
 import { publishedRules } from '../../lib/tracking/rules'
-import { limitTrackingIp } from '../../lib/tracking/store-http'
+import { limitTrackingIp, storeEvent } from '../../lib/tracking/store-http'
+import { optionalCustomerBearer } from '../core/customer-auth'
 import {
   createExpressResponse,
   getExpressRequest,
@@ -23,16 +24,33 @@ const STORE_TRACKING_BODY_LIMIT = 32 * 1024
  *
  * - GET /store/tracking/config (Step 2A; public SWR Cache-Control)
  * - POST /store/tracking/behavior (Step 2B-2; 32 KiB JSON, IP rate-limit, privateStoreHeaders)
- *
+ * - POST /store/tracking/events (Step 4B; optional customer Bearer)
  * Routes staying on Express:
  * - POST /store/tracking/attribution (`req.scope.resolve('query').graph` + `validateCartBearer` customer auth)
- * - POST /store/tracking/events (`validateCartBearer` Medusa customer auth + `accounts(req.scope)`)
  */
 export async function registerStoreTrackingRoutes(
   app: FastifyInstance,
   options: StoreTrackingRoutesOptions = {},
 ): Promise<void> {
   const checkTrackingRateLimit = options.trackingRateLimiter ?? limitTrackingIp
+
+  async function limitTracking(request: FastifyRequest, reply: FastifyReply) {
+    const shouldContinue = await runExpressMiddleware(
+      checkTrackingRateLimit, getExpressRequest(request), createExpressResponse(reply),
+    )
+    if (!shouldContinue || reply.sent) return reply
+  }
+
+  async function privateStoreHeaders(_request: FastifyRequest, reply: FastifyReply) {
+    reply.header('cache-control', 'no-store')
+    reply.header('referrer-policy', 'no-referrer')
+  }
+
+  app.post('/store/tracking/events', {
+    bodyLimit: STORE_TRACKING_BODY_LIMIT,
+    preParsing: privateStoreHeaders,
+    preHandler: [limitTracking, optionalCustomerBearer],
+  }, (request, reply) => runExpressHandler(storeEvent, request, reply))
 
   // 1. GET /store/tracking/config (pure PG with public SWR Cache-Control)
   app.get('/store/tracking/config', async (_request, reply) => {
@@ -70,23 +88,8 @@ export async function registerStoreTrackingRoutes(
       '/store/tracking/behavior',
       {
         bodyLimit: STORE_TRACKING_BODY_LIMIT,
-        preParsing: async (_request, reply) => {
-          reply.header('cache-control', 'no-store')
-          reply.header('referrer-policy', 'no-referrer')
-        },
-        preHandler: async (request, reply) => {
-          reply.header('cache-control', 'no-store')
-          reply.header('referrer-policy', 'no-referrer')
-          const expressReq = getExpressRequest(request)
-          const expressRes = createExpressResponse(reply)
-          expressReq.body = request.body
-          const shouldContinue = await runExpressMiddleware(
-            checkTrackingRateLimit,
-            expressReq,
-            expressRes,
-          )
-          if (!shouldContinue || reply.sent) return reply
-        },
+        preParsing: privateStoreHeaders,
+        preHandler: limitTracking,
       },
       async (request, reply) => {
         await runExpressHandler(storeBehavior, request, reply)

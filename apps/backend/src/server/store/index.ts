@@ -47,6 +47,9 @@ import {
   type PublishableKeyContext,
   type PublishableKeyQueryRunner,
 } from '../core/publishable-key'
+import { registerAccountRoutes } from './account'
+import { registerCustomerRoutes } from './customers'
+import { registerReviewUploadRoutes } from './review-uploads'
 import { registerStoreTrackingRoutes } from './tracking'
 
 declare module 'fastify' {
@@ -119,6 +122,8 @@ export async function registerStoreRoutes(
     }
     request.publishableKeyContext = check.context
 
+    // The Express protectCustomOrderFields matcher excludes the account namespace.
+    if (request.routeOptions.url?.startsWith('/store/account/')) return
     const query = (request.query ?? {}) as Record<string, unknown>
     const fields = query.fields
     if (
@@ -261,7 +266,11 @@ export async function registerStoreRoutes(
       : reply.code(404).send({ code: 'CATALOG_CONTEXT_NOT_FOUND' })
   })
 
-  // 6. /store/tracking/* pure PG routes (GET config + POST behavior)
+  await app.register(registerAccountRoutes)
+  await app.register(registerCustomerRoutes)
+  await app.register(registerReviewUploadRoutes)
+
+  // 6. /store/tracking/* pure PG routes (GET config + POST behavior and events)
   await registerStoreTrackingRoutes(app, {
     trackingRateLimiter: options.trackingRateLimiter,
   })
@@ -321,8 +330,7 @@ export async function registerStoreRoutes(
   })
 
   // 8. POST /store/track/resolve (Step 2B-1 pure PG: 2 KiB JSON, inflate: false, redacted parser errors, limitProgress)
-  // Note: POST /store/track/confirm stays in Express (issueFlowCard uses Modules.PRODUCT + Query graph),
-  // and /store/review-media-upload/* + /store/review-video-upload stay in Express (Medusa customer auth + accounts(req.scope)).
+  // Note: POST /store/track/confirm stays in Express (issueFlowCard uses Modules.PRODUCT + Query graph).
   await app.register(async trackApp => {
     trackApp.addContentTypeParser('*', { parseAs: 'buffer' }, (_request, _body, done) => {
       done(null, undefined)

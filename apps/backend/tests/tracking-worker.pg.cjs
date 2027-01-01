@@ -81,13 +81,14 @@ test('Medusa migrates tracking from an empty PG17 database in one batch and skip
   const migrate = ModulesSdkUtils.buildMigrationScript({moduleName:'tracking',
     pathToMigrations:join(__dirname,'../.medusa/server/src/modules/tracking/migrations')})
   const applied = await migrate({options:{database}})
-  assert.deepEqual(applied.map(m=>m.name),['Migration20261215100000','Migration20261227090000'])
+  assert.deepEqual(applied.map(m=>m.name),['Migration20261215100000','Migration20261227090000','Migration20261228095100'])
   assert.deepEqual(await migrate({options:{database}}),[])
 
   const client = new Client({host:root,user:'postgres',database:'tracking_migrations'})
   await client.connect()
   try {
     await client.query('SELECT channel FROM d4u_tracking_channel_config LIMIT 0')
+    await client.query('SELECT event_key FROM d4u_site_behavior_event LIMIT 0')
     await client.query('SELECT epik,platform,ad_account_id,ad_id FROM d4u_attribution_record LIMIT 0')
     const indexes = ['epik','platform','ad_account_id','ad_id'].map(key=>'idx_attribution_record_'+key)
     const {rowCount} = await client.query(`SELECT 1 FROM pg_indexes WHERE schemaname='public'

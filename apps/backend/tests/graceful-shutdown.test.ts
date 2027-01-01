@@ -156,6 +156,9 @@ test('per-hook timeouts and rejections are isolated, and hard deadline guarantee
     error() {},
   }
 
+  // Production timers are unref'ed. Model a live host until the hard deadline fires.
+  const host = setTimeout(() => {}, 1_000)
+  t.after(() => clearTimeout(host))
   registerShutdownHook('fast-hook', async () => {})
   registerShutdownHook('failing-hook', async () => { throw new Error('boom') })
   registerShutdownHook('hanging-hook', () => new Promise<void>(() => {}), { timeoutMs: 60 })

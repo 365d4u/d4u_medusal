@@ -109,6 +109,8 @@ export function buildFastifyApp(options: FastifyAppOptions = {}): FastifyInstanc
     logger: false,
     routerOptions: {
       ignoreTrailingSlash: true,
+      // accountAddressId and storeUnifiedOrderId accept up to 128 characters (router default is 100).
+      maxParamLength: 128,
     },
   })
 
