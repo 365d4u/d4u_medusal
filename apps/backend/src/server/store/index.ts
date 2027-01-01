@@ -7,8 +7,7 @@ import { guestFavoriteLimits } from '../../lib/guest-favorites-http'
 import { limitProgress } from '../../lib/order-progress-http'
 import { limitSmsConsentRequest } from '../../lib/sms-consent-http'
 import { catalogContext } from '../../lib/storefront-catalog-detail'
-import { channelRows, storeConfig } from '../../lib/tracking/channels'
-import { publishedRules } from '../../lib/tracking/rules'
+import { limitTrackingIp } from '../../lib/tracking/store-http'
 import { accountDatabase } from '../../modules/customer-account/database'
 import { AccountError } from '../../modules/customer-account/errors'
 import { resolveProgressLink } from '../../modules/customer-account/order-progress'
@@ -48,6 +47,7 @@ import {
   type PublishableKeyContext,
   type PublishableKeyQueryRunner,
 } from '../core/publishable-key'
+import { registerStoreTrackingRoutes } from './tracking'
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -61,6 +61,7 @@ export interface StoreRoutesOptions {
   smsConsentRateLimiter?: (req: Parameters<typeof accountIp>[0]) => Promise<void>
   guestFavoritesRateLimiter?: ReturnType<typeof guestFavoriteLimits>
   progressRateLimiter?: typeof limitProgress
+  trackingRateLimiter?: typeof limitTrackingIp
 }
 
 const RESTRICTED_STORE_FIELDS_PATTERN =
@@ -260,12 +261,9 @@ export async function registerStoreRoutes(
       : reply.code(404).send({ code: 'CATALOG_CONTEXT_NOT_FOUND' })
   })
 
-  // 6. GET /store/tracking/config (pure PG with public SWR Cache-Control)
-  app.get('/store/tracking/config', async (_request, reply) => {
-    const db = sharedPool()
-    const [rows, rules] = await Promise.all([channelRows(db), publishedRules(db)])
-    reply.header('cache-control', 'public, max-age=60, stale-while-revalidate=300')
-    return reply.send({ ...storeConfig(rows), ...rules })
+  // 6. /store/tracking/* pure PG routes (GET config + POST behavior)
+  await registerStoreTrackingRoutes(app, {
+    trackingRateLimiter: options.trackingRateLimiter,
   })
 
   // 7. GET/POST /store/guest-favorites & POST /store/guest-favorites/session (pure PG, 2 KiB limit)

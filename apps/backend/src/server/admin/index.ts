@@ -26,9 +26,12 @@ import {
 import { extractPathname } from '../core/routes-manifest'
 import { registerAdminCommsRoutes } from './comms'
 import { registerAdminCustomerRoutes } from './customers'
+import { registerAdminOrderMediaLogsRoute } from './order-media'
 import { registerAdminOrderProgressRoutes } from './order-progress'
 import { registerAdminR2UploadRoutes } from './r2-uploads'
 import { registerAdminStaffAccessRoutes } from './staff-access'
+import { registerAdminTrackingRoutes } from './tracking'
+import { registerAdminUnifiedOrdersRoutes } from './unified-orders'
 
 export interface AdminRoutesOptions {
   resolveStaffGrant?: (userId: string) => Promise<StaffGrant | null>
@@ -95,13 +98,21 @@ export async function registerAdminRoutes(
     const pathname = extractPathname(request.raw.url ?? request.url)
     const normalizedPath = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname
 
-    // Mirror middlewares.ts privateAccountHeaders on customer-profiles and r2-media-upload
-    // before auth checks so even 401/403 responses stay private/no-store.
+    // Mirror middlewares.ts privateAccountHeaders on customer-profiles, r2-media-upload,
+    // unified-orders, and order-media/pds-logs before auth checks so even 401/403 responses
+    // stay private/no-store.
     if (
-      /^\/admin\/(?:customer-profiles|r2-media-upload)(?:\/|$)/i.test(normalizedPath)
+      /^\/admin\/(?:customer-profiles|r2-media-upload|unified-orders|order-media\/pds-logs)(?:\/|$)/i.test(
+        normalizedPath,
+      )
     ) {
       reply.header('cache-control', 'private, no-store, max-age=0')
       reply.header('pragma', 'no-cache')
+    }
+    // Mirror middlewares.ts privateStoreHeaders on /admin/tracking/inquiry-summary before auth.
+    if (/^\/admin\/tracking\/inquiry-summary$/i.test(normalizedPath)) {
+      reply.header('cache-control', 'no-store')
+      reply.header('referrer-policy', 'no-referrer')
     }
 
     const expressReq = getExpressRequest(request)
@@ -293,4 +304,9 @@ export async function registerAdminRoutes(
   await registerAdminCustomerRoutes(app)
   await registerAdminOrderProgressRoutes(app)
   await registerAdminR2UploadRoutes(app)
+
+  // --- Step 2B-2 Pure PG Standard Admin IAM Domains ---
+  await registerAdminUnifiedOrdersRoutes(app)
+  await registerAdminTrackingRoutes(app)
+  await registerAdminOrderMediaLogsRoute(app)
 }

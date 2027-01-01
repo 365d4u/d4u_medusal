@@ -5,6 +5,9 @@ import { crmIntegrationAccess } from '../../lib/crm-integration-auth'
 import { registerShutdownHook, trackInFlightRequest } from '../../lib/graceful-shutdown'
 import { staffAudit } from '../../lib/staff-audit'
 import { registerAdminRoutes, type AdminRoutesOptions } from '../admin'
+import { registerCatalogCliRoutes } from '../admin/catalog-cli'
+import { registerMarketingHubRoutes } from '../admin/marketing-hub'
+import { registerAdminOrderMediaPdsImportRoutes } from '../admin/order-media'
 import { registerAuthRoutes, type AuthRoutesOptions } from '../auth'
 import { registerInternalRoutes, type InternalRoutesOptions } from '../internal'
 import { registerStoreRoutes, type StoreRoutesOptions } from '../store'
@@ -40,6 +43,9 @@ export interface FastifyAppOptions {
 const RAW_BODY_PRESERVE_PREFIXES = [
   '/api/internal/iam/session-revoked',
   '/webhooks/comms/',
+  '/webhooks/tracking/crm-inquiry',
+  '/admin/marketing-hub',
+  '/admin/marketing-hub/',
 ] as const
 
 const RAW_BUFFER_BODY_PATHS = new Set(['/api/internal/iam/session-revoked'])
@@ -57,6 +63,28 @@ export function shouldPreserveRawBody(pathname: string): boolean {
 
 export function isRawBufferBodyPath(pathname: string): boolean {
   return RAW_BUFFER_BODY_PATHS.has(normalizePath(pathname).toLowerCase())
+}
+
+function mapMedusaTypeToStatus(type: unknown): number | undefined {
+  switch (type) {
+    case 'invalid_data':
+    case 'invalid_argument':
+    case 'not_allowed':
+      return 400
+    case 'unauthorized':
+      return 401
+    case 'forbidden':
+      return 403
+    case 'not_found':
+      return 404
+    case 'conflict':
+      return 409
+    case 'duplicate_error':
+    case 'payment_authorization_error':
+      return 422
+    default:
+      return undefined
+  }
 }
 
 function mapStatusToMedusaType(statusCode: number): string {
@@ -178,6 +206,7 @@ export function buildFastifyApp(options: FastifyAppOptions = {}): FastifyInstanc
     const rawStatus =
       (error as { statusCode?: number; status?: number }).statusCode ??
       (error as { status?: number }).status ??
+      mapMedusaTypeToStatus((error as { type?: unknown }).type) ??
       500
     const statusCode =
       typeof rawStatus === 'number' && rawStatus >= 400 && rawStatus <= 599 ? rawStatus : 500
@@ -200,7 +229,8 @@ export function buildFastifyApp(options: FastifyAppOptions = {}): FastifyInstanc
     })
   })
 
-  // Mount isolated domain plugins: System, Auth, Internal, Webhooks, Store, Admin.
+  // Mount isolated domain plugins: System, Auth, Internal, Webhooks, Store, Admin,
+  // plus isolated independent-auth admin-prefixed domains (Marketing Hub, Catalog CLI, PDS Import).
   void app.register(async instance => {
     await registerSystemRoutes(instance, options.system)
   })
@@ -218,6 +248,15 @@ export function buildFastifyApp(options: FastifyAppOptions = {}): FastifyInstanc
   })
   void app.register(async instance => {
     await registerAdminRoutes(instance, options.admin)
+  })
+  void app.register(async instance => {
+    await registerMarketingHubRoutes(instance)
+  })
+  void app.register(async instance => {
+    await registerCatalogCliRoutes(instance)
+  })
+  void app.register(async instance => {
+    await registerAdminOrderMediaPdsImportRoutes(instance)
   })
 
   if (options.registerShutdown !== false) {

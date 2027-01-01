@@ -1,0 +1,545 @@
+import type { FastifyInstance } from 'fastify'
+import { catalogAccess, cliActor, requireCliStaffAuth } from '../../lib/catalog-cli/auth'
+import { bannerMediaRoute } from '../../lib/catalog-cli/banner-media'
+import { pinsRoute } from '../../lib/catalog-cli/high-custom-pins'
+import { contentRoute } from '../../lib/catalog-cli/http'
+import { landingRoute } from '../../lib/catalog-cli/landing'
+import { storiesRoute } from '../../lib/catalog-cli/stories'
+import {
+  ContactChannelsError,
+  saveHomepageSettings,
+  websiteVersion,
+} from '../../lib/contact-channels'
+import { adminSlides } from '../../lib/homepage-banners'
+import { contentRecord } from '../../lib/store-management'
+import { attributions, events } from '../../lib/tracking/admin-http'
+import { summary } from '../../lib/tracking/behavior-http'
+import { channels, testEvent, updateChannel, updateSecret } from '../../lib/tracking/channel-http'
+import {
+  audit as trackingAudit,
+  list as trackingRulesList,
+  preview as trackingRulesPreview,
+  publish as trackingRulesPublish,
+  rollback as trackingRulesRollback,
+  save as trackingRulesSave,
+  schema as trackingSchema,
+  validate as trackingRulesValidate,
+} from '../../lib/tracking/rules-http'
+import {
+  createExpressResponse,
+  getExpressRequest,
+  runExpressHandler,
+  runExpressMiddleware,
+} from '../core/express-bridge'
+
+const MEDIA_BODY_LIMIT = 4 * 1024
+const LANDING_BODY_LIMIT = 128 * 1024
+const TRACKING_RULES_BODY_LIMIT = 256 * 1024
+const PINS_BODY_LIMIT = 1024 * 1024
+const STORIES_BODY_LIMIT = 2 * 1024 * 1024
+
+function bannersView(page: unknown) {
+  return {
+    slides: adminSlides(page),
+    revision: websiteVersion(page),
+    server_now: new Date().toISOString(),
+  }
+}
+
+/**
+ * Isolated top-level Fastify plugin for pure-PG `/admin/catalog-cli/*` content & ops
+ * subdomains (56 path entries / 61 method+path endpoints):
+ * - `banners/*` (3 entries / 4 endpoints, incl. `banners/media/{prepare,complete}`)
+ * - `stories/*` (11 entries / 12 endpoints)
+ * - `high-custom-pins/*` (10 entries / 11 endpoints)
+ * - `daily/*` (7 entries / 7 endpoints)
+ * - `reviews/*` (7 entries / 8 endpoints)
+ * - `landing/*` pure-PG subset (4 entries / 4 endpoints; `validate`/`preview`/`:id/refresh` stay in Express)
+ * - `tracking/*` pure-PG subset (14 entries / 15 endpoints; `events/:id/replay` & `feeds/*` stay in Express)
+ *
+ * Security isolation contract (1:1 with `instrumentation.ts` & `src/api/middlewares.ts`):
+ * - NEVER wrapped by standard Admin `authenticateStaffIam` Cookie auth or Admin RBAC.
+ * - Root `staffAudit` enforces `acceptsCliVersion` (`D4U_CLI_MIN_VERSION` -> HTTP 426
+ *   `CLI_UPGRADE_REQUIRED` + version headers + `Cache-Control: private, no-store`) and
+ *   records all CLI requests in `d4u_staff_audit_log`.
+ * - Root `crmIntegrationAccess` blocks `X-D4U-Integration-Key`.
+ * - Plugin `preHandler` runs `[requireCliStaffAuth, catalogAccess]` after body parsing
+ *   so body-aware RBAC (e.g. `stories/:placement/prepend` with `publish: true`) works 1:1.
+ * - Medusa commerce/pay/category subdomains (`products`, `catalog`, `categories`, `pay`,
+ *   `media`, `taxonomy`, `storefront`, `whoami`) remain untouched on Express.
+ */
+export async function registerCatalogCliRoutes(app: FastifyInstance): Promise<void> {
+  app.addHook('preHandler', async (request, reply) => {
+    if (request.method === 'OPTIONS') return
+    const expressReq = getExpressRequest(request)
+    const expressRes = createExpressResponse(reply)
+    expressReq.body = request.body
+
+    const afterAuth = await runExpressMiddleware(requireCliStaffAuth, expressReq, expressRes)
+    if (!afterAuth || reply.sent) return reply
+
+    const afterAccess = await runExpressMiddleware(catalogAccess, expressReq, expressRes)
+    if (!afterAccess || reply.sent) return reply
+  })
+
+  // --- 1. banners/* (3 entries / 4 endpoints) ---
+  const bannerMediaPrepare = bannerMediaRoute('prepare')
+  const bannerMediaComplete = bannerMediaRoute('complete')
+
+  app.get('/admin/catalog-cli/banners', async (_request, reply) => {
+    return reply.send(bannersView(await contentRecord('homepage_settings')))
+  })
+
+  app.post('/admin/catalog-cli/banners', async (request, reply) => {
+    const expressReq = getExpressRequest(request)
+    const actor = cliActor(expressReq)
+    if (!actor) {
+      return reply.code(401).send({ code: 'UNAUTHORIZED' })
+    }
+    const body = request.body as { slides?: unknown; revision?: unknown } | undefined
+    if (
+      !body ||
+      typeof body !== 'object' ||
+      Array.isArray(body) ||
+      !Array.isArray(body.slides) ||
+      typeof body.revision !== 'string' ||
+      Object.keys(body).length !== 2
+    ) {
+      return reply.code(400).send({
+        type: 'invalid_data',
+        message: 'Provide slides and revision.',
+      })
+    }
+    try {
+      return reply.send(
+        bannersView(await saveHomepageSettings({ slides: body.slides }, body.revision, actor.user_id)),
+      )
+    } catch (error) {
+      if (error instanceof ContactChannelsError) {
+        return reply.code(error.status).send({
+          code: error.code,
+          message: error.message,
+          revision: error.revision,
+        })
+      }
+      throw error
+    }
+  })
+
+  app.post(
+    '/admin/catalog-cli/banners/media/prepare',
+    { bodyLimit: MEDIA_BODY_LIMIT },
+    async (request, reply) => {
+      await runExpressHandler(bannerMediaPrepare, request, reply)
+    },
+  )
+
+  app.post(
+    '/admin/catalog-cli/banners/media/complete',
+    { bodyLimit: MEDIA_BODY_LIMIT },
+    async (request, reply) => {
+      await runExpressHandler(bannerMediaComplete, request, reply)
+    },
+  )
+
+  // --- 2. stories/* (11 entries / 12 endpoints) ---
+  const storiesList = storiesRoute('list')
+  const storiesPrepare = storiesRoute('prepare')
+  const storiesComplete = storiesRoute('complete')
+  const storiesGet = storiesRoute('get')
+  const storiesDiff = storiesRoute('diff')
+  const storiesDraft = storiesRoute('draft')
+  const storiesRevoke = storiesRoute('revoke')
+  const storiesHistory = storiesRoute('history')
+  const storiesPrepend = storiesRoute('prepend')
+  const storiesPublish = storiesRoute('publish')
+  const storiesRollback = storiesRoute('rollback')
+  const storiesValidate = storiesRoute('validate')
+
+  app.get('/admin/catalog-cli/stories', async (request, reply) => {
+    await runExpressHandler(storiesList, request, reply)
+  })
+
+  app.post(
+    '/admin/catalog-cli/stories/media/prepare',
+    { bodyLimit: STORIES_BODY_LIMIT },
+    async (request, reply) => {
+      await runExpressHandler(storiesPrepare, request, reply)
+    },
+  )
+
+  app.post(
+    '/admin/catalog-cli/stories/media/complete',
+    { bodyLimit: STORIES_BODY_LIMIT },
+    async (request, reply) => {
+      await runExpressHandler(storiesComplete, request, reply)
+    },
+  )
+
+  app.get('/admin/catalog-cli/stories/:placement', async (request, reply) => {
+    await runExpressHandler(storiesGet, request, reply)
+  })
+
+  app.get('/admin/catalog-cli/stories/:placement/diff', async (request, reply) => {
+    await runExpressHandler(storiesDiff, request, reply)
+  })
+
+  app.put(
+    '/admin/catalog-cli/stories/:placement/draft',
+    { bodyLimit: STORIES_BODY_LIMIT },
+    async (request, reply) => {
+      await runExpressHandler(storiesDraft, request, reply)
+    },
+  )
+
+  app.delete('/admin/catalog-cli/stories/:placement/draft', async (request, reply) => {
+    await runExpressHandler(storiesRevoke, request, reply)
+  })
+
+  app.get('/admin/catalog-cli/stories/:placement/history', async (request, reply) => {
+    await runExpressHandler(storiesHistory, request, reply)
+  })
+
+  app.post(
+    '/admin/catalog-cli/stories/:placement/prepend',
+    { bodyLimit: STORIES_BODY_LIMIT },
+    async (request, reply) => {
+      await runExpressHandler(storiesPrepend, request, reply)
+    },
+  )
+
+  app.post(
+    '/admin/catalog-cli/stories/:placement/publish',
+    { bodyLimit: STORIES_BODY_LIMIT },
+    async (request, reply) => {
+      await runExpressHandler(storiesPublish, request, reply)
+    },
+  )
+
+  app.post(
+    '/admin/catalog-cli/stories/:placement/rollback',
+    { bodyLimit: STORIES_BODY_LIMIT },
+    async (request, reply) => {
+      await runExpressHandler(storiesRollback, request, reply)
+    },
+  )
+
+  app.post(
+    '/admin/catalog-cli/stories/:placement/validate',
+    { bodyLimit: STORIES_BODY_LIMIT },
+    async (request, reply) => {
+      await runExpressHandler(storiesValidate, request, reply)
+    },
+  )
+
+  // --- 3. high-custom-pins/* (10 entries / 11 endpoints) ---
+  const pinsList = pinsRoute('list')
+  const pinsGet = pinsRoute('get')
+  const pinsDiff = pinsRoute('diff')
+  const pinsDraft = pinsRoute('draft')
+  const pinsRevoke = pinsRoute('revoke')
+  const pinsHistory = pinsRoute('history')
+  const pinsPrepend = pinsRoute('prepend')
+  const pinsPublish = pinsRoute('publish')
+  const pinsReset = pinsRoute('reset')
+  const pinsRollback = pinsRoute('rollback')
+  const pinsValidate = pinsRoute('validate')
+
+  app.get('/admin/catalog-cli/high-custom-pins', async (request, reply) => {
+    await runExpressHandler(pinsList, request, reply)
+  })
+
+  app.get('/admin/catalog-cli/high-custom-pins/:scope', async (request, reply) => {
+    await runExpressHandler(pinsGet, request, reply)
+  })
+
+  app.get('/admin/catalog-cli/high-custom-pins/:scope/diff', async (request, reply) => {
+    await runExpressHandler(pinsDiff, request, reply)
+  })
+
+  app.put(
+    '/admin/catalog-cli/high-custom-pins/:scope/draft',
+    { bodyLimit: PINS_BODY_LIMIT },
+    async (request, reply) => {
+      await runExpressHandler(pinsDraft, request, reply)
+    },
+  )
+
+  app.delete('/admin/catalog-cli/high-custom-pins/:scope/draft', async (request, reply) => {
+    await runExpressHandler(pinsRevoke, request, reply)
+  })
+
+  app.get('/admin/catalog-cli/high-custom-pins/:scope/history', async (request, reply) => {
+    await runExpressHandler(pinsHistory, request, reply)
+  })
+
+  app.post(
+    '/admin/catalog-cli/high-custom-pins/:scope/prepend',
+    { bodyLimit: PINS_BODY_LIMIT },
+    async (request, reply) => {
+      await runExpressHandler(pinsPrepend, request, reply)
+    },
+  )
+
+  app.post(
+    '/admin/catalog-cli/high-custom-pins/:scope/publish',
+    { bodyLimit: PINS_BODY_LIMIT },
+    async (request, reply) => {
+      await runExpressHandler(pinsPublish, request, reply)
+    },
+  )
+
+  app.post(
+    '/admin/catalog-cli/high-custom-pins/:scope/reset',
+    { bodyLimit: PINS_BODY_LIMIT },
+    async (request, reply) => {
+      await runExpressHandler(pinsReset, request, reply)
+    },
+  )
+
+  app.post(
+    '/admin/catalog-cli/high-custom-pins/:scope/rollback',
+    { bodyLimit: PINS_BODY_LIMIT },
+    async (request, reply) => {
+      await runExpressHandler(pinsRollback, request, reply)
+    },
+  )
+
+  app.post(
+    '/admin/catalog-cli/high-custom-pins/:scope/validate',
+    { bodyLimit: PINS_BODY_LIMIT },
+    async (request, reply) => {
+      await runExpressHandler(pinsValidate, request, reply)
+    },
+  )
+
+  // --- 4. daily/* (7 entries / 7 endpoints) ---
+  const dailyList = contentRoute('daily', 'list')
+  const dailyStatus = contentRoute('daily', 'status')
+  const dailyUpsert = contentRoute('daily', 'upsert')
+  const dailyPublish = contentRoute('daily', 'publish')
+  const dailyUnpublish = contentRoute('daily', 'unpublish')
+  const dailyMediaPrepare = contentRoute('daily', 'prepare')
+  const dailyMediaComplete = contentRoute('daily', 'complete')
+
+  app.get('/admin/catalog-cli/daily/list', async (request, reply) => {
+    await runExpressHandler(dailyList, request, reply)
+  })
+
+  app.get('/admin/catalog-cli/daily/status', async (request, reply) => {
+    await runExpressHandler(dailyStatus, request, reply)
+  })
+
+  app.post('/admin/catalog-cli/daily/upsert', async (request, reply) => {
+    await runExpressHandler(dailyUpsert, request, reply)
+  })
+
+  app.post('/admin/catalog-cli/daily/publish', async (request, reply) => {
+    await runExpressHandler(dailyPublish, request, reply)
+  })
+
+  app.post('/admin/catalog-cli/daily/unpublish', async (request, reply) => {
+    await runExpressHandler(dailyUnpublish, request, reply)
+  })
+
+  app.post(
+    '/admin/catalog-cli/daily/media/prepare',
+    { bodyLimit: MEDIA_BODY_LIMIT },
+    async (request, reply) => {
+      await runExpressHandler(dailyMediaPrepare, request, reply)
+    },
+  )
+
+  app.post(
+    '/admin/catalog-cli/daily/media/complete',
+    { bodyLimit: MEDIA_BODY_LIMIT },
+    async (request, reply) => {
+      await runExpressHandler(dailyMediaComplete, request, reply)
+    },
+  )
+
+  // --- 5. reviews/* (7 entries / 8 endpoints) ---
+  const reviewsList = contentRoute('reviews', 'list')
+  const reviewsStatus = contentRoute('reviews', 'status')
+  const reviewsPolicy = contentRoute('reviews', 'policy')
+  const reviewsSavePolicy = contentRoute('reviews', 'save-policy')
+  const reviewsUpsert = contentRoute('reviews', 'upsert')
+  const reviewsModerate = contentRoute('reviews', 'moderate')
+  const reviewsMediaPrepare = contentRoute('reviews', 'prepare')
+  const reviewsMediaComplete = contentRoute('reviews', 'complete')
+
+  app.get('/admin/catalog-cli/reviews/list', async (request, reply) => {
+    await runExpressHandler(reviewsList, request, reply)
+  })
+
+  app.get('/admin/catalog-cli/reviews/status', async (request, reply) => {
+    await runExpressHandler(reviewsStatus, request, reply)
+  })
+
+  app.get('/admin/catalog-cli/reviews/policy', async (request, reply) => {
+    await runExpressHandler(reviewsPolicy, request, reply)
+  })
+
+  app.post('/admin/catalog-cli/reviews/policy', async (request, reply) => {
+    await runExpressHandler(reviewsSavePolicy, request, reply)
+  })
+
+  app.post('/admin/catalog-cli/reviews/upsert', async (request, reply) => {
+    await runExpressHandler(reviewsUpsert, request, reply)
+  })
+
+  app.post('/admin/catalog-cli/reviews/moderate', async (request, reply) => {
+    await runExpressHandler(reviewsModerate, request, reply)
+  })
+
+  app.post(
+    '/admin/catalog-cli/reviews/media/prepare',
+    { bodyLimit: MEDIA_BODY_LIMIT },
+    async (request, reply) => {
+      await runExpressHandler(reviewsMediaPrepare, request, reply)
+    },
+  )
+
+  app.post(
+    '/admin/catalog-cli/reviews/media/complete',
+    { bodyLimit: MEDIA_BODY_LIMIT },
+    async (request, reply) => {
+      await runExpressHandler(reviewsMediaComplete, request, reply)
+    },
+  )
+
+  // --- 6. landing/* pure PG subset (4 entries / 4 endpoints) ---
+  // Note: POST /landing/validate, POST /landing/preview, and POST /landing/:id/refresh
+  // call landingContext(scope) -> storefrontChannel(scope) (Modules.SALES_CHANNEL) and stay in Express.
+  const landingSchema = landingRoute('schema')
+  const landingGet = landingRoute('get')
+  const landingStatus = landingRoute('status')
+  const landingRevoke = landingRoute('revoke')
+
+  app.get('/admin/catalog-cli/landing/schema', async (request, reply) => {
+    await runExpressHandler(landingSchema, request, reply)
+  })
+
+  app.get('/admin/catalog-cli/landing/:id/status', async (request, reply) => {
+    await runExpressHandler(landingStatus, request, reply)
+  })
+
+  app.post(
+    '/admin/catalog-cli/landing/:id/revoke',
+    { bodyLimit: LANDING_BODY_LIMIT },
+    async (request, reply) => {
+      await runExpressHandler(landingRevoke, request, reply)
+    },
+  )
+
+  app.get('/admin/catalog-cli/landing/:id', async (request, reply) => {
+    await runExpressHandler(landingGet, request, reply)
+  })
+
+  // --- 7. tracking/* pure PG subset (14 entries / 15 endpoints) ---
+  // Note: POST /tracking/events/:id/replay & /tracking/feeds/* require req.scope and stay in Express.
+  app.get('/admin/catalog-cli/tracking/attributions', async (request, reply) => {
+    await runExpressHandler(attributions, request, reply)
+  })
+
+  app.get('/admin/catalog-cli/tracking/audit', async (request, reply) => {
+    await runExpressHandler(trackingAudit, request, reply)
+  })
+
+  app.get('/admin/catalog-cli/tracking/channels', async (request, reply) => {
+    await runExpressHandler(channels, request, reply)
+  })
+
+  app.put('/admin/catalog-cli/tracking/channels/:channel', async (request, reply) => {
+    await runExpressHandler(updateChannel, request, reply)
+  })
+
+  app.put('/admin/catalog-cli/tracking/channels/:channel/secret', async (request, reply) => {
+    await runExpressHandler(updateSecret, request, reply)
+  })
+
+  app.post('/admin/catalog-cli/tracking/channels/:channel/test-event', async (request, reply) => {
+    await runExpressHandler(testEvent, request, reply)
+  })
+
+  app.get('/admin/catalog-cli/tracking/events', async (request, reply) => {
+    await runExpressHandler(events, request, reply)
+  })
+
+  app.get('/admin/catalog-cli/tracking/rules', async (request, reply) => {
+    await runExpressHandler(trackingRulesList, request, reply)
+  })
+
+  app.put(
+    '/admin/catalog-cli/tracking/rules',
+    { bodyLimit: TRACKING_RULES_BODY_LIMIT },
+    async (request, reply) => {
+      await runExpressHandler(trackingRulesSave, request, reply)
+    },
+  )
+
+  app.post(
+    '/admin/catalog-cli/tracking/rules/validate',
+    { bodyLimit: TRACKING_RULES_BODY_LIMIT },
+    async (request, reply) => {
+      await runExpressHandler(trackingRulesValidate, request, reply)
+    },
+  )
+
+  app.post(
+    '/admin/catalog-cli/tracking/rules/preview',
+    { bodyLimit: TRACKING_RULES_BODY_LIMIT },
+    async (request, reply) => {
+      await runExpressHandler(trackingRulesPreview, request, reply)
+    },
+  )
+
+  app.post(
+    '/admin/catalog-cli/tracking/rules/publish',
+    { bodyLimit: TRACKING_RULES_BODY_LIMIT },
+    async (request, reply) => {
+      await runExpressHandler(trackingRulesPublish, request, reply)
+    },
+  )
+
+  app.post(
+    '/admin/catalog-cli/tracking/rules/rollback',
+    { bodyLimit: TRACKING_RULES_BODY_LIMIT },
+    async (request, reply) => {
+      await runExpressHandler(trackingRulesRollback, request, reply)
+    },
+  )
+
+  app.get('/admin/catalog-cli/tracking/schema', async (request, reply) => {
+    await runExpressHandler(trackingSchema, request, reply)
+  })
+
+  // Scoped plugin for /admin/catalog-cli/tracking/inquiry-summary with middlewares.ts error parity.
+  await app.register(async summaryApp => {
+    summaryApp.setErrorHandler((error, request, reply) => {
+      reply.header('cache-control', 'no-store')
+      reply.header('referrer-policy', 'no-referrer')
+      const raw =
+        (error as { statusCode?: number; status?: number }).statusCode ??
+        (error as { status?: number }).status ??
+        500
+      const status = typeof raw === 'number' && raw >= 400 && raw < 500 ? raw : 500
+      return reply.code(status).send({
+        code:
+          status === 403
+            ? 'FORBIDDEN'
+            : status === 401
+              ? 'AUTH_REQUIRED'
+              : status === 500
+                ? 'TRACKING_UNAVAILABLE'
+                : request.method === 'GET'
+                  ? 'UNSUPPORTED_FILTER'
+                  : 'INVALID_BEHAVIOR',
+      })
+    })
+
+    summaryApp.get('/admin/catalog-cli/tracking/inquiry-summary', async (request, reply) => {
+      await runExpressHandler(summary, request, reply)
+    })
+  })
+}

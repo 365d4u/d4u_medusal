@@ -5,11 +5,12 @@ import { telnyxWebhook } from '../../lib/comms/sms/service'
 import { managementDb } from '../../lib/store-management'
 import { withGatewayBudget } from '../../modules/payment-shared/gateway-budget'
 import { getExpressRequest } from '../core/express-bridge'
+import { registerWebhookTrackingRoutes } from './tracking'
 
 export interface WebhookRoutesOptions {}
 
 /**
- * Isolated Webhooks namespace for pure PG communications webhooks only.
+ * Isolated Webhooks namespace for pure PG communications & tracking webhooks only.
  * Payment & Woo webhooks (/webhooks/oceanpayment, /webhooks/woo-legacy/*,
  * /hooks/payment/*) remain strictly untouched on Express.
  */
@@ -74,4 +75,7 @@ export async function registerWebhookRoutes(
       }
     },
   )
+
+  // 3. POST /webhooks/tracking/crm-inquiry (128 KiB, HMAC-SHA256 over rawBody)
+  await registerWebhookTrackingRoutes(app)
 }

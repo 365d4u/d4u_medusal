@@ -16,6 +16,8 @@ export interface ExpressBridgeRequest {
   readonly method: string
   readonly url: string
   readonly originalUrl: string
+  readonly protocol: 'http' | 'https'
+  readonly secure: boolean
   readonly headers: FastifyRequest['headers']
   readonly socket: FastifyRequest['raw']['socket']
   readonly query: Record<string, unknown>
@@ -186,6 +188,19 @@ export function getExpressRequest(request: FastifyRequest): ExpressBridgeRequest
   const originalUrl = request.raw.url ?? request.url
   const cookies = parseCookieHeader(request.headers.cookie)
 
+  const resolveProtocol = (): 'http' | 'https' => {
+    const sock = request.raw.socket as { encrypted?: boolean } | undefined
+    if (sock?.encrypted) return 'https'
+    // Mirrors Medusa's express-loader `app.set('trust proxy', 1)` behavior.
+    const forwarded = request.headers['x-forwarded-proto']
+    const rawProto = Array.isArray(forwarded) ? forwarded[0] : forwarded
+    if (rawProto) {
+      const first = rawProto.split(',')[0]?.trim().toLowerCase()
+      if (first === 'https') return 'https'
+    }
+    return 'http'
+  }
+
   const bridged: ExpressBridgeRequest = {
     get method() {
       return request.method
@@ -195,6 +210,12 @@ export function getExpressRequest(request: FastifyRequest): ExpressBridgeRequest
     },
     get originalUrl() {
       return originalUrl
+    },
+    get protocol() {
+      return resolveProtocol()
+    },
+    get secure() {
+      return resolveProtocol() === 'https'
     },
     get headers() {
       return request.headers
