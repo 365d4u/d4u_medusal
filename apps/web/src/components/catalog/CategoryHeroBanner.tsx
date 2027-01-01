@@ -374,6 +374,9 @@ export function CategoryHeroBanner({
                         openFloatingContactWidget({
                           source: 'hero_banner',
                           returnFocusEl: e.currentTarget,
+                          ...(e.detail > 0
+                            ? { clientX: e.clientX, clientY: e.clientY }
+                            : {}),
                         })
                       ) {
                         e.preventDefault()

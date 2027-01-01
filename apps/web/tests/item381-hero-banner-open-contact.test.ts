@@ -630,7 +630,7 @@ describe('Item 381 E2E: Production Next.js & Playwright Chromium Hero Banner -> 
     assert.deepEqual(errors, [])
   })
 
-  it('Mobile (390x844): tapping /contact#open-contact opens widget above mobile bubble with 0 Contact events, and swipe suppresses click', async (t: TestContext) => {
+  it('Mobile (390x844): tapping /contact#open-contact routes to centered MobileBottomTabBar sheet (keeping FloatingContactWidget closed), emits 1 mobile_chat_drawer open event & 0 Contact events, restores focus on Escape, and swipe suppresses click', async (t: TestContext) => {
     currentPublicSettings = makePublicSettings({ floatingEnabled: true })
     const { page, errors, trackingEvents } = await setupPage(
       t,
@@ -639,8 +639,8 @@ describe('Item 381 E2E: Production Next.js & Playwright Chromium Hero Banner -> 
     )
 
     await page.goto('/', { waitUntil: 'networkidle' })
-    // On mobile (< 768px) TabBar pages, the centered Message tab replaces the legacy collapsed bubble;
-    // tapping Slide 2 (/contact#open-contact) still opens the floating contact panel cleanly.
+    // On mobile (< 768px) TabBar pages, the centered Message tab owns Message Us;
+    // tapping Slide 1 (/contact#open-contact) must open the centered mobile sheet, not the desktop right-aligned card.
     await page.getByTestId('mobile-tab-message').waitFor({ state: 'visible' })
 
     // Slide 1 is /contact#open-contact directly from /store/homepage-banners
@@ -649,7 +649,7 @@ describe('Item 381 E2E: Production Next.js & Playwright Chromium Hero Banner -> 
     )
     await heroLink.waitFor({ state: 'visible' })
 
-    // Horizontal swipe on mobile advances from Slide 1 to Slide 2 and does NOT open floating widget even if a trailing click fires
+    // Horizontal swipe on mobile advances from Slide 1 to Slide 2 and does NOT open either contact menu even if a trailing click fires
     await page.evaluate(() => {
       const section = document.querySelector('section[aria-label="Featured Banner"]')
       const link = section?.querySelector('a[href="/contact#open-contact"]')
@@ -702,6 +702,11 @@ describe('Item 381 E2E: Production Next.js & Playwright Chromium Hero Banner -> 
       'Carousel swipe must NOT open floating contact widget'
     )
     assert.equal(
+      await page.getByTestId('mobile-message-guest-sheet').count(),
+      0,
+      'Carousel swipe must NOT open mobile bottom sheet'
+    )
+    assert.equal(
       await page
         .locator('section[aria-label="Featured Banner"] button[aria-label="Slide 2"]')
         .getAttribute('aria-selected'),
@@ -709,24 +714,65 @@ describe('Item 381 E2E: Production Next.js & Playwright Chromium Hero Banner -> 
       'Swipe left from Slide 1 must advance carousel to Slide 2'
     )
 
-    // Switch back to Slide 1 and perform a clean mobile tap -> opens widget cleanly
+    // Switch back to Slide 1 and perform a clean mobile tap -> opens centered mobile sheet with scrim + pointer, keeping desktop floating widget closed
     await activateHeroSlide(page, 1)
     await heroLink.tap()
-    const panel = page.getByTestId('floating-contact-panel')
-    await panel.waitFor({ state: 'visible' })
+    const sheet = page.getByTestId('mobile-message-guest-sheet')
+    await sheet.waitFor({ state: 'visible' })
+    await page.getByTestId('mobile-message-sheet-backdrop').waitFor({ state: 'visible' })
+    await page.getByTestId('mobile-message-sheet-pointer').waitFor({ state: 'visible' })
     assert.equal(new URL(page.url()).pathname, '/')
+    assert.equal(
+      await page.getByTestId('floating-contact-widget').getAttribute('data-open'),
+      'false',
+      'Desktop FloatingContactWidget must stay closed on mobile TabBar routes'
+    )
+    assert.equal(await page.getByTestId('floating-contact-panel').count(), 0)
+    assert.equal(
+      await page.getByTestId('mobile-bottom-tabbar').getAttribute('data-message-open'),
+      'true'
+    )
 
-    const panelBox = await panel.boundingBox()
-    assert.ok(panelBox)
-    assert.ok(panelBox.x >= 0 && panelBox.x + panelBox.width <= 390, 'Mobile panel must fit inside 390px viewport')
+    const sheetBox = await sheet.boundingBox()
+    assert.ok(sheetBox)
+    assert.ok(
+      sheetBox.x >= 0 && sheetBox.x + sheetBox.width <= 390,
+      'Mobile sheet must fit inside 390px viewport'
+    )
+    const centerDelta = Math.abs(sheetBox.x + sheetBox.width / 2 - 195)
+    assert.ok(
+      centerDelta <= 4,
+      `Mobile sheet must be centered in 390px viewport, centerDelta=${centerDelta}`
+    )
 
-    await page.waitForTimeout(120)
+    await page.waitForTimeout(150)
     assert.equal(
       trackingEvents.filter((ev) => ev.event_name === 'contact' || ev.event_name === 'lead')
         .length,
       0,
       'Mobile hero banner open must emit 0 Contact/Lead events'
     )
+    const openWidgetEvents = trackingEvents.filter(
+      (ev) => ev.event_name === 'open_contact_widget'
+    )
+    assert.equal(
+      openWidgetEvents.length,
+      1,
+      `Expected exactly 1 open_contact_widget event on mobile hero tap, got: ${JSON.stringify(openWidgetEvents)}`
+    )
+    const openMeta = openWidgetEvents[0]?.metadata as Record<string, unknown> | undefined
+    assert.equal(openMeta?.placement, 'mobile_chat_drawer')
+    assert.equal(openMeta?.action, 'widget_open')
+
+    // Escape closes mobile sheet and restores focus cleanly to the HeroBanner link
+    await page.keyboard.press('Escape')
+    await sheet.waitFor({ state: 'hidden' })
+    await page.waitForFunction(() => {
+      const heroA = document.querySelector(
+        'section[aria-label="Featured Banner"] a[href="/contact#open-contact"]'
+      )
+      return Boolean(heroA && document.activeElement === heroA)
+    })
 
     assert.deepEqual(errors, [])
   })

@@ -2495,4 +2495,158 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
     assert.equal(await page.getByTestId('live-chat-desktop-drawer').count(), 0)
     assert.deepEqual(errors, [])
   })
+
+  it('Item 1166 E2E: unified Message Us event routing — mobile 375px routes hero/quote clicks to centered TabBar menu (keeping desktop widget closed), tracks once, falls back to FloatingContactWidget on /track/*, and auto-closes desktop panel on viewport shrink', async (t: TestContext) => {
+    // 1. Mobile 375x812 Guest: HeroBanner & catalog_quote open centered MobileBottomTabBar sheet, desktop widget stays closed, open_contact_widget emits once
+    const guestSession = await setupSessionPage(
+      t,
+      { width: 375, height: 812 },
+      { mobile: true, authenticated: false }
+    )
+    await guestSession.page.goto('/', { waitUntil: 'networkidle' })
+    await guestSession.page.getByTestId('mobile-tab-message').waitFor({ state: 'visible' })
+    await guestSession.page.getByTestId('floating-contact-widget').waitFor({ state: 'attached' })
+
+    // Trigger via catalog_quote custom event (exact bus contract used by ProductCard / EditorialShowcaseCard)
+    const claimedGuest = await guestSession.page.evaluate(() => {
+      const event = new CustomEvent('365d4u:floating-contact:open', {
+        detail: { source: 'catalog_quote', clientX: 180, clientY: 420 },
+        cancelable: true,
+      })
+      window.dispatchEvent(event)
+      return event.defaultPrevented
+    })
+    assert.equal(claimedGuest, true)
+
+    const guestSheet = guestSession.page.getByTestId('mobile-message-guest-sheet')
+    await guestSheet.waitFor({ state: 'visible' })
+    await guestSession.page.getByTestId('mobile-message-sheet-backdrop').waitFor({ state: 'visible' })
+    await guestSession.page.getByTestId('mobile-message-sheet-pointer').waitFor({ state: 'visible' })
+    assert.equal(
+      await guestSession.page.getByTestId('floating-contact-widget').getAttribute('data-open'),
+      'false'
+    )
+    assert.equal(await guestSession.page.getByTestId('floating-contact-panel').count(), 0)
+
+    const guestSheetBox = await guestSheet.boundingBox()
+    assert.ok(guestSheetBox)
+    assert.ok(
+      Math.abs(guestSheetBox.x + guestSheetBox.width / 2 - 375 / 2) <= 4,
+      `Expected centered guest sheet on 375px, got ${JSON.stringify(guestSheetBox)}`
+    )
+
+    await guestSession.page.waitForTimeout(150)
+    const guestOpenTrackEvents = guestSession.state.trackingEvents.filter(
+      (ev) => ev.event_name === 'open_contact_widget'
+    )
+    assert.equal(
+      guestOpenTrackEvents.length,
+      1,
+      `Expected exactly 1 open_contact_widget event, got ${JSON.stringify(guestOpenTrackEvents)}`
+    )
+    assert.equal(
+      (guestOpenTrackEvents[0]?.metadata as Record<string, unknown> | undefined)?.placement,
+      'mobile_chat_drawer'
+    )
+    assert.equal(
+      (guestOpenTrackEvents[0]?.metadata as Record<string, unknown> | undefined)?.action,
+      'widget_open'
+    )
+    assert.deepEqual(guestSession.state.errors, [])
+
+    // 1b. Mobile 375x812 Authenticated: catalog_quote with orderNo opens centered mobile-auth-message-panel with referenceOrderNo and resets on close
+    const authSession = await setupSessionPage(
+      t,
+      { width: 375, height: 812 },
+      { mobile: true, authenticated: true }
+    )
+    ;(authSession.state.customer as Record<string, unknown>).live_chat_eligible = false
+    await authSession.page.goto('/', { waitUntil: 'networkidle' })
+    await authSession.page.getByTestId('mobile-tab-message').waitFor({ state: 'visible' })
+    const claimedAuth = await authSession.page.evaluate(() => {
+      const event = new CustomEvent('365d4u:floating-contact:open', {
+        detail: { source: 'catalog_quote', orderNo: 'D4U-2026-0842' },
+        cancelable: true,
+      })
+      window.dispatchEvent(event)
+      return event.defaultPrevented
+    })
+    assert.equal(claimedAuth, true)
+    await authSession.page.getByTestId('mobile-auth-message-panel').waitFor({ state: 'visible' })
+    await authSession.page.getByTestId('mobile-auth-message-backdrop').waitFor({ state: 'visible' })
+    await authSession.page.getByTestId('mobile-auth-message-pointer').waitFor({ state: 'visible' })
+    const authRefOrderText = await authSession.page
+      .getByTestId('mobile-auth-message-reference-order')
+      .textContent()
+    assert.ok(authRefOrderText?.includes('D4U-2026-0842'))
+    assert.equal(
+      await authSession.page.getByTestId('floating-contact-widget').getAttribute('data-open'),
+      'false'
+    )
+    assert.equal(await authSession.page.getByTestId('floating-contact-panel').count(), 0)
+    await authSession.page.waitForTimeout(150)
+    const authOpenTrackEvents = authSession.state.trackingEvents.filter(
+      (ev) => ev.event_name === 'open_contact_widget'
+    )
+    assert.equal(authOpenTrackEvents.length, 1)
+    assert.equal(
+      (authOpenTrackEvents[0]?.metadata as Record<string, unknown> | undefined)?.placement,
+      'mobile_chat_drawer'
+    )
+    // Close via Escape and re-open manually -> referenceOrderNo must be cleared
+    await authSession.page.keyboard.press('Escape')
+    await authSession.page.getByTestId('mobile-auth-message-panel').waitFor({ state: 'hidden' })
+    await authSession.page.getByTestId('mobile-tab-message').click()
+    await authSession.page.getByTestId('mobile-auth-message-panel').waitFor({ state: 'visible' })
+    assert.equal(await authSession.page.getByTestId('mobile-auth-message-reference-order').count(), 0)
+    assert.deepEqual(authSession.state.errors, [])
+
+    // 2. Mobile 375x812 on /track/* (TabBar hidden): FloatingContactWidget owns fallback and preserves orderNo
+    await guestSession.page.goto('/track/test-mobile-fallback', { waitUntil: 'networkidle' })
+    await guestSession.page.getByTestId('floating-contact-trigger').waitFor({ state: 'visible' })
+    assert.equal(await guestSession.page.getByTestId('mobile-bottom-tabbar').count(), 0)
+
+    const claimedTrack = await guestSession.page.evaluate(() => {
+      const event = new CustomEvent('365d4u:floating-contact:open', {
+        detail: { source: 'order_progress_track', orderNo: 'D4U-2026-0842' },
+        cancelable: true,
+      })
+      window.dispatchEvent(event)
+      return event.defaultPrevented
+    })
+    assert.equal(claimedTrack, true)
+    await guestSession.page.getByTestId('floating-contact-panel').waitFor({ state: 'visible' })
+    const refOrderText = await guestSession.page
+      .getByTestId('floating-contact-reference-order')
+      .textContent()
+    assert.ok(refOrderText?.includes('D4U-2026-0842'))
+    assert.equal(
+      await guestSession.page.getByTestId('floating-contact-widget').getAttribute('data-open'),
+      'true'
+    )
+    assert.deepEqual(guestSession.state.errors, [])
+
+    // 3. Desktop 1440x900 -> open FloatingContactWidget, then shrink viewport to 393x852 -> desktop panel auto-closes
+    const resizeSession = await setupSessionPage(
+      t,
+      { width: 1440, height: 900 },
+      { mobile: false, authenticated: false }
+    )
+    await resizeSession.page.goto('/', { waitUntil: 'networkidle' })
+    await resizeSession.page.getByTestId('floating-contact-trigger').click()
+    await resizeSession.page.getByTestId('floating-contact-panel').waitFor({ state: 'visible' })
+    assert.equal(
+      await resizeSession.page.getByTestId('floating-contact-widget').getAttribute('data-open'),
+      'true'
+    )
+
+    await resizeSession.page.setViewportSize({ width: 393, height: 852 })
+    await resizeSession.page.getByTestId('mobile-bottom-tabbar').waitFor({ state: 'visible' })
+    await resizeSession.page.getByTestId('floating-contact-panel').waitFor({ state: 'hidden' })
+    assert.equal(
+      await resizeSession.page.getByTestId('floating-contact-widget').getAttribute('data-open'),
+      'false'
+    )
+    assert.deepEqual(resizeSession.state.errors, [])
+  })
 })

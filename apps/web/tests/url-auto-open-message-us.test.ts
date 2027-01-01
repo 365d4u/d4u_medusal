@@ -21,6 +21,10 @@ import {
   hasPendingNoticeHandoff,
   rememberNoticeHandoff,
 } from '../src/lib/chat-notice.ts'
+import {
+  openContactMenu,
+  openFloatingContactWidget,
+} from '../src/lib/floating-contact-bus.ts'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const WEB_ROOT = path.resolve(__dirname, '..')
@@ -292,7 +296,7 @@ describe('URL auto-open Message Us trigger & silent replaceState cleanup (apps/w
     assert.doesNotMatch(helperSrc, /backdrop-blur|backdrop-filter/i)
   })
 
-  it('hands off ?contact=1 / #open-contact cleanly to MobileBottomTabBar on <768px with exact breakpoint parity and zero double-open', () => {
+  it('routes all contact open sources to MobileBottomTabBar on <768px with exact breakpoint parity, fallback when unmounted, and zero double-open', () => {
     // Exact Tailwind `md:hidden` (< 768px) breakpoint parity: no 768-1023px gap or double-open
     assert.equal(MOBILE_BOTTOM_TABBAR_MAX_WIDTH_PX, 767)
     assert.equal(MOBILE_BOTTOM_TABBAR_MEDIA_QUERY, '(max-width: 767px)')
@@ -300,99 +304,100 @@ describe('URL auto-open Message Us trigger & silent replaceState cleanup (apps/w
       MOBILE_BOTTOM_TABBAR_SELECTOR,
       '[data-testid="mobile-bottom-tabbar"]'
     )
+    assert.equal(openContactMenu, openFloatingContactWidget)
 
-    // MobileBottomTabBar claims strictly when visible (<768px) and source === 'url'
-    assert.equal(
-      shouldMobileTabBarClaimContactOpen({
-        visible: true,
-        source: CONTACT_URL_OPEN_SOURCE,
-      }),
-      true
-    )
-    assert.equal(
-      shouldMobileTabBarClaimContactOpen({
-        visible: false,
-        source: CONTACT_URL_OPEN_SOURCE,
-      }),
-      false
-    )
-    for (const nonUrlSource of [undefined, null, 'manual', 'hero_banner']) {
+    // MobileBottomTabBar claims ALL sources whenever visible (<768px and allowed route)
+    for (const source of [
+      CONTACT_URL_OPEN_SOURCE,
+      'hero_banner',
+      'catalog_quote',
+      'order_help',
+      'manual',
+      undefined,
+      null,
+    ]) {
       assert.equal(
         shouldMobileTabBarClaimContactOpen({
           visible: true,
-          source: nonUrlSource,
+          source,
+        }),
+        true,
+        `Expected MobileBottomTabBar to claim source=${String(source)} when visible`
+      )
+      assert.equal(
+        shouldMobileTabBarClaimContactOpen({
+          visible: false,
+          source,
+        }),
+        false,
+        `Expected MobileBottomTabBar not to claim source=${String(source)} when hidden`
+      )
+    }
+
+    // FloatingContactWidget yields whenever already defaultPrevented OR mobile TabBar is mounted & active (ALL sources)
+    for (const source of [
+      CONTACT_URL_OPEN_SOURCE,
+      'hero_banner',
+      'catalog_quote',
+      'order_help',
+      undefined,
+    ]) {
+      assert.equal(
+        shouldFloatingContactYieldToMobileTabBar({
+          defaultPrevented: true,
+          source,
+          isMobileViewport: false,
+          hideTriggerForMobileTabBar: false,
+          mobileTabBarMounted: false,
+        }),
+        true
+      )
+      assert.equal(
+        shouldFloatingContactYieldToMobileTabBar({
+          defaultPrevented: false,
+          source,
+          isMobileViewport: true,
+          hideTriggerForMobileTabBar: true,
+          mobileTabBarMounted: true,
+        }),
+        true,
+        `Expected FloatingContactWidget to yield source=${String(source)} on mobile when TabBar is mounted`
+      )
+
+      // Desktop (>= 768px, including 768-1023px tablet and 1440px) does NOT yield -> opens desktop card
+      assert.equal(
+        shouldFloatingContactYieldToMobileTabBar({
+          defaultPrevented: false,
+          source,
+          isMobileViewport: false,
+          hideTriggerForMobileTabBar: true,
+          mobileTabBarMounted: false,
+        }),
+        false
+      )
+
+      // Fallback: on mobile routes where TabBar is hidden (e.g. /track/*) or unmounted, FloatingContactWidget still opens
+      assert.equal(
+        shouldFloatingContactYieldToMobileTabBar({
+          defaultPrevented: false,
+          source,
+          isMobileViewport: true,
+          hideTriggerForMobileTabBar: true,
+          mobileTabBarMounted: false,
+        }),
+        false
+      )
+      assert.equal(
+        shouldFloatingContactYieldToMobileTabBar({
+          defaultPrevented: false,
+          source,
+          isMobileViewport: true,
+          hideTriggerForMobileTabBar: false,
+          mobileTabBarMounted: true,
         }),
         false
       )
     }
-
-    // FloatingContactWidget yields whenever already defaultPrevented OR mobile TabBar is mounted & active
-    assert.equal(
-      shouldFloatingContactYieldToMobileTabBar({
-        defaultPrevented: true,
-        source: CONTACT_URL_OPEN_SOURCE,
-        isMobileViewport: false,
-        hideTriggerForMobileTabBar: false,
-        mobileTabBarMounted: false,
-      }),
-      true
-    )
-    assert.equal(
-      shouldFloatingContactYieldToMobileTabBar({
-        defaultPrevented: false,
-        source: CONTACT_URL_OPEN_SOURCE,
-        isMobileViewport: true,
-        hideTriggerForMobileTabBar: true,
-        mobileTabBarMounted: true,
-      }),
-      true
-    )
-
-    // Desktop (>= 768px, including 768-1023px tablet and 1440px) does NOT yield -> opens desktop card
-    assert.equal(
-      shouldFloatingContactYieldToMobileTabBar({
-        defaultPrevented: false,
-        source: CONTACT_URL_OPEN_SOURCE,
-        isMobileViewport: false,
-        hideTriggerForMobileTabBar: true,
-        mobileTabBarMounted: false,
-      }),
-      false
-    )
-
-    // Fallback: on mobile allowed page where MobileBottomTabBar is NOT mounted, FloatingContactWidget still opens
-    assert.equal(
-      shouldFloatingContactYieldToMobileTabBar({
-        defaultPrevented: false,
-        source: CONTACT_URL_OPEN_SOURCE,
-        isMobileViewport: true,
-        hideTriggerForMobileTabBar: true,
-        mobileTabBarMounted: false,
-      }),
-      false
-    )
-    assert.equal(
-      shouldFloatingContactYieldToMobileTabBar({
-        defaultPrevented: false,
-        source: CONTACT_URL_OPEN_SOURCE,
-        isMobileViewport: true,
-        hideTriggerForMobileTabBar: false,
-        mobileTabBarMounted: true,
-      }),
-      false
-    )
-
-    // Non-URL external triggers are never blocked by the mobile URL handoff guard
-    assert.equal(
-      shouldFloatingContactYieldToMobileTabBar({
-        defaultPrevented: false,
-        source: 'hero_banner',
-        isMobileViewport: true,
-        hideTriggerForMobileTabBar: true,
-        mobileTabBarMounted: true,
-      }),
-      false
-    )
 
     // Source wiring verification in MobileBottomTabBar and FloatingContactWidget
     const tabBarSrc = readFileSync(
@@ -409,10 +414,13 @@ describe('URL auto-open Message Us trigger & silent replaceState cleanup (apps/w
     assert.match(tabBarSrc, /shouldMobileTabBarClaimContactOpen/)
     assert.match(tabBarSrc, /shouldTrackFloatingContactOpen/)
     assert.match(tabBarSrc, /suppressNextOpenTrackRef/)
+    assert.match(tabBarSrc, /returnFocusElRef/)
+    assert.match(tabBarSrc, /referenceOrderNo=\{referenceOrderNo\}/)
     assert.match(tabBarSrc, /event\.preventDefault\(\)/)
     assert.match(widgetSrc, /MOBILE_BOTTOM_TABBAR_MEDIA_QUERY/)
     assert.match(widgetSrc, /MOBILE_BOTTOM_TABBAR_SELECTOR/)
     assert.match(widgetSrc, /shouldFloatingContactYieldToMobileTabBar/)
     assert.match(widgetSrc, /queueMicrotask\(tryAutoOpenFromUrl\)/)
+    assert.match(widgetSrc, /if \(!open \|\| !isMobileViewport \|\| !hideTriggerForMobileTabBar\) return/)
   })
 })

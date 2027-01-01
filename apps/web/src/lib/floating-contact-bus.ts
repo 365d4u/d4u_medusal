@@ -91,6 +91,15 @@ export function openFloatingContactWidget(
   return event.defaultPrevented
 }
 
+/**
+ * Viewport-aware semantic alias for `openFloatingContactWidget`:
+ * - Desktop (`>= 768px`) and mobile routes without `MobileBottomTabBar` (e.g. `/track/*`)
+ *   are handled by `FloatingContactWidget`.
+ * - Mobile (`< 768px`) routes with `MobileBottomTabBar` mounted are handled by
+ *   `MobileBottomTabBar` (centered native sheet/menu).
+ */
+export const openContactMenu = openFloatingContactWidget
+
 const FLOATING_CONTACT_URL_BASE = 'https://365d4u.invalid'
 
 /**

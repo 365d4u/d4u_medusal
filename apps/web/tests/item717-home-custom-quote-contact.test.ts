@@ -8,6 +8,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import ts from 'typescript'
 import type { StoreCustomProductPricing } from '../../../packages/contracts/src/custom-product-pricing.ts'
 import * as customProductPricing from '../src/lib/custom-product-pricing.ts'
+import * as contactUrlTrigger from '../src/lib/contact-url-trigger.ts'
 import * as floatingContactBus from '../src/lib/floating-contact-bus.ts'
 import * as formatLib from '../src/lib/format.ts'
 import * as mediaUrlLib from '../src/lib/media-url.ts'
@@ -716,5 +717,75 @@ describe('Item 717: Homepage & storefront Custom Quote card trigger opens Contac
         `${name} must never introduce backdrop-blur`
       )
     }
+  })
+
+  it('routes catalog_quote triggers exclusively to MobileBottomTabBar on <768px TabBar routes, falls back to FloatingContactWidget on /track/* & desktop, and tracks open once', () => {
+    // Semantic alias preserved alongside openFloatingContactWidget
+    assert.equal(
+      floatingContactBus.openContactMenu,
+      floatingContactBus.openFloatingContactWidget
+    )
+
+    // 375/393px with MobileBottomTabBar visible: TabBar claims catalog_quote, desktop widget yields
+    assert.equal(
+      contactUrlTrigger.shouldMobileTabBarClaimContactOpen({
+        visible: true,
+        source: 'catalog_quote',
+      }),
+      true
+    )
+    assert.equal(
+      contactUrlTrigger.shouldFloatingContactYieldToMobileTabBar({
+        defaultPrevented: false,
+        source: 'catalog_quote',
+        isMobileViewport: true,
+        hideTriggerForMobileTabBar: true,
+        mobileTabBarMounted: true,
+      }),
+      true
+    )
+    assert.equal(
+      contactUrlTrigger.shouldTrackFloatingContactOpen('catalog_quote'),
+      true
+    )
+
+    // Mobile route without TabBar (e.g. /track/*): TabBar hidden, FloatingContactWidget claims
+    assert.equal(
+      contactUrlTrigger.shouldMobileTabBarClaimContactOpen({
+        visible: false,
+        source: 'catalog_quote',
+      }),
+      false
+    )
+    assert.equal(
+      contactUrlTrigger.shouldFloatingContactYieldToMobileTabBar({
+        defaultPrevented: false,
+        source: 'catalog_quote',
+        isMobileViewport: true,
+        hideTriggerForMobileTabBar: false,
+        mobileTabBarMounted: false,
+      }),
+      false
+    )
+
+    // Desktop (>= 768px): TabBar hidden, FloatingContactWidget claims
+    assert.equal(
+      contactUrlTrigger.shouldFloatingContactYieldToMobileTabBar({
+        defaultPrevented: false,
+        source: 'catalog_quote',
+        isMobileViewport: false,
+        hideTriggerForMobileTabBar: true,
+        mobileTabBarMounted: false,
+      }),
+      false
+    )
+
+    // CategoryHeroBanner passes clientX/clientY alongside HeroBanner for consistent pointer guard
+    const categoryHeroSrc = readFileSync(
+      path.join(SRC_ROOT, 'components/catalog/CategoryHeroBanner.tsx'),
+      'utf8'
+    )
+    assert.match(categoryHeroSrc, /clientX:\s*e\.clientX/)
+    assert.match(categoryHeroSrc, /clientY:\s*e\.clientY/)
   })
 })

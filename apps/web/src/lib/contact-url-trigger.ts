@@ -219,20 +219,21 @@ export function shouldTrackFloatingContactOpen(
 
 /**
  * Returns `true` when `MobileBottomTabBar` should claim a `365d4u:floating-contact:open`
- * event and open the native mobile bottom drawer/sheet instead of letting
- * `FloatingContactWidget` open the desktop floating card.
+ * event (from any source: URL trigger, HeroBanner, catalog quote cards, etc.) and open
+ * the native mobile bottom drawer/sheet instead of letting `FloatingContactWidget` open
+ * the desktop floating card.
  */
 export function shouldMobileTabBarClaimContactOpen(input: {
   visible: boolean
   source?: string | null
 }): boolean {
-  return input.visible && input.source === CONTACT_URL_OPEN_SOURCE
+  return Boolean(input.visible)
 }
 
 /**
  * Returns `true` when `FloatingContactWidget` must yield a `365d4u:floating-contact:open`
- * event so it never opens a desktop floating card over (or instead of) the
- * mounted mobile bottom tab bar on `< 768px` viewports.
+ * event (from any source) so it never opens a desktop floating card over (or instead of)
+ * the mounted mobile bottom tab bar on `< 768px` viewports.
  */
 export function shouldFloatingContactYieldToMobileTabBar(input: {
   defaultPrevented: boolean
@@ -243,7 +244,6 @@ export function shouldFloatingContactYieldToMobileTabBar(input: {
 }): boolean {
   if (input.defaultPrevented) return true
   return (
-    input.source === CONTACT_URL_OPEN_SOURCE &&
     input.isMobileViewport &&
     input.hideTriggerForMobileTabBar &&
     input.mobileTabBarMounted

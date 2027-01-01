@@ -29,6 +29,7 @@ import {
   type AccountCustomerProfile,
 } from '@/lib/account-api'
 import { attachLocalCartAfterLogin } from '@/lib/cart-api'
+import { studioOrderNumber } from '@d4u/contracts/studio-order'
 import {
   FLOATING_CONTACT_OPEN_EVENT,
   notifyContactMenuOpened,
@@ -36,6 +37,7 @@ import {
   type FloatingContactOpenDetail,
 } from '@/lib/floating-contact-bus'
 import {
+  CONTACT_URL_OPEN_SOURCE,
   MOBILE_BOTTOM_TABBAR_MEDIA_QUERY,
   shouldMobileTabBarClaimContactOpen,
   shouldTrackFloatingContactOpen,
@@ -98,6 +100,34 @@ function smoothScrollToTop(): void {
   })
 }
 
+function isElementFocusableAndVisible(
+  el: HTMLElement | null
+): el is HTMLElement {
+  if (!el || !el.isConnected) return false
+  if (el.closest('[hidden], [aria-hidden="true"]')) return false
+  if (el.tabIndex < 0) return false
+  if ('disabled' in el && Boolean((el as HTMLButtonElement).disabled)) {
+    return false
+  }
+  const style = window.getComputedStyle(el)
+  if (
+    style.display === 'none' ||
+    style.visibility === 'hidden' ||
+    style.pointerEvents === 'none'
+  ) {
+    return false
+  }
+  const rect = el.getBoundingClientRect()
+  return (
+    rect.width > 0 &&
+    rect.height > 0 &&
+    rect.bottom > 0 &&
+    rect.top < window.innerHeight &&
+    rect.right > 0 &&
+    rect.left < window.innerWidth
+  )
+}
+
 /**
  * Mobile-only (< 768px / `md:hidden`) 5-Tab Bottom Navigation Bar — Option C (Transparent Floating Pill).
  *
@@ -129,6 +159,7 @@ export function MobileBottomTabBar() {
   const [browserPathname, setBrowserPathname] = useState<string | null>(null)
   const [guestSheetOpen, setGuestSheetOpen] = useState(false)
   const [authMenuOpen, setAuthMenuOpen] = useState(false)
+  const [referenceOrderNo, setReferenceOrderNo] = useState<string | null>(null)
   const [checkingMessageSession, setCheckingMessageSession] = useState(false)
   const [ordersTooltipPhase, setOrdersTooltipPhase] = useState<
     'hidden' | 'entering' | 'visible' | 'exiting'
@@ -140,6 +171,7 @@ export function MobileBottomTabBar() {
   const [dockPulseSeq, setDockPulseSeq] = useState(0)
 
   const messageButtonRef = useRef<HTMLButtonElement | null>(null)
+  const returnFocusElRef = useRef<HTMLElement | null>(null)
   const dockPulseTimerRef = useRef<number | null>(null)
   const dockPulseRafRef = useRef<number | null>(null)
   const messageOpSeqRef = useRef(0)
@@ -326,6 +358,8 @@ export function MobileBottomTabBar() {
     cancelPendingMessageOps()
     setGuestSheetOpen(false)
     setAuthMenuOpen(false)
+    setReferenceOrderNo(null)
+    returnFocusElRef.current = null
   }, [pathname, visible, cancelPendingMessageOps])
 
   // Subscribe to contact menu bus and session changes strictly while visible on mobile (< 768px).
@@ -338,6 +372,8 @@ export function MobileBottomTabBar() {
       () => {
         setGuestSheetOpen(false)
         setAuthMenuOpen(false)
+        setReferenceOrderNo(null)
+        returnFocusElRef.current = null
         dismissOrdersTooltip(true)
       }
     )
@@ -346,6 +382,8 @@ export function MobileBottomTabBar() {
       cancelPendingMessageOps()
       setGuestSheetOpen(false)
       setAuthMenuOpen(false)
+      setReferenceOrderNo(null)
+      returnFocusElRef.current = null
       setOtpState(createOtpCooldownState())
     })
     return () => {
@@ -487,23 +525,36 @@ export function MobileBottomTabBar() {
     [router]
   )
 
-  const closeGuestSheet = useCallback((restoreFocus = false) => {
-    setGuestSheetOpen(false)
-    if (restoreFocus) {
+  const restoreFocusAfterClose = useCallback((restoreFocus: boolean) => {
+    const preferredTarget = returnFocusElRef.current
+    returnFocusElRef.current = null
+    if (restoreFocus && typeof window !== 'undefined') {
       window.requestAnimationFrame(() => {
-        messageButtonRef.current?.focus({ preventScroll: true })
+        const target = isElementFocusableAndVisible(preferredTarget)
+          ? preferredTarget
+          : messageButtonRef.current
+        target?.focus({ preventScroll: true })
       })
     }
   }, [])
 
-  const closeAuthMenu = useCallback((restoreFocus = false) => {
-    setAuthMenuOpen(false)
-    if (restoreFocus) {
-      window.requestAnimationFrame(() => {
-        messageButtonRef.current?.focus({ preventScroll: true })
-      })
-    }
-  }, [])
+  const closeGuestSheet = useCallback(
+    (restoreFocus = false) => {
+      setGuestSheetOpen(false)
+      setReferenceOrderNo(null)
+      restoreFocusAfterClose(restoreFocus)
+    },
+    [restoreFocusAfterClose]
+  )
+
+  const closeAuthMenu = useCallback(
+    (restoreFocus = false) => {
+      setAuthMenuOpen(false)
+      setReferenceOrderNo(null)
+      restoreFocusAfterClose(restoreFocus)
+    },
+    [restoreFocusAfterClose]
+  )
 
   useEffect(() => {
     if (!authMenuOpen) return
@@ -624,10 +675,12 @@ export function MobileBottomTabBar() {
   const handleMessageClick = useCallback(async () => {
     dismissOrdersTooltip(true)
     if (guestSheetOpen) {
+      returnFocusElRef.current = messageButtonRef.current
       closeGuestSheet(true)
       return
     }
     if (authMenuOpen) {
+      returnFocusElRef.current = messageButtonRef.current
       closeAuthMenu(true)
       return
     }
@@ -643,6 +696,8 @@ export function MobileBottomTabBar() {
       smoothScrollToTop()
       return
     }
+    returnFocusElRef.current = messageButtonRef.current
+    setReferenceOrderNo(null)
     suppressNextOpenTrackRef.current = false
     await openMessageMenu({ suppressOpenTrack: false })
   }, [
@@ -655,8 +710,9 @@ export function MobileBottomTabBar() {
     openMessageMenu,
   ])
 
-  // Claim URL-triggered `?contact=1` / `#open-contact` open events on mobile (< 768px)
-  // so they open the exact same native bottom drawer/sheet as manually tapping Message Us.
+  // Claim all `365d4u:floating-contact:open` events (URL triggers, HeroBanner, catalog quote
+  // cards, etc.) while MobileBottomTabBar is visible (< 768px) so mobile always opens the
+  // native centered bottom sheet/menu rather than the desktop right-aligned floating card.
   useEffect(() => {
     if (!visible) return
 
@@ -676,18 +732,38 @@ export function MobileBottomTabBar() {
       }
       event.preventDefault()
       dismissOrdersTooltip(true)
+
+      const safeOrderNo =
+        typeof detail?.orderNo === 'string' &&
+        studioOrderNumber.test(detail.orderNo.trim()) &&
+        !/^pt_/i.test(detail.orderNo.trim())
+          ? detail.orderNo.trim()
+          : null
+
       if (guestSheetOpen || authMenuOpen || liveChat?.drawerOpen) {
+        if (safeOrderNo) {
+          setReferenceOrderNo(safeOrderNo)
+        }
+        if (detail?.returnFocusEl) {
+          returnFocusElRef.current = detail.returnFocusEl
+        }
         return
       }
+
       const currentNormalized = normalizeMobileTabPathname(
         effectivePathnameRef.current
       )
       if (
-        currentNormalized === MOBILE_TABBAR_MESSAGE_HREF ||
-        currentNormalized === MOBILE_TABBAR_MESSAGES_LIVE_HREF
+        (currentNormalized === MOBILE_TABBAR_MESSAGE_HREF ||
+          currentNormalized === MOBILE_TABBAR_MESSAGES_LIVE_HREF) &&
+        detail?.source === CONTACT_URL_OPEN_SOURCE
       ) {
         return
       }
+
+      returnFocusElRef.current =
+        detail?.returnFocusEl ?? messageButtonRef.current
+      setReferenceOrderNo(safeOrderNo)
       const suppressOpenTrack = !shouldTrackFloatingContactOpen(detail?.source)
       void openMessageMenu({ suppressOpenTrack })
     }
@@ -749,6 +825,8 @@ export function MobileBottomTabBar() {
 
       if (sessionOrRouteChanged()) return
       setGuestSheetOpen(false)
+      setReferenceOrderNo(null)
+      returnFocusElRef.current = null
       if (customer.live_chat_eligible === false) {
         liveChat?.syncCustomerEligibility(false)
         navigateToChatDestination(MOBILE_TABBAR_MESSAGES_LIVE_HREF, true)
@@ -789,11 +867,17 @@ export function MobileBottomTabBar() {
     liveChatOpen: liveChatDrawerOpen,
   })
 
+  const dismissMessageMenus = () => {
+    setGuestSheetOpen(false)
+    setAuthMenuOpen(false)
+    setReferenceOrderNo(null)
+    returnFocusElRef.current = null
+  }
+
   const handleHomeClick = (event: MouseEvent<HTMLAnchorElement>) => {
     dismissOrdersTooltip(true)
     cancelPendingMessageOps()
-    setGuestSheetOpen(false)
-    setAuthMenuOpen(false)
+    dismissMessageMenus()
     liveChat?.closeLiveChat()
     if (
       activeTab === 'home' &&
@@ -808,8 +892,7 @@ export function MobileBottomTabBar() {
   const handleBagClick = (event: MouseEvent<HTMLAnchorElement>) => {
     dismissOrdersTooltip(true)
     cancelPendingMessageOps()
-    setGuestSheetOpen(false)
-    setAuthMenuOpen(false)
+    dismissMessageMenus()
     liveChat?.closeLiveChat()
     cart?.setDrawerOpen(false)
     if (
@@ -825,8 +908,7 @@ export function MobileBottomTabBar() {
   const handleProductsClick = (event: MouseEvent<HTMLAnchorElement>) => {
     dismissOrdersTooltip(true)
     cancelPendingMessageOps()
-    setGuestSheetOpen(false)
-    setAuthMenuOpen(false)
+    dismissMessageMenus()
     liveChat?.closeLiveChat()
     if (
       normalizeMobileTabPathname(effectivePathname) === MOBILE_TABBAR_ORDERS_HREF &&
@@ -841,8 +923,7 @@ export function MobileBottomTabBar() {
   const handleOrdersTooltipClick = () => {
     dismissOrdersTooltip(true, true)
     cancelPendingMessageOps()
-    setGuestSheetOpen(false)
-    setAuthMenuOpen(false)
+    dismissMessageMenus()
     liveChat?.closeLiveChat()
     cart?.setDrawerOpen(false)
     router.push(MOBILE_TABBAR_ORDERS_HREF)
@@ -851,8 +932,7 @@ export function MobileBottomTabBar() {
   const handleMeClick = (event: MouseEvent<HTMLAnchorElement>) => {
     dismissOrdersTooltip(true)
     cancelPendingMessageOps()
-    setGuestSheetOpen(false)
-    setAuthMenuOpen(false)
+    dismissMessageMenus()
     liveChat?.closeLiveChat()
     if (
       normalizeMobileTabPathname(effectivePathname) === MOBILE_TABBAR_ME_HREF &&
@@ -894,6 +974,7 @@ export function MobileBottomTabBar() {
               <ContactChannelMenuPanel
                 id={authMenuId}
                 heading="Message Us"
+                referenceOrderNo={referenceOrderNo}
                 pageType="mobile_chat_drawer"
                 trackingPlacement="mobile_chat_drawer"
                 testIdPrefix="mobile-auth-message"

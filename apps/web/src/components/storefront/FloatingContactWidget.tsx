@@ -392,6 +392,28 @@ export function FloatingContactWidget({ children }: { children?: ReactNode }) {
     })
   }, [closePanel])
 
+  // Viewport resize / orientation guard: if the desktop floating menu was open and the
+  // viewport shrinks into the mobile TabBar range (< 768px) with the TabBar mounted,
+  // close it immediately so a right-aligned desktop card never lingers on mobile.
+  useEffect(() => {
+    if (!open || !isMobileViewport || !hideTriggerForMobileTabBar) return
+    const closeIfTabBarMounted = () => {
+      const mobileTabBarMounted =
+        typeof document !== 'undefined' &&
+        Boolean(document.querySelector(MOBILE_BOTTOM_TABBAR_SELECTOR))
+      if (mobileTabBarMounted) {
+        closePanel(false)
+        return true
+      }
+      return false
+    }
+    if (closeIfTabBarMounted()) return
+    const frameId = window.requestAnimationFrame(() => {
+      closeIfTabBarMounted()
+    })
+    return () => window.cancelAnimationFrame(frameId)
+  }, [open, isMobileViewport, hideTriggerForMobileTabBar, closePanel])
+
   // Allow external triggers to open or re-focus the floating widget when explicitly requested
   useEffect(() => {
     if (layoutMode === 'hidden' && !showDesktopAccountLiveChat) return

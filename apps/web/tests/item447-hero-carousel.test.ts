@@ -761,11 +761,16 @@ describe('Item 447 E2E: Production Next.js & Playwright Homepage Hero Rolling Ca
       'true'
     )
 
-    // Roll to Slide 2 via swipe left and verify existing Slide 2 tap opens Floating Contact Widget
+    // Roll to Slide 2 via swipe left and verify existing Slide 2 tap opens centered mobile TabBar sheet (not desktop floating card)
     await dispatchSwipe(310, 220, 140, 224)
     await waitForSlideSettled(page, 1)
     await hero.locator('a[href="/contact#open-contact"]').tap()
-    await page.getByTestId('floating-contact-panel').waitFor({ state: 'visible' })
+    await page.getByTestId('mobile-message-guest-sheet').waitFor({ state: 'visible' })
+    assert.equal(
+      await page.getByTestId('floating-contact-widget').getAttribute('data-open'),
+      'false'
+    )
+    assert.equal(await page.getByTestId('floating-contact-panel').count(), 0)
     assert.equal(new URL(page.url()).pathname, '/')
 
     assert.deepEqual(errors, [])
