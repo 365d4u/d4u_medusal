@@ -3,6 +3,8 @@ import {
   UpstreamResponseTooLargeError,
   UpstreamTimeoutError,
 } from './bff-auth.ts'
+import { isNewArrivalTag } from './catalog-shelf-query.ts'
+import { fetchNewArrivalShelf } from './new-arrival-shelf.ts'
 import {
   resolveCatalogShelfPath,
   extractProductsArray,
@@ -61,7 +63,54 @@ export async function handleCatalogShelfQuery(
 
   const config = resolveStorefrontUpstreamConfig(options.env)
   if (!config) {
-    return jsonResponse({ products: [] }, 200)
+    return jsonResponse(
+      kind === 'tag' && isNewArrivalTag(key)
+        ? { products: [], items: [] }
+        : { products: [] },
+      200
+    )
+  }
+
+  if (kind === 'tag' && isNewArrivalTag(key)) {
+    try {
+      const shelf = await fetchNewArrivalShelf(key, {
+        fetchImpl: options.fetchImpl,
+        env: options.env,
+        timeoutMs: options.timeoutMs,
+        maxResponseBytes:
+          options.maxResponseBytes ?? MAX_CATALOG_SHELF_UPSTREAM_BYTES,
+        throwOnCatalogError: true,
+      })
+      return jsonResponse(
+        { products: shelf.products, items: shelf.items },
+        200,
+        !shelf.degraded
+      )
+    } catch (err) {
+      if (err instanceof UpstreamResponseTooLargeError) {
+        return jsonResponse(
+          {
+            code: 'INVALID_UPSTREAM_RESPONSE',
+            error: 'Upstream catalog response exceeded size limit.',
+            products: [],
+            items: [],
+          },
+          502
+        )
+      }
+      if (err instanceof UpstreamTimeoutError) {
+        return jsonResponse(
+          {
+            code: 'UPSTREAM_TIMEOUT',
+            error: 'Catalog shelf request timed out.',
+            products: [],
+            items: [],
+          },
+          504
+        )
+      }
+      return jsonResponse({ products: [], items: [] }, 200)
+    }
   }
 
   const upstreamPath = await resolveCatalogShelfPath(kind, key, options)

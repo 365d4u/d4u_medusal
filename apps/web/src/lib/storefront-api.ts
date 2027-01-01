@@ -28,6 +28,7 @@ import {
   extractSmsRotationFromHomepageSettings,
   type PublicSmsRotationConfig,
 } from './sms-rotation.ts'
+import type { WhatsHotShelfItem } from './whats-hot.ts'
 
 const MAX_STOREFRONT_UPSTREAM_BYTES = 2 * 1024 * 1024 // 2 MiB
 
@@ -240,6 +241,7 @@ export interface HomepageData {
   hotTags: CuratedTagLink[]
   initialHotTagSlug: string | null
   initialHotTagProducts: CatalogProductCard[]
+  initialHotTagItems: WhatsHotShelfItem[]
   initialCollectionId: string | null
   initialCollectionProducts: CatalogProductCard[]
   totalCatalogCount: number
@@ -2151,6 +2153,7 @@ export async function fetchHomepageData(
       hotTags: [],
       initialHotTagSlug: null,
       initialHotTagProducts: [],
+      initialHotTagItems: [],
       initialCollectionId: null,
       initialCollectionProducts: [],
       totalCatalogCount: 0,
@@ -2190,8 +2193,21 @@ export async function fetchHomepageData(
     const path = await resolveCatalogShelfPath(kind, key, options)
     return path ? fetchStoreJson(config, path, { fetchImpl, timeoutMs, revalidate: 60 }) : null
   }
-  const [hotTagRaw, collectionRaw] = await Promise.all([
-    fetchShelf('tag', initialHotTagSlug),
+  const isInitialNewArrival = Boolean(
+    initialHotTagSlug && isNewArrivalTag(initialHotTagSlug)
+  )
+  const [newArrivalShelf, hotTagRaw, collectionRaw] = await Promise.all([
+    isInitialNewArrival && initialHotTagSlug
+      ? import('./new-arrival-shelf.ts').then(({ fetchNewArrivalShelf }) =>
+          fetchNewArrivalShelf(initialHotTagSlug, {
+            fetchImpl,
+            env: options.env,
+            timeoutMs: options.timeoutMs,
+            revalidate: 60,
+          })
+        )
+      : Promise.resolve(null),
+    isInitialNewArrival ? Promise.resolve(null) : fetchShelf('tag', initialHotTagSlug),
     fetchShelf('collection', initialCollectionId),
   ])
 
@@ -2201,11 +2217,27 @@ export async function fetchHomepageData(
     .filter((card): card is CatalogProductCard => card !== null)
     .slice(0, 12)
 
-  const hotTagExtracted = extractProductsArray(hotTagRaw)
-  const initialHotTagProducts = hotTagExtracted.items
-    .map((item) => projectProductCard(item))
-    .filter((card): card is CatalogProductCard => card !== null)
-    .slice(0, 12)
+  let initialHotTagProducts: CatalogProductCard[]
+  let initialHotTagItems: WhatsHotShelfItem[]
+  let hotTagTotal = 0
+
+  if (newArrivalShelf) {
+    initialHotTagItems = newArrivalShelf.items
+    initialHotTagProducts = newArrivalShelf.products
+    hotTagTotal = newArrivalShelf.total
+  } else {
+    const hotTagExtracted = extractProductsArray(hotTagRaw)
+    initialHotTagProducts = hotTagExtracted.items
+      .map((item) => projectProductCard(item))
+      .filter((card): card is CatalogProductCard => card !== null)
+      .slice(0, 12)
+    initialHotTagItems = initialHotTagProducts.map((product) => ({
+      kind: 'product',
+      key: product.id,
+      product,
+    }))
+    hotTagTotal = hotTagExtracted.total
+  }
 
   const collectionExtracted = extractProductsArray(collectionRaw)
   const initialCollectionProducts = collectionExtracted.items
@@ -2243,10 +2275,11 @@ export async function fetchHomepageData(
     hotTags: settings.hotTags,
     initialHotTagSlug,
     initialHotTagProducts,
+    initialHotTagItems,
     initialCollectionId,
     initialCollectionProducts,
     totalCatalogCount:
-      hotTagExtracted.total ||
+      hotTagTotal ||
       collectionExtracted.total ||
       liveSaleExtracted.total ||
       0,

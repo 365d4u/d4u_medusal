@@ -127,6 +127,7 @@ export default async function StorefrontHomePage() {
           <WhatsHotShowcase
             tabs={hotTagTabs}
             initialProducts={data.initialHotTagProducts}
+            initialItems={data.initialHotTagItems}
             defaultMoreHref={hotTagTabs[0]?.moreHref || '/shop'}
           />
         ) : null}

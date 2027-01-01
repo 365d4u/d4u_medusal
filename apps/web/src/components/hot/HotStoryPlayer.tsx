@@ -27,6 +27,7 @@ import {
   HotVolumeMutedIcon,
   HotVolumeOnIcon,
 } from './HotIcons'
+import './hot-stories.css'
 
 export interface HotStoryPlayerProps {
   videos: readonly HotStoryVideoItem[]

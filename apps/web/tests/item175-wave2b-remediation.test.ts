@@ -1708,9 +1708,14 @@ describe('Item 175 Wave 2b · P2-6: React 19 Strict Mode double-mount replay kee
       t,
       'storefront/WhatsHotShowcase.tsx',
       {
+        '@/content/pages/hot': {
+          toDailyStoryPlayerItem: (story: Record<string, unknown>) => story,
+        },
+        '@/components/hot/HotStoryPlayer': { HotStoryPlayer: 'HotStoryPlayer' },
         '@/lib/shelf-tab-controller': { createShelfTabController },
         '@/lib/whats-hot': whatsHot,
         './EditorialCarouselEdgeNav': { EditorialCarouselEdgeNav: 'EdgeNav' },
+        './EditorialDailyStoryCard': { EditorialDailyStoryCard: 'DailyStoryCard' },
         './EditorialSectionHeader': { EditorialSectionHeader: 'Header' },
         './EditorialTabRail': { EditorialTabRail: 'TabRail' },
         './EditorialShowcaseCard': {
