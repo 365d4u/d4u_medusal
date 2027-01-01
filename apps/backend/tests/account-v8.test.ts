@@ -56,10 +56,10 @@ test('verified mailbox takes over an unverified native password and revokes prev
   await assert.rejects(service.checkAccess(decode(original.access_token) as AccountClaims),{code:'SESSION_REVOKED'})
   await service.checkAccess(decode(owner.access_token) as AccountClaims)
   await service.passwordOtp(id,'local')
-  const mfa = t.mock.method(f.auth,'listAuthMfa',async()=>[{id:'enabled'}])
+  await f.setMfa(id,true)
   await assert.rejects(service.changePassword(id,{code:f.messages.at(-1)!.code,new_password:'SafePass123'}),{code:'MFA_REQUIRED'})
   assert.deepEqual(await state(id),takeover)
-  mfa.mock.restore()
+  await f.setMfa(id,false)
   await service.changePassword(id,{code:f.messages.at(-1)!.code,new_password:'SafePass123'})
   const record = await state(id)
   assert.ok(record.password_verified_at && record.wp_password_retired_at)
@@ -91,7 +91,7 @@ test('a stored wp_imported source cannot vouch for a native password, even along
   const { f,service,mailbox,pg,state } = await setup(t)
   const email = 'mixed@wp.test'
   await f.wordpress(email,'Imported123')
-  const customer = await f.deps.native.find(email)
+  const customer = (await f.deps.native.find(email))!
   const [wp] = await f.deps.native.passwordProviders(customer.id)
   await pg.query("INSERT INTO d4u_customer_credential_state(customer_id,password_verified_source) VALUES($1,'wp_imported')",[customer.id])
   await f.auth.createProviderIdentities({entity_id:email,provider:'customer-emailpass',auth_identity_id:wp.auth_identity_id})
@@ -115,7 +115,7 @@ test('mailbox verification ignores a tombstoned WordPress provider left by an in
   const { f,service,mailbox,pg,state } = await setup(t)
   const email = 'retired@wp.test'
   await f.wordpress(email,'Retired123')
-  const { id } = await f.deps.native.find(email)
+  const { id } = (await f.deps.native.find(email))!
   await pg.query("INSERT INTO d4u_customer_credential_state(customer_id,password_verified_source,wp_password_retired_at) VALUES($1,'wp_imported',now())",[id])
   const identity = f.providers.find(p=>p.entity_id===email)!.auth_identity_id
   for (const auth_provider of ['wordpress',undefined]) {
@@ -138,7 +138,7 @@ test('MFA preserves the OTP, native password, sessions and Google binding on mai
   const code = f.messages.at(-1)!.code
   const before = await state(id)
   const providers = structuredClone(f.providers)
-  const mfa = t.mock.method(f.auth,'listAuthMfa',async()=>[{id:'enabled'}])
+  await f.setMfa(id,true)
   const thirdParty = accountService({...f.deps,google:async()=>({subject:'other',email,allow_nonce_less_native:true,email_authoritative:false,hosted_domain:null})})
   for (const attempt of [() => service.verifyOtp({email,code}), () => service.google({id_token:'first'}),
     () => thirdParty.google({id_token:'third',code})]) {
@@ -149,7 +149,7 @@ test('MFA preserves the OTP, native password, sessions and Google binding on mai
     assert.deepEqual(f.providers,providers)
     await service.checkAccess(decode(original.access_token) as AccountClaims)
   }
-  mfa.mock.restore()
+  await f.setMfa(id,false)
   await service.refresh({refresh_token:original.refresh_token})
   await service.login({email,password:'Original123'})
   await service.verifyOtp({email,code})
@@ -162,12 +162,12 @@ test('MFA blocks a verified reset before consuming the challenge, updating crede
   const original = await service.login({email,password:'Original123'})
   const { code } = await queueReset(email)
   const before = await state(id)
-  const mfa = t.mock.method(f.auth,'listAuthMfa',async()=>[{id:'enabled'}])
+  await f.setMfa(id,true)
   await assert.rejects(service.reset({email,code,new_password:'Updated123'}),{code:'MFA_REQUIRED'})
   assert.equal((await row('SELECT consumed_at FROM d4u_customer_auth_otp')).consumed_at,null)
   assert.deepEqual(await state(id),before)
   await service.checkAccess(decode(original.access_token) as AccountClaims)
-  mfa.mock.restore()
+  await f.setMfa(id,false)
   await service.refresh({refresh_token:original.refresh_token})
   await service.login({email,password:'Original123'})
   await service.reset({email,code,new_password:'Updated123'})

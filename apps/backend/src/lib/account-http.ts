@@ -25,7 +25,11 @@ export function accountEndpoint(fn: (service: Service, req: Request) => Promise<
       if (error instanceof AccountInputError) return res.status(400).json({ code: 'INVALID_INPUT', message: error.message })
       if (error instanceof AccountError) return accountError(res,error)
       // Provider and database errors can contain identities, credentials or SQL parameters.
-      req.scope.resolve('logger').error('Account request failed')
+      const logger = req.scope?.resolve?.<{ error?: (message: string) => void }>('logger', {
+        allowUnregistered: true,
+      })
+      if (typeof logger?.error === 'function') logger.error('Account request failed')
+      else console.error('Account request failed')
       return res.status(500).json({ code: 'ACCOUNT_UNAVAILABLE' })
     }
   }

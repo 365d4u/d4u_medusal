@@ -60,8 +60,8 @@ function sendCustomizationError(reply: FastifyReply, error: unknown) {
 
 /**
  * Pure PG Admin order-progress routes (6 endpoints).
- * Note: POST /admin/order-progress and POST /admin/order-progress-links stay in Express
- * because issueProgressLink calls rt.acl.resolveOrEnsureCustomer (Medusa Modules.CUSTOMER).
+ * Note: POST /admin/order-progress and POST /admin/order-progress-links stay on Express
+ * in Step 4A and are queued for Fastify migration in Step 4B.
  */
 export async function registerAdminOrderProgressRoutes(app: FastifyInstance): Promise<void> {
   // 1. GET /admin/order-progress-links

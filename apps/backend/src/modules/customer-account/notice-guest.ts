@@ -1,6 +1,6 @@
 import {loadBatchAnchor} from './stage-links'
 import { createHash, createHmac } from 'node:crypto'
-import { generateJwtToken } from '@medusajs/framework/utils'
+import { signHs256Jwt } from '../../lib/auth/jwt'
 import { z } from 'zod'
 import { chatNoticeToken, noticeGuestAnchor, noticeGuestAudience, noticeGuestClaims,
   type ChatNoticeGuestInfo, type NoticeGuestSession } from '../../shared/contracts/live-chat-outbound'
@@ -88,7 +88,7 @@ export async function guestSession(db:AccountDatabase,token:string,actor?:string
     if (guest_expires_at<=iat) throw new AccountError(403,'GUEST_WINDOW_EXPIRED')
     const {exp,...claims} = noticeGuestClaims.parse({...r.anchor,notice_link_id:r.id,
       purpose:'notice_guest_chat',aud:noticeGuestAudience,iat,guest_expires_at,exp:Math.min(iat+600,guest_expires_at)})
-    return {token:generateJwtToken(claims,{secret,expiresIn:exp-iat,jwtOptions:{algorithm:'HS256'}}),
+    return {token:signHs256Jwt(claims,secret,{expiresInSeconds:exp-iat}),
       expires_at:new Date(exp*1000).toISOString(),guest_expires_at:r.guest_expires_at.toISOString(),
       chat_api_base_url:base.replace(/\/$/,''),anchor_message_id:r.anchor.anchor_message_id}
   }))

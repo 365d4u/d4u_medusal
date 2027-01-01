@@ -17,8 +17,8 @@ const cliLogoutHandler = endpoint(logoutCli)
 
 /**
  * Isolated Auth namespace for pure PG Staff IAM endpoints.
- * Note: GET /auth/staff/iam/callback remains in Express because login(req.scope)
- * resolves Medusa's native Modules.USER service to create/update staff user rows.
+ * Note: GET /auth/staff/iam/callback remains on Express in Step 4A (unlocked via pure PG
+ * user master) and is queued for Fastify migration in Step 4B.
  */
 export async function registerAuthRoutes(
   app: FastifyInstance,

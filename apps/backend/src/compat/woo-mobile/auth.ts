@@ -1,6 +1,6 @@
 import type { MedusaRequest, MedusaResponse } from '@medusajs/framework/http'
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
-import { Modules } from '@medusajs/framework/utils'
+import { verifyEmailpassCredentials } from '../../lib/auth/pg-account'
 import { database } from '../../modules/payment-shared/security'
 import { allowsStaffRequest, currentStaffGrant, staffAccessEnabled, type StaffGrant } from '../../lib/staff-access'
 import { iamEnabled, passwordEnabled } from '../../modules/staff-iam/config'
@@ -91,14 +91,9 @@ export async function wooMobileLogin(req:MobileRequest) {
     if (error instanceof AccountError) throw wooError('rest_rate_limited','Try again later.',429)
     throw error
   }
-  const auth = req.scope.resolve(Modules.AUTH)
-  const response = await auth.authenticate('emailpass', {body:{email,password:pwd}})
+  const response = await verifyEmailpassCredentials(db(), 'emailpass', email, pwd, { checkMfa: true })
   const id = response.authIdentity?.app_metadata?.user_id
   if (!response.success || !response.authIdentity?.id || typeof id !== 'string' || !id) throw unauthorized()
-  // Direct emailpass authentication does not complete Medusa's MFA challenge.
-  // Woo's password-only form cannot be used to pair an MFA-protected account.
-  const factors = await auth.listAuthMfa({auth_identity_id:response.authIdentity.id, status:'enabled'}, {select:['id'], take:1})
-  if (factors.length) throw unauthorized()
   const staff = await staffById(id)
   if (staff.email.toLowerCase() !== email) throw unauthorized()
   return staff

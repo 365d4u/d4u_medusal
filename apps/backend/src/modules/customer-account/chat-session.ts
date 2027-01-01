@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { generateJwtToken } from '@medusajs/framework/utils'
+import { signHs256Jwt } from '../../lib/auth/jwt'
 import { liveChatClaims, type ChatSessionResponse } from '../../shared/contracts/live-chat'
 import { accountEmail, AccountInputError } from '../../shared/contracts/account'
 import type { AccountDatabase } from './database'
@@ -31,6 +31,6 @@ export async function issueChatSession(db:AccountDatabase, actor:{id:string;emai
     sub:actor.id,flow_crm_id:owner?.crm_id ?? null,cus_code:owner?.cus_code ?? null,display_name:actor.name || 'Customer',
     login_email:displayEmail(actor.loginEmail),verified_email:owner ? actor.email : null,allow_crm_history:!!owner,iat,exp:iat+600,
   })
-  return {enabled:true,token:generateJwtToken(claims,{secret,expiresIn:exp-iat,jwtOptions:{algorithm:'HS256'}}),
+  return {enabled:true,token:signHs256Jwt(claims,secret,{expiresInSeconds:exp-iat}),
     expires_at:new Date(exp*1000).toISOString(),chat_api_base_url:base.replace(/\/$/,'')}
 }

@@ -6,7 +6,13 @@ import { newId } from '../modules/customization/store'
 import { recordOrderEvents } from '../modules/customization/order-events'
 import { checkCustomOrder } from '../modules/customization/order-authority'
 import { Modules } from '@medusajs/framework/utils'
-import type { MedusaContainer, IOrderModuleService, ICustomerModuleService, IProductModuleService } from '@medusajs/framework/types'
+import type { MedusaContainer, IOrderModuleService, IProductModuleService } from '@medusajs/framework/types'
+import {
+  AmbiguousCustomerEmail,
+  customerByEmailPg,
+  resolveOrEnsureCustomerPg,
+  type PgQueryable,
+} from '../lib/auth/pg-customer-master'
 import type { Pool } from 'pg'
 import { database } from '../modules/payment-shared/security'
 import { createCustomPaymentGateway } from './custom-payment-gateway'
@@ -47,47 +53,19 @@ async function tagNativeOrder(orders: IOrderModuleService, native: { id: string;
     await orders.updateOrders(native.id, { metadata: { ...native.metadata, ...metadata } })
 }
 
-export class AmbiguousCustomerEmail extends CustomizationError {
-  constructor() { super(422,'INVALID_ANCHOR_OR_CUSTOMER','Select a customer ID for this email') }
+export { AmbiguousCustomerEmail }
+
+export async function customerByEmail(db: PgQueryable, email: string) {
+  return customerByEmailPg(db, email)
 }
 
-export async function customerByEmail(customers: ICustomerModuleService, email: string) {
-  const normalized = email.trim().toLowerCase()
-  const rows = await customers.listCustomers({ q: normalized }, { take: null })
-  const matching = rows.filter(c => !c.deleted_at && c.email?.trim().toLowerCase() === normalized)
-  const members = matching.filter(c => c.has_account)
-  const candidates = members.length ? members : matching
-  if (candidates.length > 1) throw new AmbiguousCustomerEmail()
-  return candidates[0]
-}
-
-export async function resolveOrEnsureCustomer(customers: ICustomerModuleService, input: CustomerInput) {
-  if (input.customer_id !== undefined) assertNonEmptyString(input.customer_id, 'customer_id')
-  if (input.customer_email !== undefined && !isSimpleEmail(input.customer_email)) invalid('Invalid customer email')
-  const email = input.customer_email?.trim().toLowerCase()
-  if (!input.customer_id && !email) invalid('A valid customer email is required')
-  const find = async () => {
-    if (!input.customer_id) return customerByEmail(customers,email!)
-    return (await customers.listCustomers({ id: input.customer_id }, { take: 1 }))[0]
-  }
-  let customer = await find()
-  if (input.customer_id && (!customer || (email && customer.email.toLowerCase() !== email))) invalid('Customer identity mismatch')
-  if (!customer) {
-    try {
-      customer = await customers.createCustomers({ email: email!, has_account: false })
-    } catch (error) {
-      customer = await find()
-      if (!customer) throw error
-    }
-  }
-  return { id: customer.id, email: customer.email }
+export async function resolveOrEnsureCustomer(db: PgQueryable, input: CustomerInput) {
+  return resolveOrEnsureCustomerPg(db, input)
 }
 
 function medusaAcl(scope: MedusaContainer, getOrders: () => IOrderModuleService, pool: Pool): MedusaCustomizationAcl {
   let productsService: IProductModuleService | undefined
-  let customersService: ICustomerModuleService | undefined
   const products = () => (productsService ??= scope.resolve<IProductModuleService>(Modules.PRODUCT))
-  const customers = () => (customersService ??= scope.resolve<ICustomerModuleService>(Modules.CUSTOMER))
   return {
     async shippingSource(id) {
       const [order] = await getOrders().listOrders({ id }, { select: ['id','display_id','customer_id','email','metadata'], take: 1 })
@@ -125,7 +103,7 @@ function medusaAcl(scope: MedusaContainer, getOrders: () => IOrderModuleService,
         is_billable_digital_good: product.is_giftcard === true || facts.some(m => m?.is_billable_digital_good === true),
         is_generic_fallback: variant.sku === GENERIC })
     },
-    resolveOrEnsureCustomer: input => resolveOrEnsureCustomer(customers(), input),
+    resolveOrEnsureCustomer: input => resolveOrEnsureCustomerPg(pool, input),
     async cancelMedusaOrder(id) {
       // Ledger cancellation is already committed. Serialize simultaneous delivery/retry of the native cancellation.
       await pgTransaction(pool, 'BEGIN', async db => {

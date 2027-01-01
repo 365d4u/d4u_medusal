@@ -35,13 +35,13 @@ export const STEP2A_FASTIFY_ROUTES: readonly FastifyRouteEntry[] = [
 
 /**
  * Step 2B-1 pure PG domain routes (63 path entries / 71 method+path endpoints).
- * Routes with genuine req.scope / Medusa module dependencies remain on Express:
- * - GET /auth/staff/iam/callback (Modules.USER via login(req.scope))
- * - POST /internal/order-progress-links (Modules.CUSTOMER via resolveOrEnsureCustomer)
- * - POST /admin/order-progress & POST /admin/order-progress-links (Modules.CUSTOMER)
- * - POST /store/track/confirm (Modules.PRODUCT + Query graph via issueFlowCard)
+ * Remaining Express routes queued for Step 4B / Step 3-5 migration:
+ * - GET /auth/staff/iam/callback (unlocked in Step 4A, queued for Step 4B)
+ * - POST /internal/order-progress-links (unlocked in Step 4A, queued for Step 4B)
+ * - POST /admin/order-progress & POST /admin/order-progress-links (unlocked in Step 4A, queued for Step 4B)
+ * - POST /store/track/confirm (product + query graph dependency via issueFlowCard)
  * - POST /store/review-media-upload/{prepare,complete} & POST /store/review-video-upload
- *   (Medusa authenticate('customer', ...) + accounts(req.scope).checkAccess -> Modules.AUTH/CUSTOMER)
+ *   (unlocked in Step 4A, queued for Fastify customer bearer auth in Step 4B)
  */
 export const STEP2B1_FASTIFY_ROUTES: readonly FastifyRouteEntry[] = [
   // Auth: /auth/staff/iam/* (7 entries / 7 endpoints; callback stays in Express)

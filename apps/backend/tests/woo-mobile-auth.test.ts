@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { PGlite } from '@electric-sql/pglite'
 import { database } from '../src/modules/payment-shared/security'
+import { hashScryptPassword } from '../src/lib/auth/scrypt-password'
 import { issueWooMobilePassword, requireWooMobileStaff, wooMobileReadOwner } from '../src/compat/woo-mobile/auth'
 import { mobileAdminPage, mobileApprovalPage, mobileApprovalPost, mobileLoginPage, mobileLoginPost, mobileNewPassword,
   mobileNonce, mobilePasswords, mobileRevokePassword, mobileUser } from '../src/compat/woo-mobile/auth-http'
@@ -32,23 +33,19 @@ test('Direct Woo site login, renewable device passwords, browser pairing and acc
     Object.assign(process.env,env)
   })
   await sql.exec(`CREATE TABLE "user"(id text PRIMARY KEY,email text,first_name text,last_name text,deleted_at timestamptz);
+    CREATE TABLE auth_identity(id text PRIMARY KEY,app_metadata jsonb,deleted_at timestamptz);
+    CREATE TABLE provider_identity(id text PRIMARY KEY,entity_id text NOT NULL,provider text NOT NULL,auth_identity_id text NOT NULL,provider_metadata jsonb,deleted_at timestamptz);
+    CREATE TABLE auth_mfa_factor(id text PRIMARY KEY,auth_identity_id text NOT NULL,provider text NOT NULL,status text NOT NULL,deleted_at timestamptz);
     CREATE TABLE d4u_content_record(id text PRIMARY KEY,key text,payload jsonb,created_at timestamptz,updated_at timestamptz,deleted_at timestamptz);
     CREATE UNIQUE INDEX active_key ON d4u_content_record(key) WHERE deleted_at IS NULL;
     INSERT INTO "user" VALUES ('staff_1','staff@example.com','Test','Staff',null);
+    INSERT INTO auth_identity VALUES ('identity_1','{"user_id":"staff_1"}'::jsonb,null);
     INSERT INTO d4u_content_record(id,key,payload) VALUES ('grant_1','staff:staff_1','{"enabled":true,"pages":["invoices"],"create_invoices":true}');`)
-  t.mock.method(database(process.env.DATABASE_URL!),'query',(query:string,args:any[])=>sql.query(query,args))
   const login={log:'Staff@example.com',pwd:'staff password'}
-  const scope={resolve:()=>({
-    async authenticate(provider:string,input:any){
-      assert.equal(provider,'emailpass')
-      return {success:input.body.email==='staff@example.com' && input.body.password===login.pwd,
-        authIdentity:{id:'identity_1',app_metadata:{user_id:'staff_1'}}}
-    },
-    async listAuthMfa(filters:{auth_identity_id:string,status:string}){
-      assert.deepEqual(filters,{auth_identity_id:'identity_1',status:'enabled'})
-      return []
-    },
-  })}
+  const pwdHash=await hashScryptPassword(login.pwd,{logN:10,r:8,p:1})
+  await sql.query(`INSERT INTO provider_identity VALUES ('prov_1','staff@example.com','emailpass','identity_1',$1::jsonb,null)`,[JSON.stringify({password:pwdHash})])
+  t.mock.method(database(process.env.DATABASE_URL!),'query',(query:string,args:any[])=>sql.query(query,args))
+  const scope={resolve:()=>{throw new Error('Unexpected scope.resolve')}}
   const call = async (handler:any, req:any={})=>{
     const res=response()
     await handler({headers:{},body:{},query:{},scope,...req},res)

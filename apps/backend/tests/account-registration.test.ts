@@ -26,14 +26,22 @@ test('registration names use a normalized mailbox or a nonempty bounded Google c
 })
 
 test('Google claims a single padded guest in place and normalizes the email in the same update',async t=>{
-  const { user, users, customers, service } = await setup(t)
-  const update = t.mock.method(customers,'updateCustomers')
+  const { user, users, nativePg, service } = await setup(t)
+  const updates: Array<{ sql: string; params?: unknown[] }> = []
+  const origQuery = nativePg.query.bind(nativePg)
+  t.mock.method(nativePg, 'query', async (sql: string, params?: unknown[]) => {
+    if (/^\s*UPDATE public\.customer\b/i.test(sql)) updates.push({ sql, params })
+    return origQuery(sql, params)
+  })
   const session = await service.google({id_token:'first'})
   assert.equal(session.customer.id,user.id)
   assert.equal(session.customer.email,email)
   assert.equal(user.has_account,true)
   assert.equal(users.length,1)
-  assert.deepEqual(update.mock.calls.map(call=>call.arguments),[[user.id,{has_account:true,email,first_name:'pre',last_name:null}]])
+  assert.equal(updates.length,1)
+  assert.deepEqual(updates[0].params,[user.id,email,'pre'])
+  assert.equal(user.first_name,'pre')
+  assert.equal(user.last_name,null)
 })
 
 test('returning Google sign-in recognizes a padded member mailbox and verifies its credentials',async t=>{
@@ -66,23 +74,33 @@ test('a padded member receives the first password code and can set, change and u
 })
 
 test('guest promotion refuses ambiguous or changed ownership and leaves an established member alone',async t=>{
-  const { user, users, customers, deps } = await setup(t)
+  const { user, users, nativePg, deps } = await setup(t)
   const other = {id:'other',email,has_account:false}
   users.push(other)
-  const update = t.mock.method(customers,'updateCustomers')
+  let updateCount = 0
+  let injectConflict = false
+  const origQuery = nativePg.query.bind(nativePg)
+  t.mock.method(nativePg, 'query', async (sql: string, params?: unknown[]) => {
+    if (/^\s*UPDATE public\.customer\b/i.test(sql)) {
+      updateCount++
+      if (injectConflict) {
+        injectConflict = false
+        users.push(other)
+        throw new Error('Duplicate customer')
+      }
+    }
+    return origQuery(sql, params)
+  })
   const conflict = {status:409,code:'IDENTITY_CONFLICT'}
   await assert.rejects(deps.native.ensure(email),conflict)
   other.has_account = true
   assert.equal((await deps.native.ensure(email)).id,other.id)
   await assert.rejects(deps.native.ensure(email,undefined,user.id),conflict)
-  assert.equal(update.mock.callCount(),0)
+  assert.equal(updateCount,0)
   users.pop()
-  update.mock.mockImplementationOnce(async()=>{
-    users.push(other)
-    throw new Error('Duplicate customer')
-  })
+  injectConflict = true
   await assert.rejects(deps.native.ensure(email),conflict)
-  assert.equal(update.mock.callCount(),1)
+  assert.equal(updateCount,1)
   assert.equal(user.has_account,false)
   assert.equal(user.email,padded)
 })

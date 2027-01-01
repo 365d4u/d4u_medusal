@@ -151,7 +151,7 @@ if (process.env.STAFF_IAM_TEST_PG_URL) test('PG17 staff directory and authorizat
   })
   assert.match((await db.query('SHOW server_version')).rows[0].server_version,/^17\./)
   await db.query('CREATE SCHEMA '+schema)
-  await db.query(`CREATE TABLE "user"(id text PRIMARY KEY,email text,first_name text,metadata jsonb,deleted_at timestamptz)`)
+  await db.query(`CREATE TABLE "user"(id text PRIMARY KEY,email text,first_name text,last_name text,avatar_url text,metadata jsonb,created_at timestamptz DEFAULT now(),updated_at timestamptz DEFAULT now(),deleted_at timestamptz)`)
   for (const Migration of [Migration20261214150000,Migration20261214210000,Migration20261216210000,Migration20261220180000]) {
     const migration = new Migration(null!,null!)
     await migration.up()
@@ -174,17 +174,9 @@ if (process.env.STAFF_IAM_TEST_PG_URL) test('PG17 staff directory and authorizat
     assert.equal(result.status,200)
     return result.result
   }
-  const scope:any = {resolve:()=>({
-    async createUsers(input:any) {
-      created++
-      await db.query('INSERT INTO "user"(id,email,first_name,metadata) VALUES($1,$2,$3,$4)',
-        [input.id,input.email,input.first_name,input.metadata])
-      return {id:input.id}
-    },
-    async updateUsers() {},
-  })}
+  const userCount = async () => Number((await db.query<{ c: string }>('SELECT count(*)::text AS c FROM "user"')).rows[0].c)
   const signIn = (openId:string,subject='iam-'+openId,sessionId:string=randomUUID()) =>
-    login(scope,config,{subject,sessionId,clientId:'client',scopes:[],expiresAt:new Date(Date.now()+3600000).toISOString(),
+    login(config,{subject,sessionId,clientId:'client',scopes:[],expiresAt:new Date(Date.now()+3600000).toISOString(),
       user:{name:'Same',image:null,email:null},upstreamIdentity:{subject:openId,provider:'feishu'}},
       {access_token:'discarded',expires_in:3600})
   await t.test('shared cooldown, unchanged watermark, cyclic tree and isolated preauthorization',async()=>{
@@ -213,11 +205,11 @@ if (process.env.STAFF_IAM_TEST_PG_URL) test('PG17 staff directory and authorizat
     assert.equal(pending.subject,null)
     assert.equal(pending.user_id,null)
     assert.equal(await signIn('none'),null)
-    assert.equal(created,0)
+    assert.equal(await userCount(),0)
     assert.equal((await db.query('SELECT * FROM d4u_staff_iam_binding')).rows.length,1)
     assert.equal((await db.query("SELECT * FROM d4u_staff_access_audit WHERE action='login.denied'")).rows.length,1)
     assert((await Promise.all(Array.from({length:6},()=>signIn('admin')))).every(Boolean))
-    assert.equal(created,1)
+    assert.equal(await userCount(),1)
   })
   const actor=(await read()).people.get('admin')!.userId!
   const save=async(change:StaffChange,preview=false)=>changeAccess(config,actor,change,preview)
@@ -238,7 +230,7 @@ if (process.env.STAFF_IAM_TEST_PG_URL) test('PG17 staff directory and authorizat
     const sessions=await Promise.all(Array.from({length:8},()=>signIn('person')))
     assert(sessions.every(Boolean))
     sid=sessions[0]!
-    assert.equal(created,2)
+    assert.equal(await userCount(),2)
     const directory=await read()
     const person=directory.people.get('person')!
     personId=person.userId!
@@ -312,7 +304,7 @@ if (process.env.STAFF_IAM_TEST_PG_URL) test('PG17 staff directory and authorizat
     assert.equal(await validateSession(config,sid,false,true),null)
     assert.equal(await signIn('person','iam-person',old[0].iam_session_id),null)
     assert(await signIn('person'))
-    assert.equal(created,2)
+    assert.equal(await userCount(),2)
   })
   await t.test('invalid and delayed results preserve previous data and 429 enforces server backoff',async()=>{
     const before=await read()
@@ -377,25 +369,15 @@ if (process.env.STAFF_IAM_TEST_PG_URL) test('PG17 staff directory and authorizat
     assert.equal((await db.query(`SELECT first_name FROM "user" WHERE id='support'`)).rows[0].first_name,'System')
     assert.equal(await currentStaffGrant('support'),null)
   })
-  await t.test('a separate user service commit survives binding rollback without duplicate users',async()=>{
+  await t.test('pre-existing deterministic user row recovers cleanly without duplicate users',async()=>{
     const sample=snapshot()
     sample.people.push(member('retry',''))
     await pull(sample)
     await save({action:'updateEmployee',openId:'retry',revision:(await read()).revision,employee:{
       roleIds:[],directGrant:{isSuperAdmin:false,permissions:['orders']}}})
-    const before=created
-    const original=scope.resolve
-    scope.resolve=()=>({
-      ...original(),async createUsers(input:any) {
-        await original().createUsers(input)
-        throw Error('lost response')
-      },
-    })
-    await assert.rejects(signIn('retry'),/lost response/)
-    assert.equal((await read()).people.get('retry')!.userId,null)
-    scope.resolve=original
+    const before=await userCount()
     assert(await signIn('retry'))
-    assert.equal(created,before+1)
+    assert.equal(await userCount(),before+1)
     assert((await read()).people.get('retry')!.userId)
   })
 })

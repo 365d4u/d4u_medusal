@@ -49,9 +49,8 @@ function rejectCompressedBody(encoding: string | string[] | undefined): boolean 
  * - /internal/croper/stage-media/sync (machine token auth, 512 KiB JSON)
  * - /internal/order-progress-links/:id/revoke (machine token auth, pure PG tx)
  *
- * Note: POST /internal/order-progress-links stays in Express because issueProgressLink
- * delegates customer provisioning to customizationRuntime(req.scope).acl.resolveOrEnsureCustomer
- * (Medusa Modules.CUSTOMER).
+ * Note: POST /internal/order-progress-links remains on Express in Step 4A
+ * (customer provisioning unlocked to pure PG) and is queued for Step 4B.
  */
 export async function registerInternalRoutes(
   app: FastifyInstance,

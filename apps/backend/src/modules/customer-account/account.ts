@@ -12,7 +12,7 @@ import { flowStudioOrders, flowStudioOrderDetail } from '../../adapters/flow-stu
 import { googleChallenge, issueGoogleChallenge } from './google-challenge'
 import { verifyGoogleToken } from '../../adapters/google-id-token'
 import { accountMailer } from '../../adapters/account-email'
-import { database } from '../payment-shared/security'
+import { sharedPool } from '../../db/pool'
 import { accountDatabase, type AccountDatabase, type AccountWork } from './database'
 import { AccountError, invalidCode, invalidCredentials, revoked } from './errors'
 import { consumeOtp, issueOtp, loginOtpDeliveryTimeoutMs, otpReceipt, setPasswordMailTimeout, type OtpSender } from './otp'
@@ -409,13 +409,26 @@ export function accountService({ db, native, secret, mailer, google, onRegistere
   }
 }
 
-export function accounts(scope: MedusaContainer) {
-  const injected = scope.resolve<AccountDependencies>('accountDependencies',{ allowUnregistered: true })
+export function accounts(scope?: MedusaContainer) {
+  const injected = scope?.resolve<AccountDependencies>('accountDependencies', { allowUnregistered: true })
   if (injected) return accountService(injected)
-  const jwt = scope.resolve('configModule').projectConfig.http.jwtSecret
-  if (typeof jwt !== 'string' && !Buffer.isBuffer(jwt)) throw new AccountError(503,'IDENTITY_UNAVAILABLE')
-  const secret = process.env.CUSTOMER_AUTH_OTP_SECRET || createHmac('sha256',jwt).update('d4u-customer-otp-v1').digest('hex')
-  return accountService({ native: medusaAccount(scope),db: accountDatabase(database(process.env.DATABASE_URL!)),
-    onRegistered:(id,method,client)=>registration(database(process.env.DATABASE_URL!),id,method,client),
-    secret, mailer: accountMailer, google: verifyGoogleToken })
+  const jwt =
+    scope?.resolve<{ projectConfig?: { http?: { jwtSecret?: string | Buffer } } }>('configModule', {
+      allowUnregistered: true,
+    })?.projectConfig?.http?.jwtSecret ?? process.env.JWT_SECRET
+  if ((typeof jwt !== 'string' || !jwt) && (!Buffer.isBuffer(jwt) || !jwt.length)) {
+    throw new AccountError(503, 'IDENTITY_UNAVAILABLE')
+  }
+  const secret =
+    process.env.CUSTOMER_AUTH_OTP_SECRET ||
+    createHmac('sha256', jwt).update('d4u-customer-otp-v1').digest('hex')
+  const pool = sharedPool()
+  return accountService({
+    native: medusaAccount(scope),
+    db: accountDatabase(pool),
+    onRegistered: (id, method, client) => registration(pool, id, method, client),
+    secret,
+    mailer: accountMailer,
+    google: verifyGoogleToken,
+  })
 }

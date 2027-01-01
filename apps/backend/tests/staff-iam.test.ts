@@ -22,6 +22,7 @@ import { Migration20261220180000 as DirectoryMigration } from '../src/modules/st
 import { runtimeIssues } from '../src/lib/runtime-preflight'
 import { redactWooUrl, registerWooLogRedaction } from '../src/lib/woocommerce-logging'
 import { database, sha256 } from '../src/modules/payment-shared/security'
+import { hashScryptPassword } from '../src/lib/auth/scrypt-password'
 import { issueWooMobilePassword, requireWooMobileStaff } from '../src/compat/woo-mobile/auth'
 import { Migration20261214150000 as Migration } from '../src/modules/staff-iam/migrations/Migration20261214150000'
 import { Migration20261214210000 as LifetimeMigration } from '../src/modules/staff-iam/migrations/Migration20261214210000'
@@ -194,8 +195,11 @@ test('IAM return paths allow queries and fragments at the app root and stay insi
     assert.equal(safeReturn(path),'/app/order-center')
 })
 
-const staffTables = `CREATE TABLE "user"(id text PRIMARY KEY,email text,first_name text,last_name text,metadata jsonb,
-  created_at timestamptz DEFAULT now(),deleted_at timestamptz);
+const staffTables = `CREATE TABLE "user"(id text PRIMARY KEY,email text,first_name text,last_name text,avatar_url text,metadata jsonb,
+  created_at timestamptz DEFAULT now(),updated_at timestamptz DEFAULT now(),deleted_at timestamptz);
+  CREATE TABLE auth_identity(id text PRIMARY KEY,app_metadata jsonb,deleted_at timestamptz);
+  CREATE TABLE provider_identity(id text PRIMARY KEY,entity_id text NOT NULL,provider text NOT NULL,auth_identity_id text NOT NULL,provider_metadata jsonb,deleted_at timestamptz);
+  CREATE TABLE auth_mfa_factor(id text PRIMARY KEY,auth_identity_id text NOT NULL,provider text NOT NULL,status text NOT NULL,deleted_at timestamptz);
   CREATE TABLE d4u_content_record(id text PRIMARY KEY,key text,payload jsonb,created_at timestamptz,updated_at timestamptz,deleted_at timestamptz);
   CREATE UNIQUE INDEX content_key ON d4u_content_record(key) WHERE deleted_at IS NULL;
   CREATE FUNCTION d4u_invoice_actor_name(text) RETURNS text LANGUAGE sql AS 'SELECT $1';`
@@ -356,7 +360,8 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
     async remoteQuery(input) {
       if (input.entryPoint === 'orders') return { rows:[],metadata:{ count:0,skip:0,take:20 } }
       const id = input.__value.user.__args.id
-      return [{ id,avatar_url:avatars.get(id) ?? null }]
+      const { rows } = await pg.query<{ id: string; avatar_url: string | null }>('SELECT id,avatar_url FROM "user" WHERE id=$1',[id])
+      return [{ id,avatar_url:rows[0]?.avatar_url ?? null }]
     },
   }
   for (const [key,value] of Object.entries(services)) scope.register(key,asValue(value))
@@ -483,9 +488,9 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
     const listing = (await request(admin,200,root)).data
     adminId = listing.self
     assert.equal(listing.employees[0].userId,adminId)
-    assert.match((await pg.query<any>('SELECT email FROM "user"')).rows[0].email,/^iam-.*@staff.invalid$/)
-    assert.equal(created.get(adminId),avatar)
-    assert.deepEqual(updates,[{ id:adminId,avatar_url:avatar,checkedOut:false }])
+    const { rows:[userRow] } = await pg.query<any>('SELECT email,avatar_url FROM "user" WHERE id=$1',[adminId])
+    assert.match(userRow.email,/^iam-.*@staff.invalid$/)
+    assert.equal(userRow.avatar_url,avatar)
     assert.deepEqual((await request('/admin/users/me',200,root)).data.user,{ id:adminId,avatar_url:avatar })
     assert.equal((await request('/admin/orders',200,root)).data.count,0)
     await request('/admin/order-center/orders',200,root)
@@ -1239,15 +1244,12 @@ test('365D IAM with the real Medusa file router, isolated user module and PGlite
     const shop = 'https://shop.test', pwd = randomToken()
     Object.assign(process.env,{ WOO_MOBILE_ENABLED:'true', STOREFRONT_URL:shop, STAFF_PASSWORD_LOGIN_ENABLED:'true' })
     const accounts = new Map([['reply@365d4u.com','reply'],['support@365d4u.com','support'],['other@365d4u.com','other']])
-    scope.register('auth',asValue({
-      ...services.auth,
-      async authenticate(provider:string,{body}) {
-        const user_id = accounts.get(body.email)
-        return { success:provider==='emailpass' && !!user_id && body.password===pwd,
-          authIdentity:{ id:'identity_'+user_id,app_metadata:{ user_id } } }
-      },
-      async listAuthMfa() { return [] },
-    }))
+    const pwdHash = await hashScryptPassword(pwd,{ logN:10,r:8,p:1 })
+    for (const [email,user_id] of accounts) {
+      const authId = 'identity_'+user_id
+      await pg.query(`INSERT INTO auth_identity(id,app_metadata) VALUES ($1,$2::jsonb) ON CONFLICT (id) DO NOTHING`,[authId,JSON.stringify({ user_id })])
+      await pg.query(`INSERT INTO provider_identity(id,entity_id,provider,auth_identity_id,provider_metadata) VALUES ($1,$2,'emailpass',$3,$4::jsonb) ON CONFLICT (id) DO NOTHING`,['prov_'+user_id,email,authId,JSON.stringify({ password:pwdHash })])
+    }
     const login = '/wp-login.php', nonce = '/wp-admin/admin-ajax.php?action=rest-nonce'
     const profile = '/wp-json/wp/v2/users/me'
     const bind = (id:string,appId:string|null) => pg.query(`INSERT INTO d4u_staff_iam_binding

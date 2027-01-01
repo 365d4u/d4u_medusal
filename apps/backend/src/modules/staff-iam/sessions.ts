@@ -1,9 +1,7 @@
-import { Modules } from '@medusajs/framework/utils'
 import { audit, lockDirectory, lockSession, pool, safeAvatarUrl, transaction } from './store'
 import { effective, hasAdminAccess, readDirectory } from './access'
 import type { Identity } from './client'
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto'
-import type { MedusaContainer } from '@medusajs/framework/types'
 import { sha256 } from '../payment-shared/security'
 import type { IamConfig } from './config'
 
@@ -27,14 +25,37 @@ export function open(key: Buffer, aad: string, value: string) {
 
 const human = "lower(trim(u.email)) NOT IN ('support@365d4u.com','reply@365d4u.com')"
 
-export async function login(scope: MedusaContainer, config: IamConfig, data: Identity,
-  tokens: { access_token: string, refresh_token?: string, expires_in: number }, cli = false) {
+export async function login(
+  config: IamConfig,
+  data: Identity,
+  tokens: { access_token: string; refresh_token?: string; expires_in: number },
+  cli?: boolean
+): Promise<string | null>
+export async function login(
+  scope: unknown,
+  config: IamConfig,
+  data: Identity,
+  tokens: { access_token: string; refresh_token?: string; expires_in: number },
+  cli?: boolean
+): Promise<string | null>
+export async function login(
+  first: unknown,
+  second: unknown,
+  third: unknown,
+  fourth?: unknown,
+  fifth?: unknown
+): Promise<string | null> {
+  const hasScope = typeof fourth === 'object' && fourth !== null
+  const config = (hasScope ? second : first) as IamConfig
+  const data = (hasScope ? third : second) as Identity
+  const tokens = (hasScope ? fourth : third) as { access_token: string; refresh_token?: string; expires_in: number }
+  const cli = Boolean(hasScope ? fifth : fourth)
   const { issuer, key, appId } = config
   const openId = data.upstreamIdentity?.subject
   const expiresAt = Math.min(Date.now()+config.cookieMaxAgeMs,
     data.localSessionExpiresAt ? Date.parse(data.localSessionExpiresAt) : Infinity,
     tokens.refresh_token ? Infinity : Date.parse(data.expiresAt))
-  return transaction(async (db,afterCommit) => {
+  return transaction(async (db) => {
     const deny = async () => {
       await audit(db,config,null,'login.denied',openId ?? null)
       return null
@@ -63,9 +84,8 @@ export async function login(scope: MedusaContainer, config: IamConfig, data: Ide
     const first_name = data.user.name || person.name
     const avatar_url = safeAvatarUrl(data.user.image) ?? safeAvatarUrl(person.avatarUrl)
     let userId: string = binding?.user_id
-    const users = scope.resolve(Modules.USER)
     if (userId) {
-      const {rows:[existing]} = await db.query(`SELECT ${human} AS personal FROM "user" u
+      const {rows:[existing]} = await db.query(`SELECT ${human} AS personal FROM public."user" u
         WHERE id=$1 AND deleted_at IS NULL`,[userId])
       if (!existing) return deny()
       // A verified legacy link to a shared system account must never rename that account.
@@ -73,15 +93,28 @@ export async function login(scope: MedusaContainer, config: IamConfig, data: Ide
       if (!existing.personal) userId = ''
     }
     if (!userId) {
-      // Public User service commits independently. A stable ID and marker allow recovery
-      // after a local rollback without matching an email or creating another user.
-      const key = sha256(JSON.stringify([issuer,'feishu',appId,openId]))
-      const id = 'user_iam_'+key
+      // Deterministic ID and marker ensure safe recovery and idempotent concurrent login
+      // without matching an email or creating duplicate staff user records.
+      const staffKey = sha256(JSON.stringify([issuer,'feishu',appId,openId]))
+      const id = 'user_iam_'+staffKey
       const { rows:[prior] } = await db.query(`SELECT u.metadata->>'staff_iam' AS marker,
-        u.deleted_at IS NULL AND ${human} AS active FROM "user" u WHERE id=$1`,[id])
-      if (prior && (!prior.active || prior.marker !== key)) return deny()
-      const input = { id, email:'iam-'+randomUUID()+'@staff.invalid',first_name,avatar_url, metadata:{staff_iam:key} }
-      userId = prior ? id : (await users.createUsers(input)).id
+        u.deleted_at IS NULL AND ${human} AS active FROM public."user" u WHERE id=$1`,[id])
+      if (prior && (!prior.active || prior.marker !== staffKey)) return deny()
+      if (!prior) {
+        const { rows: inserted } = await db.query<{ id: string }>(
+          `INSERT INTO public."user" (id, email, first_name, last_name, avatar_url, metadata, created_at, updated_at)
+           VALUES ($1, $2, $3, NULL, $4, $5::jsonb, now(), now())
+           ON CONFLICT (id) DO NOTHING
+           RETURNING id`,
+          [id, 'iam-'+randomUUID()+'@staff.invalid', first_name, avatar_url, JSON.stringify({ staff_iam: staffKey })]
+        )
+        if (!inserted.length) {
+          const { rows:[raced] } = await db.query(`SELECT u.metadata->>'staff_iam' AS marker,
+            u.deleted_at IS NULL AND ${human} AS active FROM public."user" u WHERE id=$1`,[id])
+          if (!raced || !raced.active || raced.marker !== staffKey) return deny()
+        }
+      }
+      userId = id
     }
     if (binding) {
       await db.query(`UPDATE d4u_staff_iam_binding SET user_id=$2,subject=coalesce(subject,$3),
@@ -92,10 +125,12 @@ export async function login(scope: MedusaContainer, config: IamConfig, data: Ide
         (id,issuer,subject,user_id,upstream_provider,upstream_app_id,upstream_subject,display_name,avatar_url)
         VALUES($1,$2,$3,$4,'feishu',$5,$6,$7,$8)`,[randomUUID(),issuer,data.subject,userId,appId,openId,first_name,avatar_url])
     }
-    afterCommit(async () => {
-      try { await users.updateUsers({ id:userId, first_name, avatar_url }) }
-      catch { /* Profile projection retries at the next login. */ }
-    })
+    await db.query(
+      `UPDATE public."user"
+       SET first_name = $2, avatar_url = $3, updated_at = now()
+       WHERE id = $1 AND deleted_at IS NULL`,
+      [userId, first_name, avatar_url]
+    )
     const id = randomUUID(), sid = randomToken()
     // Retain a sealed local proof for key rotation, never reusable IAM credentials.
     await db.query(`INSERT INTO d4u_staff_iam_session(id,session_token_hash,issuer,subject,iam_session_id,

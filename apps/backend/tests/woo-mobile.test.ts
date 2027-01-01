@@ -13,6 +13,7 @@ import { createMedusaContainer, Modules } from '@medusajs/framework/utils'
 import loadApi from '@medusajs/medusa/loaders/api'
 import { database } from '../src/modules/payment-shared/security'
 import { currentStaffGrant } from '../src/lib/staff-access'
+import { hashScryptPassword, scryptPasswordOps } from '../src/lib/auth/scrypt-password'
 import { WooMobileOrders } from '../src/compat/woo-mobile/orders'
 import { parseMobileAmount } from '../src/compat/woo-mobile/order-input'
 import { redactWooUrl } from '../src/lib/woocommerce-logging'
@@ -59,6 +60,9 @@ async function setup(db:PGlite) {
     ALTER TABLE d4u_content_record ADD PRIMARY KEY(id), ADD created_at timestamptz, ADD updated_at timestamptz;
     CREATE UNIQUE INDEX content_key ON d4u_content_record(key) WHERE deleted_at IS NULL;
     CREATE TABLE "user"(id text PRIMARY KEY,email text,first_name text,last_name text,deleted_at timestamptz);
+    CREATE TABLE auth_identity(id text PRIMARY KEY,app_metadata jsonb,deleted_at timestamptz);
+    CREATE TABLE provider_identity(id text PRIMARY KEY,entity_id text NOT NULL,provider text NOT NULL,auth_identity_id text NOT NULL,provider_metadata jsonb,deleted_at timestamptz);
+    CREATE TABLE auth_mfa_factor(id text PRIMARY KEY,auth_identity_id text NOT NULL,provider text NOT NULL,status text NOT NULL,deleted_at timestamptz);
     INSERT INTO "user" VALUES ('staff','staff@example.test','Local','Staff');
     INSERT INTO d4u_content_record(id,key,payload) VALUES
       ('grant','staff:staff','{"enabled":true,"pages":["invoices"],"create_invoices":true}'),
@@ -100,6 +104,20 @@ test('Woo Mobile on the Medusa file router and offline PostgreSQL', async t => {
   delete process.env.WOO_MOBILE_ENABLED
   delete process.env.STAFF_PASSWORD_LOGIN_ENABLED
   await setup(db)
+  const passwordHash = await hashScryptPassword(password, { logN: 10, r: 8, p: 1 })
+  async function seedStaffAuth(email: string, userId: string) {
+    const authId = 'identity_' + userId
+    await db.query(`INSERT INTO auth_identity(id,app_metadata) VALUES ($1,$2::jsonb) ON CONFLICT (id) DO NOTHING`, [authId, JSON.stringify({ user_id: userId })])
+    await db.query(`INSERT INTO provider_identity(id,entity_id,provider,auth_identity_id,provider_metadata) VALUES ($1,$2,'emailpass',$3,$4::jsonb) ON CONFLICT (id) DO NOTHING`, ['prov_' + userId, email, authId, JSON.stringify({ password: passwordHash })])
+  }
+  await seedStaffAuth(staffEmail, 'staff')
+  const setMfa = async (userId: string, enabled: boolean) => {
+    const authId = 'identity_' + userId
+    await db.query('DELETE FROM auth_mfa_factor WHERE auth_identity_id=$1', [authId])
+    if (enabled) {
+      await db.query(`INSERT INTO auth_mfa_factor(id,auth_identity_id,provider,status) VALUES ($1,$2,'totp','enabled')`, ['mfa_' + userId, authId])
+    }
+  }
   const query = db.query.bind(db)
   t.mock.method(pool,'query',query)
   t.mock.method(pool,'connect',async () => ({query,release(){}}))
@@ -108,15 +126,10 @@ test('Woo Mobile on the Medusa file router and offline PostgreSQL', async t => {
   const config = configManager.loadConfig({projectConfig:{projectConfig:{http:{
     jwtSecret:randomUUID(),cookieSecret:process.env.COOKIE_SECRET,storeCors:origin,adminCors:origin,authCors:origin,
   }}},baseDir:process.cwd()})
-  let mfa = false
-  const actors = new Map([[staffEmail,'staff']])
-  const authenticate = t.mock.fn(async (provider:string,{body}) => ({
-    success:provider==='emailpass' && actors.has(body.email) && body.password===password,
-    authIdentity:{id:'identity',app_metadata:{user_id:actors.get(body.email)}},
-  }))
+  const verifySpy = t.mock.method(scryptPasswordOps, 'verifyScryptPassword')
   scope.register('configModule',asValue(config))
   scope.register('logger',asValue({debug(){},warn(){},info(){},error(){}}))
-  scope.register(Modules.AUTH,asValue({authenticate,listAuthMfa:async () => mfa ? [{id:'factor'}] : []}))
+  scope.register(Modules.AUTH,asValue({authenticate:()=>{throw new Error('Unexpected Modules.AUTH')},listAuthMfa:()=>{throw new Error('Unexpected Modules.AUTH')}}))
   scope.register(Modules.LOCKING,asValue({execute:(_key,run) => run()}))
   scope.register('query',asValue({async graph({entity,filters}) {
     if (entity === 'product') return {data:[{id:'ring',title:'Ring',handle:'ring',variants:[
@@ -156,7 +169,7 @@ test('Woo Mobile on the Medusa file router and offline PostgreSQL', async t => {
     }
     await request(orders+'/99',404,{},'{}','PUT')
     for (const path of [orders+'/99',devices+'/'+randomUUID()]) await request(path,404,{},undefined,'DELETE')
-    assert.equal(authenticate.mock.callCount(),0)
+    assert.equal(verifySpy.mock.callCount(),0)
     await request(orders,401)
     await request(orders+'/99',401)
     assert.equal((await get(orders,service)).length,2)
@@ -197,11 +210,12 @@ test('Woo Mobile on the Medusa file router and offline PostgreSQL', async t => {
     process.env.STAFF_IAM_ENABLED='true'
     assert.match((await request(login,200,form,credentials)).text,/login_error/)
     process.env.STAFF_IAM_ENABLED='false'
+    const callsBeforeCrossOrigin = verifySpy.mock.callCount()
     await request(login,200,{...form,origin:'https://other.invalid'},credentials)
-    assert.equal(authenticate.mock.callCount(),0)
-    mfa=true
+    assert.equal(verifySpy.mock.callCount(),callsBeforeCrossOrigin)
+    await setMfa('staff', true)
     assert.match((await request(login,200,form,credentials)).text,/login_error/)
-    mfa=false
+    await setMfa('staff', false)
   })
 
   // Woo Android 26.2 NonceRestClient posts a form with an absolute nonce URL.
@@ -558,7 +572,7 @@ test('Woo Mobile on the Medusa file router and offline PostgreSQL', async t => {
     assert.match((await request(login,200,form,credentials)).text,/login_error/)
     for (const id of ['reply','support']) {
       const email=id+'@365d4u.com'
-      actors.set(email,id)
+      await seedStaffAuth(email, id)
       await db.query('INSERT INTO "user"(id,email) VALUES ($1,$2)',[id,email])
       await db.query(`INSERT INTO d4u_staff_iam_binding VALUES ($1,'https://iam.invalid/issuer','feishu','fixture','bound',$1)`,[id])
       const grant={enabled:true,super_admin:id==='support',pages:id==='support'?[]:['orders','invoices'],create_invoices:true}
@@ -569,9 +583,9 @@ test('Woo Mobile on the Medusa file router and offline PostgreSQL', async t => {
       assert.match((await request(login,200,form,fields(password))).text,/login_error/)
       await db.query('DELETE FROM d4u_staff_iam_binding WHERE user_id=$1',[id])
       assert.match((await request(login,200,form,fields('wrong'))).text,/login_error/)
-      mfa=true
+      await setMfa(id, true)
       assert.match((await request(login,200,form,fields(password))).text,/login_error/)
-      mfa=false
+      await setMfa(id, false)
       const signedIn=await request(login,302,form,fields(password))
       const headers={cookie:signedIn.cookie}
       const nonce=(await request(noncePath,200,headers)).text

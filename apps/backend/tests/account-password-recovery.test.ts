@@ -7,6 +7,7 @@ import { accountService } from '../src/modules/customer-account/account'
 import type { Row } from '../src/modules/customization/store'
 import type { AccountDatabase } from '../src/modules/customer-account/database'
 import type { AccountClaims } from '../src/modules/customer-account/sessions'
+import { scryptPasswordOps } from '../src/lib/auth/scrypt-password'
 import { issueOtp } from '../src/modules/customer-account/otp'
 
 async function setup(t:TestContext) {
@@ -20,9 +21,9 @@ async function setup(t:TestContext) {
   return {pg,f,service,id,email,resetProof,cool}
 }
 
-test('every anonymous password branch runs the configured Medusa scrypt check, including dummy checks',async t=>{
+test('every anonymous password branch runs the configured scrypt check, including dummy checks',async t=>{
   const {f,service,id,email}=await setup(t)
-  const check=t.mock.method(f.emailpass as any,'isPasswordMatch_')
+  const check=t.mock.method(scryptPasswordOps,'verifyScryptPassword')
   const denied={status:401,code:'INVALID_CREDENTIALS',message:'INVALID_CREDENTIALS'}
   const login=(email:string)=>service.login({email,password:'Wrong123'})
   await assert.rejects(login('missing@example.test'),denied)
@@ -34,8 +35,8 @@ test('every anonymous password branch runs the configured Medusa scrypt check, i
   f.users.push({...f.users[0],id:'duplicate'})
   await assert.rejects(service.login({email,password:'RealPass123'}),denied)
   assert.equal(check.mock.callCount(),5)
-  for (const call of check.mock.calls.slice(0,3)) assert.equal(call.arguments[1],undefined)
-  assert.ok(check.mock.calls[3].arguments[1])
+  for (const call of check.mock.calls.slice(0,3)) assert.equal(call.arguments[0],undefined)
+  assert.ok(typeof check.mock.calls[3].arguments[0] === 'string')
   const find=t.mock.method(f.deps.native,'find')
   await assert.rejects(service.reset({email,code:'000000',new_password:'Other123'}),{code:'INVALID_OR_EXPIRED_CODE'})
   assert.equal(find.mock.callCount(),0)
@@ -68,7 +69,11 @@ test('provider failure keeps a blank native identity passwordless and a fresh fi
   const family=(decode(old.access_token) as AccountClaims).app_metadata!.d4u_family_id
   await service.passwordOtp(id,'fixture')
   const input={code:f.messages.at(-1)!.code,new_password:'FirstPass123',keep_current_device:true}
-  const fault=t.mock.method(f.auth,'updateProvider',async()=>({success:false}))
+  const origQuery=f.nativePg.query.bind(f.nativePg)
+  const fault=t.mock.method(f.nativePg,'query',async (sql:string,params?:unknown[])=>{
+    if (sql.includes('UPDATE public.provider_identity')) return {rows:[]}
+    return origQuery(sql,params)
+  })
   await assert.rejects(service.changePassword(id,input,family),{code:'IDENTITY_UNAVAILABLE'})
   fault.mock.restore()
   assert.equal((await service.profile(id)).has_password,false)
@@ -92,7 +97,11 @@ test('a lost credential ledger acknowledgement retries safely, failed changes an
   }}))}
   const first=await accountService({...f.deps,db}).reset({email,code:(await resetProof()).code,new_password:'Original123'})
   assert.equal(lost,2)
-  const fault=t.mock.method(f.auth,'updateProvider',async()=>({success:false}))
+  const origQuery=f.nativePg.query.bind(f.nativePg)
+  const fault=t.mock.method(f.nativePg,'query',async (sql:string,params?:unknown[])=>{
+    if (sql.includes('UPDATE public.provider_identity')) return {rows:[]}
+    return origQuery(sql,params)
+  })
   const change={current_password:'Original123',new_password:'Changed123'}
   await assert.rejects(service.changePassword(id,change),{code:'IDENTITY_UNAVAILABLE'})
   fault.mock.restore()
