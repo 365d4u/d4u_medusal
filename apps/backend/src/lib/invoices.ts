@@ -227,6 +227,7 @@ export async function createInvoice(scope:any,input:any,actor:string,requestId:s
   suppressEmail?:boolean
   legacy?:InvoiceLink
   writeChannel?:D4uInvoiceWriteChannel
+  forceLegacy?:boolean
   ownerCustomerId?:string|null
   onRecordTx?:(tx:PoolClient,info:{orderId:string;displayId:string;replayed:boolean})=>Promise<void>
   onEmailTx?:(tx:PoolClient,info:{orderId:string;displayId:string})=>Promise<void>
@@ -254,49 +255,56 @@ export async function createInvoice(scope:any,input:any,actor:string,requestId:s
       scope?.resolve?.('logger')?.warn?.('Invoice email queue will be reconciled')
     }
   }
-  if (shouldWriteD4uInvoice(channel)) {
-    let created: Awaited<ReturnType<typeof createD4uInvoicePg>>
-    try {
-      created = await accountDatabase(db()).run(w => w.transaction(tx => createD4uInvoicePg(tx, {
-        items: validated.items,
-        currency_code: validated.currency_code,
-        email: validated.email,
-        note: validated.note,
-        target_order_id: validated.target_order_id ?? null,
-        owner_customer_id: options.ownerCustomerId ?? null,
-        actor,
-        requestKey,
-        requestFingerprint: fingerprint,
-        writeChannel: channel,
-        metadata: options.metadata,
-        suppressEmail: options.suppressEmail,
-        legacy,
-        onRecordTx: options.onRecordTx
-          ? (txConn, info) => options.onRecordTx!(txConn as unknown as PoolClient, info)
-          : undefined,
-      })))
-    } catch (error) {
-      if (error instanceof InvoicePgError) {
-        if (error.httpStatus === 404) throw new MedusaError(MedusaError.Types.NOT_FOUND, error.message, error.code)
-        if (error.httpStatus === 400) throw invalid(error.message)
-        throw new MedusaError(MedusaError.Types.CONFLICT, error.message, error.code)
+  const executeCreate = async () => {
+    if (!options.forceLegacy && shouldWriteD4uInvoice(channel)) {
+      let created: Awaited<ReturnType<typeof createD4uInvoicePg>>
+      try {
+        created = await accountDatabase(db()).run(w => w.transaction(tx => createD4uInvoicePg(tx, {
+          items: validated.items,
+          currency_code: validated.currency_code,
+          email: validated.email,
+          note: validated.note,
+          target_order_id: validated.target_order_id ?? null,
+          owner_customer_id: options.ownerCustomerId ?? null,
+          actor,
+          requestKey,
+          requestFingerprint: fingerprint,
+          writeChannel: channel,
+          metadata: options.metadata,
+          suppressEmail: options.suppressEmail,
+          legacy,
+          onRecordTx: options.onRecordTx
+            ? (txConn, info) => options.onRecordTx!(txConn as unknown as PoolClient, info)
+            : undefined,
+        })))
+      } catch (error) {
+        if (error instanceof InvoicePgError) {
+          if (error.httpStatus === 404) throw new MedusaError(MedusaError.Types.NOT_FOUND, error.message, error.code)
+          if (error.httpStatus === 400) throw invalid(error.message)
+          throw new MedusaError(MedusaError.Types.CONFLICT, error.message, error.code)
+        }
+        throw error
       }
-      throw error
+      if (!created.incompleteLegacy) {
+        if (created.legacyOrderId && created.legacyDisplayId) {
+          const saved = await invoiceRecord(created.legacyDisplayId)
+          const view = invoiceView(saved, await invoiceOrder(scope, saved), true)
+          await queueCreatedEmail(saved, view, created.legacyOrderId, created.legacyDisplayId)
+          return view
+        }
+        const saved = created.record!
+        const view = invoiceView(saved, await invoiceOrder(scope, saved), true)
+        await queueCreatedEmail(saved, view, saved.id, String(saved.display_id))
+        return view
+      }
+      // Incomplete legacy order detected (native "order" committed, payment_collection or
+      // invoice:<no> missing). Fall through inside the same shared lock to finish the
+      // legacy invoice idempotently by original order.id before writing success audit.
     }
-    if (created.legacyOrderId && created.legacyDisplayId) {
-      const saved = await invoiceRecord(created.legacyDisplayId)
-      const view = invoiceView(saved, await invoiceOrder(scope, saved), true)
-      await queueCreatedEmail(saved, view, created.legacyOrderId, created.legacyDisplayId)
-      return view
-    }
-    const saved = created.record!
-    const view = invoiceView(saved, await invoiceOrder(scope, saved), true)
-    await queueCreatedEmail(saved, view, saved.id, String(saved.display_id))
-    return view
-  }
-  return scope.resolve(Modules.LOCKING).execute("invoice-create:"+requestKey,async()=>{
+
     // Reverse cross-table idempotency guard: if a previous attempt created a d4u_invoice
-    // before the write switch was turned off, replay it idempotently instead of double-creating.
+    // before the write switch was turned off (or forced legacy), replay it idempotently
+    // instead of double-creating a legacy order.
     const existingPg = await findD4uInvoiceByRequestKey(db(), requestKey)
     if (existingPg) {
       if (existingPg.request_fingerprint !== fingerprint) {
@@ -346,7 +354,11 @@ export async function createInvoice(scope:any,input:any,actor:string,requestId:s
     // scheduled reconciler retries only explicitly opted-in new records.
     await queueCreatedEmail(saved, view, orderId, String(order.display_id))
     return view
-  },{timeout:30})
+  }
+  if (scope?.resolve) {
+    return scope.resolve(Modules.LOCKING).execute("invoice-create:"+requestKey,executeCreate,{timeout:30})
+  }
+  return executeCreate()
 }
 export async function updateInvoiceContact(scope:any,record:any,input:any,actor:string){
  const {email,note}=validateInvoiceContact(input)
@@ -613,8 +625,19 @@ function legacyInvoiceWrite<T>(scope:any,record:any,write:(current:any)=>Promise
 export function invoiceStaffWrite<T>(scope:any,record:any,write:(current:any)=>Promise<T>) {
   return legacyInvoiceWrite(scope,record,write,true)
 }
+function assertLegacyPaymentCollection(record: any) {
+  if (isD4uInvoiceRecord(record) || !record?.payment_collection_id) {
+    throw new MedusaError(
+      MedusaError.Types.CONFLICT,
+      'This invoice requires unified checkout.',
+      'UNIFIED_CHECKOUT_REQUIRED',
+    )
+  }
+}
 export async function changeInvoicePaymentMethod(scope:any,record:any,input:any){
+  assertLegacyPaymentCollection(record)
   return legacyInvoiceWrite(scope,record,async record=>{
+    assertLegacyPaymentCollection(record)
     const order=await invoiceOrder(scope,record),view=invoiceView(record,order)
     assertInvoicePayable(view.status)
     if (await allocatedInvoice(record.order_id)) return completeInvoiceLocked(scope,record,'webhook')
@@ -664,7 +687,9 @@ function reusableInvoiceReturn(record:InvoiceLink,data:any) {
   })
 }
 export async function beginInvoicePayment(scope:any,record:any,input:any,ip:string,client?:TrackingClient,returnKey?:string){
+  assertLegacyPaymentCollection(record)
   return legacyInvoiceWrite(scope,record,async record=>{
+    assertLegacyPaymentCollection(record)
     const order=await invoiceOrder(scope,record),view=invoiceView(record,order)
     assertInvoicePayable(view.status)
     if (await allocatedInvoice(record.order_id)) {
@@ -758,6 +783,7 @@ export async function beginInvoicePayment(scope:any,record:any,input:any,ip:stri
 export type InstallmentRecovery = {sessionId:string; transactionId:string}
 type InvoiceSource=InstallmentRecovery|{paypalSession:string;orderId:string}|'payment_return'|'webhook'
 export async function completeInvoicePayment(scope:any,record:any,source:InvoiceSource='webhook'){
+  assertLegacyPaymentCollection(record)
   return scope.resolve(Modules.LOCKING).execute(invoicePaymentLock(record),
     ()=>completeInvoiceLocked(scope,record,source),{timeout:8})
 }

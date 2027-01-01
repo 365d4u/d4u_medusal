@@ -2,8 +2,9 @@ import { randomBytes } from 'node:crypto'
 import type { Connection, Row } from '../modules/customization/store'
 import { businessEnvironment } from '../modules/payment-shared/environment'
 import { invoiceKey, lockTarget, hasUnifiedPayments } from '../modules/payment-shared/target'
-import { invoiceProtection } from './invoice-payment-protection'
+import { invoiceEvidence, invoiceProtection } from './invoice-payment-protection'
 import { parseInvoiceNote, validInvoiceEmail } from './invoice-note'
+import { legacyPaymentStatus } from './woo-payment-status'
 
 export type D4uInvoiceStatus = 'unpaid' | 'paid' | 'canceled' | 'refunded'
 export type D4uInvoiceOrigin = 'manual' | 'crm' | 'woo_mobile' | 'woo_migrated'
@@ -215,8 +216,33 @@ export function isD4uInvoiceRecord(record: unknown): record is D4uInvoiceRecord 
 }
 
 /**
+ * Expand a non-negative finite number's shortest decimal string (e.g. `1e-2`, `1e6`)
+ * into a plain decimal string using pure string manipulation (zero floating-point math).
+ */
+function numberToPlainDecimalString(input: number): string {
+  if (!Number.isFinite(input) || input < 0) throw new Error('Invalid payment amount')
+  const raw = String(input)
+  const expMatch = /^([0-9]+)(?:\.([0-9]+))?[eE]([+-]?[0-9]+)$/.exec(raw)
+  if (!expMatch) return raw
+  const intPart = expMatch[1]
+  const fracPart = expMatch[2] ?? ''
+  const exp = Number(expMatch[3])
+  if (!Number.isSafeInteger(exp)) throw new Error('Invalid payment amount')
+  const digits = intPart + fracPart
+  const dotPos = intPart.length + exp
+  if (dotPos <= 0) {
+    return '0.' + '0'.repeat(-dotPos) + digits
+  }
+  if (dotPos >= digits.length) {
+    return digits + '0'.repeat(dotPos - digits.length)
+  }
+  return digits.slice(0, dotPos) + '.' + digits.slice(dotPos)
+}
+
+/**
  * Fixed-point decimal parser converting major-unit USD strings/numbers into integer cents.
- * Strictly avoids floating-point multiplication (e.g. `parseFloat("19.99") * 100`).
+ * Strictly avoids floating-point multiplication (e.g. `parseFloat("19.99") * 100`)
+ * and `toFixed(10)` binary noise (e.g. `(999999.06).toFixed(10)`).
  */
 export function parseMajorToCentsBigInt(
   input: string | number,
@@ -225,8 +251,7 @@ export function parseMajorToCentsBigInt(
   const maxCents = options.maxCents ?? 100_000_000n
   let raw: string
   if (typeof input === 'number') {
-    if (!Number.isFinite(input) || input < 0) throw new Error('Invalid payment amount')
-    raw = input.toFixed(10).replace(/(?:\.0+|(\.\d*?[1-9])0+)$/, '$1')
+    raw = numberToPlainDecimalString(input)
   } else if (typeof input === 'string') {
     raw = input.trim()
   } else {
@@ -575,6 +600,17 @@ const AUDIT_ALLOWLIST = new Set([
 ])
 
 const REDACT_PAN_RE = /(?:\d[ -]?){13,19}/g
+const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g
+
+/**
+ * Truncate by complete Unicode code points and neutralize any unpaired UTF-16 surrogates
+ * so PostgreSQL `jsonb` audit columns never reject valid emoji-containing notes.
+ */
+function truncateAuditUnicode(input: string, maxCodePoints: number): string {
+  const chars = Array.from(input)
+  const sliced = chars.length > maxCodePoints ? chars.slice(0, maxCodePoints).join('') : input
+  return sliced.replace(LONE_SURROGATE_RE, '\uFFFD')
+}
 
 function sanitizeAuditValue(value: Record<string, unknown> | null | undefined): Record<string, unknown> | null {
   if (!value || typeof value !== 'object') return null
@@ -584,10 +620,10 @@ function sanitizeAuditValue(value: Record<string, unknown> | null | undefined): 
     if (v === null || typeof v === 'boolean' || typeof v === 'number') {
       out[k] = v
     } else if (typeof v === 'string') {
-      out[k] = v.slice(0, 500).replace(REDACT_PAN_RE, '[redacted]')
+      out[k] = truncateAuditUnicode(v, 500).replace(REDACT_PAN_RE, '[redacted]')
     } else if (k === 'items' && Array.isArray(v)) {
       out.items = v.map(item => ({
-        title: typeof item?.title === 'string' ? item.title.slice(0, 200) : '',
+        title: typeof item?.title === 'string' ? truncateAuditUnicode(item.title, 200) : '',
         quantity: Number(item?.quantity ?? 0),
         unit_price: Number(item?.unit_price ?? (item?.unit_price_cents != null ? Number(item.unit_price_cents) / 100 : 0)),
       }))
@@ -596,7 +632,7 @@ function sanitizeAuditValue(value: Record<string, unknown> | null | undefined): 
       const safe: Record<string, string> = {}
       for (const f of ['first_name', 'last_name', 'company', 'address_1', 'address_2', 'city', 'province', 'postal_code', 'country_code', 'phone']) {
         if (typeof addr[f] === 'string' && addr[f]) {
-          safe[f] = (addr[f] as string).slice(0, 200)
+          safe[f] = truncateAuditUnicode(addr[f] as string, 200)
         }
       }
       out[k] = safe
@@ -676,6 +712,18 @@ export function d4uInvoiceReceiptPayment(record: D4uInvoiceRecord) {
   }
 }
 
+async function readWooBillLegacyStatus(
+  db: Connection,
+  record: Pick<D4uInvoiceRecord, 'created_by' | 'display_id'>,
+): Promise<ReturnType<typeof legacyPaymentStatus> | undefined> {
+  if (record.created_by !== 'api:woo-bill') return undefined
+  const { rows: [legacy] } = await db.query<{ payload: Row }>(
+    `SELECT payload FROM d4u_content_record WHERE key = $1 AND deleted_at IS NULL`,
+    ['order:' + String(record.display_id)],
+  )
+  return legacy ? legacyPaymentStatus(legacy.payload) : 'on_hold'
+}
+
 export async function d4uInvoicePaymentState(
   db: Connection,
   record: D4uInvoiceRecord,
@@ -692,6 +740,10 @@ export async function d4uInvoicePaymentState(
   if (record.status === 'canceled') return { status: 'canceled' }
   if (record.status === 'paid' && record.captured_cents >= record.amount_cents) {
     return { status: 'paid' }
+  }
+  const legacyStatus = await readWooBillLegacyStatus(db, record)
+  if (legacyStatus && legacyStatus !== 'unpaid') {
+    return { status: legacyStatus }
   }
   if (!includeProtection) return { status: 'unpaid' }
 
@@ -713,6 +765,9 @@ export async function d4uInvoicePaymentState(
     }
     return { status: 'on_hold', ...(reason ? { payment_reason: reason } : {}), protection }
   }
+  if (await invoiceEvidence(db, record.payment_target_id) === 'allocated') {
+    return { status: 'on_hold', protection }
+  }
   if (protection.attempt?.status === 'failed') {
     return { status: 'failed', protection }
   }
@@ -728,9 +783,22 @@ export async function buildD4uInvoiceOrderSnapshot(
   record: D4uInvoiceRecord,
   options: { includeProtection?: boolean; paymentSettings?: Row } = {},
 ): Promise<Row> {
-  const protection = options.includeProtection
-    ? await invoiceProtection(db, record.payment_target_id)
-    : undefined
+  const [rawProtection, legacyStatus] = await Promise.all([
+    options.includeProtection
+      ? invoiceProtection(db, record.payment_target_id)
+      : Promise.resolve(undefined),
+    readWooBillLegacyStatus(db, record),
+  ])
+  let protection = rawProtection
+  if (
+    protection &&
+    !protection.status &&
+    record.status === 'unpaid' &&
+    record.captured_cents === 0 &&
+    (await invoiceEvidence(db, record.payment_target_id)) === 'allocated'
+  ) {
+    protection = { ...protection, status: 'on_hold' }
+  }
   const paid = record.status === 'paid' || record.status === 'refunded'
   const syntheticCollectionId = 'd4u_inv:' + record.id
   let paidIntentNo: string | null = null
@@ -820,6 +888,7 @@ export async function buildD4uInvoiceOrderSnapshot(
       payments,
     }],
     invoice_receipts: {},
+    ...(legacyStatus ? { legacy_status: legacyStatus } : {}),
     ...(protection ? { invoice_protection: protection } : {}),
     ...(options.paymentSettings ? { payment_settings: options.paymentSettings } : {}),
   }
@@ -948,6 +1017,15 @@ export async function voidD4uInvoicePg(
       'Only unpaid invoices without unresolved payments can be voided.',
       409,
     )
+  }
+  if (live.created_by === 'api:woo-bill') {
+    const legacyStatus = await readWooBillLegacyStatus(tx, {
+      created_by: live.created_by,
+      display_id: Number(live.display_id),
+    })
+    if (legacyStatus !== 'unpaid') {
+      throw new InvoicePgError('INVOICE_ON_HOLD', 'Resolve existing payment before voiding.', 409)
+    }
   }
   if (await hasUnifiedPayments(tx)) {
     const { rows: activeIntents } = await tx.query(
@@ -1250,6 +1328,7 @@ export interface CreateD4uInvoicePgResult {
   replayed: boolean
   legacyOrderId: string | null
   legacyDisplayId: string | null
+  incompleteLegacy?: boolean
 }
 
 /**
@@ -1400,6 +1479,49 @@ export async function createD4uInvoicePg(
           400,
         )
       }
+      // Verify the legacy invoice is complete (has both d4u_content_record('invoice:<no>')
+      // pointing to this order_id and a live order_payment_collection). An interrupted
+      // half-built native order MUST be handed back to the legacy path to finish idempotently
+      // rather than reported as a completed replay.
+      const { rows: [docRow] } = await tx.query<{
+        order_id: string | null
+        payment_collection_id: string | null
+      }>(
+        `SELECT payload->>'order_id' AS order_id,
+                payload->>'payment_collection_id' AS payment_collection_id
+           FROM public.d4u_content_record
+          WHERE key = $1 AND deleted_at IS NULL
+          LIMIT 1`,
+        ['invoice:' + existingLegacy.display_id],
+      )
+      const docMatches =
+        docRow?.order_id === existingLegacy.id &&
+        typeof docRow.payment_collection_id === 'string' &&
+        docRow.payment_collection_id.length > 0
+      let collectionMatches = false
+      if (docMatches && (await hasLegacyOrderPgTables(tx))) {
+        const { rows: pcRows } = await tx.query(
+          `SELECT 1
+             FROM public.order_payment_collection opc
+             JOIN public.payment_collection pc
+               ON pc.id = opc.payment_collection_id AND pc.deleted_at IS NULL
+            WHERE opc.order_id = $1
+              AND opc.payment_collection_id = $2
+              AND opc.deleted_at IS NULL
+            LIMIT 1`,
+          [existingLegacy.id, docRow.payment_collection_id],
+        )
+        collectionMatches = pcRows.length > 0
+      }
+      if (!docMatches || !collectionMatches) {
+        return {
+          record: null,
+          replayed: false,
+          legacyOrderId: existingLegacy.id,
+          legacyDisplayId: existingLegacy.display_id,
+          incompleteLegacy: true,
+        }
+      }
       if (input.onRecordTx) {
         await input.onRecordTx(tx, {
           orderId: existingLegacy.id,
@@ -1412,6 +1534,7 @@ export async function createD4uInvoicePg(
         replayed: true,
         legacyOrderId: existingLegacy.id,
         legacyDisplayId: existingLegacy.display_id,
+        incompleteLegacy: false,
       }
     }
   }
@@ -1662,6 +1785,7 @@ export async function loadLegacyInvoiceOrderSnapshotPg(
     has_ref: boolean
     has_cl: boolean
     has_tx: boolean
+    has_osh: boolean
     has_sm: boolean
   }>(`SELECT
     to_regclass('public."order"') IS NOT NULL AS has_order,
@@ -1677,6 +1801,7 @@ export async function loadLegacyInvoiceOrderSnapshotPg(
     to_regclass('public.refund') IS NOT NULL AS has_ref,
     to_regclass('public.order_credit_line') IS NOT NULL AS has_cl,
     to_regclass('public.order_transaction') IS NOT NULL AS has_tx,
+    to_regclass('public.order_shipping') IS NOT NULL AS has_osh,
     to_regclass('public.order_shipping_method') IS NOT NULL AS has_sm`)
   if (!tables?.has_order) return null
 
@@ -1737,11 +1862,18 @@ export async function loadLegacyInvoiceOrderSnapshotPg(
           [orderId],
         )
       : Promise.resolve({ rows: [] as Row[] }),
-    tables.has_sm
+    tables.has_osh && tables.has_sm
       ? connection.query(
-          `SELECT to_jsonb(sm) AS raw FROM public.order_shipping_method sm
-            WHERE sm.order_id = $1 AND sm.deleted_at IS NULL`,
-          [orderId],
+          `SELECT to_jsonb(sm) AS raw
+             FROM public.order_shipping sh
+             JOIN public.order_shipping_method sm
+               ON sm.id = sh.shipping_method_id AND sm.deleted_at IS NULL
+            WHERE sh.order_id = $1
+              AND sh.version = $2
+              AND sh.deleted_at IS NULL
+              AND sh.return_id IS NULL
+            ORDER BY sm.created_at NULLS LAST, sm.id`,
+          [orderId, version],
         )
       : Promise.resolve({ rows: [] as Row[] }),
   ])

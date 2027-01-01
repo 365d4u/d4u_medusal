@@ -12,26 +12,38 @@ import express from 'express'
 import { Pool } from 'pg'
 import { GracefulShutdownServer, Modules } from '@medusajs/framework/utils'
 
+import * as coreFlows from '@medusajs/medusa/core-flows'
 import { closeSharedPools } from '../src/db/pool'
 import { resetGracefulShutdownForTests } from '../src/lib/graceful-shutdown'
 import {
+  createD4uInvoicePg,
   findD4uInvoiceByDisplayId,
   findD4uInvoiceById,
   invoiceWriteChannels,
   invoiceWriteMode,
+  loadLegacyInvoiceOrderSnapshotPg,
   originForInvoiceWriteChannel,
+  parseMajorToCents,
+  parseMajorToCentsBigInt,
   resolveInvoiceWriteChannel,
   shouldWriteD4uInvoice,
   updateD4uInvoicePaymentPolicyPg,
 } from '../src/lib/invoice-pg'
 import {
+  beginInvoicePayment,
+  changeInvoicePaymentMethod,
+  completeInvoicePayment,
   createInvoice,
   invoiceCompatKey,
+  invoiceOrderSnapshot,
   invoicePayPath,
   invoiceRecord,
   invoiceSharePath,
   updateInvoiceContact,
 } from '../src/lib/invoices'
+import { legacyGatewayResult } from '../src/lib/woo-legacy-notices'
+import { RESPONSE_FIELDS } from '../src/modules/oceanpayment/protocol'
+import { storeInvoiceEndpoint } from '../src/lib/store-invoice-http'
 import { invoiceAction } from '../src/lib/invoice-actions'
 import { invoiceHistory, invoiceStaffDetail, listInvoiceReport } from '../src/lib/invoice-reporting'
 import { payRoute } from '../src/lib/catalog-cli/pay'
@@ -308,11 +320,21 @@ async function seedSchema(pool: Pool) {
       updated_at timestamptz DEFAULT now(),
       deleted_at timestamptz
     );
-    CREATE TABLE public.order_shipping_method (
+    CREATE TABLE public.order_shipping (
       id text PRIMARY KEY,
       order_id text NOT NULL,
+      version integer NOT NULL DEFAULT 1,
+      shipping_method_id text NOT NULL,
+      return_id text,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      deleted_at timestamptz
+    );
+    CREATE TABLE public.order_shipping_method (
+      id text PRIMARY KEY,
       name text,
       amount numeric DEFAULT 0,
+      is_tax_inclusive boolean NOT NULL DEFAULT false,
+      created_at timestamptz NOT NULL DEFAULT now(),
       deleted_at timestamptz
     );
     CREATE TABLE public.order_cart (order_id text, cart_id text, deleted_at timestamptz);
@@ -940,13 +962,25 @@ function makeTrackingLegacyScope(pool: Pool) {
   let legacyCreateCalls = 0
   let lockingCalls = 0
   let postLocallyCalls = 0
+  const locks = new Map<string, Promise<void>>()
   const scope: any = {
     resolve(name: string) {
       if (name === Modules.LOCKING) {
         return {
-          execute: async (_key: string, fn: () => Promise<any>) => {
+          execute: async (key: string, fn: () => Promise<any>) => {
             lockingCalls++
-            return fn()
+            const prev = locks.get(key) ?? Promise.resolve()
+            let release!: () => void
+            const next = new Promise<void>(r => { release = r })
+            const chain = prev.then(() => next)
+            locks.set(key, chain)
+            await prev
+            try {
+              return await fn()
+            } finally {
+              release()
+              if (locks.get(key) === chain) locks.delete(key)
+            }
           },
         }
       }
@@ -1222,7 +1256,7 @@ test('Step 3B phased invoice write cutover, 5 entrypoints, T-12 rollback & 7 Fas
     assert.ok(String(createdB.id).startsWith('inv_'))
     assert.ok(createdB.display_id > seqA)
     assert.equal(createdB.amount, 51)
-    assert.equal(scope.getCounts().lockingCalls, 0, 'd4u_invoice creation must NOT use Modules.LOCKING')
+    assert.ok(scope.getCounts().lockingCalls >= 1, 'createInvoice(scope) must share Modules.LOCKING across old & new branches')
     const pgRowB = await findD4uInvoiceById(pool, createdB.id)
     assert.ok(pgRowB)
     assert.equal(pgRowB.amount_cents, 5100)
@@ -2345,6 +2379,793 @@ test('Step 3B phased invoice write cutover, 5 entrypoints, T-12 rollback & 7 Fas
       })
       assert.equal(passRes.status, 200)
       assert.equal(passRes.headers.get('x-express-passthrough'), 'true', `${method} ${path} must hit Express`)
+    }
+  })
+
+  // ---------------------------------------------------------------------------
+  // 10. All 8 P0 Audit Fixes Verification on Real PG17 (P0-01 through P0-08)
+  // ---------------------------------------------------------------------------
+  await t.test('10. All 8 P0 Fixes (Codex xhigh + Carbon) verified on real PG17', async t2 => {
+    const { scope } = makeTrackingLegacyScope(pool)
+
+    // Helper: install realistic LocalWorkflow.prototype.run mock backed by real PG17 tables
+    const localWorkflowProto = Object.getPrototypeOf(coreFlows.createOrderWorkflow(scope))
+    const makeDoneTx = (val: any) => ({
+      getErrors: () => [],
+      getState: () => 'done',
+      getContext: () => ({
+        invoke: new Proxy({}, { get: () => ({ output: val }) }),
+      }),
+    })
+    let workflowHooks: {
+      onAfterOrderInsert?: () => Promise<void>
+      failBeforeCollection?: boolean
+    } = {}
+    t2.mock.method(localWorkflowProto, 'run', async function (this: any, _txId: any, input: any) {
+      if (this.workflowId === coreFlows.createOrderWorkflow.getName()) {
+        const displayId = input.display_id
+          ? Number(input.display_id)
+          : Number((await pool.query("SELECT nextval('public.order_display_id_seq') AS id")).rows[0].id)
+        const orderId = 'order_wf_' + displayId
+        const total = input.items.reduce((s: number, it: any) => s + Number(it.unit_price) * Number(it.quantity), 0)
+        await pool.query(
+          `INSERT INTO public."order" (id, display_id, status, email, currency_code, metadata)
+           VALUES ($1, $2, 'pending', $3, 'usd', $4::jsonb)`,
+          [orderId, displayId, input.email ?? '', JSON.stringify(input.metadata ?? {})],
+        )
+        await pool.query(
+          `INSERT INTO public.order_summary (id, order_id, version, totals)
+           VALUES ($1, $2, 1, $3::jsonb)`,
+          ['os_' + orderId, orderId, JSON.stringify({ current_order_total: total, original_order_total: total })],
+        )
+        for (let i = 0; i < input.items.length; i++) {
+          const it = input.items[i]
+          const liId = `oli_${orderId}_${i}`
+          await pool.query(
+            `INSERT INTO public.order_line_item (id, title, unit_price) VALUES ($1, $2, $3)`,
+            [liId, it.title, it.unit_price],
+          )
+          await pool.query(
+            `INSERT INTO public.order_item (id, order_id, item_id, version, quantity, unit_price)
+             VALUES ($1, $2, $3, 1, $4, $5)`,
+            [`oi_${orderId}_${i}`, orderId, liId, it.quantity, it.unit_price],
+          )
+        }
+        if (workflowHooks.onAfterOrderInsert) await workflowHooks.onAfterOrderInsert()
+        return makeDoneTx([{ id: orderId }])
+      }
+      if (this.workflowId === coreFlows.createOrderPaymentCollectionWorkflow.getName()) {
+        if (workflowHooks.failBeforeCollection) throw new Error('Simulated crash before payment_collection')
+        const pcId = 'pay_col_wf_' + input.order_id
+        await pool.query(
+          `INSERT INTO public.payment_collection (id, amount, authorized_amount, captured_amount, refunded_amount, currency_code, status)
+           VALUES ($1, $2, 0, 0, 0, 'usd', 'not_paid')`,
+          [pcId, input.amount],
+        )
+        await pool.query(
+          `INSERT INTO public.order_payment_collection (order_id, payment_collection_id) VALUES ($1, $2)`,
+          [input.order_id, pcId],
+        )
+        return makeDoneTx([{ id: pcId }])
+      }
+      throw new Error(`Unexpected workflow ${String(this.workflowId)}`)
+    })
+    const installLegacyWorkflowMocks = (hooks: {
+      onAfterOrderInsert?: () => Promise<void>
+      failBeforeCollection?: boolean
+    } = {}) => {
+      workflowHooks = hooks
+    }
+
+    // -------------------------------------------------------------------------
+    // P0-01: Authentic Medusa 2.23.2 order_shipping + order_shipping_method (NO order_id on order_shipping_method!)
+    // -------------------------------------------------------------------------
+    {
+      // Confirm order_shipping_method genuinely has NO order_id column in PG17!
+      const colCheck = await pool.query(
+        `SELECT 1 FROM information_schema.columns
+          WHERE table_schema = 'public' AND table_name = 'order_shipping_method' AND column_name = 'order_id'`,
+      )
+      assert.equal(colCheck.rows.length, 0, 'Test schema must NOT add bogus order_id column to order_shipping_method')
+
+      // (a) Legacy invoice with 0 shipping rows
+      const noShipNum = Number((await pool.query("SELECT nextval('public.order_display_id_seq') AS id")).rows[0].id)
+      await seedLegacyMedusaInvoice(pool, {
+        displayId: noShipNum,
+        amount: 33,
+        actor: 'staff_p01',
+        requestKey: sha256('p01-noship:' + noShipNum),
+        fingerprint: sha256('p01-noship-fp:' + noShipNum),
+      })
+      const snapNoShip = await loadLegacyInvoiceOrderSnapshotPg(pool, 'order_legacy_' + noShipNum)
+      assert.ok(snapNoShip)
+      assert.deepEqual(snapNoShip.shipping_methods, [])
+
+      // (b) Multi-version + return shipping rows: only active version with return_id IS NULL returned
+      const multiShipNum = Number((await pool.query("SELECT nextval('public.order_display_id_seq') AS id")).rows[0].id)
+      await seedLegacyMedusaInvoice(pool, {
+        displayId: multiShipNum,
+        amount: 55,
+        actor: 'staff_p01',
+        requestKey: sha256('p01-multiship:' + multiShipNum),
+        fingerprint: sha256('p01-multiship-fp:' + multiShipNum),
+      })
+      const multiOrderId = 'order_legacy_' + multiShipNum
+      await pool.query(`UPDATE public."order" SET version = 2 WHERE id = $1`, [multiOrderId])
+      await pool.query(`UPDATE public.order_summary SET version = 2 WHERE order_id = $1`, [multiOrderId])
+      await pool.query(`UPDATE public.order_item SET version = 2 WHERE order_id = $1`, [multiOrderId])
+      await pool.query(`
+        INSERT INTO public.order_shipping_method (id, name, amount) VALUES
+          ('sm_v1', 'Old Version Shipping', 10),
+          ('sm_v2_ok', 'Express Courier', 15),
+          ('sm_v2_ret', 'Return Label', 12),
+          ('sm_v2_del', 'Deleted Method', 8)
+      `)
+      await pool.query(`
+        INSERT INTO public.order_shipping (id, order_id, version, shipping_method_id, return_id, deleted_at) VALUES
+          ('osh_v1', $1, 1, 'sm_v1', NULL, NULL),
+          ('osh_v2_ok', $1, 2, 'sm_v2_ok', NULL, NULL),
+          ('osh_v2_ret', $1, 2, 'sm_v2_ret', 'ret_123', NULL),
+          ('osh_v2_del', $1, 2, 'sm_v2_del', NULL, now())
+      `, [multiOrderId])
+      const snapMulti = await loadLegacyInvoiceOrderSnapshotPg(pool, multiOrderId)
+      assert.ok(snapMulti)
+      assert.equal(snapMulti.shipping_methods.length, 1)
+      assert.equal(snapMulti.shipping_methods[0].id, 'sm_v2_ok')
+      assert.equal(snapMulti.shipping_methods[0].name, 'Express Courier')
+
+      // (c) OFF-mode createInvoice + readback succeeds without 42703!
+      setEnv({ D4U_INVOICE_WRITE_MODE: 'off', D4U_INVOICE_WRITE_CHANNELS: '' })
+      installLegacyWorkflowMocks()
+      const offCreated = await createInvoice(
+        scope,
+        { items: [{ title: 'P0-01 OFF Mode Bill', quantity: 1, unit_price: '42.00' }], email: 'p01@example.com' },
+        'staff_p01',
+        randomUUID(),
+        { writeChannel: 'admin', suppressEmail: true },
+      )
+      assert.ok(String(offCreated.id).startsWith('order_wf_'))
+      const offDetail = await invoiceStaffDetail(null, String(offCreated.display_id))
+      assert.equal(offDetail.invoice.display_id, offCreated.display_id)
+      const mixedReport = await listInvoiceReport(null, { limit: 50 })
+      assert.ok(mixedReport.invoices.some((i: any) => String(i.display_id) === String(offCreated.display_id)))
+    }
+
+    // -------------------------------------------------------------------------
+    // P0-02: Shared mutex across old & new write paths prevents concurrent double-creation
+    // -------------------------------------------------------------------------
+    {
+      let releaseOrderInsert!: () => void
+      const orderInserted = new Promise<void>(resolve => {
+        installLegacyWorkflowMocks({
+          onAfterOrderInsert: async () => {
+            resolve()
+            await new Promise<void>(r => { releaseOrderInsert = r })
+          },
+        })
+      })
+      const sharedReqId = randomUUID()
+      const sharedActor = 'api:woocommerce-compat'
+      const sharedInput = { items: [{ title: 'P0-02 Race Bill', quantity: 1, unit_price: '66.00' }], note: 'Race' }
+
+      // Instance 1 starts under write=OFF (legacy path) and pauses mid-workflow
+      setEnv({ D4U_INVOICE_WRITE_MODE: 'off', D4U_INVOICE_WRITE_CHANNELS: '' })
+      const pLegacy = createInvoice(scope, sharedInput, sharedActor, sharedReqId, {
+        writeChannel: 'crm',
+        suppressEmail: true,
+      })
+      await orderInserted
+
+      // Instance 2 arrives concurrently for the EXACT same requestId under write=ALL (PG path)
+      setEnv({ D4U_INVOICE_WRITE_MODE: 'all', D4U_INVOICE_WRITE_CHANNELS: '' })
+      const pPg = createInvoice(scope, sharedInput, sharedActor, sharedReqId, {
+        writeChannel: 'crm',
+        suppressEmail: true,
+      })
+      // Give pPg a tick to confirm it waits on the shared lock instead of racing into d4u_invoice
+      await new Promise(r => setTimeout(r, 30))
+      const reqHash = sha256(sharedActor + ':' + sharedReqId)
+      const midD4u = await pool.query(`SELECT 1 FROM public.d4u_invoice WHERE request_key = $1`, [reqHash])
+      assert.equal(midD4u.rows.length, 0, 'PG path must wait on shared lock while legacy path is in flight')
+
+      releaseOrderInsert()
+      const [resLegacy, resPg] = await Promise.all([pLegacy, pPg])
+      assert.equal(resLegacy.display_id, resPg.display_id, 'Both concurrent callers must converge on 1 display_id')
+      assert.equal(resLegacy.id, resPg.id)
+      assert.equal(resLegacy.payment_path, resPg.payment_path)
+      const totalD4u = await pool.query(`SELECT count(*) FROM public.d4u_invoice WHERE request_key = $1`, [reqHash])
+      const totalLegacy = await pool.query(
+        `SELECT count(*) FROM public."order" WHERE metadata->>'invoice_request_key' = $1 AND deleted_at IS NULL`,
+        [reqHash],
+      )
+      assert.equal(Number(totalD4u.rows[0].count) + Number(totalLegacy.rows[0].count), 1, 'Strictly 1 invoice across both tables')
+    }
+
+    // -------------------------------------------------------------------------
+    // P0-03: Interrupted half-built native order recovered on cross-mode retry (not misreported as replay)
+    // -------------------------------------------------------------------------
+    {
+      // Case A: crashed right after "order" commit (missing BOTH payment_collection & invoice:<no>)
+      const actorA = 'staff_p03_a'
+      const reqA = randomUUID()
+      const inputA = { items: [{ title: 'P0-03 Half Order A', quantity: 1, unit_price: '71.00' }], email: 'p03a@example.com' }
+      setEnv({ D4U_INVOICE_WRITE_MODE: 'off', D4U_INVOICE_WRITE_CHANNELS: '' })
+      installLegacyWorkflowMocks({ failBeforeCollection: true })
+      await assert.rejects(
+        () => createInvoice(scope, inputA, actorA, reqA, { writeChannel: 'admin', suppressEmail: true }),
+        /Simulated crash before payment_collection/,
+      )
+      const keyA = sha256(actorA + ':' + reqA)
+      const partialOrderA = (await pool.query(
+        `SELECT id, display_id::text FROM public."order" WHERE metadata->>'invoice_request_key' = $1`,
+        [keyA],
+      )).rows[0]
+      assert.ok(partialOrderA, 'Native order row committed before crash')
+      await assert.rejects(() => invoiceRecord(partialOrderA.display_id), /Invoice not found/)
+
+      // Now switch to write=ALL and retry the SAME requestId!
+      setEnv({ D4U_INVOICE_WRITE_MODE: 'all' })
+      installLegacyWorkflowMocks()
+      const onRecordCallsA: Array<{ orderId: string; displayId: string; replayed: boolean }> = []
+      const recoveredA = await createInvoice(scope, inputA, actorA, reqA, {
+        writeChannel: 'admin',
+        suppressEmail: true,
+        onRecordTx: async (_tx, info) => { onRecordCallsA.push(info) },
+      })
+      assert.equal(String(recoveredA.display_id), partialOrderA.display_id)
+      assert.equal(recoveredA.id, partialOrderA.id)
+      assert.equal(onRecordCallsA.length, 1)
+      assert.equal(onRecordCallsA[0].replayed, false, 'Completing a half-built order must not falsely claim already-replayed')
+      const savedA = await invoiceRecord(partialOrderA.display_id)
+      assert.equal(savedA.order_id, partialOrderA.id)
+      assert.ok(savedA.payment_collection_id, 'Missing payment_collection must be backfilled')
+      assert.equal(
+        Number((await pool.query(`SELECT count(*) FROM public.d4u_invoice WHERE request_key = $1`, [keyA])).rows[0].count),
+        0,
+        'Must not double-create into d4u_invoice',
+      )
+
+      // Case B: crashed right after payment_collection commit (missing invoice:<no> document only)
+      const actorB = 'staff_p03_b'
+      const reqB = randomUUID()
+      const inputB = { items: [{ title: 'P0-03 Half Order B', quantity: 1, unit_price: '72.00' }], email: 'p03b@example.com' }
+      setEnv({ D4U_INVOICE_WRITE_MODE: 'off' })
+      installLegacyWorkflowMocks()
+      await assert.rejects(
+        () => createInvoice(scope, inputB, actorB, reqB, {
+          writeChannel: 'admin',
+          suppressEmail: true,
+          onRecordTx: async () => { throw new Error('Simulated crash on invoice:<no> tx') },
+        }),
+        /Simulated crash on invoice:<no> tx/,
+      )
+      const keyB = sha256(actorB + ':' + reqB)
+      const partialOrderB = (await pool.query(
+        `SELECT id, display_id::text FROM public."order" WHERE metadata->>'invoice_request_key' = $1`,
+        [keyB],
+      )).rows[0]
+      assert.ok(partialOrderB)
+      await assert.rejects(() => invoiceRecord(partialOrderB.display_id), /Invoice not found/)
+
+      setEnv({ D4U_INVOICE_WRITE_MODE: 'all' })
+      const recoveredB = await createInvoice(scope, inputB, actorB, reqB, {
+        writeChannel: 'admin',
+        suppressEmail: true,
+      })
+      assert.equal(String(recoveredB.display_id), partialOrderB.display_id)
+      assert.equal((await invoiceRecord(partialOrderB.display_id)).order_id, partialOrderB.id)
+    }
+
+    // -------------------------------------------------------------------------
+    // P0-04: Woo Bill atomic same-transaction binding (rollback on failure + 0 409 + write-only repair)
+    // -------------------------------------------------------------------------
+    {
+      setEnv({ D4U_INVOICE_WRITE_MODE: 'channels', D4U_INVOICE_WRITE_CHANNELS: 'woo_bill' })
+      const repo = new WooRepository(scope, pool)
+
+      // (a) Conflicting medusa_invoice_id on order:<id> must roll back d4u_invoice atomically (0 orphan, 0 409)
+      const badWooNum = '106101'
+      const badWooTok = randomBytes(32).toString('hex')
+      const badWooKey = 'wc_order_P04Fail000001'
+      await pool.query(
+        `INSERT INTO public.d4u_woo_payment_link (order_number, key_hash, token, amount) VALUES ($1::bigint, $2, $3, 44.00)`,
+        [badWooNum, sha256(badWooNum + ':' + badWooKey), badWooTok],
+      )
+      await pool.query(
+        `INSERT INTO public.d4u_content_record (id, key, payload) VALUES ($1, $2, $3::jsonb)`,
+        [
+          'woo_bill_' + badWooNum,
+          'order:' + badWooNum,
+          JSON.stringify({
+            id: Number(badWooNum),
+            type: 'shop_order',
+            status: 'wc-pending',
+            currency: 'USD',
+            total_amount: '44.00',
+            medusa_invoice_id: 'inv_ALREADY_BOUND_OTHER',
+            date_created_gmt: '2026-06-01 10:00:00',
+            items: [{ type: 'line_item', name: 'P0-04 Fail Rollback' }],
+          }),
+        ],
+      )
+      await assert.rejects(
+        () => resolveWooInvoice(scope, badWooNum, badWooKey, 'payment'),
+        /Invoice unavailable for payment\./,
+      )
+      assert.equal(await findD4uInvoiceByDisplayId(pool, badWooNum), null, 'd4u_invoice MUST roll back cleanly on binding failure')
+      // Also verify unbound archive stays 100% readable without 409 when a tx fails mid-promotion
+      const badWooNum2 = '106103'
+      const badWooTok2 = randomBytes(32).toString('hex')
+      const badWooKey2 = 'wc_order_P04Fail000003'
+      await pool.query(
+        `INSERT INTO public.d4u_woo_payment_link (order_number, key_hash, token, amount) VALUES ($1::bigint, $2, $3, 46.00)`,
+        [badWooNum2, sha256(badWooNum2 + ':' + badWooKey2), badWooTok2],
+      )
+      await pool.query(
+        `INSERT INTO public.d4u_content_record (id, key, payload) VALUES ($1, $2, $3::jsonb)`,
+        [
+          'woo_bill_' + badWooNum2,
+          'order:' + badWooNum2,
+          JSON.stringify({
+            id: Number(badWooNum2),
+            type: 'shop_order',
+            status: 'wc-pending',
+            currency: 'USD',
+            total_amount: '46.00',
+            date_created_gmt: '2026-06-01 10:00:00',
+            items: [{ type: 'line_item', name: 'P0-04 Mid-Tx Fail' }],
+          }),
+        ],
+      )
+      await assert.rejects(
+        () => createInvoice(
+          scope,
+          { items: [{ title: 'P0-04 Mid-Tx Fail', quantity: 1, unit_price: '46.00' }] },
+          'api:woo-bill',
+          randomUUID(),
+          {
+            legacy: { display_id: Number(badWooNum2), token: badWooTok2 },
+            writeChannel: 'woo_bill',
+            suppressEmail: true,
+            onRecordTx: async () => { throw new Error('Simulated order:<id> bind crash') },
+          },
+        ),
+        /Simulated order:<id> bind crash/,
+      )
+      assert.equal(await findD4uInvoiceByDisplayId(pool, badWooNum2), null, 'd4u_invoice MUST roll back cleanly on mid-tx crash')
+      const badStatus2 = await repo.status([badWooNum2])
+      assert.equal(badStatus2[badWooNum2]?.exists, true, 'Unbound Woo archive remains healthy with 0 409 conflict after rollback')
+
+      // (b) Normal promotion binds medusa_invoice_id in the SAME PG transaction -> concurrent status & list never 409
+      const okWooNum = '106102'
+      const okWooTok = randomBytes(32).toString('hex')
+      const okWooKey = 'wc_order_P04Pass000002'
+      await pool.query(
+        `INSERT INTO public.d4u_woo_payment_link (order_number, key_hash, token, amount) VALUES ($1::bigint, $2, $3, 52.00)`,
+        [okWooNum, sha256(okWooNum + ':' + okWooKey), okWooTok],
+      )
+      await pool.query(
+        `INSERT INTO public.d4u_content_record (id, key, payload) VALUES ($1, $2, $3::jsonb)`,
+        [
+          'woo_bill_' + okWooNum,
+          'order:' + okWooNum,
+          JSON.stringify({
+            id: Number(okWooNum),
+            type: 'shop_order',
+            status: 'wc-pending',
+            currency: 'USD',
+            total_amount: '52.00',
+            date_created_gmt: '2026-06-01 10:00:00',
+            items: [{ type: 'line_item', name: 'P0-04 Atomic Promo' }],
+          }),
+        ],
+      )
+      const [promotedOk, statusOk, listOk] = await Promise.all([
+        resolveWooInvoice(scope, okWooNum, okWooKey, 'payment'),
+        repo.status([okWooNum]),
+        repo.list({
+          status: 'any',
+          after: null,
+          before: null,
+          page: 1,
+          per_page: 20,
+          order: 'desc',
+          orderby: 'date',
+          summaryOnly: true,
+        }),
+      ])
+      assert.ok(promotedOk?.record && String(promotedOk.record.order_id).startsWith('inv_'))
+      assert.equal(statusOk[okWooNum]?.exists, true)
+      assert.ok(listOk.total >= 1)
+      const boundOrder = (await pool.query(
+        `SELECT payload->>'medusa_invoice_id' AS mid FROM public.d4u_content_record WHERE key = $1`,
+        ['order:' + okWooNum],
+      )).rows[0]
+      assert.equal(boundOrder.mid, promotedOk.record.order_id)
+
+      // (c) Simulate pre-existing valid d4u_invoice missing medusa_invoice_id on order:<id>:
+      // preview stays 100% read-only; write repairs atomically!
+      await pool.query(
+        `UPDATE public.d4u_content_record SET payload = payload - 'medusa_invoice_id' WHERE key = $1`,
+        ['order:' + okWooNum],
+      )
+      const previewOnly = await resolveWooInvoice(scope, okWooNum, okWooKey, 'unified-view')
+      assert.ok(previewOnly?.record)
+      const stillMissing = (await pool.query(
+        `SELECT payload->>'medusa_invoice_id' AS mid FROM public.d4u_content_record WHERE key = $1`,
+        ['order:' + okWooNum],
+      )).rows[0]
+      assert.equal(stillMissing.mid, null, 'Preview MUST stay 100% read-only')
+      const repaired = await resolveWooInvoice(scope, okWooNum, okWooKey, 'payment')
+      assert.equal(repaired?.record?.order_id, promotedOk.record.order_id)
+      const repairedMid = (await pool.query(
+        `SELECT payload->>'medusa_invoice_id' AS mid FROM public.d4u_content_record WHERE key = $1`,
+        ['order:' + okWooNum],
+      )).rows[0]
+      assert.equal(repairedMid.mid, promotedOk.record.order_id, 'Write path must atomically repair missing medusa_invoice_id')
+    }
+
+    // -------------------------------------------------------------------------
+    // P0-05: Woo Bill d4u_invoice legacy_status guard blocks double debit, syncs resolve & admin, blocks void
+    // -------------------------------------------------------------------------
+    {
+      setEnv({
+        UNIFIED_PAYMENT_INVOICE_ENABLED: 'true',
+        D4U_INVOICE_WRITE_MODE: 'channels',
+        D4U_INVOICE_WRITE_CHANNELS: 'woo_bill',
+        OCEAN_ACCOUNT: '160000',
+        OCEAN_TERMINAL: '16000001',
+        OCEAN_SECURE_CODE: 'p05-ocean-secret',
+      })
+      const p05Num = '106505'
+      const p05Tok = randomBytes(32).toString('hex')
+      const p05Key = 'wc_order_P05Guard00005'
+      await pool.query(
+        `INSERT INTO public.d4u_woo_payment_link (order_number, key_hash, token, amount) VALUES ($1::bigint, $2, $3, 120.00)`,
+        [p05Num, sha256(p05Num + ':' + p05Key), p05Tok],
+      )
+      await pool.query(
+        `INSERT INTO public.d4u_content_record (id, key, payload) VALUES ($1, $2, $3::jsonb)`,
+        [
+          'woo_bill_' + p05Num,
+          'order:' + p05Num,
+          JSON.stringify({
+            id: Number(p05Num),
+            type: 'shop_order',
+            status: 'wc-pending',
+            currency: 'USD',
+            total_amount: '120.00',
+            date_created_gmt: '2026-06-01 10:00:00',
+            items: [{ type: 'line_item', name: 'P0-05 Double Debit Shield' }],
+          }),
+        ],
+      )
+
+      let captureCalls = 0
+      const { psp } = makeFakePsp()
+      const guardedPsp: Psp = {
+        ...psp,
+        async inspect(intent, opts) {
+          if (opts.beforeCapture) await opts.beforeCapture()
+          captureCalls++
+          return psp.inspect(intent, {})
+        },
+      }
+      const core = new UnifiedPaymentCore({
+        pool,
+        secret: TEST_SECRET,
+        gateway: guardedPsp,
+        adapter: () => new InvoiceAdapter(scope, pool),
+        publish: async () => {},
+      })
+
+      // Step 1: Customer creates awaiting_customer PayPal intent (triggers lazy promotion into d4u_invoice)
+      const resolvedBefore = await core.resolve({
+        version: 1,
+        target: { kind: 'legacy_invoice', number: p05Num, key: p05Key },
+      })
+      assert.equal(resolvedBefore.invoice?.status, 'unpaid')
+      const attempt = await core.create(
+        {
+          version: 1,
+          target: { kind: 'legacy_invoice', number: p05Num, key: p05Key },
+          channel: 'paypal',
+          platform: 'web',
+          amount_cents: 12000,
+          currency_code: 'usd',
+          target_revision: resolvedBefore.target_revision,
+          contact: SAMPLE_CONTACT,
+        },
+        'idem-p05-pp-1',
+      )
+      assert.equal(attempt.status, 'awaiting_customer')
+      const promotedP05 = await findD4uInvoiceByDisplayId(pool, p05Num)
+      assert.ok(promotedP05)
+
+      // Step 2: Late old Woo Ocean notification arrives with payment_status='-1' (pending -> wc-on-hold)
+      const signNotice = (fields: Record<string, string>) => ({
+        ...fields,
+        signValue: sha256(RESPONSE_FIELDS.map(k => fields[k] ?? '').join('') + 'p05-ocean-secret'),
+      })
+      const pendingNotice = signNotice({
+        account: '160000',
+        terminal: '16000001',
+        order_number: p05Num,
+        order_currency: 'USD',
+        order_amount: '120.00',
+        order_notes: '',
+        card_number: '411111******1111',
+        payment_id: 'OCN_LEGACY_HOLD_505',
+        payment_authType: '0',
+        payment_status: '-1',
+        payment_details: 'Pending bank check',
+        payment_risk: '',
+      })
+      await legacyGatewayResult({
+        scope,
+        params: { gateway: 'card' },
+        method: 'POST',
+        headers: {},
+        body: Buffer.from(JSON.stringify(pendingNotice)),
+      })
+
+      // Step 3: Verify resolve returns on_hold & channels=[], admin detail returns on_hold, void returns 409,
+      // and in-flight PayPal confirm is BLOCKED with 0 psp.capture calls!
+      const resolvedHeld = await core.resolve({
+        version: 1,
+        target: { kind: 'legacy_invoice', number: p05Num, key: p05Key },
+      })
+      assert.equal(resolvedHeld.invoice?.status, 'on_hold')
+      assert.deepEqual(resolvedHeld.channels, [])
+
+      const adminHeld = await invoiceStaffDetail(null, p05Num)
+      assert.equal(adminHeld.invoice.status, 'on_hold')
+
+      await assert.rejects(
+        () => invoiceAction(scope, p05Num, 'staff_p05', 'void'),
+        (err: any) => err?.type === 'conflict' && err?.code === 'INVOICE_ON_HOLD',
+      )
+
+      const confirmAfterHold = await core.confirm({
+        version: 1,
+        intent_id: attempt.ref,
+        return_token: attempt.return_token!,
+        platform: 'web',
+      })
+      assert.equal(captureCalls, 0, 'In-flight PayPal capture MUST NEVER execute after old Woo pending hold!')
+      assert.equal(confirmAfterHold.status, 'cancelled')
+
+      // Step 4: Old Woo Ocean captured notification arrives (payment_status='1' -> wc-processing)
+      const capturedNotice = signNotice({
+        account: '160000',
+        terminal: '16000001',
+        order_number: p05Num,
+        order_currency: 'USD',
+        order_amount: '120.00',
+        order_notes: '',
+        card_number: '411111******1111',
+        payment_id: 'OCN_LEGACY_CAP_505',
+        payment_authType: '0',
+        payment_status: '1',
+        payment_details: 'Approved',
+        payment_risk: '',
+      })
+      await legacyGatewayResult({
+        scope,
+        params: { gateway: 'card' },
+        method: 'POST',
+        headers: {},
+        body: Buffer.from(JSON.stringify(capturedNotice)),
+      })
+      const resolvedPaid = await core.resolve({
+        version: 1,
+        target: { kind: 'legacy_invoice', number: p05Num, key: p05Key },
+      })
+      assert.equal(resolvedPaid.invoice?.status, 'paid')
+      assert.deepEqual(resolvedPaid.channels, [])
+      assert.equal((await invoiceStaffDetail(null, p05Num)).invoice.status, 'paid')
+      await assert.rejects(
+        () => invoiceAction(scope, p05Num, 'staff_p05', 'void'),
+        (err: any) => err?.type === 'conflict' && err?.code === 'INVOICE_ON_HOLD',
+      )
+    }
+
+    // -------------------------------------------------------------------------
+    // P0-06: Unpromoted 1xxxxx via legacy /store/invoices/* under unified OFF creates legacy order (NOT null-collection d4u_invoice),
+    // and already-promoted d4u_invoice is cleanly rejected by legacy session endpoints
+    // -------------------------------------------------------------------------
+    {
+      setEnv({
+        UNIFIED_PAYMENT_INVOICE_ENABLED: 'false',
+        D4U_INVOICE_WRITE_MODE: 'all',
+        WOO_INVOICE_LINKS_ENABLED: 'true',
+      })
+      installLegacyWorkflowMocks()
+
+      // (a) Unpromoted 1xxxxx via legacy endpoint ('legacy-payment') creates legacy order with real payment_collection_id!
+      const p06Num = '106606'
+      const p06Tok = randomBytes(32).toString('hex')
+      const p06Key = 'wc_order_P06Leg0000006'
+      await pool.query(
+        `INSERT INTO public.d4u_woo_payment_link (order_number, key_hash, token, amount) VALUES ($1::bigint, $2, $3, 39.00)`,
+        [p06Num, sha256(p06Num + ':' + p06Key), p06Tok],
+      )
+      await pool.query(
+        `INSERT INTO public.d4u_content_record (id, key, payload) VALUES ($1, $2, $3::jsonb)`,
+        [
+          'woo_bill_' + p06Num,
+          'order:' + p06Num,
+          JSON.stringify({
+            id: Number(p06Num),
+            type: 'shop_order',
+            status: 'wc-pending',
+            currency: 'USD',
+            total_amount: '39.00',
+            date_created_gmt: '2026-06-01 10:00:00',
+            items: [{ type: 'line_item', name: 'P0-06 Legacy Checkout Item' }],
+          }),
+        ],
+      )
+      const legacyRes = await resolveWooInvoice(scope, p06Num, p06Key, 'legacy-payment')
+      assert.ok(legacyRes?.record)
+      assert.equal(await findD4uInvoiceByDisplayId(pool, p06Num), null, 'Legacy checkout promotion must NOT create d4u_invoice')
+      assert.ok(legacyRes.record.payment_collection_id, 'Legacy checkout promotion must have real payment_collection_id')
+
+      // (b) Existing d4u_invoice hitting legacy session endpoints (changeInvoicePaymentMethod / beginInvoicePayment / completeInvoicePayment)
+      // AND storeInvoiceEndpoint('token', 'payment') is cleanly rejected with CONFLICT UNIFIED_CHECKOUT_REQUIRED (never null to createPaymentSession!)
+      const existingD4u = await createInvoice(
+        scope,
+        { items: [{ title: 'P0-06 PG Only', quantity: 1, unit_price: '20.00' }] },
+        'staff_p06',
+        randomUUID(),
+        { writeChannel: 'admin', suppressEmail: true },
+      )
+      const existingD4uRec = await findD4uInvoiceByDisplayId(pool, String(existingD4u.display_id))
+      assert.ok(existingD4uRec)
+      const postLocallyBefore = scope.getCounts().postLocallyCalls
+      await assert.rejects(
+        () => changeInvoicePaymentMethod(scope, existingD4uRec, { provider_id: 'pp_paypal_paypal', payment_version: 0 }),
+        (err: any) => err?.type === 'conflict' && err?.code === 'UNIFIED_CHECKOUT_REQUIRED',
+      )
+      await assert.rejects(
+        () => beginInvoicePayment(scope, existingD4uRec, { provider_id: 'pp_paypal_paypal' }, '127.0.0.1'),
+        (err: any) => err?.type === 'conflict' && err?.code === 'UNIFIED_CHECKOUT_REQUIRED',
+      )
+      await assert.rejects(
+        () => completeInvoicePayment(scope, existingD4uRec, 'payment_return'),
+        (err: any) => err?.type === 'conflict' && err?.code === 'UNIFIED_CHECKOUT_REQUIRED',
+      )
+      const legacyPayEp = storeInvoiceEndpoint('token', 'payment')
+      await assert.rejects(
+        () => legacyPayEp(
+          {
+            scope,
+            params: { token: invoicePayPath(existingD4uRec).slice('/pay/'.length) },
+            headers: {},
+            body: { terms_accepted: true, provider_id: 'pp_paypal_paypal' },
+          } as any,
+          { setHeader: () => {}, json: () => {} } as any,
+        ),
+        (err: any) => err?.type === 'conflict' && err?.code === 'UNIFIED_CHECKOUT_REQUIRED',
+      )
+      assert.equal(scope.getCounts().postLocallyCalls, postLocallyBefore, 'createPaymentSession(null) must NEVER be invoked')
+      setEnv({ UNIFIED_PAYMENT_INVOICE_ENABLED: 'true' })
+    }
+
+    // -------------------------------------------------------------------------
+    // P0-07: Fixed-point parser accepts 999999.06 (string & number), 1000000, 0.01, 19.99, 1e-2; rejects >2dp & >1M; CRM 200
+    // -------------------------------------------------------------------------
+    {
+      for (const [val, expected] of [
+        ['999999.06', 99999906],
+        [999999.06, 99999906],
+        ['1000000', 100000000],
+        [1000000, 100000000],
+        [1e6, 100000000],
+        ['0.01', 1],
+        [0.01, 1],
+        [1e-2, 1],
+        ['19.99', 1999],
+        [19.99, 1999],
+        ['19.9900', 1999],
+      ] as const) {
+        assert.equal(parseMajorToCents(val), expected, `parseMajorToCents(${String(val)})`)
+        assert.equal(parseMajorToCentsBigInt(val), BigInt(expected))
+      }
+      for (const bad of ['1000000.01', 1000000.01, '1.234', 1.234, '-1', -1, 0, '0', NaN, Infinity, -Infinity, 1e-7]) {
+        assert.throws(() => parseMajorToCents(bad as any), `parseMajorToCents(${String(bad)}) must throw`)
+      }
+
+      // CRM auto_create_order with "999999.06" returns 200 and stores exact 99999906 cents (both OFF and ALL)!
+      setEnv({ D4U_INVOICE_WRITE_MODE: 'all' })
+      const repo = new WooRepository(scope, pool)
+      const handler = crmWebsiteInvoice({ createInvoice, invoiceRecord, repository: () => repo })
+      let crmStatus = 0
+      let crmBody: any = null
+      await handler(
+        {
+          scope,
+          socket: { remoteAddress: '127.0.0.1' },
+          headers: { 'x-forwarded-for': '192.0.2.50', 'idempotency-key': 'payment-request:p07_999999_06' },
+          body: {
+            name: 'High Value Diamond Set',
+            amount: '999999.06',
+            crm_id: '7770007',
+            request_id: 'payment-request:p07_999999_06',
+            currency: 'USD',
+          },
+        } as any,
+        {
+          setHeader: () => {},
+          status: (c: number) => { crmStatus = c; return { json: (b: any) => { crmBody = b } } },
+        } as any,
+      )
+      assert.equal(crmStatus, 200)
+      assert.equal(crmBody.success, true)
+      const crmBig = await findD4uInvoiceByDisplayId(pool, String(crmBody.order_id))
+      assert.ok(crmBig)
+      assert.equal(crmBig.amount_cents, 99999906)
+    }
+
+    // -------------------------------------------------------------------------
+    // P0-08: Unicode-safe audit truncation on real PG17 jsonb (499 ASCII + emoji, empty, 2000 & 2001 bounds)
+    // -------------------------------------------------------------------------
+    {
+      setEnv({ D4U_INVOICE_WRITE_MODE: 'all' })
+      const emojiNote = 'a'.repeat(499) + '😀'
+      assert.equal(emojiNote.length, 501, '499 ASCII + surrogate-pair emoji has UTF-16 length 501')
+
+      // (a) 499 + emoji commits BOTH d4u_invoice and d4u_invoice_audit (real jsonb) cleanly!
+      const emojiInv = await createInvoice(
+        scope,
+        { items: [{ title: 'P0-08 Emoji Note', quantity: 1, unit_price: '15.00' }], note: emojiNote },
+        'staff_p08',
+        randomUUID(),
+        { writeChannel: 'admin', suppressEmail: true },
+      )
+      const emojiPg = await findD4uInvoiceByDisplayId(pool, String(emojiInv.display_id))
+      assert.ok(emojiPg)
+      assert.equal(emojiPg.note, emojiNote, 'Original business note must be preserved verbatim')
+      const emojiAudit = (await pool.query(
+        `SELECT after_value FROM public.d4u_invoice_audit WHERE invoice_number = $1 AND operation = 'CREATE'`,
+        [String(emojiInv.display_id)],
+      )).rows[0]
+      assert.ok(emojiAudit?.after_value)
+      assert.equal(emojiAudit.after_value.note, emojiNote, 'Audit jsonb must preserve intact emoji without lone surrogate')
+
+      // (b) Empty note commits cleanly
+      const emptyNoteInv = await createInvoice(
+        scope,
+        { items: [{ title: 'P0-08 Empty Note', quantity: 1, unit_price: '10.00' }], note: '' },
+        'staff_p08',
+        randomUUID(),
+        { writeChannel: 'admin', suppressEmail: true },
+      )
+      assert.equal((await findD4uInvoiceByDisplayId(pool, String(emptyNoteInv.display_id)))?.note, '')
+
+      // (c) 2000-char note (with emojis spanning the 500-code-point audit boundary) commits cleanly
+      const maxNote = 'b'.repeat(499) + '😀' + 'c'.repeat(1499)
+      assert.equal(maxNote.length, 2000)
+      const maxNoteInv = await createInvoice(
+        scope,
+        { items: [{ title: 'P0-08 Max 2000 Note', quantity: 1, unit_price: '10.00' }], note: maxNote },
+        'staff_p08',
+        randomUUID(),
+        { writeChannel: 'admin', suppressEmail: true },
+      )
+      assert.equal((await findD4uInvoiceByDisplayId(pool, String(maxNoteInv.display_id)))?.note, maxNote)
+
+      // (d) 2001-char note strictly rejected before insert
+      await assert.rejects(
+        () => createInvoice(
+          scope,
+          { items: [{ title: 'P0-08 Overlong Note', quantity: 1, unit_price: '10.00' }], note: 'x'.repeat(2001) },
+          'staff_p08',
+          randomUUID(),
+          { writeChannel: 'admin', suppressEmail: true },
+        ),
+        /Notes must be 2,000 characters or fewer\./,
+      )
     }
   })
 })

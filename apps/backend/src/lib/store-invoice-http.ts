@@ -26,8 +26,9 @@ export function storeInvoiceEndpoint(link: 'token' | 'number', action: 'view' | 
       if (short && data?.invoice) data.invoice.payment_path='/pay/'+key
       return res.json(data)
     }
+    const wooAction = action === 'payment' || action === 'method' ? 'legacy-payment' : action
     const legacy = await resolveWooInvoice(req.scope, link === 'number' ? req.params.number : undefined,
-      link === 'number' ? String(req.headers['x-invoice-key'] || '') : req.params.token, action)
+      link === 'number' ? String(req.headers['x-invoice-key'] || '') : req.params.token, wooAction)
     if (legacy?.view) {
       reply({invoice:legacy.view})
       return

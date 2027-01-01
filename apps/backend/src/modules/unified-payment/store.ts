@@ -21,6 +21,7 @@ export function blockingLegacyReceiptSql(sessionCol:string,r='r') {
     OR ${r}.key IN ('paypal-capture-started:'||${sessionCol},'klarna-approval:'||${sessionCol},'afterpay-approval:'||${sessionCol}))`
 }
 import { formatCentsToMajorString, type OrderNotificationConsentRecord } from '../../shared/contracts'
+import { legacyPaymentStatus } from '../../lib/woo-payment-status'
 import { absent, isCustom, provider, type Intent, type Quote } from './types'
 
 export function transaction<T>(pool:Pool,work:(db:Connection)=>Promise<T>) {
@@ -108,6 +109,18 @@ export async function guardLegacy(db:Connection,q:Pick<Quote,'type'|'id'|'plan'>
         AND target_ref=$3 AND allocation_status<>'resolved'
       LIMIT 1`,[legacyClaimKey(invoiceKey(q.id)),businessEnvironment(),q.id])
     if (rows.length) blocked()
+    if (q.plan?.legacyWoo) {
+      const { rows: [invRow] } = await db.query<{ display_id: string }>(
+        `SELECT display_id::text AS display_id FROM public.d4u_invoice WHERE id = $1 AND deleted_at IS NULL`,
+        [q.id],
+      )
+      if (!invRow) blocked()
+      const { rows: [legacy] } = await db.query<{ payload: Row }>(
+        `SELECT payload FROM d4u_content_record WHERE key = $1 AND deleted_at IS NULL`,
+        ['order:' + invRow.display_id],
+      )
+      if (!legacy || legacyPaymentStatus(legacy.payload) !== 'unpaid') blocked()
+    }
     return
   }
   const sessions:Row[]=cutover?.retireSessions?(await db.query(`SELECT s.id,s.provider_id,s.data,s.status,s.amount,s.currency_code,
