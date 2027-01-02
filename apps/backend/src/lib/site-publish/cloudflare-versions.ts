@@ -9,6 +9,12 @@ const mime: Record<string,string> = {
   woff: 'font/woff', woff2: 'font/woff2', ttf: 'font/ttf', xml: 'application/xml', mp4: 'video/mp4',
 }
 export class DeploymentRejected extends SiteUnavailable {}
+export const workerCompatibility = { compatibility_date: '2026-01-01', compatibility_flags: ['nodejs_compat'] }
+export function workerModuleType(path: string) {
+  if (!/^[\w@./-]+\.(?:m?js|wasm)$/.test(path) || path.split('/').some(p => !p || p.startsWith('.')))
+    throw new SiteUnavailable('Unsupported Worker module')
+  return path.endsWith('.wasm') ? 'application/wasm' : 'application/javascript+module'
+}
 const failure = () => new SiteUnavailable('Cloudflare Workers API failed')
 function identifier(value: string) {
   if (typeof value !== 'string' || !/^[\w-]{1,128}$/.test(value)) throw failure()
@@ -107,15 +113,12 @@ export function cloudflareVersions(env = process.env, request = fetch) {
       if (!completion) throw failure()
       const form = new FormData()
       const metadata = {
-        main_module: 'index.js', compatibility_date: '2026-01-01', compatibility_flags: ['nodejs_compat'],
+        main_module: 'index.js', ...workerCompatibility,
         bindings, keep_bindings: ['secret_text'], assets: { jwt: completion },
       }
       form.append('metadata', new Blob([JSON.stringify(metadata)], { type: 'application/json' }), 'metadata.json')
       for (const [path, bytes] of modules) {
-        if (!/^[\w@./-]+\.(?:m?js|wasm)$/.test(path) || path.split('/').some(p => !p || p.startsWith('.')))
-          throw new SiteUnavailable('Unsupported Worker module')
-        const type = path.endsWith('.wasm') ? 'application/wasm' : 'application/javascript+module'
-        form.append(path, new Blob([new Uint8Array(bytes)], { type }), path)
+        form.append(path, new Blob([new Uint8Array(bytes)], { type: workerModuleType(path) }), path)
       }
       const version = await api<{id: string}>(script + '/versions', form)
       const id = identifier(version.id)

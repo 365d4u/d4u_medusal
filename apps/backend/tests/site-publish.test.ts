@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { test, type TestContext } from 'node:test'
@@ -9,7 +9,7 @@ import { S3Client } from '@aws-sdk/client-s3'
 import { Pool } from 'pg'
 import { bootstrapSite, templateArchive } from '../scripts/site-bootstrap'
 import { getMigrationStatus, runMigrations, assertMigrationsCurrent } from '../src/shared/db-migrate'
-import { buildAstro, BuildFailure, templateDir } from '../src/lib/site-publish/builder'
+import { buildAstro, BuildFailure, captureSandbox, templateDir } from '../src/lib/site-publish/builder'
 import { cloudflareVersions } from '../src/lib/site-publish/cloudflare-versions'
 import { checkGuardrails, GuardrailError, sha256, sitePolicy, unpackArchive } from '../src/lib/site-publish/guardrails'
 import { privateArchives, SiteUnavailable } from '../src/lib/site-publish/storage'
@@ -110,6 +110,7 @@ test('Cloudflare rejects missing or unsafe storefront settings before contacting
 })
 
 test('Cloudflare uses scoped bucket tokens, completion JWT, version URL and a separate 100% deployment', async () => {
+  const wasm = Buffer.from([0, 97, 115, 109, 255, 128, 0])
   assert.throws(() => cloudflareVersions({}), SiteUnavailable)
   const calls: string[] = []
   const client = cloudflareVersions({ ...cfEnv, CF_SITE_TRACKING_ALLOWED_HOSTS: 'www.example.test,example.test',
@@ -155,8 +156,14 @@ test('Cloudflare uses scoped bucket tokens, completion JWT, version URL and a se
         assert.deepEqual(meta.keep_bindings, ['secret_text'])
         assert.doesNotMatch(JSON.stringify(meta), /sk_private|never-forward/)
         assert.deepEqual(meta.compatibility_flags, ['nodejs_compat'])
-        assert.equal((body.get('index.js') as Blob).type, 'application/javascript+module')
-        assert.equal(await (body.get('chunks/part.mjs') as Blob).text(), 'export default {}')
+        for (const name of ['index.js', 'chunks/part.mjs', 'chunks/binary.wasm']) {
+          const file = body.get(name)
+          assert.ok(file instanceof File)
+          assert.equal(file.name, name)
+          assert.equal(file.type, name.endsWith('.wasm') ? 'application/wasm' : 'application/javascript+module')
+        }
+        assert.equal(await (body.get('chunks/part.mjs') as Blob).text(), 'export default "测试"')
+        assert.deepEqual(Buffer.from(await (body.get('chunks/binary.wasm') as Blob).arrayBuffer()), wasm)
         return ok({ id: 'a1234567-1234' })
       }
       assert.equal(path, 'scripts/d4u-site/deployments')
@@ -168,7 +175,8 @@ test('Cloudflare uses scoped bucket tokens, completion JWT, version URL and a se
   const preview = await client.uploadPreviewVersion(new Map([
     ['lp/index.html', Buffer.from('page')], ['404.html', Buffer.from('other')],
   ]), new Map([
-    ['index.js', Buffer.from('import "./chunks/part.mjs"')], ['chunks/part.mjs', Buffer.from('export default {}')],
+    ['index.js', Buffer.from('import "./chunks/part.mjs"')], ['chunks/part.mjs', Buffer.from('export default "测试"')],
+    ['chunks/binary.wasm', wasm],
   ]))
   assert.equal(preview.preview_url, 'https://a1234567-d4u-site.example.workers.dev/?__no_track=1')
   assert.equal(calls.length, 5)
@@ -218,6 +226,28 @@ test('M3 policy accepts all six UI areas and locks the trusted sources, routes a
   }
 })
 
+function sandboxFixture(script: string, timeoutMs = 5000) {
+  const child = spawn(process.execPath, ['-e', script], { detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
+  return captureSandbox(child, 'astro', timeoutMs)
+}
+
+test('sandbox failures reserve space for metadata and both redacted stream tails', async () => {
+  await assert.rejects(sandboxFixture(
+    'console.log("x".repeat(12000) + "\\nBearer hidden\\nstdout-end");' +
+    'console.error("y".repeat(12000) + "\\nCF_SITE_API_TOKEN=hidden\\nstderr-end");process.exitCode=17'
+  ), (error: unknown) => {
+    assert.ok(error instanceof BuildFailure)
+    assert.ok(error.message.length <= 4096)
+    assert.match(error.message, /^astro timedOut=false elapsedMs=\d+ exitCode=17 signal=null/)
+    assert.match(error.message, /stdout:[\s\S]*stdout-end[\s\S]*stderr:[\s\S]*stderr-end/)
+    assert.doesNotMatch(error.message, /hidden/)
+    assert.match(error.message, /\[REDACTED\]/)
+    return true
+  })
+  await assert.rejects(sandboxFixture('setInterval(() => {}, 1000)', 100),
+    /timedOut=true elapsedMs=\d+ exitCode=null signal=SIGKILL\nstdout:\nstderr:$/)
+})
+
 const hasTemplate = existsSync(join(templateDir(), 'node_modules/astro/astro.js'))
 test('M3 real isolated SSR build and merged template reports', { skip: !hasTemplate }, async () => {
   const baseline = unpackArchive(templateArchive())
@@ -229,11 +259,12 @@ test('M3 real isolated SSR build and merged template reports', { skip: !hasTempl
   assert.equal(check().diff.modified_count, 2)
   assert.deepEqual(check().violations, [])
   const { assets, modules } = await buildAstro(edited)
-  assert.ok(modules.has('index.js') && modules.size > 1)
+  assert.deepEqual([...modules.keys()], ['index.js'])
   assert.ok([...modules.values()].some(body => body.includes('M3 edit proof')))
   assert.ok(assets.has('404.html') && assets.has('lp/index.html'))
   assert.ok(![...assets.keys()].some(name => name.startsWith('_worker.js') || name === '_routes.json'))
   const calls: string[] = []
+  let upload: FormData | undefined
   const cf = cloudflareVersions(cfEnv,
     async (url, init) => {
       calls.push(String(url))
@@ -245,6 +276,7 @@ test('M3 real isolated SSR build and merged template reports', { skip: !hasTempl
       }
       assert.ok(String(url).endsWith('/versions'))
       const form = init!.body as FormData
+      upload = await new Response(form).formData()
       const metadata = JSON.parse(await (form.get('metadata') as Blob).text())
       assert.deepEqual(metadata.bindings.map((binding: { name: string }) => binding.name),
         ['ASSETS', 'MEDUSA_BACKEND_URL', 'MEDUSA_PUBLISHABLE_KEY'])
@@ -253,6 +285,30 @@ test('M3 real isolated SSR build and merged template reports', { skip: !hasTempl
     })
   await cf.uploadPreviewVersion(assets, modules)
   assert.equal(calls.length, 3)
+  assert.ok(upload)
+  assert.deepEqual([...upload.keys()], ['metadata', 'index.js'])
+  const meta = JSON.parse(await (upload.get('metadata') as Blob).text())
+  const entry = upload.get(meta.main_module)
+  assert.ok(entry instanceof File)
+  assert.equal(entry.name, 'index.js')
+  assert.equal(entry.type, 'application/javascript+module')
+  assert.deepEqual(Buffer.from(await entry.arrayBuffer()), modules.get('index.js'))
+  // Use the template's locked Workers runtime, with no live storefront requests.
+  const { Miniflare } = require(join(templateDir(), 'node_modules/miniflare'))
+  const runtime = new Miniflare({ workers: [{ config: {
+    name: 'd4u-site', compatibilityDate: meta.compatibility_date, compatibilityFlags: meta.compatibility_flags,
+    manifest: { mainModule: meta.main_module, modules: { [entry.name]: { type: 'esm', contents: await entry.text() } } },
+  } }] })
+  try {
+    const response = await runtime.dispatchFetch('https://preview.workers.dev/?__no_track=1')
+    const html = await response.text()
+    assert.equal(response.status, 200)
+    assert.match(response.headers.get('cache-control') ?? '', /s-maxage=60/)
+    assert.ok(html.startsWith('<!DOCTYPE html>') && html.endsWith('</html>'), html.slice(0, 100))
+    assert.ok(html.includes('M3 edit proof'))
+  } finally {
+    await runtime.dispose()
+  }
   edited.delete('src/kit/SiteBaseLayout.astro')
   edited.set('scripts/site-guardrails.mjs', Buffer.from('throw Error("untrusted")'))
   edited.set('src/pages/checkout.astro', Buffer.from('forbidden'))
@@ -409,6 +465,14 @@ test('PG17 + Graphile + Fastify: idempotent upload, build, approval race, failed
     assert.equal(failed.build_log_tail.length, 4096)
     assert.equal(failed.violations[0].rule_code, 'ASTRO_BUILD_FAILED')
     assert.equal((await call('publish', publish(bad), 422)).code, 'SITE_GUARDRAIL_FAILED')
+    const timeout = await create()
+    await buildSitePreview(pool, { preview_id: timeout }, { storage, build: async () => {
+      await sandboxFixture('setInterval(() => {}, 1000)', 100)
+      assert.fail('expected the sandbox timeout')
+    } })
+    const timedOut = await call('previews/' + timeout)
+    assert.equal(timedOut.status, 'failed')
+    assert.match(timedOut.build_log_tail, /^astro timedOut=true elapsedMs=\d+ exitCode=null signal=SIGKILL/)
     if (hasTemplate) {
       const snapshot = templateArchive()
       const invalid = unpackArchive(snapshot)
