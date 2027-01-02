@@ -2056,7 +2056,6 @@ export interface LegacyDirectSettledIntent {
   payment_version: number
   collection_id: string | null
   gateway_family: 'paypal' | 'ocean'
-  contact_json: Record<string, unknown> | null
 }
 
 /**
@@ -2077,7 +2076,7 @@ export async function findLegacyDirectSettledIntent(
               u.provider_session_id, u.gateway_order_no, u.amount_cents::text,
               u.currency_code, coalesce(u.captured_at, u.settled_at) AS paid_at,
               u.authorized_at AS held_at, u.plan_json,
-              e.gateway_family, f.contact_json, f.collection_id, f.payment_version
+              e.gateway_family, f.collection_id, f.payment_version
          FROM d4u_payment_intent u
          JOIN d4u_payment_gateway_evidence e
            ON e.business_env = u.business_env
@@ -2136,7 +2135,6 @@ export async function findLegacyDirectSettledIntent(
     payment_version: Number.isFinite(planVersion) ? planVersion : 0,
     collection_id: row.collection_id ? String(row.collection_id) : null,
     gateway_family: row.gateway_family === 'paypal' ? 'paypal' : 'ocean',
-    contact_json: (row.contact_json && typeof row.contact_json === 'object') ? row.contact_json : null,
   }
 }
 

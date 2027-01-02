@@ -45,6 +45,15 @@ export function paymentCore(scope:MedusaContainer,req?:MedusaStoreRequest) {
       if (!custom && i.fulfilled_order_id) {
         work.push(enqueuePaidOrder(scope,i.fulfilled_order_id))
         if (i.target_type==='invoice' && !i.posting_session_id) {
+          const collectionId = typeof i.plan_json?.collection === 'string' && i.plan_json.collection
+            ? i.plan_json.collection
+            : null
+          work.push(
+            Promise.all([
+              ...(collectionId ? [pool.query("SELECT pg_notify('d4u_invoice_payment', $1)", [collectionId])] : []),
+              pool.query("SELECT pg_notify('d4u_invoice_payment', $1)", [i.fulfilled_order_id]),
+            ]).catch(() => {}),
+          )
           work.push(
             trackDirectSettledInvoice(pool,i.fulfilled_order_id).catch(() =>
               console.warn('Direct-settled invoice tracking deferred',i.id)),

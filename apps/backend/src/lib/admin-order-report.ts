@@ -127,14 +127,14 @@ export async function adminOrderDetail(scope:any,id:string){
   const inv = await findD4uInvoiceById(managementDb(), id)
   if (!inv) throw bad('Order not found.')
   const raw = await invoiceOrder(scope, inv)
-  const { payment_collections, payment_settings, ...order } = raw
+  const { payment_collections, payment_settings, direct_settled_intent, ...order } = raw
   return { order, ...await invoiceStaffDetail(scope, String(inv.display_id), true), legacy: false }
  }
  const raw=await invoiceOrder(scope,{order_id:id})
  if(isCustomNativeOrder(raw.metadata)||(await managementDb().query(
   'SELECT 1 FROM d4u_custom_order WHERE medusa_order_id=$1 AND deleted_at IS NULL',[id])).rows.length)
   throw bad('Order not found.')
- const {payment_collections,payment_settings,...order}=raw.metadata?.is_invoice
+ const {payment_collections,payment_settings,direct_settled_intent,...order}=raw.metadata?.is_invoice
    ? await invoiceReceiptView(managementDb(),raw) : raw
  if(order.metadata?.is_invoice)return {order,...await invoiceStaffDetail(scope,String(order.display_id),true),legacy:false}
  const rows=await managementDb().query(`SELECT p.* FROM payment p JOIN order_payment_collection l ON l.payment_collection_id=p.payment_collection_id WHERE l.order_id=$1 AND l.deleted_at IS NULL AND p.deleted_at IS NULL`,[id])

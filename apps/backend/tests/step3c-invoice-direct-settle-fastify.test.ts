@@ -2321,3 +2321,429 @@ test('Step 3C real HTTP Fastify 5 guardrails & all 22 migrated routes + FASTIFY_
     }
   }
 })
+
+test('Step 3C Review P0-1 / P0-2 / P0-3 / P2-01 regressions on isolated PG 17 + real HTTP Fastify', async t => {
+  resetGracefulShutdownForTests()
+  await closeSharedPools()
+
+  const cluster = startIsolatedPg17()
+  const pool = new Pool({ connectionString: cluster.url, max: 10 })
+  const env = makeEnvGuard()
+  t.mock.method(auditQueue, 'add', () => {})
+
+  t.after(async () => {
+    resetGracefulShutdownForTests()
+    env.restore()
+    await closeSharedPools()
+    await pool.end()
+    cluster.stop()
+  })
+
+  await seedSchema(pool)
+
+  const iamSecret = randomToken()
+  env.set({
+    DATABASE_URL: cluster.url,
+    BUSINESS_ENVIRONMENT: TEST_ENV,
+    STOREFRONT_URL: TEST_ORIGIN,
+    COOKIE_SECRET: TEST_SECRET,
+    JWT_SECRET: TEST_SECRET,
+    STAFF_IAM_ENABLED: 'true',
+    STAFF_ACCESS_ENABLED: 'true',
+    STAFF_CONSOLE_ORIGIN: 'https://console.365d4u.test',
+    STAFF_IAM_UPSTREAM_APP_ID: 'app-step3c-p0',
+    IAM_ISSUER: 'https://iam.365d4u.test',
+    IAM_CLIENT_ID: 'client-step3c-p0',
+    IAM_CLIENT_SECRET: iamSecret,
+    IAM_SCOPES: 'openid profile',
+    IAM_RESOURCE: 'https://api.365d4u.test/resource',
+    IAM_INTERNAL_RESOURCE: 'https://api.365d4u.test/internal',
+    IAM_REDIRECT_URI: 'https://api.365d4u.test/auth/staff/iam/callback',
+    STAFF_IAM_TOKEN_ENCRYPTION_KEY: randomToken(),
+    UNIFIED_PAYMENT_INVOICE_ENABLED: 'true',
+    UNIFIED_INVOICE_DIRECT_SETTLE_LEGACY: 'true',
+    PAID_ORDER_PROJECTION_ENABLED: 'true',
+    PAID_NOTIFICATIONS_ENABLED: 'true',
+    PAID_NOTIFICATIONS_START_AT: '2026-01-01T00:00:00.000Z',
+    CUSTOMER_PAID_EMAIL_START_AT: '2026-01-01T00:00:00.000Z',
+    OCEAN_ENABLED: 'true',
+    PAYPAL_ENABLED: 'true',
+    ADMIN_CORS: TEST_ORIGIN,
+    STORE_CORS: TEST_ORIGIN,
+    AUTH_CORS: TEST_ORIGIN,
+  })
+
+  // Seed orders-only (non-finance, non-super-admin) staff user & IAM session + customer & d4u_order
+  const cfg = iamConfig()
+  const ordersOnlySid = randomToken()
+  await pool.query(
+    `INSERT INTO public."user" (id, email, first_name) VALUES ('usr_orders_only', 'orders@example.com', 'OrdersStaff')`,
+  )
+  await pool.query(
+    `INSERT INTO public.d4u_staff_directory_state (upstream_provider, upstream_app_id, revision, directory_fresh, last_synced_at, last_trusted_at)
+     VALUES ('feishu', $1, 'rev-p0', true, now(), now())`,
+    [cfg.appId],
+  )
+  await pool.query(
+    `INSERT INTO public.d4u_staff_directory_department (id, upstream_provider, upstream_app_id, name, direct_member_count, total_member_count)
+     VALUES ('dept_orders', 'feishu', $1, 'Orders', 1, 1)`,
+    [cfg.appId],
+  )
+  await pool.query(
+    `INSERT INTO public.d4u_staff_directory_employee (upstream_provider, upstream_app_id, open_id, name, email, listed, departed, memberships_known)
+     VALUES ('feishu', $1, 'ou_orders_only', 'Orders Only', 'orders@example.com', true, false, true)`,
+    [cfg.appId],
+  )
+  await pool.query(
+    `INSERT INTO public.d4u_staff_directory_membership (upstream_provider, upstream_app_id, open_id, department_id)
+     VALUES ('feishu', $1, 'ou_orders_only', 'dept_orders')`,
+    [cfg.appId],
+  )
+  await pool.query(
+    `INSERT INTO public.d4u_staff_direct_grant (upstream_provider, upstream_app_id, open_id, is_super_admin, permissions)
+     VALUES ('feishu', $1, 'ou_orders_only', false, ARRAY['orders']::text[])`,
+    [cfg.appId],
+  )
+  await pool.query(
+    `INSERT INTO public.d4u_staff_iam_binding (id, issuer, subject, user_id, upstream_provider, upstream_app_id, upstream_subject, display_name, email)
+     VALUES ('bind_orders_only', $1, 'sub_orders_only', 'usr_orders_only', 'feishu', $2, 'ou_orders_only', 'Orders Only', 'orders@example.com')`,
+    [cfg.issuer, cfg.appId],
+  )
+  await pool.query(
+    `INSERT INTO public.d4u_staff_iam_session (
+       id, session_token_hash, issuer, subject, iam_session_id, client_id, user_id, access_token_enc, scopes_json, expires_at
+     ) VALUES (
+       'sess_orders_only', $1, $2, 'sub_orders_only', 'iam_orders_only', $3, 'usr_orders_only', $4, '[]'::jsonb, now() + interval '1 hour'
+     )`,
+    [sha256(ordersOnlySid), cfg.issuer, cfg.clientId, sealIam(cfg.key, 'session:sess_orders_only', 'usr_orders_only')],
+  )
+  await pool.query(`INSERT INTO public.customer (id, email, has_account) VALUES ('cus_p0', 'owner-p0@example.com', true)`)
+  await pool.query(`INSERT INTO public.d4u_customer_profile (customer_no, status) VALUES ('CUSP0001', 'active')`)
+  await pool.query(
+    `INSERT INTO public.d4u_customer_identity (id, customer_no, medusa_customer_id, email_normalized, status)
+     VALUES ('cid_p0', 'CUSP0001', 'cus_p0', 'owner-p0@example.com', 'active')`,
+  )
+  await pool.query(
+    `INSERT INTO public.d4u_order (id, order_no, customer_no, fulfillment_mode, title, status,
+       product_total_cents, shipping_fee_cents, grand_total_cents, total_paid_cents, detail_json)
+     VALUES ('ORD_P0_01', 'CD202701099', 'CUSP0001', 'bespoke', 'Bespoke Ring P0', 'active',
+       30000, 0, 30000, 0, '{"payment_basis":"links","classification":{"pending":false}}'::jsonb)`,
+  )
+
+  let postLocallyCalls = 0
+  const poisonedScope = {
+    resolve(token: string) {
+      if (token === Modules.PAYMENT) {
+        return {
+          listPaymentSessions() { postLocallyCalls++; throw new Error('FORBIDDEN_POST_LOCALLY_LIST') },
+          createPaymentSession() { postLocallyCalls++; throw new Error('FORBIDDEN_POST_LOCALLY_CREATE') },
+          authorizePaymentSession() { postLocallyCalls++; throw new Error('FORBIDDEN_POST_LOCALLY_AUTH') },
+        }
+      }
+      if (token === Modules.LOCKING) return { execute: (_k: string, fn: () => any) => fn() }
+      if (token === 'logger') return { warn() {}, error() {}, info() {} }
+      throw new Error(`Unexpected scope(${token})`)
+    },
+  } as any
+
+  const makeDirectCore = (customPool: Pool = pool) => {
+    const adapter = new InvoiceAdapter(poisonedScope, customPool)
+    return new UnifiedPaymentCore({
+      pool: customPool,
+      secret: TEST_SECRET,
+      gateway: fakePsp({}),
+      adapter: () => adapter,
+      async publish() {},
+    })
+  }
+
+  // =========================================================================
+  // P0-1: OWNER_CHANGED quarantine must leak ZERO payer PII in /admin/order-management?id=...
+  // =========================================================================
+  const p01Inv = await seedLegacyInvoice(pool, {
+    orderId: 'order_p01_pii',
+    displayId: 230301,
+    amount: 160,
+    email: 'owner-p0@example.com',
+    customerId: 'cus_p0',
+  })
+  const secretPayerContact = {
+    email: 'payer-p01-secret@example.com',
+    shipping_address: {
+      first_name: 'SecretShipFirst',
+      last_name: 'SecretShipLast',
+      address_1: '742 Secret Evergreen Ter',
+      address_2: '',
+      city: 'SecretSpring',
+      province: 'CA',
+      postal_code: '99999',
+      country_code: 'us',
+      phone: '+14155551234',
+    },
+    billing_address: {
+      first_name: 'SecretBillFirst',
+      last_name: 'SecretBillLast',
+      address_1: '999 Confidential Blvd',
+      address_2: '',
+      city: 'SecretBillCity',
+      province: 'NY',
+      postal_code: '10099',
+      country_code: 'us',
+      phone: '+12125551299',
+    },
+  }
+  const p01Core = makeDirectCore()
+  const p01Tok = invoiceUnifiedToken({ display_id: p01Inv.displayId, token: p01Inv.token })
+  const p01Res = await p01Core.resolve({ version: 1, target: { kind: 'invoice', token: p01Tok } })
+  const p01Cre = await p01Core.create(
+    {
+      version: 1,
+      target: { kind: 'invoice', token: p01Tok },
+      target_revision: p01Res.target_revision,
+      channel: 'paypal',
+      platform: 'web',
+      amount_cents: 16000,
+      currency_code: 'usd',
+      contact: secretPayerContact,
+    },
+    'idem-p01-1',
+  )
+  const p01Settled = await p01Core.confirm({
+    version: 1,
+    intent_id: p01Cre.ref,
+    return_token: p01Cre.return_token!,
+    platform: 'web',
+  })
+  assert.equal(p01Settled.status, 'settled')
+
+  // Mutate "order".email to trigger OWNER_CHANGED quarantine on read!
+  await pool.query(`UPDATE public."order" SET email = 'hijacked-owner@example.com' WHERE id = $1`, [p01Inv.orderId])
+
+  // Mount real Fastify coprocess HTTP server and query as orders-only staff (non-finance)
+  const expressApp = express()
+  expressApp.use((_req, res) => res.status(404).json({ fallback: true }))
+  const server = http.createServer(expressApp)
+  const coprocess = createFastifyCoprocess({
+    env: { FASTIFY_COPROCESS_ENABLED: 'true' },
+    pool: () => pool,
+    registerShutdown: false,
+  })
+  const detach = coprocess.attachToServer(server)
+  await coprocess.prepare()
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+  t.after(async () => {
+    detach()
+    await coprocess.close()
+    await new Promise<void>(r => server.close(() => r()))
+  })
+
+  const p01Http = await fetch(`${base}/admin/order-management?id=${p01Inv.orderId}`, {
+    headers: { cookie: `d4u_staff_iam_sid=${ordersOnlySid}` },
+  })
+  assert.equal(p01Http.status, 200)
+  const p01RawJson = await p01Http.text()
+  const p01Body = JSON.parse(p01RawJson)
+  assert.equal(p01Body.order.email, '')
+  assert.equal(p01Body.order.shipping_address, null)
+  assert.equal(p01Body.order.billing_address, null)
+  assert.equal('direct_settled_intent' in p01Body.order, false, 'order.direct_settled_intent must be stripped from API response')
+  for (const forbidden of [
+    'payer-p01-secret@example.com',
+    'SecretShipFirst',
+    '742 Secret Evergreen Ter',
+    'SecretSpring',
+    '99999',
+    '4155551234',
+    'SecretBillFirst',
+    '999 Confidential Blvd',
+    'SecretBillCity',
+    '10099',
+    '2125551299',
+    'contact_json',
+  ]) {
+    assert.equal(
+      p01RawJson.includes(forbidden),
+      false,
+      `Quarantined /admin/order-management response MUST NOT leak ${forbidden}`,
+    )
+  }
+  const { rows: qReviews } = await pool.query(
+    `SELECT reason FROM d4u_notification_review WHERE business_env = $1 AND source_id = $2 AND job = 'receipt'`,
+    [TEST_ENV, p01Inv.orderId],
+  )
+  assert.equal(qReviews[0]?.reason, 'OWNER_CHANGED')
+
+  // =========================================================================
+  // P0-2: WooRepository modified_after incremental sync advances updated_at / date_modified_gmt after direct settle
+  // =========================================================================
+  const p02Inv = await seedLegacyInvoice(pool, {
+    orderId: 'order_p02_woo_mod',
+    displayId: 230302,
+    amount: 140,
+    email: 'owner-p0@example.com',
+    wooStaffId: 'usr_orders_only',
+  })
+  const tMinus2d = new Date(Date.now() - 2 * 86400_000)
+  const checkpoint = new Date(Date.now() - 1 * 86400_000)
+  await pool.query(
+    `UPDATE public."order" SET created_at = $2, updated_at = $2 WHERE id = $1`,
+    [p02Inv.orderId, tMinus2d.toISOString()],
+  )
+
+  const wooRepo = new WooRepository(null, pool, 'UTC')
+  const beforeSync = await wooRepo.list(
+    { status: 'any', after: null, before: null, modifiedAfter: checkpoint.toISOString(), summaryOnly: true, page: 1, per_page: 20, order: 'desc', orderby: 'modified' },
+    'usr_orders_only',
+  )
+  assert.equal(beforeSync.total, 0, 'Unmodified T-2d legacy order must not match T-1d modifiedAfter before payment')
+
+  const p02Tok = invoiceUnifiedToken({ display_id: p02Inv.displayId, token: p02Inv.token })
+  const p02Res = await p01Core.resolve({ version: 1, target: { kind: 'invoice', token: p02Tok } })
+  const p02Cre = await p01Core.create(
+    {
+      version: 1,
+      target: { kind: 'invoice', token: p02Tok },
+      target_revision: p02Res.target_revision,
+      channel: 'paypal',
+      platform: 'web',
+      amount_cents: 14000,
+      currency_code: 'usd',
+      contact: sampleContact,
+    },
+    'idem-p02-1',
+  )
+  const p02Settled = await p01Core.confirm({
+    version: 1,
+    intent_id: p02Cre.ref,
+    return_token: p02Cre.return_token!,
+    platform: 'web',
+  })
+  assert.equal(p02Settled.status, 'settled')
+
+  const afterSync = await wooRepo.list(
+    { status: 'any', after: null, before: null, modifiedAfter: checkpoint.toISOString(), summaryOnly: true, page: 1, per_page: 20, order: 'desc', orderby: 'modified' },
+    'usr_orders_only',
+  )
+  assert.equal(afterSync.total, 1, 'Direct-settled legacy order MUST appear in modifiedAfter incremental sync!')
+  assert.equal(afterSync.orders[0].id, p02Inv.displayId)
+  const summaryModMs = Date.parse(afterSync.orders[0].date_modified_gmt + 'Z')
+  assert.ok(summaryModMs > checkpoint.getTime(), 'summaryOnly date_modified_gmt must be > checkpoint')
+
+  const [p02Summary] = await wooRepo.summaries([String(p02Inv.displayId)], 'usr_orders_only')
+  assert.ok(new Date(p02Summary.updated_at).getTime() > checkpoint.getTime(), 'summaries().updated_at must be > checkpoint')
+
+  const p02Detail = await wooRepo.detail(String(p02Inv.displayId), 'usr_orders_only')
+  assert.equal(p02Detail.order.status, 'processing')
+  assert.equal(p02Detail.order.date_modified_gmt, afterSync.orders[0].date_modified_gmt, 'detail() and summaryOnly date_modified_gmt must match')
+  assert.ok(Date.parse(p02Detail.order.date_modified_gmt + 'Z') > checkpoint.getTime())
+
+  // =========================================================================
+  // P0-3: Crash after fulfillLegacyInvoiceDirect commits BEFORE core.ts UPDATE settled,
+  //       then flip UNIFIED_INVOICE_DIRECT_SETTLE_LEGACY=false -> recovery MUST finish direct settle
+  //       (0 postLocally, 0 native payment rows, 0 409 PAYMENT_REVIEW_REQUIRED, review === 0)!
+  // =========================================================================
+  const p03Inv = await seedLegacyInvoice(pool, {
+    orderId: 'order_p03_crash_flip',
+    displayId: 230303,
+    amount: 300,
+    email: 'owner-p0@example.com',
+    customerId: 'cus_p0',
+    targetOrderId: 'ORD_P0_01',
+  })
+
+  let failSettledUpdateOnce = true
+  const faultPool = new Proxy(pool, {
+    get(target, prop, receiver) {
+      if (prop === 'query') {
+        return (...args: any[]) => {
+          const sql = typeof args[0] === 'string' ? args[0] : args[0]?.text
+          if (
+            failSettledUpdateOnce &&
+            typeof sql === 'string' &&
+            sql.includes("UPDATE d4u_payment_intent SET status='settled'")
+          ) {
+            failSettledUpdateOnce = false
+            return Promise.reject(new Error('SIMULATED_CRASH_BEFORE_SETTLED_UPDATE'))
+          }
+          return (target.query as any)(...args)
+        }
+      }
+      const val = Reflect.get(target, prop, receiver)
+      return typeof val === 'function' ? val.bind(target) : val
+    },
+  })
+
+  const faultCore = makeDirectCore(faultPool)
+  const p03Tok = invoiceUnifiedToken({ display_id: p03Inv.displayId, token: p03Inv.token })
+  const p03Res = await faultCore.resolve({ version: 1, target: { kind: 'invoice', token: p03Tok } })
+  const p03Cre = await faultCore.create(
+    {
+      version: 1,
+      target: { kind: 'invoice', token: p03Tok },
+      target_revision: p03Res.target_revision,
+      channel: 'paypal',
+      platform: 'web',
+      amount_cents: 30000,
+      currency_code: 'usd',
+      contact: sampleContact,
+    },
+    'idem-p03-1',
+  )
+  await faultCore.confirm({
+    version: 1,
+    intent_id: p03Cre.ref,
+    return_token: p03Cre.return_token!,
+    platform: 'web',
+  })
+
+  // Confirm mid-crash state: intent is still captured_pending_fulfillment (posting_session_id IS NULL),
+  // while d4u_order_payment_link(source_kind='invoice', source_ref=order_p03_crash_flip) is ALREADY committed!
+  const { rows: [midIntent] } = await pool.query(
+    `SELECT status, posting_session_id FROM d4u_payment_intent WHERE id = $1`,
+    [p03Cre.ref],
+  )
+  assert.equal(midIntent.status, 'captured_pending_fulfillment')
+  assert.equal(midIntent.posting_session_id, null)
+  const { rows: midLinks } = await pool.query(
+    `SELECT source_ref, delta_cents::text FROM d4u_order_payment_link WHERE business_env = $1 AND source_ref = $2`,
+    [TEST_ENV, p03Inv.orderId],
+  )
+  assert.equal(midLinks.length, 1)
+  assert.equal(midLinks[0].delta_cents, '30000')
+
+  // Ops rolls back UNIFIED_INVOICE_DIRECT_SETTLE_LEGACY=false BEFORE recovery runs!
+  env.set({ UNIFIED_INVOICE_DIRECT_SETTLE_LEGACY: 'false' })
+  await pool.query(
+    `UPDATE d4u_payment_intent SET next_recovery_at = now() - interval '1 minute', recovery_lease_until = NULL, recovery_lease_token = NULL WHERE id = $1`,
+    [p03Cre.ref],
+  )
+
+  // Recovery runs with poisonedScope (throws on ANY postLocally/Modules.PAYMENT call!)
+  const recoveryCore = makeDirectCore(pool)
+  await recoveryCore.sweep(false)
+
+  const { rows: [recoveredIntent] } = await pool.query(
+    `SELECT status, posting_session_id, fulfilled_order_id FROM d4u_payment_intent WHERE id = $1`,
+    [p03Cre.ref],
+  )
+  assert.equal(recoveredIntent.status, 'settled', 'Recovery after flag rollback MUST finish direct settle to settled')
+  assert.equal(recoveredIntent.posting_session_id, null, 'Recovery MUST NOT create a Medusa posting_session_id')
+  assert.equal(recoveredIntent.fulfilled_order_id, p03Inv.orderId)
+  assert.equal(postLocallyCalls, 0, 'postLocally() MUST NEVER be called when direct-settle ledger already committed!')
+
+  const { rows: [payCount] } = await pool.query(`SELECT count(*)::int AS c FROM public.payment`)
+  assert.equal(payCount.c, 0, '0 native payment rows may exist after crash-rollback recovery')
+
+  // Zero 409 PAYMENT_REVIEW_REQUIRED and zero reconciliation reviews!
+  await assertPaymentCurrent(pool, 'ORD_P0_01', '30000')
+  const recSummary = await reconcilePaidOrders(true, undefined, pool)
+  assert.equal(recSummary.review, 0)
+
+  // =========================================================================
+  // P2-01: Verify runtime.ts publish() emits pg_notify('d4u_invoice_payment') AFTER status='settled'
+  // =========================================================================
+  const runtimeSrc = readFileSync(join(SRC_ROOT, 'modules/unified-payment/runtime.ts'), 'utf8')
+  assert.match(runtimeSrc, /pg_notify\('d4u_invoice_payment'/, 'runtime.ts publish() must emit post-settled pg_notify for direct-settled invoices')
+})

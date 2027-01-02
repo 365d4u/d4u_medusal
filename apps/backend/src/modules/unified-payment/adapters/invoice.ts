@@ -378,7 +378,6 @@ export class InvoiceAdapter implements FulfillmentAdapter {
           paid_transaction_id: liveIntent.provider_payment_id,
           paid_paypal_order_id: paidPaypalOrderId,
           paid_gateway_order_no: paidGatewayOrderNo,
-          payer_email: String(contact.email).trim().toLowerCase(),
         },
         eventKey: 'invoice-paid:' + liveIntent.id,
       })
@@ -590,7 +589,6 @@ export class InvoiceAdapter implements FulfillmentAdapter {
           paid_transaction_id: liveIntent.provider_payment_id,
           paid_paypal_order_id: paidPaypalOrderId,
           paid_gateway_order_no: paidGatewayOrderNo,
-          payer_email: String(contact.email).trim().toLowerCase(),
         },
         eventKey: 'invoice-paid:' + liveIntent.id,
       })
@@ -610,7 +608,73 @@ export class InvoiceAdapter implements FulfillmentAdapter {
     return { orderId: result.orderId, display: result.display }
   }
 
-  private async fulfillLegacyInvoiceViaPostLocally(i: Intent) {
+  /**
+   * Detect whether a legacy `"order"` invoice already has committed direct-settle
+   * ledger or audit rows (`d4u_order_payment_link(source_kind='invoice', source_ref=order.id)`
+   * or `d4u_invoice_audit(source='d4u_invoice_direct_settle', operation='PAYMENT_CAPTURED')`).
+   *
+   * - `'self'`: committed by this exact intent (e.g. crash after direct-settle commit before
+   *   `core.ts` updated `d4u_payment_intent.status = 'settled'`). Recovery MUST finish via
+   *   `fulfillLegacyInvoiceDirect` even if `UNIFIED_INVOICE_DIRECT_SETTLE_LEGACY` was rolled back
+   *   to `false`, never falling into `postLocally()` to create a conflicting native `pay_...` row.
+   * - `'conflict'`: committed by a different transaction/intent; fail closed (`changed()`).
+   * - `'none'`: no prior direct-settle commitment exists.
+   */
+  private async detectExistingDirectSettlement(i: Intent): Promise<'self' | 'conflict' | 'none'> {
+    const env = i.business_env
+    const expectedFamily = i.channel === 'paypal' ? 'paypal' : 'ocean'
+    const expectedTx = i.provider_payment_id ?? ''
+    const expectedAuditKey = 'invoice-paid:' + i.id
+    let sawSelf = false
+
+    const { rows: [tables] } = await this.pool.query<{ has_links: boolean; has_audit: boolean }>(
+      `SELECT to_regclass('public.d4u_order_payment_link') IS NOT NULL AS has_links,
+              to_regclass('public.d4u_invoice_audit') IS NOT NULL AS has_audit`,
+    )
+
+    if (tables?.has_links) {
+      const { rows: linkRows } = await this.pool.query<{ gateway_family: string; external_tx_id: string }>(
+        `SELECT gateway_family, external_tx_id
+           FROM public.d4u_order_payment_link
+          WHERE business_env = $1 AND source_kind = 'invoice' AND source_ref = $2`,
+        [env, i.target_id],
+      )
+      if (linkRows.length) {
+        const allMatchSelf = Boolean(expectedTx) && linkRows.every(
+          r => r.gateway_family === expectedFamily && r.external_tx_id === expectedTx,
+        )
+        if (!allMatchSelf) return 'conflict'
+        sawSelf = true
+      }
+    }
+
+    if (tables?.has_audit) {
+      const { rows: auditRows } = await this.pool.query<{ event_key: string | null }>(
+        `SELECT event_key
+           FROM public.d4u_invoice_audit
+          WHERE invoice_number = $1
+            AND operation = 'PAYMENT_CAPTURED'
+            AND source = 'd4u_invoice_direct_settle'
+          LIMIT 5`,
+        [i.target_display_ref],
+      )
+      if (auditRows.length) {
+        const allMatchSelf = auditRows.every(r => r.event_key === expectedAuditKey)
+        if (!allMatchSelf) return 'conflict'
+        sawSelf = true
+      }
+    }
+
+    return sawSelf ? 'self' : 'none'
+  }
+
+  private async fulfillLegacyInvoiceViaPostLocally(i: Intent, rec?: Record<string, any>) {
+    const directState = await this.detectExistingDirectSettlement(i)
+    if (directState === 'conflict') changed()
+    if (directState === 'self') {
+      const record = rec ?? await invoiceRecord(i.target_display_ref)
+      return this.fulfillLegacyInvoiceDirect(i, record)
+    }
     const collection=i.plan_json.collection
     await postLocally(this.scope,this.pool,i,collection,async session=>{
       if (await postingFact(this.pool,session,i.target_id)) return
@@ -629,9 +693,11 @@ export class InvoiceAdapter implements FulfillmentAdapter {
     if (isD4uInvoiceRecord(rec)) {
       return this.fulfillD4uInvoice(i, rec)
     }
-    if (isUnifiedInvoiceDirectSettleLegacyEnabled()) {
+    const directState = await this.detectExistingDirectSettlement(i)
+    if (directState === 'conflict') changed()
+    if (directState === 'self' || isUnifiedInvoiceDirectSettleLegacyEnabled()) {
       return this.fulfillLegacyInvoiceDirect(i, rec)
     }
-    return this.fulfillLegacyInvoiceViaPostLocally(i)
+    return this.fulfillLegacyInvoiceViaPostLocally(i, rec)
   }
 }

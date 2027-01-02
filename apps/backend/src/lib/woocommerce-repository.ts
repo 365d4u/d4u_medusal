@@ -87,6 +87,7 @@ export function buildWooOrdersCTE(
  LEFT JOIN LATERAL (
    SELECT (u.amount_cents / 100.0)::numeric AS captured,
      coalesce(u.captured_at, u.settled_at) AS paid_at,
+     greatest(u.updated_at, coalesce(u.settled_at, u.updated_at), coalesce(u.captured_at, u.updated_at)) AS updated_at,
      u.channel IN ('klarna','afterpay') AS installment_captured
    FROM d4u_payment_intent u
    JOIN d4u_payment_gateway_evidence e ON e.business_env=u.business_env AND e.session_id=u.intent_no
@@ -102,12 +103,15 @@ export function buildWooOrdersCTE(
     ? `CASE WHEN COALESCE(p.captured,0)>0 THEN p.captured ELSE COALESCE(ds.captured,0) END`
     : `COALESCE(p.captured,0)`
   const nativePaidAtExpr = hasDirectSettle ? `COALESCE(p.paid_at,ds.paid_at)` : `p.paid_at`
+  const nativeUpdatedAtExpr = hasDirectSettle
+    ? `GREATEST(o.updated_at, COALESCE(ds.updated_at, ds.paid_at, o.updated_at))`
+    : `o.updated_at`
   const nativeInstallmentCapturedExpr = hasDirectSettle
     ? `COALESCE(p.installment_captured,ds.installment_captured,false)`
     : `p.installment_captured`
 
   return `WITH native AS (
- SELECT o.id,o.display_id::text AS number,'medusa'::text AS source,o.metadata,o.created_at,o.updated_at,
+ SELECT o.id,o.display_id::text AS number,'medusa'::text AS source,o.metadata,o.created_at,${nativeUpdatedAtExpr} AS updated_at,
  COALESCE((s.totals->>'current_order_total')::numeric,p.amount,0) AS amount,
  ${nativeCapturedExpr} AS captured,COALESCE(p.refunded,0) AS refunded,COALESCE(p.authorized,0) AS authorized,
  o.status::text AS native_status,${nativePaidAtExpr} AS paid_at,${nativeInstallmentCapturedExpr} AS installment_captured,
@@ -337,7 +341,14 @@ export class WooRepository {
       }
     }
     const contact = this.resolveContact && invoice ? await this.resolveContact(this.pool,nativeRow,invoice,payments) : null
-    const order = contact ? {...nativeRow,...contact} : nativeRow
+    const rowUpdatedMs = row.updated_at ? new Date(row.updated_at).getTime() : NaN
+    const nativeUpdatedMs = nativeRow.updated_at ? new Date(nativeRow.updated_at).getTime() : NaN
+    const effectiveUpdatedAt = Number.isFinite(rowUpdatedMs) && (!Number.isFinite(nativeUpdatedMs) || rowUpdatedMs > nativeUpdatedMs)
+      ? row.updated_at
+      : nativeRow.updated_at
+    const order = contact
+      ? {...nativeRow,updated_at:effectiveUpdatedAt,...contact}
+      : {...nativeRow,updated_at:effectiveUpdatedAt}
     return {order:nativeOrder(order,row,invoice,payments,invoice?invoiceCompatKey(invoice.token):'',process.env.STOREFRONT_URL||'',this.zone),partial:false}
   }
 }
