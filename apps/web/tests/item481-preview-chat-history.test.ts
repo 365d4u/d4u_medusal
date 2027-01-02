@@ -42,6 +42,81 @@ const PROD_ENV = {
 }
 
 describe('Item 481: Read-Only Preview Chat History BFF, Binary Media Proxy & Client Isolation', () => {
+  it('Item 1210: reads all 426 Instagram-only messages in the scoped preview without a customer session', async () => {
+    const history = Array.from({ length: 426 }, (_, i) => ({
+      channel: 'instagram', side: i % 2 ? 'customer' : 'support',
+      at: new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString(),
+      text: 'message-' + i, attachment: null, media: [],
+    }))
+    let reads = 0
+    const scoped = createPreviewScopedFetch(VALID_43_VIEW, async (input, init) => {
+      const url = new URL(String(input), PROD_ENV.APP_ORIGIN)
+      assert.equal(url.pathname, `/account/preview-orders/${VALID_43_VIEW}/api/chat-history`)
+      assert.equal(init?.method, 'GET')
+      assert.equal(init.cache, 'no-store')
+      const headers = new Headers(init.headers)
+      headers.set('cookie', `d4u_cust_at=customer; ${PREVIEW_COOKIE_NAME_SECURE}=${VALID_43_TOKEN}`)
+      return handlePreviewResourceRead(new Request(url, { ...init, headers }),
+        { view: VALID_43_VIEW, resource: ['chat-history'] },
+        { env: PROD_ENV, fetchImpl: async (upstream, options) => {
+          reads++
+          const path = new URL(String(upstream))
+          assert.equal(path.pathname, '/api/internal/storefront-preview/chat-history')
+          assert.equal(options?.method, 'GET')
+          const forwarded = new Headers(options.headers)
+          assert.equal(forwarded.get('x-d4u-preview-session'), VALID_43_TOKEN)
+          assert.equal(forwarded.has('authorization'), false)
+          assert.equal(forwarded.has('cookie'), false)
+          const channel = path.searchParams.get('channel') ?? 'all'
+          const end = Number(path.searchParams.get('earlier') ?? history.length)
+          const start = Math.max(0, end - 30)
+          return Response.json({
+            channel, messages: history.slice(start, end),
+            earlier: start ? String(start).padStart(43, '0') : null,
+          })
+        } })
+    })
+    for (const channel of ['all', 'instagram']) {
+      let cursor: string | null = null
+      const messages = []
+      do {
+        const thread = !cursor && channel === 'all' ? null : channel
+        const page = await fetchChatHistory(thread, cursor, new AbortController().signal, undefined, scoped)
+        assert.equal(page.selected, channel)
+        assert.ok(page.threads.some(row => row.channel === 'instagram'))
+        messages.unshift(...page.messages)
+        cursor = page.earlier
+        assert.ok(reads <= 30)
+      } while (cursor)
+      assert.deepEqual(messages, history)
+    }
+    for (const path of ['/account/api/chat-session', '/v1/chat/messages', '/v1/chat/read',
+      '/v1/chat/presence', '/v1/chat/stream', '/account/api/chat-history/read']) {
+      for (const method of ['GET', 'POST']) assert.equal((await scoped(path, { method })).status, 403)
+    }
+    assert.equal(reads, 30)
+  })
+
+  it('Item 1210: bounds preview reads even when a WebView ignores abort and lacks throwIfAborted', async t => {
+    t.mock.method(console, 'warn', () => {})
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+    const signal = new AbortController().signal
+    Object.defineProperty(signal, 'throwIfAborted', { value: undefined })
+    let calls = 0
+    const scoped = createPreviewScopedFetch(VALID_43_VIEW, async () => {
+      calls++
+      return new Promise<Response>(() => {})
+    })
+    const result = fetchChatHistory(null, null, signal, undefined, scoped)
+    t.mock.timers.tick(14_000)
+    await Promise.resolve()
+    t.mock.timers.tick(600)
+    await Promise.resolve()
+    t.mock.timers.tick(11_400)
+    await assert.rejects(result, { code: 'TIMEOUT', transient: true })
+    assert.equal(calls, 2)
+  })
+
   it('explicitly preserves allowed_chat_history === true during exchange and fails closed when omitted or non-boolean', async () => {
     const nowMs = Date.parse('2026-12-22T08:00:00.000Z')
     const expiresAt = '2026-12-22T08:05:00.000Z'

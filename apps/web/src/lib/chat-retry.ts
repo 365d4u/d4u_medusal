@@ -15,9 +15,14 @@ export class ChatReadError extends StoreApiError {
   }
 }
 
+// Older WebViews implement AbortController without AbortSignal.throwIfAborted.
+function checkAborted(signal: AbortSignal) {
+  if (signal.aborted) throw signal.reason ?? new DOMException('Chat read cancelled', 'AbortError')
+}
+
 function waitForRetry(ms: number, signal: AbortSignal) {
   return new Promise<void>((resolve, reject) => {
-    signal.throwIfAborted()
+    checkAborted(signal)
     const cancel = () => {
       clearTimeout(timer)
       reject(signal.reason)
@@ -36,10 +41,10 @@ export async function readChatWithRetry<T>(
   read: (signal: AbortSignal, headers: Record<string, string>) => Promise<T>,
   onRetry?: (retry: number) => void
 ): Promise<T> {
-  const id = crypto.randomUUID().replaceAll('-', '').slice(0, 16)
+  const id = Array.from(crypto.getRandomValues(new Uint8Array(8)), byte => byte.toString(16).padStart(2, '0')).join('')
   const start = Date.now()
   for (let index = 0; ; index++) {
-    signal.throwIfAborted()
+    checkAborted(signal)
     const remaining = totalLimitMs - (Date.now() - start)
     // A suspended tab may resume long after the scheduled backoff.
     if (remaining <= 0) throw new ChatReadError(new StoreApiError(0, 'TIMEOUT', ''), id, true)
@@ -49,9 +54,14 @@ export async function readChatWithRetry<T>(
     const timer = setTimeout(cancel, Math.min(attemptLimitMs, remaining))
     let delay: number
     try {
-      return await read(request.signal, { 'x-chat-request-id': id, 'x-chat-attempt': String(index + 1) })
+      // Some embedded browsers ignore abort while consuming a stalled response body.
+      return await new Promise<T>((resolve, reject) => {
+        request.signal.addEventListener('abort', () => reject(request.signal.reason), { once: true })
+        read(request.signal, { 'x-chat-request-id': id, 'x-chat-attempt': String(index + 1) })
+          .then(resolve, reject)
+      })
     } catch (err) {
-      signal.throwIfAborted()
+      checkAborted(signal)
       const timeout = request.signal.aborted
       const error = err instanceof StoreApiError ? err : new StoreApiError(0, timeout ? 'TIMEOUT' : 'NETWORK', '')
       const transient = timeout || err instanceof TypeError ||

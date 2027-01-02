@@ -1,3 +1,4 @@
+import { chatStorage } from './storage'
 export const LIVE_CHAT_MORE_CHANNELS_TOOLTIP_STORAGE_KEY =
   'd4u_live_chat_more_channels_tooltip_seen' as const
 export const LIVE_CHAT_MORE_CHANNELS_TOOLTIP_PREVIEW_PARAM =
@@ -55,11 +56,7 @@ export function hasSeenMoreChannelsTooltip(
   storage?: Pick<Storage, 'getItem'> | null
 ): boolean {
   const useDefaultStorage = storage === undefined
-  const target = useDefaultStorage
-    ? typeof window !== 'undefined'
-      ? window.sessionStorage
-      : null
-    : storage
+  const target = useDefaultStorage ? chatStorage('sessionStorage') : storage
 
   if (useDefaultStorage && inMemoryMoreChannelsTooltipSeen) {
     return true
@@ -88,12 +85,7 @@ export function markMoreChannelsTooltipSeen(
 ): void {
   inMemoryMoreChannelsTooltipSeen = true
 
-  const target =
-    storage !== undefined
-      ? storage
-      : typeof window !== 'undefined'
-        ? window.sessionStorage
-        : null
+  const target = storage === undefined ? chatStorage('sessionStorage') : storage
 
   if (!target) return
 

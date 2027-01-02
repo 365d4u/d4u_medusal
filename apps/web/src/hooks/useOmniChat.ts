@@ -236,7 +236,11 @@ export function useOmniChat({
   const lastMarkedReadSeqRef = useRef<string>('0')
   const lastSeenLiveChatSeqRef = useRef<string>('0')
   const unreadTrackerRef = useRef(createMonotonicUnreadTracker())
-  const loadSeqRef = useRef(0)
+  const initialLoadRef = useRef<{
+    controller: AbortController
+    foreground: boolean
+    resyncPending: boolean
+  } | null>(null)
   const reactionSeqRef = useRef<Map<string, number>>(new Map())
   const reactionErrorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const failedSendsRef = useRef<Map<string, FailedSendRecord>>(new Map())
@@ -359,21 +363,30 @@ export function useOmniChat({
   const loadInitial = useCallback(
     async (targetChannel: LiveChatChannelFilter, silent = false) => {
       if (!enabled) return
-      const reqId = ++loadSeqRef.current
+      const reqGen = tokenManager.currentGeneration
+      const previous = initialLoadRef.current
+      // Repeated stream reconnects must not keep resetting the same page's deadline.
+      if (silent && previous?.resyncPending) return
+      // A reconnect replacing the first page inherits responsibility for its spinner and errors.
+      const request = {
+        controller: new AbortController(),
+        foreground: !silent || Boolean(previous?.foreground),
+        resyncPending: silent,
+      }
+      initialLoadRef.current = request
+      previous?.controller.abort()
+      const { signal } = request.controller
+      const ownsLoad = () => mountedRef.current && initialLoadRef.current === request && !signal.aborted
+      const isCurrent = () => ownsLoad() && tokenManager.currentGeneration === reqGen &&
+        channelRef.current === targetChannel
       if (!silent) {
         setLoading(true)
         setError(null)
       }
-      try {
-        const reqGen = tokenManager.currentGeneration
-        const [boot, page] = await Promise.all([
-          fetchChatBootstrap(tokenManager),
-          fetchChatMessages(tokenManager, {
-            channel: targetChannel,
-            limit: PAGE_LIMIT,
-          }),
-        ])
-        if (!mountedRef.current || reqId !== loadSeqRef.current) return
+
+      // Optional metadata has its own deadline. Never delay or discard a successful page.
+      void fetchChatBootstrap(tokenManager, signal).then(boot => {
+        if (!isCurrent()) return
         setWarmBootstrapSnapshot(tokenManager, boot, reqGen)
         setAvailableChannels(
           boot.channels.length > 0 ? boot.channels : ALL_LIVE_CHAT_CHANNELS
@@ -381,11 +394,23 @@ export function useOmniChat({
         setUploadLimits(boot.uploads)
         setEditRecall(boot.editRecall ?? DEFAULT_EDIT_RECALL_CONFIG)
         updateUnread(boot.unreadCount, boot.version)
+      }).catch(() => {
+        // Keep cached/default metadata. Messages and the session manager enforce access.
+      })
+
+      try {
+        const page = await fetchChatMessages(tokenManager, {
+          channel: targetChannel,
+          limit: PAGE_LIMIT,
+          signal,
+        })
+        if (!isCurrent()) return
         if (!contextActive.current) setHasMore(page.hasMore)
         if (page.messages.length > 0) {
           onKnownMessagesLoadedRef.current?.(page.messages.map((m) => m.id))
         }
         setMessages((prev) => {
+          if (!isCurrent()) return prev
           invalidateTransitionedVideoCaches(prev, page.messages)
           const base = silent ? prev : prev.filter((m) => Boolean(m.localStatus))
           const merged = mergeMessages(base, page.messages)
@@ -404,7 +429,7 @@ export function useOmniChat({
         })
         setError(null)
       } catch (err) {
-        if (!mountedRef.current || reqId !== loadSeqRef.current) return
+        if (!isCurrent()) return
         if (isLiveChatOrderRequiredError(err)) {
           onOrderRequiredRef.current?.()
           return
@@ -413,11 +438,13 @@ export function useOmniChat({
           onSessionInvalidRef.current?.()
           return
         }
-        if (!silent) {
+        if (request.foreground) {
           setError(getFriendlyChatError(err))
         }
       } finally {
-        if (mountedRef.current && reqId === loadSeqRef.current && !silent) {
+        if (ownsLoad()) {
+          request.resyncPending = false
+          request.foreground = false
           setLoading(false)
         }
       }
@@ -428,9 +455,13 @@ export function useOmniChat({
   const syncIncremental = useCallback(async () => {
     if (!enabled || !mountedRef.current || tokenManager.isOrderRequiredTripped) return
     const since = maxSeqRef.current
+    const load = initialLoadRef.current
+    const generation = tokenManager.currentGeneration
+    const isCurrent = () => mountedRef.current && initialLoadRef.current === load &&
+      generation === tokenManager.currentGeneration
     try {
       const [boot, page] = await Promise.all([
-        fetchChatBootstrap(tokenManager),
+        fetchChatBootstrap(tokenManager).catch(() => null),
         since !== '0'
           ? fetchChatMessages(tokenManager, {
               channel: channelRef.current,
@@ -442,9 +473,11 @@ export function useOmniChat({
               limit: PAGE_LIMIT,
             }),
       ])
-      if (!mountedRef.current) return
-      setEditRecall(boot.editRecall ?? DEFAULT_EDIT_RECALL_CONFIG)
-      updateUnread(boot.unreadCount, boot.version)
+      if (!isCurrent()) return
+      if (boot) {
+        setEditRecall(boot.editRecall ?? DEFAULT_EDIT_RECALL_CONFIG)
+        updateUnread(boot.unreadCount, boot.version)
+      }
       if (page.messages.length > 0) {
         onKnownMessagesLoadedRef.current?.(page.messages.map((m) => m.id))
         setMessages((prev) => {
@@ -455,6 +488,7 @@ export function useOmniChat({
         })
       }
     } catch (err) {
+      if (!isCurrent()) return
       if (isLiveChatOrderRequiredError(err)) {
         onOrderRequiredRef.current?.()
         return
@@ -479,6 +513,7 @@ export function useOmniChat({
       } else {
         setMessages([])
         setHasMore(false)
+        setLoading(true)
       }
       setReactionError(null)
     },
@@ -489,13 +524,14 @@ export function useOmniChat({
   // reopening the drawer renders history instantaneously (0ms) with zero skeleton flash.
   useEffect(() => {
     if (!enabled) return
-    if (contextActive.current || (loading && messages.length === 0)) return
+    // Only a successful page above can establish that a channel is really empty.
+    if (contextActive.current || messages.length === 0) return
     setWarmChannelSnapshot(tokenManager, channel, {
       messages,
       hasMore,
       lastEventId: lastEventIdRef.current,
     })
-  }, [channel, enabled, hasMore, loading, messages, tokenManager])
+  }, [channel, enabled, hasMore, messages, tokenManager])
 
   // Load initial page whenever enabled or channel changes.
   // When warm cache already holds messages for this channel, paint immediately and sync silently.
@@ -505,12 +541,12 @@ export function useOmniChat({
       return
     }
     const cached = getWarmChannelSnapshot(tokenManager, channel)
-    if (cached) {
-      setLoading(false)
-      void loadInitial(channel, true)
-      return
+    if (cached) setLoading(false)
+    void loadInitial(channel, Boolean(cached))
+    return () => {
+      initialLoadRef.current?.controller.abort()
+      initialLoadRef.current = null
     }
-    void loadInitial(channel, false)
   }, [enabled, channel, loadInitial, tokenManager])
 
   // Real-time `chat` SSE stream + 3-state Presence (`online` / `away` / `offline`)

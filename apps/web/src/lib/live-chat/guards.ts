@@ -1,3 +1,4 @@
+import { chatStorage } from './storage'
 import {
   liveChatChannel,
   liveChatImageMime,
@@ -445,12 +446,7 @@ export function lookupCachedProductContext(
 export function readLiveChatAuthHint(
   storage?: Pick<Storage, 'getItem'> | null
 ): boolean {
-  const target =
-    storage !== undefined
-      ? storage
-      : typeof window !== 'undefined'
-        ? window.localStorage
-        : null
+  const target = storage === undefined ? chatStorage('localStorage') : storage
   if (!target) return false
   try {
     return target.getItem(LIVE_CHAT_AUTH_HINT_KEY) === '1'
@@ -463,12 +459,7 @@ export function setLiveChatAuthHint(
   authenticated: boolean,
   storage?: Pick<Storage, 'setItem' | 'removeItem'> | null
 ): void {
-  const target =
-    storage !== undefined
-      ? storage
-      : typeof window !== 'undefined'
-        ? window.localStorage
-        : null
+  const target = storage === undefined ? chatStorage('localStorage') : storage
   if (!target) return
   try {
     if (authenticated) {
@@ -495,12 +486,7 @@ export function isCustomerLiveChatEligible(
 export function readLiveChatEligibilityHint(
   storage?: Pick<Storage, 'getItem'> | null
 ): boolean | null {
-  const target =
-    storage !== undefined
-      ? storage
-      : typeof window !== 'undefined'
-        ? window.localStorage
-        : null
+  const target = storage === undefined ? chatStorage('localStorage') : storage
   if (!target) return null
   try {
     const raw = target.getItem(LIVE_CHAT_ELIGIBILITY_HINT_KEY)
@@ -516,12 +502,7 @@ export function setLiveChatEligibilityHint(
   eligible: boolean | null,
   storage?: Pick<Storage, 'setItem' | 'removeItem'> | null
 ): void {
-  const target =
-    storage !== undefined
-      ? storage
-      : typeof window !== 'undefined'
-        ? window.localStorage
-        : null
+  const target = storage === undefined ? chatStorage('localStorage') : storage
   if (!target) return
   try {
     if (eligible === true) {

@@ -46,6 +46,36 @@ import type {
 
 const TOKEN_REFRESH_LEAD_MS = 60_000
 const CHAT_REQUEST_TIMEOUT_MS = 15_000
+const BOOTSTRAP_TIMEOUT_MS = 8_000
+
+// Cover the session wait and response body too, even if a WebView ignores abort.
+async function withChatDeadline<T>(
+  timeoutMs: number,
+  run: (signal?: AbortSignal) => Promise<T>,
+  parent?: AbortSignal
+): Promise<T> {
+  if (parent?.aborted) throw new DOMException('Chat request cancelled', 'AbortError')
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let cancel: (() => void) | undefined
+  try {
+    return await new Promise<T>((resolve, reject) => {
+      cancel = () => {
+        reject(new DOMException('Chat request cancelled', 'AbortError'))
+        controller?.abort()
+      }
+      timer = setTimeout(() => {
+        reject(new LiveChatApiError(408, 'CHAT_TIMEOUT'))
+        controller?.abort()
+      }, timeoutMs)
+      parent?.addEventListener('abort', cancel, { once: true })
+      run(controller?.signal ?? parent).then(resolve, reject)
+    })
+  } finally {
+    clearTimeout(timer)
+    if (cancel) parent?.removeEventListener('abort', cancel)
+  }
+}
 
 export class LiveChatApiError extends Error {
   readonly status: number
@@ -185,7 +215,6 @@ export class LiveChatTokenManager {
   private inflightRefresh: Promise<ChatSessionProbeResult> | null = null
   private inflightController: AbortController | null = null
   private generation = 0
-  private clearGeneration = 0
   private orderRequiredTripped = false
   private orderRequiredMessage: string | undefined = undefined
   private readonly orderRequiredListeners = new Set<(message?: string) => void>()
@@ -261,7 +290,6 @@ export class LiveChatTokenManager {
     }
     this.attributionEnabled = false
     this.generation += 1
-    this.clearGeneration += 1
     const controller = this.inflightController
     this.inflightController = null
     this.session = null
@@ -285,7 +313,6 @@ export class LiveChatTokenManager {
   }): void {
     this.attributionEnabled = false
     this.generation += 1
-    this.clearGeneration += 1
     const controller = this.inflightController
     this.inflightController = null
     this.session = null
@@ -317,41 +344,30 @@ export class LiveChatTokenManager {
       }
     }
 
-    const now = this.nowMs()
+    // A forced refresh bypasses a cached token, never another refresh in this generation.
+    if (this.inflightRefresh) return this.inflightRefresh
+
     if (
       !forceRefresh &&
       this.session &&
-      this.session.expiresAtMs - now > TOKEN_REFRESH_LEAD_MS
+      this.session.expiresAtMs - this.nowMs() > TOKEN_REFRESH_LEAD_MS
     ) {
       return { status: 'enabled', session: this.session }
     }
 
-    if (forceRefresh && this.inflightRefresh) {
-      this.generation += 1
-      const prevController = this.inflightController
-      this.inflightController = null
-      this.inflightRefresh = null
-      prevController?.abort()
-    }
-
-    if (this.inflightRefresh) {
-      return this.inflightRefresh
-    }
-
     const requestGeneration = this.generation
-    const requestClearGen = this.clearGeneration
     const controller =
       typeof AbortController !== 'undefined' ? new AbortController() : null
     this.inflightController = controller
 
-    const pending = requestChatSession(this.fetchImpl, controller?.signal, {
-      syncAuthHint: false,
-      storage: this.storage,
-    })
+    const pending = withChatDeadline(
+      CHAT_REQUEST_TIMEOUT_MS,
+      signal => requestChatSession(this.fetchImpl, signal, { syncAuthHint: false }),
+      controller?.signal
+    )
       .then((result): ChatSessionProbeResult => {
         if (
           requestGeneration !== this.generation ||
-          requestClearGen !== this.clearGeneration ||
           controller?.signal.aborted
         ) {
           return { status: 'unauthenticated' }
@@ -386,7 +402,6 @@ export class LiveChatTokenManager {
       .catch((err): ChatSessionProbeResult => {
         if (
           requestGeneration !== this.generation ||
-          requestClearGen !== this.clearGeneration ||
           controller?.signal.aborted ||
           (err instanceof Error && err.name === 'AbortError')
         ) {
@@ -413,63 +428,49 @@ export class LiveChatTokenManager {
     init: RequestInit = {},
     allowRetry = true
   ): Promise<Response> {
-    const reqClearGen = this.clearGeneration
-    const ensured = await this.ensureSession(false)
-    if (ensured.status !== 'enabled' || this.clearGeneration !== reqClearGen) {
-      if (ensured.status === 'order_required' && this.clearGeneration === reqClearGen) {
-        throw new LiveChatApiError(
-          403,
-          'LIVE_CHAT_ORDER_REQUIRED',
-          ensured.message
-        )
-      }
-      throw new LiveChatApiError(
-        ensured.status === 'unauthenticated' || this.clearGeneration !== reqClearGen
-          ? 401
-          : ensured.status === 'forbidden'
-            ? 403
-            : 503,
-        ensured.status === 'unauthenticated' || this.clearGeneration !== reqClearGen
-          ? 'AUTH_REQUIRED'
-          : ensured.status === 'forbidden'
-            ? 'CHAT_FORBIDDEN'
-            : 'CHAT_UNAVAILABLE'
-      )
-    }
-
-    const url = `${ensured.session.apiBaseUrl}/v1/chat${path}`
-    const headers = new Headers(init.headers)
-    headers.set('Authorization', `Bearer ${ensured.session.token}`)
-
-    const response = await this.fetchImpl(url, {
-      ...init,
-      headers,
-      cache: 'no-store',
-      referrerPolicy: 'no-referrer',
-    })
-
-    if (response.status === 401 && allowRetry && this.clearGeneration === reqClearGen) {
-      const refreshed = await this.ensureSession(true)
-      if (refreshed.status === 'order_required' && this.clearGeneration === reqClearGen) {
-        throw new LiveChatApiError(
-          403,
-          'LIVE_CHAT_ORDER_REQUIRED',
-          refreshed.message
-        )
-      }
-      if (refreshed.status === 'enabled' && this.clearGeneration === reqClearGen) {
-        const retryHeaders = new Headers(init.headers)
-        retryHeaders.set('Authorization', `Bearer ${refreshed.session.token}`)
-        return this.fetchImpl(`${refreshed.session.apiBaseUrl}/v1/chat${path}`, {
-          ...init,
-          headers: retryHeaders,
-          cache: 'no-store',
-          referrerPolicy: 'no-referrer',
-        })
+    const requestGeneration = this.generation
+    const checkCurrent = () => {
+      if (init.signal?.aborted || requestGeneration !== this.generation) {
+        throw new DOMException('Chat request cancelled', 'AbortError')
       }
     }
+    const requireSession = (result: ChatSessionProbeResult): ActiveChatSession => {
+      checkCurrent()
+      switch (result.status) {
+        case 'enabled':
+          return result.session
+        case 'order_required':
+          throw new LiveChatApiError(403, 'LIVE_CHAT_ORDER_REQUIRED', result.message)
+        case 'unauthenticated':
+          throw new LiveChatApiError(401, 'AUTH_REQUIRED')
+        case 'forbidden':
+          throw new LiveChatApiError(403, 'CHAT_FORBIDDEN')
+        default:
+          throw new LiveChatApiError(503, 'CHAT_UNAVAILABLE')
+      }
+    }
+    const send = async (session: ActiveChatSession) => {
+      const headers = new Headers(init.headers)
+      headers.set('Authorization', `Bearer ${session.token}`)
+      const response = await this.fetchImpl(`${session.apiBaseUrl}/v1/chat${path}`, {
+        ...init,
+        headers,
+        cache: 'no-store',
+        referrerPolicy: 'no-referrer',
+      })
+      checkCurrent()
+      return response
+    }
 
-    return response
+    checkCurrent()
+    const session = requireSession(await this.ensureSession())
+    const response = await send(session)
+    if (response.status !== 401 || !allowRetry) return response
+
+    // A late 401 may arrive after the other requests already replaced this session.
+    checkCurrent()
+    if (this.session && this.session !== session) return send(this.session)
+    return send(requireSession(await this.ensureSession(true)))
   }
 
   /**
@@ -522,13 +523,15 @@ export async function fetchChatBootstrap(
   params.set('attribution', '1')
   const generation = manager.currentGeneration
   const qs = params.toString()
-  const response = await manager.fetchAuthorized(`/bootstrap${qs ? `?${qs}` : ''}`, {
-    method: 'GET',
-    signal,
-  })
-  if (!response.ok) throw await parseErrorResponse(response)
-  const bootstrap = chatBootstrap.parse(await response.json())
-  if (manager.currentGeneration === generation) {
+  const bootstrap = await withChatDeadline(BOOTSTRAP_TIMEOUT_MS, async requestSignal => {
+    const response = await manager.fetchAuthorized(`/bootstrap${qs ? `?${qs}` : ''}`, {
+      method: 'GET',
+      signal: requestSignal,
+    })
+    if (!response.ok) throw await parseErrorResponse(response)
+    return chatBootstrap.parse(await response.json())
+  }, signal)
+  if (!signal?.aborted && manager.currentGeneration === generation) {
     manager.attributionEnabled = bootstrap.attribution === true
   }
   return bootstrap
@@ -562,12 +565,14 @@ export async function fetchChatMessages(
     params.set('limit', String(options.limit))
   }
   const qs = params.toString()
-  const response = await manager.fetchAuthorized(
-    `/messages${qs ? `?${qs}` : ''}`,
-    { method: 'GET', signal: options.signal }
-  )
-  if (!response.ok) throw await parseErrorResponse(response)
-  return chatPage.parse(await response.json())
+  return withChatDeadline(CHAT_REQUEST_TIMEOUT_MS, async signal => {
+    const response = await manager.fetchAuthorized(
+      `/messages${qs ? `?${qs}` : ''}`,
+      { method: 'GET', signal }
+    )
+    if (!response.ok) throw await parseErrorResponse(response)
+    return chatPage.parse(await response.json())
+  }, options.signal)
 }
 
 function chatTracking() {

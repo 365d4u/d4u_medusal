@@ -2088,6 +2088,7 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
       realAccountRequests: [] as string[],
       previewOrdersRequests: 0,
       previewChatRequests: 0,
+      partialHistory: false,
       mediaProbes: 0,
       errors: [] as string[],
     }
@@ -2103,6 +2104,10 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
     const previewOrigin = 'https://www.365d4u.com'
     await previewCtx.route('**/*', async (route) => {
       const u = new URL(route.request().url())
+      if (u.pathname.includes('/v1/chat/')) {
+        previewState.realAccountRequests.push(u.pathname)
+        return route.abort()
+      }
       if (u.origin === 'https://madmin.365d4u.com' && u.pathname === '/customers') {
         return route.fulfill({
           status: 200,
@@ -2153,6 +2158,9 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
           assert.equal(route.request().method(), 'GET')
           const channel = u.searchParams.get('channel') ?? 'all'
           const earlier = u.searchParams.get('earlier')
+          if (previewState.partialHistory) {
+            return route.fulfill({ json: { channel, messages: [], earlier: null, partial: true } })
+          }
           const messages = [
             { side: 'support', channel: 'instagram', at, text: 'Archive', attachment: 'image',
               media: [{ type: 'image', key: 'I'.repeat(43) }] },
@@ -2263,6 +2271,13 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
     assert.equal(await chat.locator('input,textarea,[contenteditable=true],form').count(), 0)
     assert.equal(await chat.getByRole('button', { name: /send|upload|edit|recall|reaction|reply/i }).count(), 0)
     assert.equal(await chat.getByTestId('chat-readonly-footer').innerText(), 'Read-only customer view')
+    // A transient archive timeout must preserve the visible Instagram row and the earlier cursor.
+    previewState.partialHistory = true
+    await chat.getByTestId('chat-refresh-btn').click()
+    await chat.getByText(/Some channel history is unavailable/).waitFor()
+    assert.equal(await chat.getByText('Archive', { exact: true }).count(), 1)
+    assert.equal(await chat.getByTestId('chat-empty-state').count(), 0)
+    previewState.partialHistory = false
     await chat.getByTestId('chat-channel-filter-trigger').click()
     assert.equal(await chat.getByTestId('chat-channel-menu').getByRole('option').count(), 8)
     await chat.getByTestId('chat-channel-filter-trigger').click()
@@ -2282,7 +2297,7 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
     await previewFrame.getByTestId('preview-session-expired').waitFor({ state: 'visible', timeout: 10_000 })
     assert.equal(await previewFrame.getByTestId('chat-transcript').count(), 0)
     assert.equal(await previewFrame.getByTestId('chat-media-video').count(), 0)
-    assert.equal(previewState.previewChatRequests, 4)
+    assert.equal(previewState.previewChatRequests, 5)
     assert.equal(previewState.mediaProbes, 1)
     assert.deepEqual(previewState.realAccountRequests, [])
     assert.deepEqual(previewState.errors, [])
@@ -2310,14 +2325,9 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
       if (u.origin === 'https://chat.test.local') {
         if (u.pathname === '/v1/chat/bootstrap') {
           return route.fulfill({
-            status: 200,
+            status: 503,
             headers: { 'access-control-allow-origin': origin },
-            json: {
-              conversationId: 'conv_mob_1',
-              unreadCount: 1,
-              availableChannels: ['live_chat', 'instagram'],
-              maxAttachments: 5,
-            },
+            json: { code: 'CHAT_UNAVAILABLE' },
           })
         }
         if (u.pathname === '/v1/chat/messages') {
@@ -2325,10 +2335,10 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
             status: 200,
             headers: { 'access-control-allow-origin': origin },
             json: {
-              items: [
+              messages: [
                 {
                   id: 'msg_mob_1',
-                  channel: 'live_chat',
+                  channel: 'instagram',
                   direction: 'outbound',
                   senderRole: 'support',
                   senderDisplayName: '365D4U Support',
@@ -2342,7 +2352,6 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
                   sequenceId: '1',
                 },
               ],
-              nextCursor: null,
               hasMore: false,
             },
           })
@@ -2351,7 +2360,7 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
           return route.fulfill({
             status: 200,
             headers: { 'access-control-allow-origin': origin },
-            json: { ok: true, unreadCount: 0 },
+            json: { lastReadSequenceId: '1', unreadCount: 0 },
           })
         }
         if (u.pathname === '/v1/chat/stream') {
@@ -2421,7 +2430,7 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
       return route.fulfill({ status: 200, contentType: 'text/plain', body: '' })
     })
 
-    // 1. Logged-in on / -> tap centered Message -> opens full-viewport solid drawer in-place without navigating!
+    // Signed-in customers choose Live Chat in the Message Us menu.
     await page.goto('/', { waitUntil: 'domcontentloaded' })
     await page.getByTestId('mobile-tab-message').waitFor({ state: 'visible' })
     await page.evaluate(() => {
@@ -2432,9 +2441,12 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
     assert.ok(scrollBefore >= 200)
 
     await page.getByTestId('mobile-tab-message').click()
+    await page.getByTestId('mobile-auth-message-channel-live-chat').click({ timeout: 5000 })
     const drawer = page.getByTestId('live-chat-desktop-drawer')
-    await drawer.waitFor({ state: 'visible', timeout: 10_000 })
+    await page.locator('[data-testid="live-chat-desktop-drawer"][data-motion-state="open"]').waitFor({ timeout: 10_000 })
     await page.getByTestId('omni-live-chat-drawer').waitFor({ state: 'visible' })
+
+    await drawer.getByText('Welcome to 365D4U Support.').waitFor({ timeout: 5000 })
 
     // URL stays on '/' (NEVER redirected to /account/messages)
     assert.equal(new URL(page.url()).pathname, '/')
@@ -2473,8 +2485,20 @@ describe('Item 460 E2E: Production Next.js & Playwright 5-Tab Option C + Guest L
     assert.ok(Math.abs(scrollAfter - scrollBefore) <= 5)
 
     // 2. Already on /account/messages -> tapping Message stays in place without stacking a duplicate drawer
-    await page.goto('/account/messages', { waitUntil: 'domcontentloaded' })
+    await page.addInitScript(() => {
+      if (location.pathname !== '/account/messages') return
+      Object.defineProperty(window, 'IntersectionObserver', { value: undefined })
+      for (const key of ['localStorage', 'sessionStorage']) {
+        Object.defineProperty(window, key, { get: () => { throw new DOMException('Blocked', 'SecurityError') } })
+      }
+    })
+    const [read] = await Promise.all([
+      page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/v1/chat/read'), { timeout: 7000 }),
+      page.goto('/account/messages', { waitUntil: 'domcontentloaded' }),
+    ])
     await page.getByTestId('omni-live-chat-page').waitFor({ state: 'visible', timeout: 10_000 })
+    await page.getByText('Welcome to 365D4U Support.').waitFor({ timeout: 5000 })
+    assert.deepEqual(read.postDataJSON(), { last_read_sequence_id: '1', client_platform: 'web' })
     await page.getByTestId('mobile-tab-message').click()
     assert.equal(await page.getByTestId('live-chat-desktop-drawer').count(), 0)
     assert.equal(new URL(page.url()).pathname, '/account/messages')

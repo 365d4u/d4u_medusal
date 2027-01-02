@@ -273,14 +273,9 @@ export function hasPreviewOrdersTooltipParam(
 export function hasSeenOrdersTabTooltip(
   storage?: Pick<Storage, 'getItem'> | null
 ): boolean {
-  const target =
-    storage !== undefined
-      ? storage
-      : typeof window !== 'undefined'
-        ? window.sessionStorage
-        : null
-  if (!target) return false
   try {
+    const target = storage === undefined && typeof window !== 'undefined' ? window.sessionStorage : storage
+    if (!target) return false
     return target.getItem(MOBILE_TABBAR_ORDERS_TOOLTIP_STORAGE_KEY) === '1'
   } catch {
     return false
@@ -293,14 +288,9 @@ export function hasSeenOrdersTabTooltip(
 export function markOrdersTabTooltipSeen(
   storage?: Pick<Storage, 'setItem'> | null
 ): void {
-  const target =
-    storage !== undefined
-      ? storage
-      : typeof window !== 'undefined'
-        ? window.sessionStorage
-        : null
-  if (!target) return
   try {
+    const target = storage === undefined && typeof window !== 'undefined' ? window.sessionStorage : storage
+    if (!target) return
     target.setItem(MOBILE_TABBAR_ORDERS_TOOLTIP_STORAGE_KEY, '1')
   } catch {
     // Ignore storage quota/privacy-mode errors gracefully.

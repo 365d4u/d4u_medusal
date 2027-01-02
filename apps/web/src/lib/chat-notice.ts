@@ -1,3 +1,4 @@
+import { chatStorage } from './live-chat/storage'
 import { liveChatKey } from '@d4u/contracts/live-chat'
 import {
   chatNoticeGuestInfo,
@@ -128,12 +129,7 @@ export function rememberNoticeHandoff(
   storage?: Pick<Storage, 'setItem' | 'removeItem'> | null,
   nowMs: number = Date.now()
 ): boolean {
-  const target =
-    storage !== undefined
-      ? storage
-      : typeof window !== 'undefined'
-        ? window.sessionStorage
-        : null
+  const target = storage === undefined ? chatStorage('sessionStorage') : storage
   if (!target) return false
   try {
     target.removeItem(NOTICE_HANDOFF_STORAGE_KEY)
@@ -157,12 +153,7 @@ export function hasPendingNoticeHandoff(
   storage?: Pick<Storage, 'getItem'> | null,
   nowMs: number = Date.now()
 ): boolean {
-  const target =
-    storage !== undefined
-      ? storage
-      : typeof window !== 'undefined'
-        ? window.sessionStorage
-        : null
+  const target = storage === undefined ? chatStorage('sessionStorage') : storage
   if (!target) return false
   try {
     const raw = target.getItem(NOTICE_HANDOFF_STORAGE_KEY)
@@ -193,12 +184,7 @@ export function consumeNoticeHandoff(
   storage?: Pick<Storage, 'getItem' | 'removeItem'> | null,
   nowMs: number = Date.now()
 ): NoticeHandoffPayload | null {
-  const target =
-    storage !== undefined
-      ? storage
-      : typeof window !== 'undefined'
-        ? window.sessionStorage
-        : null
+  const target = storage === undefined ? chatStorage('sessionStorage') : storage
   if (!target) return null
   try {
     const raw = target.getItem(NOTICE_HANDOFF_STORAGE_KEY)

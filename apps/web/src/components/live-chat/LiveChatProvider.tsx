@@ -567,6 +567,8 @@ function LiveChatProviderInner({ children }: { children: ReactNode }) {
     void fetchChatMessages(tokenManager, { channel: 'all', limit: 30 })
       .then((page) => {
         if (!mountedRef.current || tokenManager.currentGeneration !== gen) return
+        // The drawer may have loaded a newer page while this idle prefetch was pending.
+        if (getWarmChannelSnapshot(tokenManager, 'all')) return
         if (page.messages.length > 0) {
           notificationDeduperRef.current.seed(page.messages.map((m) => m.id))
         }

@@ -111,6 +111,7 @@ import {
   sanitizeProductContext,
   shouldDismissMoreChannelsTooltipOnScroll,
   shouldTriggerMoreChannelsTooltip,
+  visibleChatRows,
   type ChatReplyTo,
   type ClientChatMessage,
   type DesktopNotificationUiState,
@@ -3494,8 +3495,13 @@ export function OmniLiveChat({
       }
       const visibleIds = visibleMessageIdsRef.current
       if (visibleIds.size === 0) return
+      const box = scrollerRef.current
+      if (!box) return
+      const stillVisible = readObserverRef.current
+        ? visibleIds
+        : visibleChatRows(observedReadNodesRef.current, box.getBoundingClientRect(), window)
       const visibleMessages = messagesListRef.current.filter((m) =>
-        visibleIds.has(m.id)
+        visibleIds.has(m.id) && stillVisible.has(m.id)
       )
       if (visibleMessages.length > 0) {
         void markVisibleReadRef.current(visibleMessages)
@@ -3575,6 +3581,27 @@ export function OmniLiveChat({
     isLegacyChatHistoryRoute,
     scheduleVisibleReadFlush,
   ])
+
+  useEffect(() => {
+    const box = scrollerRef.current
+    if (!enabled || isLegacyChatHistoryRoute || !box || typeof IntersectionObserver !== 'undefined') return
+    const measure = () => {
+      visibleMessageIdsRef.current = visibleChatRows(
+        observedReadNodesRef.current, box.getBoundingClientRect(), window
+      )
+      scheduleVisibleReadFlush()
+    }
+    measure()
+    window.addEventListener('scroll', measure, true)
+    window.addEventListener('resize', measure)
+    document.addEventListener('visibilitychange', measure)
+    return () => {
+      window.removeEventListener('scroll', measure, true)
+      window.removeEventListener('resize', measure)
+      document.removeEventListener('visibilitychange', measure)
+      cancelPendingReadDwell()
+    }
+  }, [enabled, isLegacyChatHistoryRoute, virtualWindow, scheduleVisibleReadFlush, cancelPendingReadDwell])
 
   const registerReadNode = useCallback(
     (messageId: string, el: HTMLElement | null) => {
@@ -4117,7 +4144,7 @@ export function OmniLiveChat({
 
           {chat.loading && chat.messages.length === 0 ? (
             <LiveChatMessageSkeleton variant="initial" />
-          ) : chat.messages.length === 0 ? (
+          ) : chat.messages.length === 0 && !chat.error ? (
             <div
               data-testid="live-chat-empty"
               className="mx-auto my-10 max-w-[272px] rounded-[16px] border border-[#ebe6de] bg-[#faf9f6] px-5 py-7 text-center"

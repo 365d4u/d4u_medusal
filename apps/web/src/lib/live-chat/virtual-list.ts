@@ -10,6 +10,24 @@ export const DEFAULT_VIRTUAL_OVERSCAN = 6
 export const DEFAULT_VIRTUAL_VIEWPORT_HEIGHT = 600
 export const VIRTUALIZATION_THRESHOLD = 0
 
+// Match the 50% read threshold in WebViews without IntersectionObserver.
+// Mounted rows include overscan and the scroller itself may be partly off screen.
+export function visibleChatRows(
+  rows: ReadonlyMap<string, Pick<HTMLElement, 'getBoundingClientRect'>>,
+  box: DOMRectReadOnly,
+  viewport: Pick<Window, 'innerWidth' | 'innerHeight'>
+): Set<string> {
+  const ids = new Set<string>()
+  for (const [id, node] of rows) {
+    const row = node.getBoundingClientRect()
+    if (row.width <= 0 || row.height <= 0) continue
+    const width = Math.min(row.right, box.right, viewport.innerWidth) - Math.max(row.left, box.left, 0)
+    const height = Math.min(row.bottom, box.bottom, viewport.innerHeight) - Math.max(row.top, box.top, 0)
+    if (width > 0 && height > 0 && width * height >= row.width * row.height * 0.5) ids.add(id)
+  }
+  return ids
+}
+
 export interface ChatRowLayoutMeta {
   index: number
   key: string

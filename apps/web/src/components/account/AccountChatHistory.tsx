@@ -635,7 +635,7 @@ export function ChatContent({ ctx }: { ctx: AccountShellContext }) {
   const { customer, redirectToLogin } = ctx
   const readCtx = useOrderReadContext()
   const isPreview = readCtx.readOnlyPreview
-  const previewFetchImpl = readCtx.fetchImpl
+  const previewFetchImpl = readCtx.allowedChatHistory === true ? readCtx.fetchImpl : undefined
   const previewBuildMediaUrl = readCtx.buildChatMediaUrl
   const onPreviewAuthError = readCtx.onPreviewAuthError
 
@@ -753,6 +753,14 @@ export function ChatContent({ ctx }: { ctx: AccountShellContext }) {
         previewFetchImpl
       )
       if (request.signal.aborted || seq !== requestSeq.current) return
+      // A partial preview can mean the archive timed out. Preserve the last confirmed
+      // page and its retry cursor, but never display messages from another channel.
+      if (isPreview && page.partial && !page.messages.length && page.selected === selectedRef.current) {
+        setData(old => old?.selected === page.selected && old.messages.length
+          ? { ...old, partial: true }
+          : page)
+        return
+      }
       const previous = earlier && page.selected === thread ? visibleAnchor(transcript.current) : null
       anchor.current = previous
       // If the reader reversed direction during the request, keep the visible
@@ -1183,7 +1191,7 @@ export function ChatContent({ ctx }: { ctx: AccountShellContext }) {
           <div className="relative min-h-0 flex-1 bg-[#ffffff]">
             {!data ? (
               <div className="h-full overflow-hidden px-4 py-4">
-                {busy && !retry ? (
+                {busy ? (
                   <LiveChatMessageSkeleton variant="initial" />
                 ) : !error ? (
                   <div
@@ -1280,7 +1288,7 @@ export function ChatContent({ ctx }: { ctx: AccountShellContext }) {
 
                 {busy && data.messages.length === 0 ? (
                   <LiveChatMessageSkeleton variant="initial" />
-                ) : !data.messages.length && !data.partial ? (
+                ) : !data.messages.length && !data.partial && !error ? (
                   <div
                     data-testid="chat-empty-state"
                     className="mx-auto my-10 max-w-[296px] rounded-[16px] border border-[#eae7e1] bg-[#f5f4f1] px-5 py-7 text-center"
