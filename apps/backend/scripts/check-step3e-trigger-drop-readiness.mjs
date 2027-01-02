@@ -18,9 +18,13 @@ function parseArgs(argv) {
     } else if (arg.startsWith('--database-url=')) {
       databaseUrl = arg.slice('--database-url='.length)
     } else if (arg === '--lookback-hours' && argv[i + 1]) {
-      lookbackHours = Number(argv[++i])
+      const raw = argv[++i]
+      if (!/^[1-9]\d*$/.test(raw)) throw new RangeError('--lookback-hours must be a positive integer >= 1.')
+      lookbackHours = Number(raw)
     } else if (arg.startsWith('--lookback-hours=')) {
-      lookbackHours = Number(arg.slice('--lookback-hours='.length))
+      const raw = arg.slice('--lookback-hours='.length)
+      if (!/^[1-9]\d*$/.test(raw)) throw new RangeError('--lookback-hours must be a positive integer >= 1.')
+      lookbackHours = Number(raw)
     } else if (arg === '--help' || arg === '-h') {
       console.log(
         'Usage: node scripts/check-step3e-trigger-drop-readiness.mjs [--database-url <url>] [--lookback-hours <hours>]',

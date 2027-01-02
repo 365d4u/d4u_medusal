@@ -670,50 +670,108 @@ export interface InvoiceAuditInput {
 export async function recordInvoiceAudit(db: Connection, input: InvoiceAuditInput): Promise<boolean> {
   const { rows: [meta] } = await db.query<{
     ready: boolean
-    has_invoice_id: boolean
-    has_event_key: boolean
-    has_provenance: boolean
+    columns: string[] | null
+    has_event_key_index: boolean
   }>(`SELECT to_regclass('public.d4u_invoice_audit') IS NOT NULL AS ready,
-      EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('public.d4u_invoice_audit')
-        AND attname = 'invoice_id' AND attnum > 0 AND NOT attisdropped) AS has_invoice_id,
-      EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('public.d4u_invoice_audit')
-        AND attname = 'event_key' AND attnum > 0 AND NOT attisdropped) AS has_event_key,
-      EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('public.d4u_invoice_audit')
-        AND attname = 'provenance' AND attnum > 0 AND NOT attisdropped) AS has_provenance`)
-  if (!meta?.ready) return false
+      (SELECT array_agg(attname::text) FROM pg_attribute
+        WHERE attrelid = to_regclass('public.d4u_invoice_audit')
+          AND attnum > 0 AND NOT attisdropped) AS columns,
+      EXISTS (
+        SELECT 1
+          FROM pg_index idx
+          JOIN pg_class cls ON cls.oid = idx.indexrelid
+         WHERE idx.indrelid = to_regclass('public.d4u_invoice_audit')
+           AND idx.indisunique
+           AND cls.relname = 'd4u_invoice_audit_event_key'
+      ) AS has_event_key_index`)
+  if (!meta?.ready || !Array.isArray(meta.columns)) return false
+  const colSet = new Set(meta.columns)
+  if (!colSet.has('invoice_number') || !colSet.has('source') || !colSet.has('operation')) {
+    return false
+  }
+
+  const hasEventKeyCol = colSet.has('event_key')
+  if (hasEventKeyCol && input.eventKey && !meta.has_event_key_index) {
+    const existing = await db.query(
+      `SELECT 1 FROM public.d4u_invoice_audit WHERE event_key = $1 LIMIT 1`,
+      [input.eventKey],
+    )
+    if (existing.rows.length > 0) return false
+  }
 
   const before = sanitizeAuditValue(input.beforeValue)
   const after = sanitizeAuditValue(input.afterValue)
-  const cols = ['invoice_number', 'source', 'operation', 'actor', 'before_value', 'after_value']
+  const cols = ['invoice_number', 'source', 'operation']
   const vals: unknown[] = [
     String(input.invoiceNumber),
     input.source ?? 'd4u_invoice',
     input.operation,
-    input.actor ?? null,
-    before ? JSON.stringify(before) : null,
-    after ? JSON.stringify(after) : null,
   ]
-  if (meta.has_invoice_id) {
+  if (colSet.has('actor')) {
+    cols.push('actor')
+    vals.push(input.actor ?? null)
+  }
+  if (colSet.has('before_value')) {
+    cols.push('before_value')
+    vals.push(before ? JSON.stringify(before) : null)
+  }
+  if (colSet.has('after_value')) {
+    cols.push('after_value')
+    vals.push(after ? JSON.stringify(after) : null)
+  }
+  if (colSet.has('invoice_id')) {
     cols.push('invoice_id')
     vals.push(input.invoiceId)
   }
-  if (meta.has_provenance) {
+  if (colSet.has('provenance')) {
     cols.push('provenance')
     vals.push(input.provenance ?? 'recorded')
   }
-  if (meta.has_event_key && input.eventKey) {
+  if (hasEventKeyCol && input.eventKey) {
     cols.push('event_key')
     vals.push(input.eventKey)
   }
   const placeholders = vals.map((_, idx) => `$${idx + 1}`).join(', ')
-  const conflict = meta.has_event_key && input.eventKey
+  const conflict = hasEventKeyCol && meta.has_event_key_index && input.eventKey
     ? ' ON CONFLICT (event_key) WHERE event_key IS NOT NULL DO NOTHING'
     : ''
   const res = await db.query(
-    `INSERT INTO public.d4u_invoice_audit (${cols.join(', ')}) VALUES (${placeholders})${conflict} RETURNING id`,
+    `INSERT INTO public.d4u_invoice_audit (${cols.join(', ')}) VALUES (${placeholders})${conflict} RETURNING 1`,
     vals,
   )
   return res.rows.length > 0
+}
+
+/**
+ * Fault-isolated best-effort audit write for non-transactional sidecar paths
+ * (invoice email and paid notification outbox/delivery). Never throws, never
+ * aborts an outer transaction (uses SAVEPOINT when `inTransaction: true`), and
+ * never logs raw payloads or PII.
+ */
+export async function recordInvoiceAuditBestEffort(
+  db: Connection,
+  input: InvoiceAuditInput,
+  options: { inTransaction?: boolean; label?: string } = {},
+): Promise<boolean> {
+  const savepoint = options.inTransaction ? 'd4u_invoice_audit_sp' : null
+  try {
+    if (savepoint) await db.query(`SAVEPOINT ${savepoint}`)
+    const recorded = await recordInvoiceAudit(db, input)
+    if (savepoint) await db.query(`RELEASE SAVEPOINT ${savepoint}`)
+    return recorded
+  } catch (error) {
+    if (savepoint) {
+      try {
+        await db.query(`ROLLBACK TO SAVEPOINT ${savepoint}`)
+        await db.query(`RELEASE SAVEPOINT ${savepoint}`)
+      } catch {
+        // Ignore savepoint cleanup error if connection already closed.
+      }
+    }
+    const code = (error as { code?: string })?.code ?? 'error'
+    console.warn(`[invoice-audit] best-effort audit skipped (${options.label ?? input.source ?? 'audit'}): ${code}`)
+    return false
+  }
 }
 
 export function d4uInvoiceReceiptPayment(record: D4uInvoiceRecord) {
@@ -1807,6 +1865,10 @@ export async function loadLegacyInvoiceOrderSnapshotPg(
     has_sm: boolean
     has_li_tax: boolean
     has_li_adj: boolean
+    has_li_adj_version: boolean
+    has_sm_tax: boolean
+    has_sm_adj: boolean
+    has_sm_adj_version: boolean
   }>(`SELECT
     to_regclass('public."order"') IS NOT NULL AS has_order,
     to_regclass('public.order_summary') IS NOT NULL AS has_summary,
@@ -1824,7 +1886,19 @@ export async function loadLegacyInvoiceOrderSnapshotPg(
     to_regclass('public.order_shipping') IS NOT NULL AS has_osh,
     to_regclass('public.order_shipping_method') IS NOT NULL AS has_sm,
     to_regclass('public.order_line_item_tax_line') IS NOT NULL AS has_li_tax,
-    to_regclass('public.order_line_item_adjustment') IS NOT NULL AS has_li_adj`)
+    to_regclass('public.order_line_item_adjustment') IS NOT NULL AS has_li_adj,
+    EXISTS (
+      SELECT 1 FROM pg_attribute
+       WHERE attrelid = to_regclass('public.order_line_item_adjustment')
+         AND attname = 'version' AND attnum > 0 AND NOT attisdropped
+    ) AS has_li_adj_version,
+    to_regclass('public.order_shipping_method_tax_line') IS NOT NULL AS has_sm_tax,
+    to_regclass('public.order_shipping_method_adjustment') IS NOT NULL AS has_sm_adj,
+    EXISTS (
+      SELECT 1 FROM pg_attribute
+       WHERE attrelid = to_regclass('public.order_shipping_method_adjustment')
+         AND attname = 'version' AND attnum > 0 AND NOT attisdropped
+    ) AS has_sm_adj_version`)
   if (!tables?.has_order) return null
 
   const { rows: [orderRow] } = await connection.query<{ raw: Row }>(
@@ -1856,7 +1930,7 @@ export async function loadLegacyInvoiceOrderSnapshotPg(
              FROM public.order_item i
              JOIN public.order_line_item l ON l.id = i.item_id AND (to_jsonb(l)->>'deleted_at') IS NULL
             WHERE i.order_id = $1 AND i.version = $2 AND i.deleted_at IS NULL
-            ORDER BY i.created_at NULLS LAST, i.item_id`,
+            ORDER BY (to_jsonb(i)->>'created_at') NULLS LAST, i.item_id`,
           [orderId, version],
         )
       : Promise.resolve({ rows: [] as Row[] }),
@@ -1866,7 +1940,7 @@ export async function loadLegacyInvoiceOrderSnapshotPg(
              FROM public.order_payment_collection opc
              JOIN public.payment_collection c ON c.id = opc.payment_collection_id AND c.deleted_at IS NULL
             WHERE opc.order_id = $1 AND opc.deleted_at IS NULL
-            ORDER BY c.created_at NULLS LAST, c.id`,
+            ORDER BY (to_jsonb(c)->>'created_at') NULLS LAST, c.id`,
           [orderId],
         )
       : Promise.resolve({ rows: [] as Row[] }),
@@ -1894,7 +1968,7 @@ export async function loadLegacyInvoiceOrderSnapshotPg(
               AND sh.version = $2
               AND sh.deleted_at IS NULL
               AND sh.return_id IS NULL
-            ORDER BY sm.created_at NULLS LAST, sm.id`,
+            ORDER BY (to_jsonb(sm)->>'created_at') NULLS LAST, sm.id`,
           [orderId, version],
         )
       : Promise.resolve({ rows: [] as Row[] }),
@@ -1912,7 +1986,7 @@ export async function loadLegacyInvoiceOrderSnapshotPg(
         ? connection.query(
             `SELECT payment_collection_id, to_jsonb(s) AS raw FROM public.payment_session s
               WHERE s.payment_collection_id = ANY($1::text[]) AND s.deleted_at IS NULL
-              ORDER BY s.created_at DESC NULLS LAST, s.id`,
+              ORDER BY (to_jsonb(s)->>'created_at') DESC NULLS LAST, s.id`,
             [collectionIds],
           )
         : Promise.resolve({ rows: [] as Row[] }),
@@ -1920,7 +1994,7 @@ export async function loadLegacyInvoiceOrderSnapshotPg(
         ? connection.query(
             `SELECT id, payment_collection_id, to_jsonb(p) AS raw FROM public.payment p
               WHERE p.payment_collection_id = ANY($1::text[]) AND p.deleted_at IS NULL
-              ORDER BY p.created_at DESC NULLS LAST, p.id`,
+              ORDER BY (to_jsonb(p)->>'created_at') DESC NULLS LAST, p.id`,
             [collectionIds],
           )
         : Promise.resolve({ rows: [] as Row[] }),
@@ -1944,7 +2018,7 @@ export async function loadLegacyInvoiceOrderSnapshotPg(
           ? connection.query(
               `SELECT payment_id, to_jsonb(c) AS raw FROM public.capture c
                 WHERE c.payment_id = ANY($1::text[]) AND c.deleted_at IS NULL
-                ORDER BY c.created_at NULLS LAST, c.id`,
+                ORDER BY (to_jsonb(c)->>'created_at') NULLS LAST, c.id`,
               [paymentIds],
             )
           : Promise.resolve({ rows: [] as Row[] }),
@@ -1952,7 +2026,7 @@ export async function loadLegacyInvoiceOrderSnapshotPg(
           ? connection.query(
               `SELECT payment_id, to_jsonb(r) AS raw FROM public.refund r
                 WHERE r.payment_id = ANY($1::text[]) AND r.deleted_at IS NULL
-                ORDER BY r.created_at DESC NULLS LAST, r.id`,
+                ORDER BY (to_jsonb(r)->>'created_at') DESC NULLS LAST, r.id`,
               [paymentIds],
             )
           : Promise.resolve({ rows: [] as Row[] }),
@@ -2007,40 +2081,108 @@ export async function loadLegacyInvoiceOrderSnapshotPg(
   const summary = summaryRes.rows[0]?.raw ?? null
   const summaryTotal = summary?.totals?.current_order_total ?? summary?.totals?.original_order_total
   const fallbackPcTotal = paymentCollections.reduce((n, pc) => n + Number(pc.amount || 0), 0)
-  const total = summaryTotal !== undefined && summaryTotal !== null ? Number(summaryTotal) : fallbackPcTotal
 
   const lineItemIds = itemsRes.rows.map(r => String(r.item_id ?? r.li_raw?.id ?? '')).filter(Boolean)
+  const shippingMethodIds = smRes.rows.map(r => String(r.raw?.id ?? '')).filter(Boolean)
   const taxLinesByItem = new Map<string, Row[]>()
   const adjustmentsByItem = new Map<string, Row[]>()
-  if (lineItemIds.length) {
-    const [liTaxRes, liAdjRes] = await Promise.all([
-      tables.has_li_tax
+  const taxLinesBySm = new Map<string, Row[]>()
+  const adjustmentsBySm = new Map<string, Row[]>()
+
+  const [liTaxRes, liAdjRes, smTaxRes, smAdjRes] = await Promise.all([
+    lineItemIds.length && tables.has_li_tax
+      ? connection.query(
+          `SELECT item_id, to_jsonb(t) AS raw FROM public.order_line_item_tax_line t
+            WHERE t.item_id = ANY($1::text[]) AND t.deleted_at IS NULL`,
+          [lineItemIds],
+        )
+      : Promise.resolve({ rows: [] as Row[] }),
+    lineItemIds.length && tables.has_li_adj
+      ? tables.has_li_adj_version
         ? connection.query(
-            `SELECT item_id, to_jsonb(t) AS raw FROM public.order_line_item_tax_line t
-              WHERE t.item_id = ANY($1::text[]) AND t.deleted_at IS NULL`,
-            [lineItemIds],
+            `SELECT item_id, to_jsonb(a) AS raw FROM public.order_line_item_adjustment a
+              WHERE a.item_id = ANY($1::text[]) AND a.version = $2 AND a.deleted_at IS NULL`,
+            [lineItemIds, version],
           )
-        : Promise.resolve({ rows: [] as Row[] }),
-      tables.has_li_adj
-        ? connection.query(
+        : connection.query(
             `SELECT item_id, to_jsonb(a) AS raw FROM public.order_line_item_adjustment a
               WHERE a.item_id = ANY($1::text[]) AND a.deleted_at IS NULL`,
             [lineItemIds],
           )
-        : Promise.resolve({ rows: [] as Row[] }),
-    ])
-    for (const r of liTaxRes.rows) {
-      const id = String(r.item_id)
-      const list = taxLinesByItem.get(id) ?? []
-      list.push(r.raw)
-      taxLinesByItem.set(id, list)
+      : Promise.resolve({ rows: [] as Row[] }),
+    shippingMethodIds.length && tables.has_sm_tax
+      ? connection.query(
+          `SELECT shipping_method_id, to_jsonb(t) AS raw FROM public.order_shipping_method_tax_line t
+            WHERE t.shipping_method_id = ANY($1::text[]) AND t.deleted_at IS NULL`,
+          [shippingMethodIds],
+        )
+      : Promise.resolve({ rows: [] as Row[] }),
+    shippingMethodIds.length && tables.has_sm_adj
+      ? tables.has_sm_adj_version
+        ? connection.query(
+            `SELECT shipping_method_id, to_jsonb(a) AS raw FROM public.order_shipping_method_adjustment a
+              WHERE a.shipping_method_id = ANY($1::text[]) AND a.version = $2 AND a.deleted_at IS NULL`,
+            [shippingMethodIds, version],
+          )
+        : connection.query(
+            `SELECT shipping_method_id, to_jsonb(a) AS raw FROM public.order_shipping_method_adjustment a
+              WHERE a.shipping_method_id = ANY($1::text[]) AND a.deleted_at IS NULL`,
+            [shippingMethodIds],
+          )
+      : Promise.resolve({ rows: [] as Row[] }),
+  ])
+
+  for (const r of liTaxRes.rows) {
+    const id = String(r.item_id)
+    const list = taxLinesByItem.get(id) ?? []
+    list.push(r.raw)
+    taxLinesByItem.set(id, list)
+  }
+  for (const r of liAdjRes.rows) {
+    const id = String(r.item_id)
+    const list = adjustmentsByItem.get(id) ?? []
+    list.push(r.raw)
+    adjustmentsByItem.set(id, list)
+  }
+  for (const r of smTaxRes.rows) {
+    const id = String(r.shipping_method_id)
+    const list = taxLinesBySm.get(id) ?? []
+    list.push(r.raw)
+    taxLinesBySm.set(id, list)
+  }
+  for (const r of smAdjRes.rows) {
+    const id = String(r.shipping_method_id)
+    const list = adjustmentsBySm.get(id) ?? []
+    list.push(r.raw)
+    adjustmentsBySm.set(id, list)
+  }
+
+  // Match Medusa 2.23.2 @medusajs/utils/dist/totals/{adjustment,line-item,shipping-method,cart}
+  const cleanNum = (n: number) => (Number.isFinite(n) ? Number(n.toFixed(10)) : 0)
+  const calcAdjustments = (adjustments: Row[], taxRate: number, quantity: number) => {
+    let adjustmentsSubtotal = 0
+    let adjustmentsTaxTotal = 0
+    let adjustmentsTotal = 0
+    for (const adj of adjustments) {
+      if (adj.amount === undefined || adj.amount === null) continue
+      const amount = Number(adj.amount)
+      if (!Number.isFinite(amount)) continue
+      const adjSub = adj.is_tax_inclusive === true ? amount / (1 + taxRate) : amount
+      const adjTax = adjSub * taxRate
+      adjustmentsSubtotal += adjSub
+      adjustmentsTaxTotal += adjTax
+      adjustmentsTotal += adjSub + adjTax
     }
-    for (const r of liAdjRes.rows) {
-      const id = String(r.item_id)
-      const list = adjustmentsByItem.get(id) ?? []
-      list.push(r.raw)
-      adjustmentsByItem.set(id, list)
+    const adjustmentSubtotalPerItem = quantity !== 0 ? adjustmentsSubtotal / quantity : 0
+    return { adjustmentsSubtotal, adjustmentsTaxTotal, adjustmentsTotal, adjustmentSubtotalPerItem }
+  }
+  const calcTax = (taxLines: Row[], taxableAmount: number) => {
+    let sum = 0
+    for (const tl of taxLines) {
+      const rate = Number(tl.rate ?? 0)
+      if (Number.isFinite(rate)) sum += taxableAmount * (rate / 100)
     }
+    return sum
   }
 
   const items = itemsRes.rows.map(r => {
@@ -2049,19 +2191,21 @@ export async function loadLegacyInvoiceOrderSnapshotPg(
     const itemId = String(r.item_id ?? li.id)
     const unitPrice = Number(oi.unit_price ?? li.unit_price ?? 0)
     const quantity = Number(r.quantity ?? oi.quantity ?? 1)
+    const returnedQty = Number(oi.return_received_quantity ?? 0) + Number(oi.return_dismissed_quantity ?? 0)
+    const currentQuantity = quantity - returnedQty
     const taxLines = taxLinesByItem.get(itemId) ?? []
     const adjustments = adjustmentsByItem.get(itemId) ?? []
-    const subtotal = unitPrice * quantity
-    const discountAmount = adjustments.reduce((s, a) => s + Number(a.amount ?? 0), 0)
-    const taxRateSum = taxLines.reduce((s, t) => s + Number(t.rate ?? 0), 0)
+    const sumTaxRate = taxLines.reduce((s, t) => s + Number(t.rate ?? 0), 0) / 100
     const isTaxInclusive = li.is_tax_inclusive === true
-    const taxableBase = Math.max(0, subtotal - discountAmount)
-    const taxTotal = taxRateSum > 0
-      ? isTaxInclusive
-        ? taxableBase - taxableBase / (1 + taxRateSum / 100)
-        : taxableBase * (taxRateSum / 100)
-      : 0
-    const lineTotal = isTaxInclusive ? taxableBase : taxableBase + taxTotal
+    const { adjustmentSubtotalPerItem } = calcAdjustments(adjustments, sumTaxRate, quantity)
+    const currentTotalItemPrice = unitPrice * currentQuantity
+    const currentSubtotal = isTaxInclusive ? currentTotalItemPrice / (1 + sumTaxRate) : currentTotalItemPrice
+    const currentDiscountsSubtotal = adjustmentSubtotalPerItem * currentQuantity
+    const taxTotal = calcTax(taxLines, currentSubtotal - currentDiscountsSubtotal)
+    const originalTaxTotal = calcTax(taxLines, currentSubtotal)
+    const discountTaxTotal = originalTaxTotal - taxTotal
+    const discountTotal = currentDiscountsSubtotal + discountTaxTotal
+    const lineTotal = currentSubtotal - currentDiscountsSubtotal + taxTotal
     return {
       id: r.item_id ?? li.id,
       title: li.title ?? '',
@@ -2069,10 +2213,16 @@ export async function loadLegacyInvoiceOrderSnapshotPg(
       product_id: li.product_id ?? null,
       variant_id: li.variant_id ?? null,
       variant_sku: li.variant_sku ?? null,
+      is_tax_inclusive: isTaxInclusive,
       quantity,
       unit_price: unitPrice,
-      total: lineTotal,
-      tax_total: taxTotal,
+      subtotal: cleanNum(currentSubtotal),
+      total: cleanNum(lineTotal),
+      tax_total: cleanNum(taxTotal),
+      discount_subtotal: cleanNum(currentDiscountsSubtotal),
+      discount_tax_total: cleanNum(discountTaxTotal),
+      discount_total: cleanNum(discountTotal),
+      detail: oi,
       ...(li.thumbnail ? { thumbnail: li.thumbnail } : {}),
       metadata: li.metadata ?? {},
       tax_lines: taxLines,
@@ -2080,13 +2230,61 @@ export async function loadLegacyInvoiceOrderSnapshotPg(
     }
   })
 
-  const shippingMethods = smRes.rows.map(r => ({ ...r.raw, tax_lines: [], adjustments: [] }))
-  const computedShippingTotal = shippingMethods.reduce((s, sm) => s + Number(sm.amount ?? 0), 0)
-  const computedDiscountTotal = items.reduce(
-    (s, it) => s + it.adjustments.reduce((aSum: number, a: Row) => aSum + Number(a.amount ?? 0), 0),
-    0,
+  const shippingMethods = smRes.rows.map(r => {
+    const sm = r.raw
+    const smId = String(sm.id ?? '')
+    const taxLines = taxLinesBySm.get(smId) ?? []
+    const adjustments = adjustmentsBySm.get(smId) ?? []
+    const amount = Number(sm.amount ?? 0)
+    const sumTaxRate = taxLines.reduce((s, t) => s + Number(t.rate ?? 0), 0) / 100
+    const isTaxInclusive = sm.is_tax_inclusive === true
+    const subtotal = isTaxInclusive ? amount / (1 + sumTaxRate) : amount
+    const {
+      adjustmentsSubtotal: discountsSubtotal,
+      adjustmentsTaxTotal: discountsTaxTotal,
+      adjustmentsTotal: discountsTotal,
+    } = calcAdjustments(adjustments, sumTaxRate, 1)
+    const taxTotal = calcTax(taxLines, subtotal - discountsSubtotal)
+    const smTotal = subtotal - discountsSubtotal + taxTotal
+    return {
+      ...sm,
+      amount,
+      subtotal: cleanNum(subtotal),
+      total: cleanNum(smTotal),
+      tax_total: cleanNum(taxTotal),
+      discount_subtotal: cleanNum(discountsSubtotal),
+      discount_tax_total: cleanNum(discountsTaxTotal),
+      discount_total: cleanNum(discountsTotal),
+      tax_lines: taxLines,
+      adjustments,
+    }
+  })
+
+  const creditLines = clRes.rows.map(r => r.raw)
+  const creditLinesTotal = creditLines.reduce((s, cl) => s + Number(cl.amount ?? 0), 0)
+  const computedShippingTotal = cleanNum(shippingMethods.reduce((s, sm) => s + Number(sm.total ?? 0), 0))
+  const computedTaxTotal = cleanNum(
+    items.reduce((s, it) => s + Number(it.tax_total ?? 0), 0) +
+    shippingMethods.reduce((s, sm) => s + Number(sm.tax_total ?? 0), 0),
   )
-  const computedTaxTotal = items.reduce((s, it) => s + Number(it.tax_total ?? 0), 0)
+  const computedDiscountSubtotal = cleanNum(
+    items.reduce((s, it) => s + Number(it.discount_subtotal ?? 0), 0) +
+    shippingMethods.reduce((s, sm) => s + Number(sm.discount_subtotal ?? 0), 0),
+  )
+  const computedDiscountTotal = cleanNum(
+    items.reduce((s, it) => s + Number(it.discount_total ?? 0), 0) +
+    shippingMethods.reduce((s, sm) => s + Number(sm.discount_total ?? 0), 0),
+  )
+  const computedSubtotal = cleanNum(
+    items.reduce((s, it) => s + Number(it.subtotal ?? 0), 0) +
+    shippingMethods.reduce((s, sm) => s + Number(sm.subtotal ?? 0), 0),
+  )
+  const computedOrderTotal = cleanNum(computedSubtotal + computedTaxTotal - computedDiscountSubtotal - creditLinesTotal)
+  const total = summaryTotal !== undefined && summaryTotal !== null
+    ? Number(summaryTotal)
+    : fallbackPcTotal > 0
+      ? fallbackPcTotal
+      : computedOrderTotal
   const numOrFallback = (val: unknown, fallback: number) =>
     val !== undefined && val !== null && Number.isFinite(Number(val)) ? Number(val) : fallback
 
@@ -2100,13 +2298,15 @@ export async function loadLegacyInvoiceOrderSnapshotPg(
     email: raw.email ?? null,
     currency_code: raw.currency_code ?? 'usd',
     total,
+    subtotal: computedSubtotal,
     tax_total: numOrFallback(summary?.totals?.tax_total, computedTaxTotal),
+    discount_subtotal: computedDiscountSubtotal,
     discount_total: numOrFallback(summary?.totals?.discount_total, computedDiscountTotal),
     shipping_total: numOrFallback(summary?.totals?.shipping_total, computedShippingTotal),
     metadata: raw.metadata ?? {},
     items,
     shipping_methods: shippingMethods,
-    credit_lines: clRes.rows.map(r => r.raw),
+    credit_lines: creditLines,
     transactions: txRes.rows.map(r => r.raw),
     summary,
     shipping_address: raw.shipping_address_id ? (addrById.get(String(raw.shipping_address_id)) ?? null) : null,

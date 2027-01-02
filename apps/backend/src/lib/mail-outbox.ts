@@ -173,16 +173,30 @@ export async function drainMailOutbox(db:Connection,options:Options) {
     // above is the recovery path and never reissues an ambiguous SMTP send.
     const save=(client:Connection)=>client.query(`UPDATE d4u_content_record SET payload=(payload-'lease')||$2::jsonb,updated_at=now()
       WHERE id=$1 AND payload->>'lease'=$3 AND payload->>'state'='sending' RETURNING id`,[row.id,JSON.stringify(patch),lease])
+    const runSettledSidecar = async () => {
+      if (!options.onSettled) return
+      try {
+        await options.onSettled(db, {
+          key: row.key,
+          payload: p,
+          patch,
+          attempts: Number(p.attempts ?? row.attempts ?? 0),
+        })
+      } catch (auditError) {
+        const code = (auditError as { code?: string })?.code ?? 'error'
+        console.warn(`[mail-outbox] Best-effort audit skipped (${options.prefix}): ${code}`)
+      }
+    }
     if (options.prefix==='paid-notification' && options.recordId && patch.state==='uncertain') {
+      let uncertainSaved = false
       await websiteTransaction(db,async tx=>{
         if ((await save(tx)).rows.length) {
           await reviewNotification(tx,'paid-delivery',row.id,'smtp',
             patch.smtp_error?.code==='LEASE_EXPIRED'?'LEASE_EXPIRED':'SMTP_UNCONFIRMED')
-          if (options.onSettled) {
-            await options.onSettled(tx,{key:row.key,payload:p,patch,attempts:Number(p.attempts ?? row.attempts ?? 0)})
-          }
+          uncertainSaved = true
         }
       })
+      if (uncertainSaved) await runSettledSidecar()
       continue
     }
     // Publish the next attempt only if this lease won the write. The ledger
@@ -195,8 +209,8 @@ export async function drainMailOutbox(db:Connection,options:Options) {
           return result
         })
       : await save(db)
-    if (saved.rows.length && options.onSettled) {
-      await options.onSettled(db,{key:row.key,payload:p,patch,attempts:Number(p.attempts ?? row.attempts ?? 0)})
+    if (saved.rows.length) {
+      await runSettledSidecar()
     }
     if (saved.rows.length && patch.smtp_error) {
       const number=String(p.order_no??p.invoice_number??'')

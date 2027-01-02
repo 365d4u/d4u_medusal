@@ -1,4 +1,3 @@
-import querystring from 'node:querystring'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { wooMobileAnalyticsRoute } from '../../compat/woo-mobile/analytics'
 import {
@@ -31,11 +30,12 @@ import { mobileLeaderboards, mobileProductsReport } from '../../compat/woo-mobil
 import { readWooOrders } from '../../compat/woo-mobile/order-read-routes'
 import { wooHandler } from '../../lib/woocommerce-http'
 import { isWooMobileEnabled } from '../../plugins/woo-compat'
-import { getExpressRequest, runExpressHandler } from '../core/express-bridge'
+import { runExpressHandler } from '../core/express-bridge'
 import { extractPathname } from '../core/routes-manifest'
 
 const MOBILE_FORM_BODY_LIMIT = 8 * 1024
 const CRM_STATUS_BODY_LIMIT = 256 * 1024
+const FORM_PARAMETER_LIMIT = 1000
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 
 const MOBILE_PRE_PARSE_GATED_POST_PATHS = new Set([
@@ -51,13 +51,148 @@ function normalizePathname(rawUrl: string | undefined): string {
   return pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname
 }
 
-function parseSafeFormUrlEncoded(text: string): Record<string, string | string[]> {
-  if (!text.trim()) return {}
-  const parsed = querystring.parse(text)
-  const out: Record<string, string | string[]> = {}
-  for (const [key, value] of Object.entries(parsed)) {
-    if (FORBIDDEN_KEYS.has(key) || value === undefined) continue
-    out[key] = value
+function decodeFormComponent(raw: string): string {
+  const spaced = raw.replace(/\+/g, ' ')
+  try {
+    return decodeURIComponent(spaced)
+  } catch {
+    return spaced
+  }
+}
+
+/**
+ * PHP / Express `qs`-compatible query & urlencoded parser supporting:
+ * - `key=a&key=b` -> `{ key: ['a', 'b'] }`
+ * - `key[]=a&key[]=b` -> `{ key: ['a', 'b'] }`
+ * - `key[0]=a&key[1]=b` (including sparse numeric indices) -> `{ key: ['a', 'b'] }`
+ * - mixed `key=a&key[]=b` / `key[]=b&key=a` -> `{ key: ['a', 'b'] }` / `{ key: ['b', 'a'] }`
+ * - prototype pollution protection (`__proto__`, `constructor`, `prototype` dropped)
+ * - explicit parameter count limit (`> maxParameters` throws HTTP 413 matching Express `urlencoded`)
+ */
+export function parsePhpUrlEncoded(
+  raw: string,
+  options: { maxParameters?: number } = {},
+): Record<string, unknown> {
+  if (!raw) return {}
+  const trimmed = raw.startsWith('?') ? raw.slice(1) : raw
+  if (!trimmed) return {}
+  const parts = trimmed.split('&')
+  if (options.maxParameters !== undefined && parts.length > options.maxParameters) {
+    const err = new Error('Too many parameters') as Error & { statusCode?: number }
+    err.statusCode = 413
+    throw err
+  }
+
+  type Bucket = {
+    scalarValues: string[]
+    appendValues: string[]
+    indexedValues: Map<number, string>
+    objectValues: Record<string, unknown> | null
+    order: Array<{ kind: 'scalar' | 'append'; value: string } | { kind: 'index'; index: number }>
+  }
+  const buckets = new Map<string, Bucket>()
+  const ensureBucket = (base: string): Bucket => {
+    let b = buckets.get(base)
+    if (!b) {
+      b = { scalarValues: [], appendValues: [], indexedValues: new Map(), objectValues: null, order: [] }
+      buckets.set(base, b)
+    }
+    return b
+  }
+
+  for (const part of parts) {
+    if (!part) continue
+    const eqIdx = part.indexOf('=')
+    const rawKey = eqIdx === -1 ? part : part.slice(0, eqIdx)
+    const rawVal = eqIdx === -1 ? '' : part.slice(eqIdx + 1)
+    const key = decodeFormComponent(rawKey)
+    const val = decodeFormComponent(rawVal)
+    if (!key) continue
+
+    const bracketIdx = key.indexOf('[')
+    if (bracketIdx === -1) {
+      if (FORBIDDEN_KEYS.has(key)) continue
+      const bucket = ensureBucket(key)
+      bucket.scalarValues.push(val)
+      bucket.order.push({ kind: 'scalar', value: val })
+      continue
+    }
+
+    const base = key.slice(0, bracketIdx)
+    const rest = key.slice(bracketIdx)
+    if (!base || FORBIDDEN_KEYS.has(base)) continue
+
+    if (rest === '[]') {
+      const bucket = ensureBucket(base)
+      bucket.appendValues.push(val)
+      bucket.order.push({ kind: 'append', value: val })
+      continue
+    }
+
+    const singleBracket = /^\[([^\]]*)\]$/.exec(rest)
+    if (singleBracket) {
+      const inner = singleBracket[1]
+      if (!inner) {
+        const bucket = ensureBucket(base)
+        bucket.appendValues.push(val)
+        bucket.order.push({ kind: 'append', value: val })
+        continue
+      }
+      if (/^(?:0|[1-9]\d{0,6})$/.test(inner)) {
+        const index = Number(inner)
+        const bucket = ensureBucket(base)
+        if (!bucket.indexedValues.has(index)) {
+          bucket.order.push({ kind: 'index', index })
+        }
+        bucket.indexedValues.set(index, val)
+        continue
+      }
+      if (!FORBIDDEN_KEYS.has(inner)) {
+        const bucket = ensureBucket(base)
+        bucket.objectValues ??= {}
+        const prev = bucket.objectValues[inner]
+        bucket.objectValues[inner] = prev === undefined ? val : Array.isArray(prev) ? [...prev, val] : [prev, val]
+      }
+      continue
+    }
+
+    // Fallback for unrecognized bracket shapes: keep literal key safely.
+    if (!FORBIDDEN_KEYS.has(key)) {
+      const bucket = ensureBucket(key)
+      bucket.scalarValues.push(val)
+      bucket.order.push({ kind: 'scalar', value: val })
+    }
+  }
+
+  const out: Record<string, unknown> = {}
+  for (const [base, bucket] of buckets) {
+    if (bucket.objectValues && bucket.order.length === 0) {
+      out[base] = bucket.objectValues
+      continue
+    }
+    const hasBrackets = bucket.appendValues.length > 0 || bucket.indexedValues.size > 0
+    if (!hasBrackets) {
+      out[base] = bucket.scalarValues.length === 1 ? bucket.scalarValues[0] : bucket.scalarValues
+      continue
+    }
+    // Pure numeric indexed array without scalars/appends: compact sorted by numeric index (matching qs).
+    if (bucket.indexedValues.size > 0 && bucket.scalarValues.length === 0 && bucket.appendValues.length === 0) {
+      out[base] = [...bucket.indexedValues.entries()]
+        .sort((a, b) => a[0] - b[0])
+        .map(([, v]) => v)
+      continue
+    }
+    // Mixed scalar / append / indexed keys: preserve encounter order (matching qs.parse('include=6&include[]=8')).
+    const merged: string[] = []
+    for (const entry of bucket.order) {
+      if (entry.kind === 'index') {
+        const v = bucket.indexedValues.get(entry.index)
+        if (v !== undefined) merged.push(v)
+      } else {
+        merged.push(entry.value)
+      }
+    }
+    out[base] = merged
   }
   return out
 }
@@ -69,15 +204,15 @@ function hasUnsupportedContentEncoding(request: FastifyRequest): boolean {
   return value !== '' && value !== 'identity'
 }
 
-function normalizeBracketQueryArrays(request: FastifyRequest): void {
-  const expressReq = getExpressRequest(request)
-  const query = expressReq.query
-  for (const [key, value] of Object.entries(query)) {
-    if (!key.endsWith('[]')) continue
-    const base = key.slice(0, -2)
-    if (!base || FORBIDDEN_KEYS.has(base) || Object.hasOwn(query, base)) continue
-    query[base] = Array.isArray(value) ? value : [value]
+function parseRequestQueryPhp(request: FastifyRequest): void {
+  const rawUrl = request.raw.url ?? request.url
+  const qIdx = rawUrl.indexOf('?')
+  if (qIdx === -1) {
+    request.query = {}
+    return
   }
+  const rawQuery = rawUrl.slice(qIdx + 1)
+  request.query = parsePhpUrlEncoded(rawQuery)
 }
 
 /**
@@ -121,17 +256,21 @@ export async function registerWooCompatRoutes(app: FastifyInstance): Promise<voi
   })
 
   app.addHook('preValidation', async request => {
-    normalizeBracketQueryArrays(request)
+    parseRequestQueryPhp(request)
   })
 
-  // Scoped body parsers: application/x-www-form-urlencoded (extended: false, 256kb),
-  // application/json (256kb), and XML for /xmlrpc.php (8kb).
+  // Scoped body parsers: application/x-www-form-urlencoded (PHP/qs bracket arrays, 1000-param 413, 256kb),
+  // and application/json (256kb). /xmlrpc.php clears all inherited parsers in its own child plugin below.
   app.addContentTypeParser(
     'application/x-www-form-urlencoded',
     { parseAs: 'buffer', bodyLimit: CRM_STATUS_BODY_LIMIT },
     (_request, body, done) => {
       const buf = Buffer.isBuffer(body) ? body : Buffer.from(body)
-      done(null, parseSafeFormUrlEncoded(buf.toString('utf8')))
+      try {
+        done(null, parsePhpUrlEncoded(buf.toString('utf8'), { maxParameters: FORM_PARAMETER_LIMIT }))
+      } catch (err) {
+        done(err instanceof Error ? err : new Error('Invalid form payload'), undefined)
+      }
     },
   )
 
@@ -256,8 +395,11 @@ export async function registerWooCompatRoutes(app: FastifyInstance): Promise<voi
   app.get('/wp-login.php', bridge(mobileLoginPage))
   app.post('/wp-login.php', { bodyLimit: MOBILE_FORM_BODY_LIMIT }, bridge(mobileLoginPost))
 
-  // XML-RPC discovery endpoint in isolated child plugin with XML raw-string parser (8kb limit)
+  // XML-RPC discovery endpoint in isolated child plugin: clear ALL inherited parsers
+  // (including root text/plain and application/json) so ONLY text/xml & application/xml
+  // are parsed as XML strings, while every other Content-Type falls through to XML-RPC fault -32700.
   await app.register(async xmlRpcApp => {
+    xmlRpcApp.removeAllContentTypeParsers()
     xmlRpcApp.addContentTypeParser(
       ['text/xml', 'application/xml'],
       { parseAs: 'string', bodyLimit: MOBILE_FORM_BODY_LIMIT },
@@ -269,8 +411,6 @@ export async function registerWooCompatRoutes(app: FastifyInstance): Promise<voi
       '*',
       { parseAs: 'buffer', bodyLimit: MOBILE_FORM_BODY_LIMIT },
       (_request, _body, done) => {
-        // Mirrors Express express.text({ type: ['text/xml','application/xml'] }):
-        // non-XML payloads leave req.body undefined so handleXmlRpc returns XML-RPC fault -32700.
         done(null, undefined)
       },
     )

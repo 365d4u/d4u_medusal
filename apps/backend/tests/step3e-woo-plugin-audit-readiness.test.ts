@@ -15,11 +15,15 @@ import { hashScryptPassword } from '../src/lib/auth/scrypt-password'
 import { resetGracefulShutdownForTests } from '../src/lib/graceful-shutdown'
 import {
   createD4uInvoicePg,
+  loadLegacyInvoiceOrderSnapshotPg,
+  recordInvoiceAudit,
+  recordInvoiceAuditBestEffort,
   recordD4uInvoiceManualRefundPg,
   updateD4uInvoiceContactPg,
   updateD4uInvoicePaymentPolicyPg,
   voidD4uInvoicePg,
 } from '../src/lib/invoice-pg'
+import { drainMailOutbox, SmtpUnknown } from '../src/lib/mail-outbox'
 import { enqueueInvoiceEmail, drainInvoiceEmails } from '../src/lib/invoice-email'
 import { invoiceHistory, invoiceStaffDetail } from '../src/lib/invoice-reporting'
 import { enqueuePaidOrder } from '../src/lib/paid-notifications'
@@ -376,6 +380,8 @@ async function seedFullPg17Schema(pool: Pool) {
       order_id text NOT NULL,
       item_id text NOT NULL,
       quantity numeric NOT NULL DEFAULT 1,
+      return_received_quantity numeric NOT NULL DEFAULT 0,
+      return_dismissed_quantity numeric NOT NULL DEFAULT 0,
       unit_price numeric,
       version integer NOT NULL DEFAULT 1,
       created_at timestamptz NOT NULL DEFAULT now(),
@@ -396,6 +402,7 @@ async function seedFullPg17Schema(pool: Pool) {
       item_id text NOT NULL,
       amount numeric NOT NULL DEFAULT 0,
       is_tax_inclusive boolean NOT NULL DEFAULT false,
+      version integer NOT NULL DEFAULT 1,
       code text,
       deleted_at timestamptz
     );
@@ -406,6 +413,24 @@ async function seedFullPg17Schema(pool: Pool) {
       amount numeric NOT NULL DEFAULT 0,
       is_tax_inclusive boolean NOT NULL DEFAULT false,
       created_at timestamptz NOT NULL DEFAULT now(),
+      deleted_at timestamptz
+    );
+
+    CREATE TABLE public.order_shipping_method_tax_line (
+      id text PRIMARY KEY,
+      shipping_method_id text NOT NULL,
+      rate numeric NOT NULL DEFAULT 0,
+      code text,
+      deleted_at timestamptz
+    );
+
+    CREATE TABLE public.order_shipping_method_adjustment (
+      id text PRIMARY KEY,
+      shipping_method_id text NOT NULL,
+      amount numeric NOT NULL DEFAULT 0,
+      is_tax_inclusive boolean NOT NULL DEFAULT false,
+      version integer NOT NULL DEFAULT 1,
+      code text,
       deleted_at timestamptz
     );
 
@@ -1223,13 +1248,31 @@ test('Step 3E isolated PG 17 + real Fastify 5 HTTP: all 31 Woo/CRM endpoints, fo
   assert.equal(xmlGet.status, 405)
   assert.equal(xmlGet.headers.get('allow'), 'POST')
 
-  const xmlHello = await fetch(`${baseUrl}/xmlrpc.php`, {
-    method: 'POST',
-    headers: { 'content-type': 'text/xml' },
-    body: '<?xml version="1.0"?><methodCall><methodName>demo.sayHello</methodName></methodCall>',
-  })
-  assert.equal(xmlHello.status, 200)
-  assert.match(await xmlHello.text(), /Hello!/)
+  const xmlHelloBody = '<?xml version="1.0"?><methodCall><methodName>demo.sayHello</methodName></methodCall>'
+  for (const xmlType of ['text/xml', 'application/xml']) {
+    const xmlOk = await fetch(`${baseUrl}/xmlrpc.php`, {
+      method: 'POST',
+      headers: { 'content-type': xmlType },
+      body: xmlHelloBody,
+    })
+    assert.equal(xmlOk.status, 200, `Expected 200 for ${xmlType}`)
+    assert.match(await xmlOk.text(), /Hello!/)
+  }
+
+  // P0-6: Valid XML payload with text/plain or application/json MUST NOT execute demo.sayHello
+  // or return 400 JSON — must return HTTP 200 text/xml with XML-RPC fault -32700 (Express parity)
+  for (const nonXmlType of ['text/plain', 'application/json']) {
+    const xmlReject = await fetch(`${baseUrl}/xmlrpc.php`, {
+      method: 'POST',
+      headers: { 'content-type': nonXmlType },
+      body: xmlHelloBody,
+    })
+    assert.equal(xmlReject.status, 200, `Expected HTTP 200 XML fault for ${nonXmlType}`)
+    assert.match(xmlReject.headers.get('content-type') || '', /text\/xml/i)
+    const xmlRejectText = await xmlReject.text()
+    assert.match(xmlRejectText, /-32700/)
+    assert.equal(xmlRejectText.includes('Hello!'), false, `${nonXmlType} must never execute XML-RPC method`)
+  }
 
   const xmlBlogs = await fetch(`${baseUrl}/xmlrpc.php`, {
     method: 'POST',
@@ -1239,14 +1282,44 @@ test('Step 3E isolated PG 17 + real Fastify 5 HTTP: all 31 Woo/CRM endpoints, fo
   assert.equal(xmlBlogs.status, 200)
   assert.match(await xmlBlogs.text(), /365D4U/)
 
-  // Non-XML payload on /xmlrpc.php returns XML-RPC fault -32700 (parity with Express)
-  const xmlPlain = await fetch(`${baseUrl}/xmlrpc.php`, {
+  // P0-5: PHP/qs bracket arrays, indexed arrays, mixed scalar+bracket, and >1000 param 413
+  const statusBracketForm = await fetch(`${baseUrl}/wp-json/cus365d/v1/get_order_status`, {
     method: 'POST',
-    headers: { 'content-type': 'text/plain' },
-    body: 'not xml',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: `order_ids[]=250010&order_ids[]=${pgInvNo}`,
   })
-  assert.equal(xmlPlain.status, 200)
-  assert.match(await xmlPlain.text(), /-32700/)
+  assert.equal(statusBracketForm.status, 200)
+  const statusBracketJson = await statusBracketForm.json() as any
+  assert.equal(statusBracketJson.data['250010'].status, 'pending')
+  assert.equal(statusBracketJson.data[pgInvNo].status, 'completed')
+
+  const statusIndexedGet = await fetch(
+    `${baseUrl}/wp-json/cus365d/v1/get_order_status?order_ids[0]=250010&order_ids[1]=${pgInvNo}`,
+  )
+  assert.equal(statusIndexedGet.status, 200)
+  const statusIndexedJson = await statusIndexedGet.json() as any
+  assert.equal(statusIndexedJson.data['250010'].exists, true)
+  assert.equal(statusIndexedJson.data[pgInvNo].exists, true)
+
+  const prodIndexed = await fetch(`${baseUrl}/wp-json/wc/v3/products?include[0]=7701&include[1]=7702`, {
+    headers: { authorization: basicAuth },
+  })
+  assert.equal(prodIndexed.status, 200)
+  assert.deepEqual(((await prodIndexed.json()) as any[]).map(p => p.id), [7701, 7702])
+
+  const prodMixed = await fetch(`${baseUrl}/wp-json/wc/v3/products?include=7701&include[]=7702`, {
+    headers: { authorization: basicAuth },
+  })
+  assert.equal(prodMixed.status, 200)
+  assert.deepEqual(((await prodMixed.json()) as any[]).map(p => p.id), [7701, 7702])
+
+  const tooManyParams = Array.from({ length: 1001 }, (_, i) => `k${i}=1`).join('&')
+  const status413 = await fetch(`${baseUrl}/wp-json/cus365d/v1/get_order_status`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: tooManyParams,
+  })
+  assert.equal(status413.status, 413)
 
   // 4) Pure-PG GET /wp-json/wc/v3/products (prices, sale_price, stock_quantity, variable variations)
   const prodRes = await fetch(`${baseUrl}/wp-json/wc/v3/products?include=7701,7702`, {
@@ -1708,4 +1781,263 @@ test('Step 3E zero-trigger PG 17 simulation: readiness preflight positive/negati
   await runInstallmentRecovery(poisonContainer)
   process.env.LEGACY_INVOICE_INSTALLMENT_RECOVERY_ENABLED = '0'
   await runInstallmentRecovery(poisonContainer)
+
+  // P1-2: lookbackHours validation rejects fractional/non-positive values
+  await assert.rejects(() => checkTriggerDropReadiness(pool, { lookbackHours: 0.5 }), RangeError)
+  await assert.rejects(() => checkTriggerDropReadiness(pool, { lookbackHours: 0 }), RangeError)
+  await assert.rejects(() => checkTriggerDropReadiness(pool, { lookbackHours: -2 }), RangeError)
+  let badCliExit = 0
+  try {
+    execFileSync('node', [
+      join(BACKEND_ROOT, 'scripts/check-step3e-trigger-drop-readiness.mjs'),
+      '--database-url',
+      cluster.url,
+      '--lookback-hours',
+      '0.5',
+    ], { stdio: 'pipe' })
+  } catch (err: any) {
+    badCliExit = err.status
+  }
+  assert.equal(badCliExit, 1)
+})
+
+test('Step 3E P0-1 & P0-2/P0-3/P0-4 regressions on isolated PG 17: outbox fault/tx isolation, SAVEPOINT protection, minimal audit schema, and exact Medusa 2.23.2 order totals math', async t => {
+  const cluster = startIsolatedPg17()
+  const pool = new Pool({ connectionString: cluster.url })
+  const prevEnv = { ...process.env }
+
+  t.after(async () => {
+    process.env = prevEnv
+    await closeSharedPools()
+    await pool.end()
+    cluster.stop()
+  })
+
+  await seedFullPg17Schema(pool)
+  process.env.DATABASE_URL = cluster.url
+  process.env.BUSINESS_ENVIRONMENT = TEST_ENV
+
+  // --- P0-1(a): Batch delivery continues when onSettled audit throws on item 1 ---
+  const key1 = 'invoice-mail:test:250501:customer:a'
+  const key2 = 'invoice-mail:test:250502:customer:b'
+  const makeMailRow = (id: string, key: string, num: string) => [
+    id,
+    key,
+    JSON.stringify({
+      environment: 'test',
+      channel: 'customer',
+      order_id: 'inv_' + num,
+      invoice_number: num,
+      recipient: 'buyer@example.com',
+      state: 'pending',
+      attempts: 0,
+      next_at: new Date(Date.now() - 60_000).toISOString(),
+      message_id: createHash('sha256').update(key).digest('hex'),
+      mail: { subject: 'Invoice ' + num, html: '<p>Pay</p>' },
+    }),
+  ]
+  await pool.query(
+    `INSERT INTO public.d4u_content_record(id, key, payload) VALUES ($1, $2, $3::jsonb), ($4, $5, $6::jsonb)`,
+    [...makeMailRow('im_p01_1', key1, '250501'), ...makeMailRow('im_p01_2', key2, '250502')],
+  )
+  let deliveredCount = 0
+  let auditCalls = 0
+  const batchFailures = await drainMailOutbox(pool, {
+    prefix: 'invoice-mail',
+    environment: 'test',
+    verify: async () => null,
+    deliver: async () => {
+      deliveredCount++
+      return { accepted: true }
+    },
+    onSettled: async () => {
+      auditCalls++
+      throw Object.assign(new Error('Simulated audit DB outage'), { code: '57P01' })
+    },
+  })
+  assert.equal(batchFailures, 0)
+  assert.equal(deliveredCount, 2, 'Audit error on item 1 must NOT abort item 2 delivery')
+  assert.equal(auditCalls, 2)
+  const { rows: mailStates } = await pool.query(
+    `SELECT id, payload->>'state' AS state FROM public.d4u_content_record WHERE id IN ('im_p01_1','im_p01_2') ORDER BY id`,
+  )
+  assert.deepEqual(mailStates, [
+    { id: 'im_p01_1', state: 'sent' },
+    { id: 'im_p01_2', state: 'sent' },
+  ])
+
+  // --- P0-1(b): SmtpUnknown (uncertain) commits state + d4u_notification_review EVEN IF onSettled throws ---
+  const paidKey = 'paid-notification:test:ord_p01_u:email'
+  await pool.query(
+    `INSERT INTO public.d4u_content_record(id, key, payload) VALUES ($1, $2, $3::jsonb)`,
+    [
+      'pn_p01_uncertain',
+      paidKey,
+      JSON.stringify({
+        environment: 'test',
+        channel: 'email',
+        order_id: 'ord_p01_u',
+        order_no: '250503',
+        email: 'ops@365d4u.com',
+        state: 'pending',
+        attempts: 0,
+        next_at: new Date(Date.now() - 60_000).toISOString(),
+        message_id: createHash('sha256').update(paidKey).digest('hex'),
+        email_body: { subject: 'Paid', html: '<p>Paid</p>' },
+      }),
+    ],
+  )
+  const uncertainFailures = await drainMailOutbox(pool, {
+    prefix: 'paid-notification',
+    environment: 'test',
+    recordId: 'pn_p01_uncertain',
+    verify: async () => null,
+    deliver: async () => {
+      throw new SmtpUnknown('SMTP_UNCONFIRMED', { code: 'ETIMEDOUT' })
+    },
+    onSettled: async () => {
+      throw Object.assign(new Error('Simulated audit failure after SmtpUnknown'), { code: '42703' })
+    },
+  })
+  assert.equal(uncertainFailures, 1)
+  const { rows: [uncertainRow] } = await pool.query(
+    `SELECT payload->>'state' AS state FROM public.d4u_content_record WHERE id = 'pn_p01_uncertain'`,
+  )
+  assert.equal(uncertainRow.state, 'uncertain', 'uncertain state must remain committed')
+  const { rows: reviewRows } = await pool.query(
+    `SELECT job, source_id, reason FROM public.d4u_notification_review WHERE source_id = 'pn_p01_uncertain'`,
+  )
+  assert.equal(reviewRows.length, 1, 'reviewNotification row must remain committed and not rolled back')
+
+  // --- P0-1(c): SAVEPOINT protects outer transaction from 25P02 when audit insert fails ---
+  await pool.query(`
+    CREATE OR REPLACE FUNCTION d4u_test_boom_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      IF NEW.invoice_number = '999888' THEN RAISE EXCEPTION 'injected audit fault'; END IF;
+      RETURN NEW;
+    END $$;
+    CREATE TRIGGER d4u_test_boom_audit BEFORE INSERT ON public.d4u_invoice_audit
+      FOR EACH ROW EXECUTE FUNCTION d4u_test_boom_audit();
+  `)
+  const txClient = await pool.connect()
+  try {
+    await txClient.query('BEGIN')
+    const ok = await recordInvoiceAuditBestEffort(
+      txClient,
+      { invoiceId: 'inv_sp', invoiceNumber: '999888', source: 'invoice_email', operation: 'ENQUEUED' },
+      { inTransaction: true, label: 'savepoint-test' },
+    )
+    assert.equal(ok, false)
+    const alive = await txClient.query('SELECT 1 AS alive')
+    assert.equal(alive.rows[0].alive, 1, 'Outer transaction must stay healthy (no 25P02 aborted state)')
+    await txClient.query('COMMIT')
+  } finally {
+    txClient.release()
+    await pool.query(`DROP TRIGGER IF EXISTS d4u_test_boom_audit ON public.d4u_invoice_audit; DROP FUNCTION IF EXISTS d4u_test_boom_audit();`)
+  }
+
+  // --- P0-1(d): recordInvoiceAudit adapts cleanly to minimal d4u_invoice_audit (no actor, no before_value, no event_key index) ---
+  await pool.query(`DROP TABLE public.d4u_invoice_audit; CREATE TABLE public.d4u_invoice_audit(invoice_number text, source text, operation text, after_value jsonb, event_key text);`)
+  assert.equal(
+    await recordInvoiceAudit(pool, {
+      invoiceId: 'inv_min',
+      invoiceNumber: '250599',
+      source: 'invoice_email',
+      operation: 'SENT',
+      actor: 'invoice_email',
+      afterValue: { state: 'sent' },
+      eventKey: 'min-key-1',
+    }),
+    true,
+  )
+  assert.equal(
+    await recordInvoiceAudit(pool, {
+      invoiceId: 'inv_min',
+      invoiceNumber: '250599',
+      source: 'invoice_email',
+      operation: 'SENT',
+      actor: 'invoice_email',
+      afterValue: { state: 'sent' },
+      eventKey: 'min-key-1',
+    }),
+    false,
+    'Duplicate eventKey must still deduplicate when partial unique index is absent',
+  )
+
+  // --- P0-2 / P0-3 / P0-4: All 5 exact Medusa 2.23.2 totals comparison cases (zero summary override!) ---
+  // Case 1 (P0-2): Version 2 order; v1 discount 10 + v2 discount 10 -> only v2 discount 10 counts -> total 90, discount 10
+  await pool.query(`
+    INSERT INTO public."order"(id, display_id, version, status, currency_code) VALUES ('ord_t_v2', 250601, 2, 'pending', 'usd');
+    INSERT INTO public.order_line_item(id, title, unit_price, is_tax_inclusive) VALUES ('li_t_v2', 'Item V2', 100, false);
+    INSERT INTO public.order_item(id, order_id, item_id, quantity, unit_price, version) VALUES ('oi_t_v2', 'ord_t_v2', 'li_t_v2', 1, 100, 2);
+    INSERT INTO public.order_line_item_adjustment(id, item_id, amount, is_tax_inclusive, version) VALUES
+      ('adj_v1', 'li_t_v2', 10, false, 1),
+      ('adj_v2', 'li_t_v2', 10, false, 2);
+  `)
+  const snap1 = (await loadLegacyInvoiceOrderSnapshotPg(pool, 'ord_t_v2'))!
+  assert.equal(snap1.items[0].total, 90)
+  assert.equal(snap1.discount_total, 10)
+  assert.equal(snap1.total, 90)
+
+  // Case 2 (P0-3a): Price 100, tax 10%, pre-tax discount 10 -> total 99, tax 9, discount_total 11
+  await pool.query(`
+    INSERT INTO public."order"(id, display_id, version, status, currency_code) VALUES ('ord_t_pre', 250602, 1, 'pending', 'usd');
+    INSERT INTO public.order_line_item(id, title, unit_price, is_tax_inclusive) VALUES ('li_t_pre', 'Item PreTax', 100, false);
+    INSERT INTO public.order_item(id, order_id, item_id, quantity, unit_price, version) VALUES ('oi_t_pre', 'ord_t_pre', 'li_t_pre', 1, 100, 1);
+    INSERT INTO public.order_line_item_tax_line(id, item_id, rate) VALUES ('tl_t_pre', 'li_t_pre', 10);
+    INSERT INTO public.order_line_item_adjustment(id, item_id, amount, is_tax_inclusive, version) VALUES ('adj_t_pre', 'li_t_pre', 10, false, 1);
+  `)
+  const snap2 = (await loadLegacyInvoiceOrderSnapshotPg(pool, 'ord_t_pre'))!
+  assert.equal(snap2.items[0].total, 99)
+  assert.equal(snap2.items[0].tax_total, 9)
+  assert.equal(snap2.tax_total, 9)
+  assert.equal(snap2.discount_total, 11)
+  assert.equal(snap2.total, 99)
+
+  // Case 3 (P0-3b): Price 100, tax 10%, tax-inclusive discount 11 -> total 99, tax 9, discount_total 11
+  await pool.query(`
+    INSERT INTO public."order"(id, display_id, version, status, currency_code) VALUES ('ord_t_inc', 250603, 1, 'pending', 'usd');
+    INSERT INTO public.order_line_item(id, title, unit_price, is_tax_inclusive) VALUES ('li_t_inc', 'Item IncDisc', 100, false);
+    INSERT INTO public.order_item(id, order_id, item_id, quantity, unit_price, version) VALUES ('oi_t_inc', 'ord_t_inc', 'li_t_inc', 1, 100, 1);
+    INSERT INTO public.order_line_item_tax_line(id, item_id, rate) VALUES ('tl_t_inc', 'li_t_inc', 10);
+    INSERT INTO public.order_line_item_adjustment(id, item_id, amount, is_tax_inclusive, version) VALUES ('adj_t_inc', 'li_t_inc', 11, true, 1);
+  `)
+  const snap3 = (await loadLegacyInvoiceOrderSnapshotPg(pool, 'ord_t_inc'))!
+  assert.equal(snap3.items[0].total, 99)
+  assert.equal(snap3.items[0].tax_total, 9)
+  assert.equal(snap3.tax_total, 9)
+  assert.equal(snap3.discount_total, 11)
+  assert.equal(snap3.total, 99)
+
+  // Case 4 (P0-3c): Price 100, qty 2, return_received_quantity = 1, tax 10% -> total 110, tax 10
+  await pool.query(`
+    INSERT INTO public."order"(id, display_id, version, status, currency_code) VALUES ('ord_t_ret', 250604, 1, 'pending', 'usd');
+    INSERT INTO public.order_line_item(id, title, unit_price, is_tax_inclusive) VALUES ('li_t_ret', 'Item Returned', 100, false);
+    INSERT INTO public.order_item(id, order_id, item_id, quantity, return_received_quantity, unit_price, version)
+      VALUES ('oi_t_ret', 'ord_t_ret', 'li_t_ret', 2, 1, 100, 1);
+    INSERT INTO public.order_line_item_tax_line(id, item_id, rate) VALUES ('tl_t_ret', 'li_t_ret', 10);
+  `)
+  const snap4 = (await loadLegacyInvoiceOrderSnapshotPg(pool, 'ord_t_ret'))!
+  assert.equal(snap4.items[0].total, 110)
+  assert.equal(snap4.items[0].tax_total, 10)
+  assert.equal(snap4.tax_total, 10)
+  assert.equal(snap4.total, 110)
+
+  // Case 5 (P0-4): Shipping 10, shipping discount 2 (v1 & v2; order is v2), shipping tax 10% -> shipping_total 8.80, tax_total 0.80, discount_total 2.20
+  await pool.query(`
+    INSERT INTO public."order"(id, display_id, version, status, currency_code) VALUES ('ord_t_ship', 250605, 2, 'pending', 'usd');
+    INSERT INTO public.order_shipping_method(id, name, amount, is_tax_inclusive) VALUES ('sm_t_1', 'Express', 10, false);
+    INSERT INTO public.order_shipping(id, order_id, shipping_method_id, version) VALUES ('osh_t_1', 'ord_t_ship', 'sm_t_1', 2);
+    INSERT INTO public.order_shipping_method_tax_line(id, shipping_method_id, rate) VALUES ('smtl_t_1', 'sm_t_1', 10);
+    INSERT INTO public.order_shipping_method_adjustment(id, shipping_method_id, amount, is_tax_inclusive, version) VALUES
+      ('smadj_v1', 'sm_t_1', 5, false, 1),
+      ('smadj_v2', 'sm_t_1', 2, false, 2);
+  `)
+  const snap5 = (await loadLegacyInvoiceOrderSnapshotPg(pool, 'ord_t_ship'))!
+  assert.equal(snap5.shipping_total, 8.8)
+  assert.equal(snap5.tax_total, 0.8)
+  assert.equal(snap5.discount_total, 2.2)
+  assert.equal(snap5.total, 8.8)
+  assert.equal(snap5.shipping_methods[0].tax_lines.length, 1)
+  assert.equal(snap5.shipping_methods[0].adjustments.length, 1)
 })

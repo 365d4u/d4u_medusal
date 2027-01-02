@@ -29,7 +29,7 @@ import { CUSTOMER_EMAIL_PROVIDERS, customerEmailCutoff, customerPaidEmailEligibl
 import { reconcileSelfServe, verifySelfServe } from './self-serve-paid'
 import { validInvoiceEmail } from './invoice-note'
 import { loadPaidOrder } from './paid-order-reader'
-import { findD4uInvoiceById, hasD4uInvoiceTable, isD4uInvoiceId, recordInvoiceAudit } from './invoice-pg'
+import { findD4uInvoiceById, hasD4uInvoiceTable, isD4uInvoiceId, recordInvoiceAuditBestEffort } from './invoice-pg'
 import { hasUnifiedPayments } from '../modules/payment-shared/target'
 
 export { chinaTime, notificationKey, notificationTargets, paidEmail } from './payment-notification-outbox'
@@ -159,7 +159,7 @@ export async function enqueuePaidOrder(scope: any, orderId: string, pool?: Pool)
     lastError: string | null = null,
   ) => {
     if (!isInvoiceOrder) return
-    await recordInvoiceAudit(client, {
+    await recordInvoiceAuditBestEffort(client, {
       invoiceId: String(order.id),
       invoiceNumber: String(payload.order_no),
       source: 'payment_notification',
@@ -178,16 +178,14 @@ export async function enqueuePaidOrder(scope: any, orderId: string, pool?: Pool)
         last_error: lastError,
       },
       eventKey: `paid-notify-audit:${key}:${state}`,
-    })
+    }, { label: 'paid-notification:enqueued' })
   }
   const saveInternal=async(client:Connection)=>{
     await saveInternalNotification(client,targets,order.id,{channel:'email',order_no:payload.order_no,payload,email_body:email,
       ...(installmentProvider(payment.provider_id) && {session_id:fact?.source_session??payment.payment_session_id??payment.data?.binding?.session_id})})
-    await auditPaidNotification(client,notificationKey(targets.environment!,order.id,'email'),'email','pending')
     await saveInternalNotification(client,targets,order.id,{channel:'queue',order_no:payload.order_no,
       payload:{...payload,crm_payment_evidence:evidence,
         website_order:evidence ? checkoutProducts(order,frozen?.target_type) : undefined}})
-    await auditPaidNotification(client,notificationKey(targets.environment!,order.id,'queue'),'queue','pending')
   }
   // Render before acquiring a transaction client. Templates use the same pool.
   const queued=graphilePaid()
@@ -203,13 +201,15 @@ export async function enqueuePaidOrder(scope: any, orderId: string, pool?: Pool)
   if (queued) {
     await websiteTransaction(conn,async tx=>{
       await saveInternal(tx)
-      if (envelope) {
-        await savePaidRecord(tx,customerKey,envelope)
-        await auditPaidNotification(tx,customerKey,'customer_email',String(envelope.state),envelope.last_error ?? null)
-      }
+      if (envelope) await savePaidRecord(tx,customerKey,envelope)
     })
   } else if (envelope) {
     await savePaidRecord(conn,customerKey,envelope)
+  }
+  // Best-effort sidecar audit runs strictly outside delivery transactions.
+  await auditPaidNotification(conn,notificationKey(targets.environment!,order.id,'email'),'email','pending')
+  await auditPaidNotification(conn,notificationKey(targets.environment!,order.id,'queue'),'queue','pending')
+  if (envelope) {
     await auditPaidNotification(conn,customerKey,'customer_email',String(envelope.state),envelope.last_error ?? null)
   }
 }
@@ -262,44 +262,49 @@ async function processPaidNotifications(pool:Pool,loadOrder:(id:string)=>Promise
     deliver:transmitNotification,
     onSettled:async(tx,{key,payload,patch,attempts})=>{
       if (!payload.order_id || !payload.order_no) return
-      let belongsToInvoice = isD4uInvoiceId(payload.order_id)
-      if (!belongsToInvoice) {
-        const { rows } = await tx.query(
-          `SELECT 1 FROM d4u_content_record
-            WHERE key = $1 AND payload->>'order_id' = $2 AND deleted_at IS NULL
-            LIMIT 1`,
-          ['invoice:' + String(payload.order_no), String(payload.order_id)],
-        )
-        belongsToInvoice = rows.length > 0
+      try {
+        let belongsToInvoice = isD4uInvoiceId(payload.order_id)
+        if (!belongsToInvoice) {
+          const { rows } = await tx.query(
+            `SELECT 1 FROM d4u_content_record
+              WHERE key = $1 AND payload->>'order_id' = $2 AND deleted_at IS NULL
+              LIMIT 1`,
+            ['invoice:' + String(payload.order_no), String(payload.order_id)],
+          )
+          belongsToInvoice = rows.length > 0
+        }
+        if (!belongsToInvoice) return
+        const state = String(patch.state ?? 'unknown')
+        await recordInvoiceAuditBestEffort(tx, {
+          invoiceId: String(payload.order_id),
+          invoiceNumber: String(payload.order_no),
+          source: 'payment_notification',
+          operation: state.toUpperCase(),
+          actor: 'payment_notification',
+          beforeValue: {
+            invoice_id: String(payload.order_id),
+            order_id: String(payload.order_id),
+            order_no: String(payload.order_no),
+            channel: payload.channel ?? null,
+            state: 'sending',
+          },
+          afterValue: {
+            invoice_id: String(payload.order_id),
+            order_id: String(payload.order_id),
+            order_no: String(payload.order_no),
+            channel: payload.channel ?? null,
+            queue: payload.channel === 'queue' ? (payload.queue ?? null) : null,
+            state,
+            attempts,
+            sent_at: patch.sent_at ?? null,
+            last_error: patch.last_error ?? null,
+          },
+          eventKey: `paid-notify-audit:${key}:${state}:a${attempts}`,
+        }, { label: 'paid-notification:settled' })
+      } catch (error) {
+        const code = (error as { code?: string })?.code ?? 'error'
+        console.warn(`[paid-notifications] Best-effort audit skipped: ${code}`)
       }
-      if (!belongsToInvoice) return
-      const state = String(patch.state ?? 'unknown')
-      await recordInvoiceAudit(tx, {
-        invoiceId: String(payload.order_id),
-        invoiceNumber: String(payload.order_no),
-        source: 'payment_notification',
-        operation: state.toUpperCase(),
-        actor: 'payment_notification',
-        beforeValue: {
-          invoice_id: String(payload.order_id),
-          order_id: String(payload.order_id),
-          order_no: String(payload.order_no),
-          channel: payload.channel ?? null,
-          state: 'sending',
-        },
-        afterValue: {
-          invoice_id: String(payload.order_id),
-          order_id: String(payload.order_id),
-          order_no: String(payload.order_no),
-          channel: payload.channel ?? null,
-          queue: payload.channel === 'queue' ? (payload.queue ?? null) : null,
-          state,
-          attempts,
-          sent_at: patch.sent_at ?? null,
-          last_error: patch.last_error ?? null,
-        },
-        eventKey: `paid-notify-audit:${key}:${state}:a${attempts}`,
-      })
     },
     verify:async p=>{
       if(p.channel===retryChannel) return prepareCustomerRetry(pool,p)

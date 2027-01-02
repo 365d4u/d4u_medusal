@@ -60,10 +60,18 @@ export async function checkTriggerDropReadiness(
   options: TriggerDropReadinessOptions = {},
 ): Promise<TriggerDropReadinessReport> {
   const now = options.now ?? new Date()
-  const lookbackHours =
-    typeof options.lookbackHours === 'number' && Number.isFinite(options.lookbackHours) && options.lookbackHours > 0
-      ? Math.min(24 * 30, Math.floor(options.lookbackHours))
-      : 48
+  let lookbackHours = 48
+  if (options.lookbackHours !== undefined) {
+    if (
+      typeof options.lookbackHours !== 'number' ||
+      !Number.isInteger(options.lookbackHours) ||
+      options.lookbackHours < 1 ||
+      options.lookbackHours > 24 * 30
+    ) {
+      throw new RangeError('lookbackHours must be a positive integer between 1 and 720.')
+    }
+    lookbackHours = options.lookbackHours
+  }
   const cutoffIso = new Date(now.getTime() - lookbackHours * 3600_000).toISOString()
 
   // 1. Core audit & d4u_invoice schema objects

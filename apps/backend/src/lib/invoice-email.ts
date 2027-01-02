@@ -12,7 +12,7 @@ import { buildInvoiceEmailTemplate, invoiceCopyEmail, invoiceEmailText } from '.
 import { mailEscape as esc } from './mail-escape'
 import { validInvoiceEmail } from './invoice-note'
 import { loadInvoiceEmailView } from './paid-order-reader'
-import { findD4uInvoiceById, hasD4uInvoiceTable, isD4uInvoiceId, recordInvoiceAudit } from './invoice-pg'
+import { findD4uInvoiceById, hasD4uInvoiceTable, isD4uInvoiceId, recordInvoiceAuditBestEffort } from './invoice-pg'
 import { parseUnifiedInvoiceDisplayId } from '../shared/contracts'
 const db=()=>database(process.env.DATABASE_URL!)
 export function invoiceEmailSettings(env:NodeJS.ProcessEnv=process.env){
@@ -57,7 +57,7 @@ export async function enqueueInvoiceEmail(record:any,invoice:any,resendKey?:stri
  const envelopes:Array<{values:string[];channel:string;key:string}>=[]
  const worker=graphileInvoice()
  const transactional=Boolean(worker || options?.tx || options?.beforeTx || options?.onTx)
- const auditEnqueued=(client:Pool|PoolClient,channel:string,key:string)=>recordInvoiceAudit(client,{
+ const auditEnqueued=(client:Pool|PoolClient,channel:string,key:string,inTransaction:boolean)=>recordInvoiceAuditBestEffort(client,{
   invoiceId:String(record.order_id),
   invoiceNumber:String(record.display_id),
   source:'invoice_email',
@@ -75,7 +75,7 @@ export async function enqueueInvoiceEmail(record:any,invoice:any,resendKey?:stri
    last_error:null,
   },
   eventKey:`invoice-mail-audit:${key}:enqueued`,
- })
+ },{inTransaction,label:'invoice-email:enqueued'})
  for(const channel of ['customer','admin_copy']){
   const target=channel==='customer'?recipient:settings.copy_to,key=keyFor(channel)
   const payload={environment:settings.environment,order_email:String(invoice.email||'').trim().toLowerCase(),contact_version:Number(record.contact_version||0),order_id:record.order_id,invoice_number:String(record.display_id),channel,recipient:target,customer_recipient:recipient,depends_on:channel==='admin_copy'?customerKey:null,state:'pending',attempts:0,next_at:new Date().toISOString(),message_id:createHash('sha256').update(key).digest('hex'),mail:channel==='customer'?mail:invoiceCopyEmail(record.display_id,recipient,Number(invoice.amount).toFixed(2),mail)}
@@ -84,18 +84,23 @@ export async function enqueueInvoiceEmail(record:any,invoice:any,resendKey?:stri
   if(transactional) envelopes.push({values,channel,key})
   else {
    await saveEnvelope(db(),values)
-   await auditEnqueued(db(),channel,key)
+   await auditEnqueued(db(),channel,key,false)
   }
  }
- if(transactional) await websiteTransaction(options?.tx ?? db(),async tx=>{
-  if(options?.beforeTx) await options.beforeTx(tx)
-  for(const item of envelopes){
-   const {rows:[row]}=await saveEnvelope(tx,item.values)
-   await auditEnqueued(tx,item.channel,item.key)
-   if(worker) await queueInvoiceRecord(tx,row.id)
+ if(transactional) {
+  await websiteTransaction(options?.tx ?? db(),async tx=>{
+   if(options?.beforeTx) await options.beforeTx(tx)
+   for(const item of envelopes){
+    const {rows:[row]}=await saveEnvelope(tx,item.values)
+    if(options?.tx) await auditEnqueued(tx,item.channel,item.key,true)
+    if(worker) await queueInvoiceRecord(tx,row.id)
+   }
+   if(options?.onTx) await options.onTx(tx)
+  })
+  if(!options?.tx) {
+   for(const item of envelopes) await auditEnqueued(db(),item.channel,item.key,false)
   }
-  if(options?.onTx) await options.onTx(tx)
- })
+ }
  return true
 }
 function saveEnvelope(client:Pool|PoolClient,values:string[]){
@@ -131,7 +136,7 @@ async function processInvoiceMail(pool:Pool,deliver:(p:any)=>Promise<unknown>,on
     onSettled:async(tx,{key,payload,patch,attempts})=>{
       if(!payload.order_id || !payload.invoice_number) return
       const state=String(patch.state ?? 'unknown')
-      await recordInvoiceAudit(tx,{
+      await recordInvoiceAuditBestEffort(tx,{
         invoiceId:String(payload.order_id),
         invoiceNumber:String(payload.invoice_number),
         source:'invoice_email',
@@ -154,7 +159,7 @@ async function processInvoiceMail(pool:Pool,deliver:(p:any)=>Promise<unknown>,on
           last_error:patch.last_error ?? null,
         },
         eventKey:`invoice-mail-audit:${key}:${state}:a${attempts}`,
-      })
+      },{label:'invoice-email:settled'})
     },
     verify:async p=>{
       if (isD4uInvoiceId(p.order_id)) {
