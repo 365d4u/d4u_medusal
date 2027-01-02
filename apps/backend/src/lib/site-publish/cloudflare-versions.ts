@@ -8,6 +8,7 @@ const mime: Record<string,string> = {
   jpg: 'image/jpeg', avif: 'image/avif', gif: 'image/gif', ico: 'image/x-icon', txt: 'text/plain',
   woff: 'font/woff', woff2: 'font/woff2', ttf: 'font/ttf', xml: 'application/xml', mp4: 'video/mp4',
 }
+export class DeploymentRejected extends SiteUnavailable {}
 const failure = () => new SiteUnavailable('Cloudflare Workers API failed')
 function identifier(value: string) {
   if (typeof value !== 'string' || !/^[\w-]{1,128}$/.test(value)) throw failure()
@@ -16,7 +17,7 @@ function identifier(value: string) {
 
 export function cloudflareVersions(env = process.env, request = fetch) {
   const { CF_ACCOUNT_ID: account, CF_SITE_API_TOKEN: token, CF_SITE_WORKER_NAME: worker } = env
-  if (!account || !token?.trim() || !worker || !/^[a-z0-9-]+$/.test(worker) || !/^[\w-]+$/.test(account))
+  if (!account || !token?.trim() || worker !== 'd4u-site' || !/^[\w-]+$/.test(account))
     throw new SiteUnavailable('Configure CF_SITE_API_TOKEN, CF_ACCOUNT_ID and CF_SITE_WORKER_NAME')
   const base = 'https://api.cloudflare.com/client/v4/accounts/' + account + '/workers'
   const script = '/scripts/' + worker
@@ -28,25 +29,41 @@ export function cloudflareVersions(env = process.env, request = fetch) {
         headers: { Authorization: 'Bearer ' + bearer, ...(body && !form && { 'Content-Type': 'application/json' }) },
         body: form ? body : JSON.stringify(body),
       })
+      if (path === script + '/deployments' && body && response.status >= 400 && response.status < 500 && response.status !== 408)
+        throw new DeploymentRejected('Cloudflare rejected the deployment')
       if (!response.ok) throw failure()
       const data = await response.json() as { success: boolean, result: T }
       if (!data.success || !data.result) throw failure()
       return data.result
-    } catch { throw failure() }
+    } catch (error) {
+      if (error instanceof DeploymentRejected) throw error
+      throw failure()
+    }
   }
 
   return {
-    async deployVersion(versionId: string) {
+    async currentDeployment() {
+      type Deployment = { id: string, annotations?: Record<string,string>, versions: { version_id: string, percentage: number }[] }
+      const { deployments } = await api<{ deployments: Deployment[] }>(script + '/deployments')
+      const active = deployments[0]
+      if (!active || active.versions.length !== 1 || active.versions[0].percentage !== 100) throw failure()
+      return { id: identifier(active.id), version: identifier(active.versions[0].version_id),
+        marker: active.annotations?.['workers/message'] }
+    },
+    async deployVersion(versionId: string, marker: string) {
       const deployment = await api<{id: string}>(script + '/deployments', {
+        annotations: { 'workers/message': marker },
         strategy: 'percentage', versions: [{ version_id: identifier(versionId), percentage: 100 }],
       })
       return identifier(deployment.id)
     },
-    async uploadPreviewVersion(files: Files) {
+    async uploadPreviewVersion(files: Files, modules: Files) {
+      if (!modules.has('index.js')) throw new SiteUnavailable('Missing SSR Worker module')
       if (!files.size) throw new SiteUnavailable('Empty Astro output')
       const assets = new Map<string, { data: Buffer, type: string }>()
       const manifest: Record<string, { hash: string, size: number }> = {}
       for (const [file, data] of files) {
+        if (file === '_routes.json' || file === '_worker.js' || file.startsWith('_worker.js/')) throw failure()
         const ext = extname(file).slice(1).toLowerCase()
         const hash = sha256(Buffer.concat([data, Buffer.from('.' + ext)])).slice(0, 32)
         manifest['/' + file] = { hash, size: data.length }
@@ -67,14 +84,21 @@ export function cloudflareVersions(env = process.env, request = fetch) {
         completion = (await api<{jwt?: string}>('/assets/upload?base64=true', bucket, jwt)).jwt
       }
       if (!completion) throw failure()
-      // Assets-only Worker, matching apps/lp/wrangler.jsonc. Never PUT the live script.
       const form = new FormData()
-      form.append('metadata', JSON.stringify({ compatibility_date: '2026-01-01',
-        assets: { jwt: completion, config: { html_handling: 'auto-trailing-slash', not_found_handling: '404-page' } } }))
+      form.append('metadata', JSON.stringify({
+        main_module: 'index.js', compatibility_date: '2026-01-01', compatibility_flags: ['nodejs_compat'],
+        bindings: [{ name: 'ASSETS', type: 'assets' }], assets: { jwt: completion },
+      }))
+      for (const [path, bytes] of modules) {
+        if (!/^[\w@./-]+\.(?:m?js|wasm)$/.test(path) || path.split('/').some(p => !p || p.startsWith('.')))
+          throw new SiteUnavailable('Unsupported Worker module')
+        const type = path.endsWith('.wasm') ? 'application/wasm' : 'application/javascript+module'
+        form.append(path, new Blob([new Uint8Array(bytes)], { type }), path)
+      }
       const version = await api<{id: string}>(script + '/versions', form)
       const id = identifier(version.id)
       return { cf_version_id: id,
-        preview_url: 'https://' + id.slice(0, 8) + '-' + worker + '.' + subdomain + '.workers.dev/lp/?__no_track=1' }
+        preview_url: 'https://' + id.slice(0, 8) + '-' + worker + '.' + subdomain + '.workers.dev/?__no_track=1' }
     },
   }
 }

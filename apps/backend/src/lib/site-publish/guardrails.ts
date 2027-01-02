@@ -75,27 +75,49 @@ export function unpackArchive(input: Buffer): Files {
   invalid('Missing tar trailer')
 }
 
-const protectedPaths = ['src/kit/**', 'src/styles/tokens*', 'astro.config.*', 'wrangler.*', 'package.json',
-  'package-lock.json', '**/.env*', '**/node_modules/**', '**/_headers', '**/_redirects', '**/_worker.js']
-const anchorPattern = /(?:data-track-id\s*=\s*\{?|"(?:trackId|data-track-id)"\s*:)\s*["']([^"']+)["']/gi
-const sensitive = /(?:javascript:|data:text\/html|(?:^|[/"'=])(?:checkout|payit|wp-json|payments?|cart\/checkout|api\/(?:store\/)?(?:orders|carts|payments?))(?=[/?#\s"']|$))/im
+// A database override can narrow the trusted M3 policy, never expand it.
+export const sitePolicy = {
+  editable_paths: ['src/pages/index.astro', 'src/sections/home/**', 'src/content/pages/*.json', 'src/blocks/**',
+    'src/styles/custom.css', 'public/_site/images/**'],
+  protected_paths: ['src/kit/**', 'src/styles/tokens.css', 'src/pages/lp/**', 'src/pages/404.astro',
+    'public/_site/fonts/**', 'astro.config.mjs', 'wrangler.jsonc', 'package.json', 'package-lock.json',
+    'tsconfig.json', 'site-manifest.json', 'scripts/site-guardrails.mjs'],
+  forbidden_routes: ['/checkout', '/pay', '/payit', '/cart', '/account', '/track', '/sms-consent'],
+}
 
-// Only data is overlaid into the trusted Astro project, even if a path policy is widened.
-export function editableData(path: string) {
-  return /^src\/content\/pages\/[a-z0-9]+(?:-[a-z0-9]+)*\.json$/.test(path) ||
-    /^public\/images\/(?:[\w-]+\/)*[\w-][\w.-]*\.(?:avif|png|jpe?g|webp|gif)$/.test(path)
+export function siteManifest(files: Files) {
+  const manifest = JSON.parse(files.get('site-manifest.json')?.toString() ?? '{}')
+  if (manifest.site_id !== 'd4u-site' || manifest.worker_name !== 'd4u-site' ||
+      typeof manifest.guardrail_version !== 'string' || !manifest.guardrail_version.trim() ||
+      Object.entries(sitePolicy).some(([k,v]) => JSON.stringify(manifest[k]) !== JSON.stringify(v)))
+    throw new Error('Unsupported site manifest')
+  return { ...sitePolicy, guardrail_version: String(manifest.guardrail_version) }
+}
+
+const protectedPaths = [...sitePolicy.protected_paths, 'src/styles/tokens*', 'astro.config.*', 'wrangler.*',
+  '**/.env*', '**/node_modules/**', '**/_headers', '**/_redirects', '**/_worker.js']
+const anchorPattern = /(?:data-track-id\s*=\s*\{?|"(?:trackId|data-track-id)"\s*:)\s*["']([^"']+)["']/gi
+const sensitive = /(?:javascript:|data:text\/html|(?:^|[/"'=])(?:wp-json|payments?|api\/(?:store\/)?(?:orders|carts|payments?))(?=[/?#\s"']|$))/im
+const forbidden = new RegExp('(?:' + sitePolicy.forbidden_routes.join('|') + ')(?=[/?#\\s"\'\x60)]|$)', 'i')
+
+export function editableSource(path: string) {
+  return !path.split('/').some(p => !p || p.startsWith('.') || p === 'node_modules' || p.includes('\\')) &&
+    sitePolicy.editable_paths.some(pattern => matchesGlob(path, pattern)) &&
+    !protectedPaths.some(pattern => matchesGlob(path, pattern))
 }
 
 export function checkGuardrails(base: Files, next: Files, editable: string[], protectedExtra: string[]) {
   const files: SiteDiffSummary['files'] = []
   const violations: SiteGuardrailViolation[] = []
-  const blocked = [...protectedPaths, ...protectedExtra]
   for (const file of new Set([...base.keys(), ...next.keys()])) {
     const before = base.get(file), after = next.get(file)
     if (before && after && sha256(before) === sha256(after)) continue
     files.push({ path: file, change: !before ? 'added' : !after ? 'deleted' : 'modified' })
-    if (!editableData(file) || blocked.some(p => matchesGlob(file, p)) || !editable.some(p => matchesGlob(file, p)))
+    if (!editableSource(file) || protectedExtra.some(p => matchesGlob(file, p)) || !editable.some(p => matchesGlob(file, p)))
       violations.push({ file, rule_code: 'PROTECTED_PATH_MODIFIED', message: 'Restore this file from the base snapshot' })
+    if (after && file.startsWith('src/pages/') && file.slice(10).replace(/\.[^.]+$/, '').split('/')
+      .some(p => sitePolicy.forbidden_routes.includes('/' + p.replace(/[\[\].]/g, '').toLowerCase())))
+      violations.push({ file, rule_code: 'FORBIDDEN_SENSITIVE_ROUTE', message: 'Transaction route is forbidden' })
     if (/\.(?:avif|png|jpe?g|webp|gif)$/i.test(file)) continue
     const source = after?.toString('utf8') ?? ''
     let content = source
@@ -109,6 +131,8 @@ export function checkGuardrails(base: Files, next: Files, editable: string[], pr
         ...(index >= 0 && { line: source.slice(0, index).split('\n').length }) })
     }
     const links = content.replace(/%([a-f0-9]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+    if (forbidden.test(links))
+      violations.push({ file, rule_code: 'FORBIDDEN_SENSITIVE_ROUTE', message: 'Remove sensitive route links' })
     if (sensitive.test(links) || sensitive.test(content))
       violations.push({ file, rule_code: 'BROKEN_INTERNAL_LINK', message: 'Remove unsafe or transaction links' })
     const remaining = new Map<string, number>()

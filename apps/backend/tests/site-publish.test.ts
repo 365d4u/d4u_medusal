@@ -7,18 +7,18 @@ import { gzipSync } from 'node:zlib'
 import Fastify from 'fastify'
 import { S3Client } from '@aws-sdk/client-s3'
 import { Pool } from 'pg'
-import { bootstrapSite } from '../scripts/site-bootstrap'
+import { bootstrapSite, templateArchive } from '../scripts/site-bootstrap'
 import { getMigrationStatus, runMigrations, assertMigrationsCurrent } from '../src/shared/db-migrate'
-import { buildAstro, BuildFailure } from '../src/lib/site-publish/builder'
+import { buildAstro, BuildFailure, templateDir } from '../src/lib/site-publish/builder'
 import { cloudflareVersions } from '../src/lib/site-publish/cloudflare-versions'
-import { checkGuardrails, GuardrailError, sha256, unpackArchive } from '../src/lib/site-publish/guardrails'
+import { checkGuardrails, GuardrailError, sha256, sitePolicy, unpackArchive } from '../src/lib/site-publish/guardrails'
 import { privateArchives, SiteUnavailable } from '../src/lib/site-publish/storage'
 import { registerSitePublishRoutes } from '../src/server/admin/site-publish'
 import { createRouteMatcher, SITE_PUBLISH_ROUTES } from '../src/server/core/routes-manifest'
 import { buildSitePreview } from '../src/worker/tasks/site-build-preview'
 import * as site from '../src/shared/contracts/site-publish'
 
-function archive(entries: [string, string, string?][]) {
+function archive(entries: [string, string | Buffer, string?][]) {
   const blocks: Buffer[] = []
   for (const [name, content, type = '0'] of entries) {
     const body = Buffer.from(content)
@@ -34,8 +34,12 @@ function archive(entries: [string, string, string?][]) {
   return gzipSync(Buffer.concat([...blocks, Buffer.alloc(1024)]))
 }
 const page = 'src/content/pages/first.json'
-const base = archive([[page, '{"title":"a"}']])
-const next = archive([[page, '{"title":"b"}']])
+const fixed: [string,string][] = [
+  ['site-manifest.json', JSON.stringify({ ...sitePolicy, guardrail_version: '1.0.0', site_id: 'd4u-site', worker_name: 'd4u-site' })],
+  ['scripts/site-guardrails.mjs', '// trusted'], ['src/pages/index.astro', '<SiteBaseLayout />'],
+]
+const base = archive([...fixed, [page, '{"title":"a"}']])
+const next = archive([...fixed, [page, '{"title":"b"}']])
 const migrations = { dir: resolve(__dirname, '../src/db/migrations') }
 const filename = readdirSync(migrations.dir).find(f => f.endsWith('_site_publish_tables.sql'))!
 
@@ -70,21 +74,21 @@ test('guardrails compare protected bytes, paths, links and anchor multiplicity, 
   assert.equal(violations.filter(v => v.rule_code === 'PROTECTED_PATH_MODIFIED').length, 3)
   assert.equal(violations.filter(v => v.rule_code === 'MISSING_TRACKING_ANCHOR').length, 2)
   assert.ok(violations.some(v => v.rule_code === 'FORBIDDEN_BACKDROP_BLUR' && v.line === 1))
-  assert.ok(violations.some(v => v.rule_code === 'BROKEN_INTERNAL_LINK'))
-  const old = unpackArchive(archive([[page, '{}'], ['public/images/a.png', 'a']]))
-  const edited = unpackArchive(archive([[page, '{"title":"new"}'], ['public/images/b.png', 'b']]))
-  const result = checkGuardrails(old, edited, ['public/images/**','src/content/pages/**'], [])
+  assert.ok(violations.some(v => v.rule_code === 'FORBIDDEN_SENSITIVE_ROUTE'))
+  const old = unpackArchive(archive([[page, '{}'], ['public/_site/images/a.png', 'a']]))
+  const edited = unpackArchive(archive([[page, '{"title":"new"}'], ['public/_site/images/b.png', 'b']]))
+  const result = checkGuardrails(old, edited, ['public/_site/images/**','src/content/pages/**'], [])
   assert.deepEqual(result.violations, [])
   assert.deepEqual(result.diff, { added_count: 1, deleted_count: 1, modified_count: 1, files: [
-    { path: page, change: 'modified' }, { path: 'public/images/a.png', change: 'deleted' },
-    { path: 'public/images/b.png', change: 'added' },
+    { path: page, change: 'modified' }, { path: 'public/_site/images/a.png', change: 'deleted' },
+    { path: 'public/_site/images/b.png', change: 'added' },
   ] })
 })
 
 test('Cloudflare uses scoped bucket tokens, completion JWT, version URL and a separate 100% deployment', async () => {
   assert.throws(() => cloudflareVersions({}), SiteUnavailable)
   const calls: string[] = []
-  const client = cloudflareVersions({ CF_ACCOUNT_ID: 'acct', CF_SITE_API_TOKEN: 'secret', CF_SITE_WORKER_NAME: 'lp' },
+  const client = cloudflareVersions({ CF_ACCOUNT_ID: 'acct', CF_SITE_API_TOKEN: 'secret', CF_SITE_WORKER_NAME: 'd4u-site' },
     async (url, init) => {
       const path = new URL(String(url)).pathname.split('/workers/')[1]
       calls.push(path)
@@ -100,25 +104,36 @@ test('Cloudflare uses scoped bucket tokens, completion JWT, version URL and a se
       }
       assert.equal(new Headers(init!.headers).get('authorization'), 'Bearer secret')
       if (path === 'subdomain') return ok({ subdomain: 'example' })
-      if (path === 'scripts/lp/assets-upload-session') {
+      if (path === 'scripts/d4u-site/assets-upload-session') {
         const { hash, size } = JSON.parse(String(body)).manifest['/lp/index.html']
         assert.equal(size, 4)
         assert.match(hash, /^[a-f0-9]{32}$/)
         return ok({ jwt: 'upload', buckets: [[hash]] })
       }
-      if (path === 'scripts/lp/versions') {
+      if (path === 'scripts/d4u-site/versions') {
         assert.ok(body instanceof FormData)
-        assert.equal(JSON.parse(String(body.get('metadata'))).assets.jwt, 'complete')
+        const meta = JSON.parse(String(body.get('metadata')))
+        assert.equal(meta.assets.jwt, 'complete')
+        assert.equal(meta.main_module, 'index.js')
+        assert.deepEqual(meta.bindings, [{ type: 'assets', name: 'ASSETS' }])
+        assert.deepEqual(meta.compatibility_flags, ['nodejs_compat'])
+        assert.equal((body.get('index.js') as Blob).type, 'application/javascript+module')
+        assert.equal(await (body.get('chunks/part.mjs') as Blob).text(), 'export default {}')
         return ok({ id: 'a1234567-1234' })
       }
-      assert.equal(path, 'scripts/lp/deployments')
-      assert.deepEqual(JSON.parse(String(body)), { strategy: 'percentage', versions: [{ version_id: 'a1234567-1234', percentage: 100 }] })
+      assert.equal(path, 'scripts/d4u-site/deployments')
+      if (init!.method === 'GET') return ok({ deployments: [{ id: 'deploy1', annotations: { 'workers/message': 'intent' },
+        versions: [{ version_id: 'a1234567-1234', percentage: 100 }] }] })
+      assert.deepEqual(JSON.parse(String(body)), { annotations: { 'workers/message': 'intent' }, strategy: 'percentage', versions: [{ version_id: 'a1234567-1234', percentage: 100 }] })
       return ok({ id: 'deploy1' })
     })
-  const preview = await client.uploadPreviewVersion(new Map([['lp/index.html', Buffer.from('page')]]))
-  assert.equal(preview.preview_url, 'https://a1234567-lp.example.workers.dev/lp/?__no_track=1')
+  const preview = await client.uploadPreviewVersion(new Map([['lp/index.html', Buffer.from('page')]]), new Map([
+    ['index.js', Buffer.from('import "./chunks/part.mjs"')], ['chunks/part.mjs', Buffer.from('export default {}')],
+  ]))
+  assert.equal(preview.preview_url, 'https://a1234567-d4u-site.example.workers.dev/?__no_track=1')
   assert.equal(calls.length, 4)
-  assert.equal(await client.deployVersion(preview.cf_version_id), 'deploy1')
+  assert.equal(await client.deployVersion(preview.cf_version_id, 'intent'), 'deploy1')
+  assert.deepEqual(await client.currentDeployment(), { id: 'deploy1', version: preview.cf_version_id, marker: 'intent' })
 })
 
 test('private R2 signing fails closed and binds size, checksum, content type and immutable PUT', async t => {
@@ -149,18 +164,65 @@ test('private R2 signing fails closed and binds size, checksum, content type and
   assert.deepEqual(await storage.read(key, next.length, sha256(next)), next)
 })
 
-test('isolation deletes temporary tree on builder failure without changing template files', async () => {
-  const template = resolve(__dirname, '../../lp')
-  if (!existsSync(join(template, 'node_modules'))) return
-  let dir = ''
-  await assert.rejects(buildAstro(unpackArchive(next), template, async cwd => {
-    dir = cwd
-    assert.equal(readFileSync(join(cwd, page), 'utf8'), '{"title":"b"}')
-    assert.deepEqual(readdirSync(join(cwd, 'src/content/pages')), ['first.json'])
-    throw new BuildFailure('failed')
-  }), BuildFailure)
-  assert.ok(dir && !existsSync(dir))
-  assert.ok(!existsSync(join(template, page)))
+test('M3 policy accepts all six UI areas and locks the trusted sources, routes and fonts', () => {
+  const changes = (file: string, data = 'ok') => checkGuardrails(new Map(), new Map([[file, Buffer.from(data)]]),
+    sitePolicy.editable_paths, sitePolicy.protected_paths).violations
+  for (const file of ['src/pages/index.astro', 'src/blocks/hero/Block.tsx', 'src/sections/home/Hero.tsx',
+    'src/styles/custom.css', 'public/_site/images/hero.svg', page]) assert.deepEqual(changes(file, '{}'), [])
+  for (const file of [...sitePolicy.protected_paths.map(p => p.replace('**', 'file.ts')), 'src/content/pages/sub/nested.json',
+    'src/blocks/node_modules/hidden.js', 'wrangler.toml', 'astro.config.ts'])
+    assert.ok(changes(file).some(v => v.rule_code === 'PROTECTED_PATH_MODIFIED'), file)
+  for (const route of sitePolicy.forbidden_routes) {
+    for (const violations of [changes('src/pages' + route + '.astro'), changes('src/pages/index.astro', '<a href="' + route + '">')])
+      assert.ok(violations.some(v => v.rule_code === 'FORBIDDEN_SENSITIVE_ROUTE'), route)
+  }
+})
+
+const hasTemplate = existsSync(join(templateDir(), 'node_modules/astro/astro.js'))
+test('M3 real isolated SSR build and merged template reports', { skip: !hasTemplate }, async () => {
+  const baseline = unpackArchive(templateArchive())
+  const edited = new Map(baseline)
+  const section = 'src/sections/home/BrandScrollMarquee.astro'
+  edited.set(section, Buffer.from(baseline.get(section)!.toString().replace('Lab Setting', 'M3 edit proof')))
+  edited.set('src/styles/custom.css', Buffer.from('body { --m3-proof: 12px; }'))
+  const check = () => checkGuardrails(baseline, edited, sitePolicy.editable_paths, sitePolicy.protected_paths)
+  assert.equal(check().diff.modified_count, 2)
+  assert.deepEqual(check().violations, [])
+  const { assets, modules } = await buildAstro(edited)
+  assert.ok(modules.has('index.js') && modules.size > 1)
+  assert.ok([...modules.values()].some(body => body.includes('M3 edit proof')))
+  assert.ok(assets.has('404.html') && assets.has('lp/index.html'))
+  assert.ok(![...assets.keys()].some(name => name.startsWith('_worker.js') || name === '_routes.json'))
+  const calls: string[] = []
+  const cf = cloudflareVersions({ CF_ACCOUNT_ID: 'acct', CF_SITE_API_TOKEN: 'secret', CF_SITE_WORKER_NAME: 'd4u-site' },
+    async (url, init) => {
+      calls.push(String(url))
+      const ok = (result: object) => Response.json({ success: true, result })
+      if (String(url).endsWith('/subdomain')) return ok({ subdomain: 'example' })
+      if (String(url).endsWith('/assets-upload-session')) {
+        assert.equal(Object.keys(JSON.parse(String(init!.body)).manifest).length, assets.size)
+        return ok({ jwt: 'cached', buckets: [] })
+      }
+      assert.ok(String(url).endsWith('/versions'))
+      const form = init!.body as FormData
+      for (const path of modules.keys()) assert.ok(form.has(path), path)
+      return ok({ id: '12345678-abcd' })
+    })
+  await cf.uploadPreviewVersion(assets, modules)
+  assert.equal(calls.length, 3)
+  edited.delete('src/kit/SiteBaseLayout.astro')
+  edited.set('scripts/site-guardrails.mjs', Buffer.from('throw Error("untrusted")'))
+  edited.set('src/pages/checkout.astro', Buffer.from('forbidden'))
+  edited.set('src/styles/custom.css', Buffer.from('div { backdrop-filter: blur(10px) }'))
+  edited.set(section, Buffer.from('import "@d4u/contracts"'))
+  await assert.rejects(buildAstro(edited, templateDir(), check().violations), (error: unknown) => {
+    assert.ok(error instanceof GuardrailError)
+    for (const rule of ['PROTECTED_PATH_MODIFIED','FORBIDDEN_SENSITIVE_ROUTE','FORBIDDEN_BACKDROP_BLUR','INVALID_CROSS_REPO_IMPORT'])
+      assert.ok(error.violations.some(v => v.rule_code === rule), rule)
+    assert.ok(error.violations.some(v => v.rule_code === 'INVALID_CROSS_REPO_IMPORT' && v.fix_hint && v.line))
+    return true
+  })
+  assert.deepEqual(unpackArchive(templateArchive()), baseline)
 })
 
 test('all ten native Fastify routes enforce CLI version and Bearer authentication before data access', async t => {
@@ -211,6 +273,7 @@ test('PG17 + Graphile + Fastify: idempotent upload, build, approval race, failed
     t.after(() => app.close())
     const deployments: string[] = []
     let rejectDeploy = false
+    let active = { id: 'initial', version: 'cf-live', marker: 'initial' }
     const audits: string[] = []
     await registerSitePublishRoutes(app, {
       pool: () => pool, audit: (_req, _user, command) => { audits.push(command) },
@@ -222,10 +285,12 @@ test('PG17 + Graphile + Fastify: idempotent upload, build, approval race, failed
         upload: async () => ({ upload_url: 'https://r2.example/put', required_headers: {} }),
         download: async () => 'https://r2.example/get',
       }),
-      deploy: async id => {
+      currentDeployment: async () => active,
+      deploy: async (id, marker) => {
         if (rejectDeploy) throw new SiteUnavailable('Cloudflare failure')
         deployments.push(id)
-        return 'deployment-' + deployments.length
+        active = { id: 'deployment-' + deployments.length, version: id, marker }
+        return active.id
       },
     })
     let i = 0
@@ -247,7 +312,7 @@ test('PG17 + Graphile + Fastify: idempotent upload, build, approval race, failed
     await assert.rejects(seed(), /already initialized/)
     assert.equal((await call('snapshot')).sha256, sha256(base))
     assert.equal((await call('status')).approval_mode, 'required')
-    const upload = { base_version: 0, sha256: sha256(next), file_count: 1, size_bytes: next.length }
+    const upload = { base_version: 0, sha256: sha256(next), file_count: unpackArchive(next).size, size_bytes: next.length }
     const issue = 'previews/upload-url'
     const tooLarge = await call(issue, { ...upload, size_bytes: 20971521, file_count: 2001 }, 422)
     assert.equal(tooLarge.details.violations.length, 2)
@@ -272,7 +337,10 @@ test('PG17 + Graphile + Fastify: idempotent upload, build, approval race, failed
       snapshot: async (_key: string, body: Buffer) => { assert.deepEqual(body, next) },
     })
     const build = async (preview_id: string) => buildSitePreview(pool, { preview_id }, {
-      storage, build: async () => ({ assets: new Map(), tail: 'ok' }),
+      storage, build: async (_files, _template, _violations, onBuild) => {
+        await onBuild?.()
+        return { assets: new Map(), modules: new Map(), tail: 'ok' }
+      },
       upload: async () => ({ preview_url: 'https://preview.example/?__no_track=1', cf_version_id: 'cf-next' }),
     })
     await build(first.preview_id)
@@ -298,6 +366,27 @@ test('PG17 + Graphile + Fastify: idempotent upload, build, approval race, failed
     assert.equal(failed.build_log_tail.length, 4096)
     assert.equal(failed.violations[0].rule_code, 'ASTRO_BUILD_FAILED')
     assert.equal((await call('publish', publish(bad), 422)).code, 'SITE_GUARDRAIL_FAILED')
+    if (hasTemplate) {
+      const snapshot = templateArchive()
+      const invalid = unpackArchive(snapshot)
+      invalid.set('src/pages/checkout.astro', Buffer.from('forbidden'))
+      invalid.set('src/styles/custom.css', Buffer.from('.invalid { backdrop-filter: blur(2px); }'))
+      invalid.set('src/kit/SiteBaseLayout.astro', Buffer.from('overwrite'))
+      invalid.set('src/blocks/extra.ts', Buffer.from('import "@d4u/contracts"'))
+      const tar = archive([...invalid])
+      const ticket = await call(issue, { ...upload, file_count: invalid.size, size_bytes: tar.length, sha256: sha256(tar) })
+      const blocked = await call('previews', { ...request, upload_id: ticket.upload_id, sha256: sha256(tar) })
+      await buildSitePreview(pool, { preview_id: blocked.preview_id }, { storage: () => ({
+        read: async key => key === baselineKey ? snapshot : tar, snapshot: async () => assert.fail('unexpected upload'),
+      }) })
+      const check = await call('previews/' + blocked.preview_id)
+      assert.equal(check.stage, 'guardrail_check')
+      assert.equal(check.status, 'failed')
+      const denial = await call('publish', publish(blocked.preview_id), 422)
+      assert.deepEqual(denial.details.violations, check.violations)
+      for (const rule of ['PROTECTED_PATH_MODIFIED', 'FORBIDDEN_SENSITIVE_ROUTE', 'FORBIDDEN_BACKDROP_BLUR', 'INVALID_CROSS_REPO_IMPORT'])
+        assert.ok(check.violations.some((v: site.SiteGuardrailViolation) => v.rule_code === rule))
+    }
     const second = await create()
     await build(second)
     const b = await call('publish', publish(second))
@@ -315,18 +404,41 @@ test('PG17 + Graphile + Fastify: idempotent upload, build, approval race, failed
     await call(decision(a.approval_id), approve, 503, 'approval', true)
     assert.equal((await call('status')).current_version, 0)
     rejectDeploy = false
-    const [one, two] = await Promise.all([call(decision(a.approval_id), approve, 0, 'approval', true),
-      call(decision(b.approval_id), approve, 0, 'approval2', true)])
-    const winner = one.status === 'published' ? one : two
-    const loser = winner === one ? two : one
+    // Fail at COMMIT after the external service has returned a deployment ID.
+    await pool.query(`CREATE FUNCTION fail_commit() RETURNS trigger LANGUAGE plpgsql AS $fault$
+      BEGIN RAISE EXCEPTION 'simulated deferred failure'; END $fault$;
+      CREATE CONSTRAINT TRIGGER fail_site_commit AFTER INSERT ON d4u_site_release
+      DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fail_commit()`)
+    const uncertain = await call(decision(a.approval_id), approve, 503, 'approval', true)
+    assert.equal(uncertain.details.cf_deployment_id, 'deployment-1')
+    assert.equal((await call('status')).current_version, 0)
+    await call(decision(b.approval_id), approve, 409, 'approval', true)
+    await call(decision(b.approval_id), approve, 503, 'approval2', true)
+    await pool.query('ALTER TABLE d4u_site_release DISABLE TRIGGER fail_site_commit')
+    await pool.query("UPDATE d4u_site_preview SET expires_at=now()-interval '1 second' WHERE preview_id=$1", [first.preview_id])
+    const [winner, concurrent] = await Promise.all([
+      call(decision(a.approval_id), approve, 200, 'approval', true),
+      call(decision(a.approval_id), approve, 200, 'approval', true),
+    ])
+    assert.deepEqual(winner, concurrent)
+    assert.equal(winner.release_id, uncertain.details.release_id)
+    const loser = await call(decision(b.approval_id), approve, 409, 'approval2', true)
     assert.equal(winner.version, 1)
     assert.equal(loser.code, 'SITE_VERSION_CONFLICT')
     assert.equal(loser.details.current_version, 1)
-    assert.deepEqual(await call(decision(winner.approval_id), approve, 200,
-      winner === one ? 'approval' : 'approval2', true), winner)
+    assert.deepEqual(await call(decision(winner.approval_id), approve, 200, 'approval', true), winner)
     const rollback = { expected_current_version: 1, target_release_id: live, reason: 'Restore' }
     await call('rollback', rollback, 403)
-    const restored = await call('rollback', rollback, 200, 'restore', true)
+    await pool.query('ALTER TABLE d4u_site_release ENABLE TRIGGER fail_site_commit')
+    const uncertainRollback = await call('rollback', rollback, 503, 'restore', true)
+    assert.equal(uncertainRollback.details.cf_deployment_id, 'deployment-2')
+    await pool.query('ALTER TABLE d4u_site_release DISABLE TRIGGER fail_site_commit')
+    // Simulate a crash before persisting the optional receipt. The durable marker is sufficient.
+    await pool.query("UPDATE d4u_site_idempotency SET response_body_json=response_body_json-'receipt' WHERE response_status=202")
+    const [restored, replay] = await Promise.all([call('rollback', rollback, 200, 'restore', true),
+      call('rollback', rollback, 200, 'restore', true)])
+    assert.deepEqual(restored, replay)
+    assert.equal(restored.release_id, uncertainRollback.details.release_id)
     assert.equal(restored.version, 2)
     assert.deepEqual(await call('rollback', rollback, 200, 'restore', true), restored)
     assert.equal((await call('rollback', rollback, 409, 'stale', true)).code, 'SITE_VERSION_CONFLICT')
@@ -337,5 +449,8 @@ test('PG17 + Graphile + Fastify: idempotent upload, build, approval race, failed
     assert.equal(history.items[1].approved_by, 'boss')
     assert.deepEqual(history.items.map((r: site.SiteRelease) => r.is_current), [true,false,false])
     assert.equal((await call('snapshot')).sha256, sha256(base))
+    const rows = await pool.query('SELECT cf_deployment_id FROM d4u_site_release WHERE version>0 ORDER BY version')
+    assert.deepEqual(rows.rows.map(row => row.cf_deployment_id), ['deployment-1', 'deployment-2'])
+    assert.equal((await pool.query('SELECT * FROM d4u_site_idempotency WHERE response_status=202')).rowCount, 0)
     assert.deepEqual(new Set(audits), new Set(site.SITE_PUBLISH_AUDIT_COMMANDS))
   })
