@@ -3,6 +3,7 @@ import { receiptContact } from '../modules/payment-shared/payment-contact'
 import type { Row } from '../modules/customization/store'
 import { invoiceSharePath } from './invoice-links'
 import {
+  attachLegacyDirectSettlement,
   buildD4uInvoiceOrderSnapshot,
   findD4uInvoiceById,
   isD4uInvoiceId,
@@ -85,11 +86,13 @@ export async function loadPaidOrder(db: Pool, orderId: string): Promise<Row> {
     [orderId],
   )
   if (!order) throw new Error('Paid notification order unavailable')
-  // Preserve invoiceReceiptView behavior for paid invoice orders when frozen contact exists.
+  // Preserve direct-settled legacy invoice snapshot and invoiceReceiptView behavior.
   if (order.metadata?.is_invoice === true) {
+    const ownerEmail = order.email ?? ''
+    await attachLegacyDirectSettlement(db, order)
     try {
       const frozen = await receiptContact(db, order)
-      return frozen.order
+      return { ...frozen.order, owner_email: ownerEmail }
     } catch {
       return order
     }

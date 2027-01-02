@@ -30,6 +30,7 @@ import { reconcileSelfServe, verifySelfServe } from './self-serve-paid'
 import { validInvoiceEmail } from './invoice-note'
 import { loadPaidOrder } from './paid-order-reader'
 import { findD4uInvoiceById, hasD4uInvoiceTable, isD4uInvoiceId } from './invoice-pg'
+import { hasUnifiedPayments } from '../modules/payment-shared/target'
 
 export { chinaTime, notificationKey, notificationTargets, paidEmail } from './payment-notification-outbox'
 
@@ -279,7 +280,10 @@ async function processPaidNotifications(pool:Pool,loadOrder:(id:string)=>Promise
 }
 
 async function paidReconcileSourceSql(conn: Pool) {
-  const hasD4u = await hasD4uInvoiceTable(conn)
+  const [hasD4u, hasUnified] = await Promise.all([
+    hasD4uInvoiceTable(conn),
+    hasUnifiedPayments(conn),
+  ])
   const d4uBranch = hasD4u ? `
       UNION ALL
       SELECT di.id, di.created_at, greatest(di.updated_at, u.updated_at)::text AS revision
@@ -293,6 +297,24 @@ async function paidReconcileSourceSql(conn: Pool) {
         OR (((di.paid_at >= $6::timestamptz AND di.paid_provider_id=ANY($7::text[]))
            OR (di.paid_at >= $8::timestamptz AND di.paid_provider_id=ANY($9::text[])))
           AND NOT EXISTS(SELECT 1 FROM d4u_content_record r WHERE r.key='paid-notification:'||$1||':'||di.id||':customer_email' AND r.deleted_at IS NULL)))` : ''
+  const legacyDirectBranch = hasUnified ? `
+      UNION ALL
+      SELECT o.id, o.created_at, greatest(o.updated_at, u.updated_at)::text AS revision
+      FROM d4u_payment_intent u
+      JOIN "order" o ON o.id = u.target_id AND o.deleted_at IS NULL
+      JOIN d4u_content_record inv ON inv.key = 'invoice:' || o.display_id AND inv.deleted_at IS NULL
+        AND inv.payload->>'order_id' = o.id
+      WHERE u.business_env = $1 AND u.target_type = 'invoice'
+        AND u.status = 'settled' AND u.posting_session_id IS NULL
+        AND (u.fulfilled_order_id IS NULL OR u.fulfilled_order_id = o.id)
+        AND coalesce(u.captured_at, u.settled_at) >= $5::timestamptz
+        AND ${ordinaryOrderSql}
+        AND (NOT EXISTS(SELECT 1 FROM d4u_content_record r WHERE r.key='paid-notification:'||$1||':'||o.id||':email' AND r.deleted_at IS NULL)
+        OR NOT EXISTS(SELECT 1 FROM d4u_content_record r WHERE r.key='paid-notification:'||$1||':'||o.id||':queue' AND r.deleted_at IS NULL)
+        OR (((coalesce(u.captured_at, u.settled_at) >= $6::timestamptz AND u.provider_id=ANY($7::text[]))
+           OR (coalesce(u.captured_at, u.settled_at) >= $8::timestamptz AND u.provider_id=ANY($9::text[])))
+          AND o.status::text NOT IN ('canceled','cancelled')
+          AND NOT EXISTS(SELECT 1 FROM d4u_content_record r WHERE r.key='paid-notification:'||$1||':'||o.id||':customer_email' AND r.deleted_at IS NULL)))` : ''
   return `SELECT o.id,o.created_at,greatest(o.updated_at,max(p.updated_at))::text AS revision
       FROM order_payment_collection l JOIN payment p ON p.payment_collection_id=l.payment_collection_id
       JOIN "order" o ON o.id=l.order_id AND o.deleted_at IS NULL
@@ -303,7 +325,7 @@ async function paidReconcileSourceSql(conn: Pool) {
          OR (p.captured_at >= $8::timestamptz AND p.provider_id=ANY($9::text[])))
         AND o.status::text NOT IN ('canceled','cancelled')
         AND NOT EXISTS(SELECT 1 FROM d4u_content_record r WHERE r.key='paid-notification:'||$1||':'||l.order_id||':customer_email' AND r.deleted_at IS NULL)))
-      GROUP BY o.id,o.created_at,o.updated_at${d4uBranch}`
+      GROUP BY o.id,o.created_at,o.updated_at${d4uBranch}${legacyDirectBranch}`
 }
 
 export async function reconcilePaidNotifications(scope:any) {

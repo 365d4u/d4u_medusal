@@ -22,6 +22,20 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
           AND di.status IN ('paid','refunded') AND lower(di.currency_code)=e.currency_code
           AND di.captured_cents>=di.amount_cents AND di.captured_cents>=e.amount_minor)`
     : ''
+  const legacyDirectSettledExclusion = uSchema.installed
+    ? `AND NOT EXISTS (SELECT 1 FROM d4u_payment_intent u
+        JOIN "order" o ON o.id=u.target_id AND o.deleted_at IS NULL
+          AND o.metadata->>'is_invoice'='true' AND o.status<>'canceled'
+          AND lower(o.currency_code)=e.currency_code
+        JOIN d4u_content_record inv ON inv.key='invoice:'||o.display_id AND inv.deleted_at IS NULL
+          AND inv.payload->>'order_id'=o.id
+        WHERE u.business_env=e.business_env AND u.target_type='invoice'
+          AND u.target_id=e.target_ref AND u.status='settled' AND u.posting_session_id IS NULL
+          AND u.intent_no=e.session_id AND u.provider_payment_id=e.psp_transaction_id
+          AND lower(u.currency_code)=e.currency_code
+          AND u.amount_cents>=e.amount_minor
+          AND u.amount_cents>=round((inv.payload->>'amount')::numeric*100))`
+    : ''
   const hasUpi = uSchema.installed && (uSchema.hasIntentNo || uSchema.hasGatewayOrderNo)
   const gwExpr = uSchema.hasGatewayOrderNo ? 'u.gateway_order_no' : 'NULL::text'
   const intentExpr = uSchema.hasIntentNo ? 'u.intent_no' : 'NULL::text'
@@ -52,6 +66,7 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
           WHERE l.order_id=e.target_ref AND l.deleted_at IS NULL AND lower(pc.currency_code)=e.currency_code
             AND pc.captured_amount>=pc.amount AND pc.captured_amount*100>=e.amount_minor)
         ${d4uSettledExclusion}
+        ${legacyDirectSettledExclusion}
       UNION ALL
       SELECT 'capture','paypal',r.payload->>'capture',coalesce(e.target_type,'paypal'),coalesce(e.target_ref,r.payload->>'resource'),
         coalesce(e.session_id,r.payload->>'session'),e.amount_minor,e.currency_code,'external_review',r.payload->>'event',NULL,r.updated_at

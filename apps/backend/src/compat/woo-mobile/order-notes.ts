@@ -1,5 +1,5 @@
 import { ordinaryOrderSql } from '../../lib/custom-native-order'
-import { hasD4uInvoiceTable, isD4uInvoiceId } from '../../lib/invoice-pg'
+import { centsToMajorNumber, findLegacyDirectSettledIntent, hasD4uInvoiceTable, isD4uInvoiceId } from '../../lib/invoice-pg'
 import { localDate, wooError, wpDate } from '../../lib/woocommerce-contract'
 import { installmentProvider } from '../../modules/oceanpayment/installments'
 import { businessEnvironment } from '../../modules/payment-shared/environment'
@@ -176,7 +176,27 @@ export async function readOrderNotes(pool: any, number: string, owner?: string, 
       return notes.sort((a,b) => b.date_created_gmt.localeCompare(a.date_created_gmt) || b.id - a.id)
     }
     const payments = await pool.query(paymentSql, [order.id])
-    const captures = payments.rows.filter((row:any) => row.event === 'captured')
+    const paymentRows: any[] = [...payments.rows]
+    if (!paymentRows.some((row: any) => row.event === 'captured') && order.metadata?.is_invoice === true) {
+      const direct = await findLegacyDirectSettledIntent(pool, order.id)
+      if (direct) {
+        paymentRows.push({
+          id: direct.id,
+          provider_id: direct.provider_id,
+          at: direct.paid_at,
+          event: 'captured',
+          amount: centsToMajorNumber(direct.amount_cents),
+          payment_session_id: direct.intent_no,
+          payment_collection_id: order.invoice?.payment_collection_id ?? direct.collection_id,
+          canceled_at: null,
+          data: {
+            binding: { session_id: direct.intent_no },
+            invoice_payment_version: String(direct.payment_version),
+          },
+        })
+      }
+    }
+    const captures = paymentRows.filter((row:any) => row.event === 'captured')
       .map((row:any) => ({...row, captured_at:row.at}))
     const contact = await mobileInvoiceContact(pool,order,order.invoice,captures)
     const shipping = contact?.shipping_address || order.shipping_address
@@ -191,7 +211,7 @@ export async function readOrderNotes(pool: any, number: string, owner?: string, 
       if (previous) add(eventId('archive:'+order.archive_id,'shipping'),archiveDate,
         '原订单留存信息，发货前请核对\n'+previous,'历史收件信息')
     }
-    for (const row of payments.rows) {
+    for (const row of paymentRows) {
       const plan = installmentProvider(row.provider_id)
       const id = eventId(order.id, 'payment:' + row.id)
       if (row.event === 'captured') {

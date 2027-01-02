@@ -129,7 +129,9 @@ export async function receiptContact(db:Connection, order:Row) {
   const c=f.contact_json
   const invoice=f.target_type==='invoice'
   const expectedTargetId=order.storage_backend==='d4u_invoice' ? (order.payment_target_id ?? order.id) : order.id
-  const expectedOwnerEmail=order.storage_backend==='d4u_invoice' ? order.owner_email : order.email
+  const expectedOwnerEmail=order.storage_backend==='d4u_invoice'
+    ? order.owner_email
+    : (order.metadata?.is_invoice===true && order.owner_email!==undefined ? order.owner_email : order.email)
   if (f.target_type==='payment_card' || f.conflict || f.provider_id!==p.provider_id || f.collection_id!==p.collection_id ||
     invoice!==(order.metadata?.is_invoice===true) || (invoice ? f.target_id!==expectedTargetId : !f.cart_match) ||
     c.currency_code!==order.currency_code || !f.payment_version ||

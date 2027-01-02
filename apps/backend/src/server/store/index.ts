@@ -51,7 +51,9 @@ import {
 } from '../core/publishable-key'
 import { registerAccountRoutes } from './account'
 import { registerCustomerRoutes } from './customers'
+import { registerStoreInvoicesRoutes } from './invoices'
 import { registerReviewUploadRoutes } from './review-uploads'
+import { registerStoreStaffRoutes } from './staff'
 import { registerStoreTrackingRoutes } from './tracking'
 
 declare module 'fastify' {
@@ -273,6 +275,8 @@ export async function registerStoreRoutes(
   await app.register(registerAccountRoutes)
   await app.register(registerCustomerRoutes)
   await app.register(registerReviewUploadRoutes)
+  await app.register(registerStoreInvoicesRoutes)
+  await app.register(registerStoreStaffRoutes)
 
   // 6. /store/tracking/* pure PG routes (GET config + POST behavior and events)
   await registerStoreTrackingRoutes(app, {

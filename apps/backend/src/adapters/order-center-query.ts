@@ -2,7 +2,7 @@ import { legacyNativeOrderSql } from '../lib/custom-native-order'
 import { businessEnvironment } from '../modules/payment-shared/environment'
 import type { OrderKind, OrderQuery } from '../shared/contracts'
 import { decimal, invoiceFields, invoiceLedger, summaryJoin } from './order-center-invoices'
-import { allocations, customLedger, nativeLedger, nativeProductLedger } from './order-center-ledgers'
+import { allocations, customLedger, nativeLedger, nativeLedgerDirectSettled, nativeProductLedger } from './order-center-ledgers'
 
 export interface OrderAccess {
   customerId: string | null
@@ -312,6 +312,7 @@ SELECT f.*,f.native_total*f.scale AS native_minor,
 FROM filtered f`
 
 const orderFacts = [identities,nativeLedger,invoiceLedger,customLedger(),allocations,facts].join(',\n')
+const orderFactsDirect = [identities,nativeLedgerDirectSettled,invoiceLedger,customLedger(),allocations,facts].join(',\n')
 // A prepared Products query must keep an indexable customer equality even
 // with a generic plan. This read has no staff/all-customers variant.
 const productFacts = [identityScope('products'),nativeProductLedger,invoiceLedger,customLedger(),allocations,facts].join(',\n')
@@ -328,11 +329,13 @@ const pageScope = `WITH eligible AS MATERIALIZED (
   SELECT * FROM scoped
 )`
 const pageFacts = [pageScope,nativeLedger,invoiceLedger,customLedger(),allocations,facts].join(',\n')
+const pageFactsDirect = [pageScope,nativeLedgerDirectSettled,invoiceLedger,customLedger(),allocations,facts].join(',\n')
 const pageRows = `
 SELECT stats.*,f.* FROM (SELECT count(*) AS count FROM eligible) stats
 LEFT JOIN filtered f ON true ORDER BY f.created_at DESC,f.id`
 
 const captureFacts = [identities,nativeLedger,invoiceLedger,customLedger(true),allocations,facts].join(',\n')
+const captureFactsDirect = [identities,nativeLedgerDirectSettled,invoiceLedger,customLedger(true),allocations,facts].join(',\n')
 
 function factParams(access: OrderAccess, query: Partial<OrderQuery>, id?: string) {
   const kinds: string[] = access.kinds.filter(kind => !query.order_kind || query.order_kind === kind)
@@ -345,16 +348,16 @@ function factParams(access: OrderAccess, query: Partial<OrderQuery>, id?: string
 
 // Post-ledger filters must be evaluated before pagination. Only the bare
 // admin list opts in; existing callers retain the complete OrderPage contract.
-export function orderWindowQuery(access: OrderAccess, query: OrderQuery) {
+export function orderWindowQuery(access: OrderAccess, query: OrderQuery, includeDirectSettled = false) {
   if (access.customerId !== null || Object.keys(query).some(k => k !== 'limit' && k !== 'offset'))
     throw new Error('Expected an unfiltered staff order window')
-  return { sql: pageFacts + pageRows, params: [...factParams(access,query),query.limit,query.offset] }
+  return { sql: (includeDirectSettled ? pageFactsDirect : pageFacts) + pageRows, params: [...factParams(access,query),query.limit,query.offset] }
 }
 
-export function orderCenterQuery(access: OrderAccess, query: OrderQuery, id?: string, exceptIntent?: string) {
+export function orderCenterQuery(access: OrderAccess, query: OrderQuery, id?: string, exceptIntent?: string, includeDirectSettled = false) {
   const params = [...factParams(access,query,id),...(id === undefined ? [query.limit,query.offset] : [access.finance])]
-  if (id && exceptIntent) return {sql:captureFacts+detail,params:[...params,exceptIntent]}
-  return { sql: orderFacts + (id === undefined ? page : detail), params }
+  if (id && exceptIntent) return {sql:(includeDirectSettled ? captureFactsDirect : captureFacts)+detail,params:[...params,exceptIntent]}
+  return { sql: (includeDirectSettled ? orderFactsDirect : orderFacts) + (id === undefined ? page : detail), params }
 }
 
 // Products needs the complete customer ledger, with no administrative fields,

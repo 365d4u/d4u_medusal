@@ -44,6 +44,8 @@ const nativeSearch = match(`o.display_id,o.id,o.email,i.payload->>'email',i.payl
   o.metadata->>'delivery_no',o.metadata->>'tracking_number',o.metadata->>'woo_bill_number',
   ${addressFields('to_jsonb(ba)')},${addressFields('to_jsonb(sa)')},
   f.contact->>'email',${addressFields("(f.contact->'billing_address')")},${addressFields("(f.contact->'shipping_address')")},
+  ds.contact_json->>'email',${addressFields("(ds.contact_json->'billing_address')")},${addressFields("(ds.contact_json->'shipping_address')")},
+  ds.provider_payment_id,ds.provider_session_id,
   pay.ids,attempt.ids,ev.ids,upi_refs.search_ids,(SELECT string_agg(g.psp_refund_id,' ') FROM d4u_payment_refund_guard g
     JOIN payment p ON p.payment_session_id=g.session_id WHERE g.business_env=$1 AND p.payment_collection_id=pc.id),
   (SELECT string_agg(l.title,' ') FROM order_item oi JOIN order_line_item l ON l.id=oi.item_id AND l.deleted_at IS NULL
@@ -151,21 +153,24 @@ function nativeSql(search: boolean, unified: UnifiedFlags, hasD4uInvoice = false
     GROUP BY c.payment_collection_id
   ), native AS MATERIALIZED (
     SELECT o.id AS medusa_id,o.display_id::text AS number,
-      coalesce(${timestamp("i.payload->>'created_at'")},i.created_at) AS created_at,s.paid_at,
-      coalesce(s.basis,CASE WHEN pc.captured_amount>=pc.amount AND pc.amount>0 THEN 'missing_review' ELSE 'unpaid' END) AS basis,
+      coalesce(${timestamp("i.payload->>'created_at'")},i.created_at) AS created_at,coalesce(s.paid_at,ds.paid_at) AS paid_at,
+      coalesce(s.basis,ds.basis,CASE WHEN pc.captured_amount>=pc.amount AND pc.amount>0 THEN 'missing_review' ELSE 'unpaid' END) AS basis,
       CASE WHEN i.payload->>'created_by'='api:woo-bill' THEN o.metadata->>'woo_bill_number' END AS woo_number,
       CASE WHEN i.payload->>'created_by'='api:woo-bill' THEN 'woo_migrated'
            WHEN o.metadata->>'woo_mobile_staff_id' IS NOT NULL THEN 'woo_mobile'
            WHEN i.payload->>'created_by' IN ('api:woocommerce-compat','api:crm') OR o.metadata->>'_crm' IS NOT NULL
              OR o.metadata->>'is_crm_order' IN ('1','true') THEN 'crm' ELSE 'manual' END AS origin,
-      coalesce(pay.provider,CASE WHEN upi.active THEN upi.provider_id END,attempt.provider,i.payload->>'payment_provider') AS gateway,
-      CASE WHEN s.winner IS NOT NULL THEN pay.tx ELSE coalesce(pay.tx,attempt.tx) END AS tx,
-      CASE WHEN s.winner IS NOT NULL THEN pay.paypal ELSE coalesce(pay.paypal,attempt.paypal) END AS paypal,
+      coalesce(pay.provider,ds.provider_id,CASE WHEN upi.active THEN upi.provider_id END,attempt.provider,i.payload->>'payment_provider') AS gateway,
+      CASE WHEN s.winner IS NOT NULL THEN pay.tx WHEN ds.id IS NOT NULL THEN ds.provider_payment_id ELSE coalesce(pay.tx,attempt.tx) END AS tx,
+      CASE WHEN s.winner IS NOT NULL THEN pay.paypal WHEN ds.id IS NOT NULL THEN CASE WHEN ds.channel='paypal' THEN ds.provider_session_id END ELSE coalesce(pay.paypal,attempt.paypal) END AS paypal,
       coalesce(upi_refs.gateway_order_no,pay.ocean_order_no,attempt.ocean_order_no) AS gateway_order_no,
       upi_refs.intent_no AS intent_no,
-      pay.transactions,coalesce(${decimal("i.payload->>'amount'")},0) AS gross,coalesce(s.captured,0) AS captured,
+      coalesce(pay.transactions,CASE WHEN ds.provider_payment_id IS NOT NULL THEN
+        ARRAY[(CASE WHEN ds.channel='paypal' THEN 'paypal:' ELSE 'ocean:' END)||ds.provider_payment_id] END) AS transactions,
+      coalesce(${decimal("i.payload->>'amount'")},0) AS gross,
+      CASE WHEN coalesce(s.captured,0)>0 THEN s.captured WHEN ds.id IS NOT NULL THEN ds.amount ELSE 0 END AS captured,
       coalesce(ref.amount,pc.refunded_amount,0) AS refunded,
-      CASE WHEN s.paid_at IS NOT NULL THEN 'paid'
+      CASE WHEN s.paid_at IS NOT NULL OR ds.paid_at IS NOT NULL THEN 'paid'
            WHEN o.status='canceled' THEN 'canceled'
            WHEN coalesce(s.captured,0)>0 OR pc.captured_amount>0 THEN 'pending_review'
            WHEN ev.unresolved THEN 'on_hold'
@@ -192,15 +197,38 @@ function nativeSql(search: boolean, unified: UnifiedFlags, hasD4uInvoice = false
         CASE WHEN i.payload->>'legacy_receipt_review'='true' OR o.metadata->>'legacy_receipt_review'='true'
           THEN 'LEGACY_RECEIPT_REVIEW' END
       ],NULL) AS issues,
-      jsonb_build_object('billing',coalesce(f.contact->'billing_address',to_jsonb(ba)),
-        'shipping',coalesce(f.contact->'shipping_address',to_jsonb(sa)),'payer',f.contact->>'email',
+      jsonb_build_object('billing',coalesce(f.contact->'billing_address',ds.contact_json->'billing_address',to_jsonb(ba)),
+        'shipping',coalesce(f.contact->'shipping_address',ds.contact_json->'shipping_address',to_jsonb(sa)),
+        'payer',coalesce(f.contact->>'email',ds.contact_json->>'email'),
         'order_status',o.status,'no_ocean_limit',o.metadata->'no_ocean_limit',
         'authorized',pc.authorized_amount>coalesce(pc.captured_amount,0),'active',attempt.active OR pay.active,
-        'unified_active',upi.active) AS info,
+        'unified_active',CASE WHEN ds.id IS NOT NULL THEN false ELSE upi.active END) AS info,
       ${search ? nativeSearch : 'true'} AS matches
     FROM records i JOIN "order" o ON o.id=i.payload->>'order_id' AND o.deleted_at IS NULL
     LEFT JOIN payment_collection pc ON pc.id=i.payload->>'payment_collection_id' AND pc.deleted_at IS NULL
     LEFT JOIN settlements s ON s.payment_collection_id=i.payload->>'payment_collection_id'
+    LEFT JOIN LATERAL (${unified.hasIntentNo ? `
+      SELECT u.id, u.provider_id, u.channel, u.provider_payment_id, u.provider_session_id,
+        coalesce(u.captured_at, u.settled_at) AS paid_at,
+        CASE WHEN u.channel='paypal' THEN 'payment_captured_at' ELSE 'receipt_received_at' END AS basis,
+        (u.amount_cents / 100.0)::numeric AS amount,
+        fc.contact_json
+      FROM d4u_payment_intent u
+      JOIN d4u_payment_gateway_evidence ge ON ge.business_env=u.business_env AND ge.session_id=u.intent_no
+        AND ge.psp_transaction_id=u.provider_payment_id AND ge.target_type='invoice' AND ge.target_ref=o.id
+        AND ge.allocation_status='allocated' AND ge.amount_minor=u.amount_cents AND lower(ge.currency_code)=lower(o.currency_code)
+      JOIN d4u_payment_contact fc ON fc.business_env=u.business_env AND fc.session_id=u.intent_no
+        AND fc.target_type='invoice' AND fc.target_id=o.id AND fc.provider_id=u.provider_id
+      WHERE u.business_env=$1 AND u.target_type='invoice' AND u.target_id=o.id
+        AND u.status='settled' AND u.posting_session_id IS NULL
+        AND (u.fulfilled_order_id IS NULL OR u.fulfilled_order_id=o.id)
+        AND lower(u.currency_code)=lower(o.currency_code)
+        AND u.amount_cents=round(coalesce(${decimal("i.payload->>'amount'")},0)*100)
+      ORDER BY u.settled_at DESC NULLS LAST, u.created_at DESC, u.id DESC LIMIT 1
+    ` : `SELECT NULL::text AS id, NULL::text AS provider_id, NULL::text AS channel,
+      NULL::text AS provider_payment_id, NULL::text AS provider_session_id,
+      NULL::timestamptz AS paid_at, NULL::text AS basis, NULL::numeric AS amount,
+      NULL::jsonb AS contact_json`}) ds ON true
     LEFT JOIN LATERAL (${unified.installed ? invoiceAttemptSql('o.id') :
       'SELECT NULL::text AS provider_id,NULL::text AS protection,false AS active'}) upi ON true
     LEFT JOIN LATERAL (${unifiedRefsLateral(unified, "u.target_type='invoice' AND u.target_id=o.id")}) upi_refs ON true

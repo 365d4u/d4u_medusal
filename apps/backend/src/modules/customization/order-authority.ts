@@ -1,4 +1,5 @@
 import { orderCenterQuery, type OrderAccess } from '../../adapters/order-center-query'
+import { hasUnifiedPayments } from '../payment-shared/target'
 import { ContractValidationError, type CustomRefundAuthorization } from '../../shared/contracts'
 import { assertNoPending } from './card-recovery'
 import { differenceLimit, summary } from './order-center'
@@ -7,7 +8,7 @@ import { conflict, type Connection, type CustomOrder, type Row } from './store'
 export const internalAccess: OrderAccess = {customerId:null,kinds:['custom','standard','invoice'],finance:true,manage:true,nativeAdmin:true}
 
 export async function authoritativeOrder(db: Connection,id: string,access: OrderAccess,exceptIntent?: string) {
-  const {sql,params}=orderCenterQuery(access,{limit:1,offset:0},id,exceptIntent)
+  const {sql,params}=orderCenterQuery(access,{limit:1,offset:0},id,exceptIntent,await hasUnifiedPayments(db))
   const {rows}=await db.query(sql,params)
   if (!rows.length) throw new ContractValidationError('ORDER_NOT_FOUND','Order not found')
   if (rows.length!==1) conflict('Ambiguous order identity')

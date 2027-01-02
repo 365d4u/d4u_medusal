@@ -1,5 +1,7 @@
+import { randomUUID } from 'node:crypto'
 import type { FastifyInstance } from 'fastify'
 import { catalogAccess, cliActor, requireCliStaffAuth } from '../../lib/catalog-cli/auth'
+import { payRoute } from '../../lib/catalog-cli/pay'
 import { bannerMediaRoute } from '../../lib/catalog-cli/banner-media'
 import { pinsRoute } from '../../lib/catalog-cli/high-custom-pins'
 import { categoryRoute } from '../../lib/catalog-cli/category'
@@ -40,6 +42,7 @@ const LANDING_BODY_LIMIT = 128 * 1024
 const TRACKING_RULES_BODY_LIMIT = 256 * 1024
 const PINS_BODY_LIMIT = 1024 * 1024
 const STORIES_BODY_LIMIT = 2 * 1024 * 1024
+const PAY_CLI_BODY_LIMIT = 64 * 1024
 
 function bannersView(page: unknown) {
   return {
@@ -587,5 +590,55 @@ export async function registerCatalogCliRoutes(app: FastifyInstance): Promise<vo
     summaryApp.get('/admin/catalog-cli/tracking/inquiry-summary', async (request, reply) => {
       await runExpressHandler(summary, request, reply)
     })
+  })
+
+  // --- Step 3C Pure PG pay/invoices* read & link routes (3 entries / 4 endpoints) ---
+  // Write routes (POST /invoices, POST /invoices/:number/resend, POST /invoices/:number/void)
+  // stay on Express because legacy Medusa "order" invoices still require Medusa workflows/locking.
+  await app.register(async payApp => {
+    const payList = payRoute('list')
+    const payGet = payRoute('get')
+    const payLink = payRoute('link')
+
+    payApp.setErrorHandler((error, _request, reply) => {
+      const raw =
+        (error as { statusCode?: number; status?: number }).statusCode ??
+        (error as { status?: number }).status ??
+        500
+      const status = raw === 413 ? 413 : raw >= 400 && raw < 500 ? 400 : 500
+      return reply.code(status).send({
+        ok: false,
+        request_id: randomUUID(),
+        code: status === 413 ? 'PAYLOAD_TOO_LARGE' : status === 500 ? 'INTERNAL_ERROR' : 'INVALID_BODY',
+        message:
+          status === 413
+            ? 'Request payload exceeds 64kb limit.'
+            : status === 500
+              ? 'Pay CLI request failed.'
+              : 'Invalid JSON request body.',
+        retryable: status === 500,
+        next_action:
+          status === 500
+            ? 'Retry or verify state with d4u pay get.'
+            : 'Fix the request payload and retry.',
+      })
+    })
+
+    payApp.get('/admin/catalog-cli/pay/invoices', async (request, reply) => {
+      await runExpressHandler(payList, request, reply)
+    })
+    payApp.get<{ Params: { number: string } }>('/admin/catalog-cli/pay/invoices/:number', async (request, reply) => {
+      await runExpressHandler(payGet, request, reply)
+    })
+    payApp.get<{ Params: { number: string } }>('/admin/catalog-cli/pay/invoices/:number/link', async (request, reply) => {
+      await runExpressHandler(payLink, request, reply)
+    })
+    payApp.post<{ Params: { number: string } }>(
+      '/admin/catalog-cli/pay/invoices/:number/link',
+      { bodyLimit: PAY_CLI_BODY_LIMIT },
+      async (request, reply) => {
+        await runExpressHandler(payLink, request, reply)
+      },
+    )
   })
 }

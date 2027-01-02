@@ -2,6 +2,7 @@ import { ordinaryOrderSql } from '../../lib/custom-native-order'
 import { hasD4uInvoiceRefundTable, hasD4uInvoiceTable } from '../../lib/invoice-pg'
 import { businessEnvironment } from '../../modules/payment-shared/environment'
 import { database } from '../../modules/payment-shared/security'
+import { hasUnifiedPayments } from '../../modules/payment-shared/target'
 import { listOptions, localDate, wooError } from '../../lib/woocommerce-contract'
 import { requireWooMobileStaff, wooMobileReadOwner } from './auth'
 import { wooMobileRoute } from './response'
@@ -56,13 +57,29 @@ export const nativeOrders = `native AS (
   WHERE n.amount>0 AND c.balance>=n.amount GROUP BY n.id
 )`
 
-function nativeEvents(dateType: DateType) {
+function buildNativeOrders(hasUnified: boolean, env = businessEnvironment()) {
+  if (!hasUnified) return nativeOrders
+  const envLit = "'" + env.replace(/'/g, "''") + "'"
+  return nativeOrders.slice(0, -1) + `
+  UNION ALL
+  SELECT n.id, coalesce(u.captured_at, u.settled_at) AS paid_at
+  FROM native n
+  JOIN d4u_payment_intent u ON u.business_env=${envLit} AND u.target_type='invoice' AND u.target_id=n.id
+    AND u.status='settled' AND u.posting_session_id IS NULL
+    AND (u.fulfilled_order_id IS NULL OR u.fulfilled_order_id=n.id)
+    AND upper(u.currency_code)=$3 AND n.amount>0 AND u.amount_cents>=round(n.amount*100)
+  WHERE n.metadata->>'is_invoice'='true'
+    AND NOT EXISTS (SELECT 1 FROM cumulative c WHERE c.order_id=n.id AND c.balance>=n.amount)
+)`
+}
+
+function nativeEvents(dateType: DateType, hasUnified = false) {
   const date = dateType === 'date_paid' ? 's.paid_at' : dateType === 'date_created' ? 'n.created_at' : `(
     SELECT min(a.occurred_at) FROM d4u_invoice_audit a WHERE a.invoice_number=n.display_id::text AND a.source='order'
       AND a.after_value->>'status'='completed' AND a.before_value->>'status' IS DISTINCT FROM 'completed'
       AND a.operation IN ('INSERT','UPDATE')
   )`
-  return `${nativeOrders}, recognized AS (
+  return `${buildNativeOrders(hasUnified)}, recognized AS (
     SELECT n.id, n.version, n.amount, n.metadata, ${date} AS sale_date FROM native n JOIN settled s ON s.id=n.id
   ), refunds AS (
     SELECT p.order_id,r.created_at,r.amount,
@@ -219,12 +236,15 @@ export async function wooMobileStats(query: any, owner: string | undefined, zone
   const step = `interval '1 ${interval}'`
   const minSeconds = {hour:3600,day:86400,week:604800,month:28*86400,year:365*86400}[interval]
   const pool = database(process.env.DATABASE_URL!)
-  const hasD4u = await hasD4uInvoiceTable(pool)
+  const [hasD4u, hasUnified] = await Promise.all([
+    hasD4uInvoiceTable(pool),
+    hasUnifiedPayments(pool),
+  ])
   const hasRefunds = hasD4u ? await hasD4uInvoiceRefundTable(pool) : false
   const d4uCte = hasD4u ? `, ${d4uInvoiceEvents(dateType, hasRefunds)}` : ''
   const d4uUnion = hasD4u ? ' UNION ALL SELECT * FROM d4u_invoice_events' : ''
   const result = await pool.query(`
-    WITH ${nativeEvents(dateType)}, ${archiveEvents(dateType)}${d4uCte}, events AS (
+    WITH ${nativeEvents(dateType, hasUnified)}, ${archiveEvents(dateType)}${d4uCte}, events AS (
       SELECT * FROM native_events UNION ALL SELECT * FROM archive_events${d4uUnion}
     ), grouped AS (
       SELECT date_trunc($5,event_at AT TIME ZONE $6) AS bucket,

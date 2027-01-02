@@ -305,6 +305,18 @@ export function invoiceWriteMode(env: NodeJS.ProcessEnv = process.env): D4uInvoi
   return 'off'
 }
 
+/**
+ * Step 3C runtime switch for direct-settling historical unpaid Medusa `"order"` invoices
+ * without calling `postLocally()`. Strictly defaults to `false` so blue-green rollouts
+ * remain zero-cliff reversible until both slots run >= Step 3C.
+ */
+export function isUnifiedInvoiceDirectSettleLegacyEnabled(
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const raw = (env.UNIFIED_INVOICE_DIRECT_SETTLE_LEGACY ?? '').trim().toLowerCase()
+  return raw === 'true' || raw === '1'
+}
+
 export function invoiceWriteChannels(env: NodeJS.ProcessEnv = process.env): Set<D4uInvoiceWriteChannel> {
   const out = new Set<D4uInvoiceWriteChannel>()
   for (const part of (env.D4U_INVOICE_WRITE_CHANNELS ?? '').split(',')) {
@@ -2026,4 +2038,183 @@ export async function loadLegacyInvoiceOrderSnapshotPg(
     billing_address: raw.billing_address_id ? (addrById.get(String(raw.billing_address_id)) ?? null) : null,
     payment_collections: paymentCollections,
   }
+}
+
+export interface LegacyDirectSettledIntent {
+  id: string
+  intent_no: string
+  provider_id: string
+  channel: D4uInvoicePaidChannel
+  provider_payment_id: string
+  provider_session_id: string | null
+  gateway_order_no: string | null
+  amount_cents: number
+  currency_code: string
+  paid_at: string
+  held_at: string | null
+  time_basis: 'receipt_received_at' | 'payment_captured_at'
+  payment_version: number
+  collection_id: string | null
+  gateway_family: 'paypal' | 'ocean'
+  contact_json: Record<string, unknown> | null
+}
+
+/**
+ * Locate a verified direct-settled unified payment intent (`status = 'settled'` AND
+ * `posting_session_id IS NULL`) for a historical Medusa `"order"` invoice.
+ * Requires matching allocated gateway evidence and frozen payment contact.
+ */
+export async function findLegacyDirectSettledIntent(
+  db: Connection,
+  orderId: string,
+): Promise<LegacyDirectSettledIntent | null> {
+  if (!orderId || isD4uInvoiceId(orderId)) return null
+  if (!await hasUnifiedPayments(db)) return null
+  let rows: Row[]
+  try {
+    const res = await db.query(
+      `SELECT u.id, u.intent_no, u.provider_id, u.channel, u.provider_payment_id,
+              u.provider_session_id, u.gateway_order_no, u.amount_cents::text,
+              u.currency_code, coalesce(u.captured_at, u.settled_at) AS paid_at,
+              u.authorized_at AS held_at, u.plan_json,
+              e.gateway_family, f.contact_json, f.collection_id, f.payment_version
+         FROM d4u_payment_intent u
+         JOIN d4u_payment_gateway_evidence e
+           ON e.business_env = u.business_env
+          AND e.session_id = u.intent_no
+          AND e.psp_transaction_id = u.provider_payment_id
+          AND e.target_type = 'invoice'
+          AND e.target_ref = u.target_id
+          AND e.allocation_status = 'allocated'
+          AND e.amount_minor = u.amount_cents
+          AND lower(e.currency_code) = lower(u.currency_code)
+          AND e.gateway_family = CASE WHEN u.channel = 'paypal' THEN 'paypal' ELSE 'ocean' END
+         JOIN d4u_payment_contact f
+           ON f.business_env = u.business_env
+          AND f.session_id = u.intent_no
+          AND f.target_type = 'invoice'
+          AND f.target_id = u.target_id
+          AND f.provider_id = u.provider_id
+        WHERE u.business_env = $1
+          AND u.target_type = 'invoice'
+          AND u.target_id = $2
+          AND u.status = 'settled'
+          AND u.posting_session_id IS NULL
+          AND u.provider_payment_id IS NOT NULL
+          AND (u.fulfilled_order_id IS NULL OR u.fulfilled_order_id = $2)
+        ORDER BY u.settled_at DESC NULLS LAST, u.created_at DESC, u.id DESC
+        LIMIT 1`,
+      [businessEnvironment(), orderId],
+    )
+    rows = res.rows
+  } catch (error) {
+    const code = (error as { code?: string })?.code
+    if (code === '42P01' || code === '42703') return null
+    throw error
+  }
+  const row = rows[0]
+  if (!row) return null
+  const paidAtIso = toIso(row.paid_at)
+  if (!paidAtIso) return null
+  const channel = String(row.channel) as D4uInvoicePaidChannel
+  const planVersion = row.plan_json && typeof row.plan_json === 'object'
+    ? Number((row.plan_json as Record<string, unknown>).paymentVersion ?? row.payment_version ?? 0)
+    : Number(row.payment_version ?? 0)
+  return {
+    id: String(row.id),
+    intent_no: String(row.intent_no),
+    provider_id: String(row.provider_id),
+    channel,
+    provider_payment_id: String(row.provider_payment_id),
+    provider_session_id: row.provider_session_id ? String(row.provider_session_id) : null,
+    gateway_order_no: row.gateway_order_no ? String(row.gateway_order_no) : null,
+    amount_cents: Number(row.amount_cents),
+    currency_code: String(row.currency_code).toLowerCase(),
+    paid_at: paidAtIso,
+    held_at: toIso(row.held_at),
+    time_basis: channel === 'paypal' ? 'payment_captured_at' : 'receipt_received_at',
+    payment_version: Number.isFinite(planVersion) ? planVersion : 0,
+    collection_id: row.collection_id ? String(row.collection_id) : null,
+    gateway_family: row.gateway_family === 'paypal' ? 'paypal' : 'ocean',
+    contact_json: (row.contact_json && typeof row.contact_json === 'object') ? row.contact_json : null,
+  }
+}
+
+export function legacyDirectSettledReceiptPayment(intent: LegacyDirectSettledIntent) {
+  return {
+    paid_at: intent.paid_at,
+    provider_id: intent.provider_id,
+    ...(intent.time_basis === 'receipt_received_at' && { time_basis: 'receipt_received_at' as const }),
+    ...(intent.held_at && { held_at: intent.held_at }),
+  }
+}
+
+/**
+ * Enrich a historical Medusa `"order"` invoice snapshot with its verified direct-settled
+ * `d4u_payment_intent` (when no native `payment`/`capture` rows exist), enabling every
+ * downstream read/receipt/notification/tracking consumer to treat it identically to a
+ * posted invoice without touching Medusa payment tables.
+ */
+export async function attachLegacyDirectSettlement(
+  db: Connection,
+  order: Row,
+  record?: Row | null,
+): Promise<Row> {
+  if (!order || order.storage_backend === 'd4u_invoice' || isD4uInvoiceId(order.id)) return order
+  if (order.metadata?.is_invoice !== true) return order
+  const collections: Row[] = Array.isArray(order.payment_collections) ? order.payment_collections : []
+  const hasNativeCapture = collections.some(
+    c => Number(c.captured_amount ?? 0) > 0 ||
+      (Array.isArray(c.payments) && c.payments.some((p: Row) => p.captured_at || (p.captures?.length ?? 0) > 0)),
+  )
+  if (hasNativeCapture) return order
+  const direct = await findLegacyDirectSettledIntent(db, String(order.id))
+  if (!direct) return order
+  if (direct.currency_code !== String(order.currency_code ?? '').toLowerCase()) return order
+  const expectedAmount = record?.amount ?? order.total
+  if (expectedAmount !== undefined && expectedAmount !== null) {
+    try {
+      const expectedCents = parseMajorToCents(expectedAmount)
+      if (direct.amount_cents < expectedCents) return order
+    } catch {
+      return order
+    }
+  }
+  const targetCollectionId = record?.payment_collection_id ?? direct.collection_id ?? collections[0]?.id ?? null
+  const targetCollection = targetCollectionId
+    ? collections.find(c => c.id === targetCollectionId)
+    : collections[0]
+  if (!targetCollection) return order
+  const major = centsToMajorNumber(direct.amount_cents)
+  const paymentData: Record<string, unknown> = {
+    invoice_payment_version: String(direct.payment_version),
+    unified_posting: direct.id,
+    ...(direct.channel === 'paypal'
+      ? { capture_id: direct.provider_payment_id }
+      : { ocean_payment_id: direct.provider_payment_id }),
+    ...(direct.channel === 'paypal' && direct.provider_session_id
+      ? { binding: { order_id: direct.provider_session_id } }
+      : {}),
+  }
+  const syntheticPayment = {
+    id: direct.id,
+    provider_id: direct.provider_id,
+    amount: major,
+    currency_code: direct.currency_code,
+    captured_at: direct.paid_at,
+    payment_session_id: direct.intent_no,
+    payment_collection_id: targetCollection.id,
+    data: paymentData,
+    captures: [{
+      id: direct.provider_payment_id,
+      amount: major,
+      created_at: direct.paid_at,
+    }],
+    refunds: [],
+  }
+  targetCollection.captured_amount = major
+  targetCollection.authorized_amount = major
+  targetCollection.payments = [...(Array.isArray(targetCollection.payments) ? targetCollection.payments : []), syntheticPayment]
+  order.direct_settled_intent = direct
+  return order
 }

@@ -1,6 +1,7 @@
 import { invoiceReceiptView } from '../modules/payment-shared/payment-contact'
 import {invoiceFields,invoiceLedger,summaryJoin} from '../adapters/order-center-invoices'
-import {nativeLedger} from '../adapters/order-center-ledgers'
+import {nativeLedger,nativeLedgerDirectSettled} from '../adapters/order-center-ledgers'
+import {hasUnifiedPayments} from '../modules/payment-shared/target'
 import {managementDb,bad,contentRecord} from './store-management'
 import {invoiceOrder} from './invoices'
 import {invoiceStaffDetail,paymentDetails} from './invoice-reporting'
@@ -11,20 +12,27 @@ import {findD4uInvoiceById,hasD4uInvoiceTable,isD4uInvoiceId} from './invoice-pg
 
 // This compatibility report has no custom ledger columns. Keep both its rows
 // and its detail/PDF routes restricted to ordinary orders and legacy history.
-export const orderReportCTE=`WITH scoped AS (
+function buildBaseOrderReportCTE(includeDirectSettled: boolean) {
+ const ledger = includeDirectSettled ? nativeLedgerDirectSettled : nativeLedger
+ const directPayJoin = includeDirectSettled
+  ? `LEFT JOIN LATERAL(SELECT u.provider_id,u.provider_payment_id AS transaction_id FROM d4u_payment_intent u WHERE u.business_env=$1 AND u.target_type='invoice' AND u.target_id=o.id AND u.status='settled' AND u.posting_session_id IS NULL ORDER BY u.settled_at DESC NULLS LAST,u.created_at DESC LIMIT 1) ds_pay ON true`
+  : ''
+ const methodExpr = includeDirectSettled ? `COALESCE(pay.provider_id,ds_pay.provider_id,'')` : `COALESCE(pay.provider_id,'')`
+ const txExpr = includeDirectSettled ? `COALESCE(pay.transaction_id,ds_pay.transaction_id,'')` : `COALESCE(pay.transaction_id,'')`
+ return `WITH scoped AS (
  SELECT o.id,o.version AS native_version,${invoiceFields},lower(o.currency_code) AS currency_code,power(10::numeric,cur.decimal_digits) AS scale,
    CASE WHEN o.metadata->>'is_invoice'='true' OR i.payload->>'order_id'=o.id THEN 'invoice' ELSE 'standard' END AS order_kind
  FROM "order" o LEFT JOIN currency cur ON cur.code=lower(o.currency_code) AND cur.deleted_at IS NULL
  LEFT JOIN d4u_content_record i ON i.key='invoice:'||o.display_id AND i.deleted_at IS NULL
  ${summaryJoin}
  WHERE o.deleted_at IS NULL AND ${ordinaryOrderSql}
-), ${nativeLedger}, ${invoiceLedger}, native AS (
+), ${ledger}, ${invoiceLedger}, native AS (
  SELECT o.id,o.display_id::text AS number,'medusa'::text AS source,o.email,
  o.created_at,CASE WHEN NOT coalesce(pc.drift,false) THEN pc.paid_at END AS paid_at,
  coalesce(b.native_total,pc.amount,0) AS amount,o.currency_code,
  o.status::text AS native_status,o.is_draft_order,COALESCE(pc.captured/b.scale,0) AS captured,COALESCE(pc.refunded/b.scale,0) AS refunded,
  b.scale IS NULL OR bill.invalid OR pc.drift OR pc.invalid OR pc.bad_link OR pc.bad_currency OR pc.refund_review OR e.unresolved AS unverified,
- COALESCE(pay.provider_id,'') AS method,COALESCE(pay.transaction_id,'') AS transaction_id,
+ ${methodExpr} AS method,${txExpr} AS transaction_id,
  COALESCE(o.metadata->>'cd_no',o.metadata->>'cdNo','') AS cd_no,COALESCE(o.metadata->>'delivery_no','') AS delivery_no,
  COALESCE(o.metadata->>'source_type',CASE WHEN o.metadata->>'is_invoice'='true' THEN 'Invoice' ELSE 'Storefront' END) AS origin,
  COALESCE(o.metadata->>'export_status','') AS export_status,
@@ -33,6 +41,7 @@ export const orderReportCTE=`WITH scoped AS (
  LEFT JOIN invoice_checks bill ON bill.id=b.id
  LEFT JOIN collection_totals pc ON pc.id=b.id LEFT JOIN native_evidence e ON e.id=b.id
  LEFT JOIN LATERAL(SELECT p.provider_id,COALESCE(p.data->>'capture_id',p.data->>'ocean_payment_id',r.payload->>'payment_id') AS transaction_id FROM order_payment_collection l JOIN payment p ON p.payment_collection_id=l.payment_collection_id AND p.deleted_at IS NULL LEFT JOIN d4u_content_record r ON r.key='ocean-receipt:'||p.payment_session_id AND r.deleted_at IS NULL WHERE l.order_id=o.id AND l.deleted_at IS NULL ORDER BY p.captured_at DESC NULLS LAST,p.created_at DESC LIMIT 1) pay ON true
+ ${directPayJoin}
  LEFT JOIN LATERAL (
    SELECT ps.status NOT IN ('authorized','captured') AND ${oceanDeclinedSql('r.payload','ps.id')} AND NOT EXISTS (
      SELECT 1 FROM order_payment_collection bound
@@ -57,6 +66,9 @@ export const orderReportCTE=`WITH scoped AS (
  COALESCE(payload->>'payment_method',''),COALESCE(payload->>'transaction_id',''),COALESCE(payload->>'cd_no',''),COALESCE(payload->>'delivery_no',''),COALESCE(payload->>'origin','WordPress'),COALESCE(payload->>'export_status','')
  FROM d4u_content_record WHERE key LIKE 'order:%' AND deleted_at IS NULL AND payload->>'type'='shop_order'
 )`
+}
+
+export const orderReportCTE = buildBaseOrderReportCTE(false)
 export function reportFilter(q:any){
  const search=String(q.q||'').trim().slice(0,200),status=String(q.status||''),source=String(q.source||''),method=String(q.method||''),from=String(q.from||''),to=String(q.to||'')
  for(const date of [from,to])if(date&&(!/^\d{4}-\d{2}-\d{2}$/.test(date)||!Number.isFinite(Date.parse(date))))throw bad('Invalid date filter.')
@@ -64,9 +76,10 @@ export function reportFilter(q:any){
  const where=`($2='' OR number=$2 OR email ILIKE '%'||$2||'%' OR transaction_id ILIKE '%'||$2||'%' OR delivery_no ILIKE '%'||$2||'%' OR cd_no ILIKE '%'||$2||'%') AND ($3='' OR status=$3) AND ($4='' OR source=$4) AND ($5='' OR method=$5) AND ($6::date IS NULL OR (CASE WHEN $8='paid' THEN paid_at ELSE created_at END AT TIME ZONE 'Asia/Shanghai')::date >= $6::date) AND ($7::date IS NULL OR (CASE WHEN $8='paid' THEN paid_at ELSE created_at END AT TIME ZONE 'Asia/Shanghai')::date <= $7::date)`
  return {params,where}
 }
-function buildOrderReportCTE(hasD4uInvoice: boolean) {
- if (!hasD4uInvoice) return orderReportCTE
- return orderReportCTE.slice(0, -1) + `
+function buildOrderReportCTE(hasD4uInvoice: boolean, hasUnified = false) {
+ const base = buildBaseOrderReportCTE(hasUnified)
+ if (!hasD4uInvoice) return base
+ return base.slice(0, -1) + `
  UNION ALL
  SELECT di.id, di.display_id::text AS number, 'medusa'::text AS source,
    COALESCE(NULLIF(di.payer_email,''), di.recipient_email) AS email,
@@ -92,8 +105,11 @@ export async function listAdminOrders(q:any){
  const {where,params}=reportFilter(q),limit=Math.min(100,Math.max(1,Math.trunc(Number(q.limit)||25))),offset=Math.max(0,Math.trunc(Number(q.offset)||0))
  const sort=q.sort==='amount'?'amount':q.sort==='number'?'number::bigint':q.sort==='created'?'created_at':'paid_at',direction=q.direction==='asc'?'ASC':'DESC'
  const env=businessEnvironment()
- const hasD4u = await hasD4uInvoiceTable(managementDb())
- const cte = buildOrderReportCTE(hasD4u)
+ const [hasD4u, hasUnified] = await Promise.all([
+  hasD4uInvoiceTable(managementDb()),
+  hasUnifiedPayments(managementDb()),
+ ])
+ const cte = buildOrderReportCTE(hasD4u, hasUnified)
  const [page,count,counts,methods]=await Promise.all([
   managementDb().query(cte+` SELECT * FROM all_orders WHERE ${where} ORDER BY ${sort} ${direction} NULLS LAST,created_at DESC,number::bigint DESC LIMIT $9 OFFSET $10`,[env,...params,limit,offset]),
   managementDb().query(cte+` SELECT count(*) AS count FROM all_orders WHERE ${where}`,[env,...params]),

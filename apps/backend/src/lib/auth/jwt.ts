@@ -171,3 +171,37 @@ export function verifyCustomerBearerToken(
   }
   return claims
 }
+
+export interface InvoiceStaffBearerClaims extends Record<string, unknown> {
+  actor_id: string
+  actor_type: 'invoice_staff'
+  auth_identity_id?: string
+  auth_provider?: string
+  app_metadata?: Record<string, unknown>
+  user_metadata?: Record<string, unknown>
+  iat?: number
+  exp?: number
+  nbf?: number
+}
+
+export function verifyInvoiceStaffBearerToken(
+  authorizationHeader: string | undefined,
+  secret: string | Buffer,
+  options?: VerifyHs256Options
+): InvoiceStaffBearerClaims | null {
+  if (typeof authorizationHeader !== 'string') {
+    return null
+  }
+  const match = /^\s*(\S+)\s+(\S+)\s*$/.exec(authorizationHeader)
+  if (!match || match[1].toLowerCase() !== 'bearer') {
+    return null
+  }
+  const claims = verifyHs256Jwt<InvoiceStaffBearerClaims>(match[2], secret, options)
+  if (!claims || claims.actor_type !== 'invoice_staff') {
+    return null
+  }
+  if (typeof claims.actor_id !== 'string' || !claims.actor_id) {
+    return null
+  }
+  return claims
+}

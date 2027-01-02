@@ -13,7 +13,7 @@ import {
   beginInvoicePayment, changeInvoicePaymentMethod, completeInvoicePayment,
   invoiceOrder, invoiceRecord, invoiceRecordByToken, invoiceView,
 } from './invoices'
-import { d4uInvoiceReceiptPayment, isD4uInvoiceRecord } from './invoice-pg'
+import { d4uInvoiceReceiptPayment, isD4uInvoiceRecord, legacyDirectSettledReceiptPayment } from './invoice-pg'
 
 // Both link formats authorize the invoice itself, independent of the payer's account.
 export function storeInvoiceEndpoint(link: 'token' | 'number', action: 'view' | 'method' | 'payment' | 'complete') {
@@ -45,6 +45,8 @@ export function storeInvoiceEndpoint(link: 'token' | 'number', action: 'view' | 
       if (invoice.status === 'paid') {
         if (isD4uInvoiceRecord(record)) {
           invoice.receipt_payment = d4uInvoiceReceiptPayment(record)
+        } else if (order.direct_settled_intent) {
+          invoice.receipt_payment = legacyDirectSettledReceiptPayment(order.direct_settled_intent)
         } else {
           const collections = order.payment_collections ?? []
           const times = await oceanPaidTimes(database(process.env.DATABASE_URL!), capturedSessions(order))

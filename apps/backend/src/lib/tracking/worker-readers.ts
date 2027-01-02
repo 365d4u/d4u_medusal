@@ -1,5 +1,5 @@
 import type { TrackingDatabase } from '../../modules/tracking/service'
-import { buildD4uInvoiceOrderSnapshot, findD4uInvoiceById, isD4uInvoiceId } from '../invoice-pg'
+import { attachLegacyDirectSettlement, buildD4uInvoiceOrderSnapshot, findD4uInvoiceById, isD4uInvoiceId } from '../invoice-pg'
 import type { TrackingReaders } from './dispatcher'
 
 // Minimal, read-only equivalents of the dispatcher graph projections. No
@@ -56,6 +56,9 @@ export function workerReaders(db: TrackingDatabase): TrackingReaders {
         FROM "order" o JOIN order_summary s ON s.order_id=o.id AND s.version=o.version AND s.deleted_at IS NULL
         WHERE o.id=$1 AND o.deleted_at IS NULL`,[id])
       if (!order) throw new Error('Tracking invoice unavailable')
+      if (order.metadata?.is_invoice === true) {
+        await attachLegacyDirectSettlement(db as any, order)
+      }
       return order
     },
   }

@@ -71,7 +71,7 @@ async function customerDimensions(db:TrackingDatabase,target:TrackingTarget,paym
     if (invoice ? tables?.payments : tables?.sources) {
       const {rows} = invoice ? await db.query(`SELECT DISTINCT o.customer_no FROM public.d4u_order_payment_link l
         JOIN public.d4u_order o ON o.id=l.order_id AND o.deleted_at IS NULL
-        WHERE l.source_kind='invoice' AND l.source_ref=$1 AND l.business_env=$2`,[paymentId,businessEnvironment()])
+        WHERE l.source_kind='invoice' AND l.source_ref IN ($1,$3) AND l.business_env=$2`,[paymentId,businessEnvironment(),target.entity_id])
         : await db.query(`SELECT o.customer_no FROM public.d4u_order_source s
           JOIN public.d4u_order o ON o.id=s.order_id AND o.deleted_at IS NULL
           WHERE s.source_system=$1 AND s.source_key=$2`,

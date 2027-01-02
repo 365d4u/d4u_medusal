@@ -29,6 +29,7 @@ import { invoiceEvidence, invoiceProtection } from './invoice-payment-protection
 import { requireMutableInvoice } from './invoice-mutations'
 import { canPayInvoice, currentInvoiceSession, invoiceAttemptFailed, invoiceAttemptKey, invoicePaymentState, installmentReturnSession } from './invoice-payment-status'
 import {
+  attachLegacyDirectSettlement,
   buildD4uInvoiceOrderSnapshot,
   centsToMajorNumber,
   createD4uInvoicePg,
@@ -188,6 +189,7 @@ export async function invoiceOrderSnapshot(scope:any,record:any,connection:Conne
       }
     }
   }
+  await attachLegacyDirectSettlement(connection, order, record)
   return order
 }
 export async function invoiceOrder(scope:any,record:any){

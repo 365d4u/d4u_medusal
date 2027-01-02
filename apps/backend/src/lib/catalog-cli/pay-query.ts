@@ -2,7 +2,7 @@ import type { Pool } from 'pg'
 import type { Row } from '../../modules/customization/store'
 import { businessEnvironment } from '../../modules/payment-shared/environment'
 import { database } from '../../modules/payment-shared/security'
-import { hasUnifiedPayments } from '../../modules/payment-shared/target'
+import { hasUnifiedPayments, unifiedPaymentSchema } from '../../modules/payment-shared/target'
 import {
   formatPayCliUsdFromCents,
   maskPayCliEmail,
@@ -215,7 +215,9 @@ export async function listCliPayInvoices(
 ): Promise<PayCliListData> {
   const conn = client ?? db()
   const [unified, hasD4u] = await Promise.all([
-    unifiedOverride !== undefined ? Promise.resolve(unifiedOverride) : hasUnifiedPayments(conn as any),
+    unifiedOverride !== undefined
+      ? Promise.resolve(unifiedOverride)
+      : unifiedPaymentSchema(conn as any),
     hasD4uInvoiceTable(conn as any),
   ])
   const search = Boolean(query.q)
@@ -275,7 +277,9 @@ export async function getCliPayInvoiceRow(
 ): Promise<Row | null> {
   const conn = client ?? db()
   const [unified, hasD4u] = await Promise.all([
-    unifiedOverride !== undefined ? Promise.resolve(unifiedOverride) : hasUnifiedPayments(conn as any),
+    unifiedOverride !== undefined
+      ? Promise.resolve(unifiedOverride)
+      : unifiedPaymentSchema(conn as any),
     hasD4uInvoiceTable(conn as any),
   ])
   const baseSql = billProjection(true, false, false, false, false, false, false, false, unified, hasD4u)

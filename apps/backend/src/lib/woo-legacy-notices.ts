@@ -186,5 +186,8 @@ export async function legacyGatewayResult(req:any){
     raw.startsWith('{')?JSON.parse(raw):Object.fromEntries(new URLSearchParams(raw))
   const r=gateway==='paypal'?await oldPayPal(data,req.headers,req.body):oldOcean(gateway.replace(/-return$/,''),data)
   if(!r)return null
-  return req.scope.resolve(Modules.LOCKING).execute(invoicePaymentLock({created_by:'api:woo-bill',display_id:r.number}),()=>persist(r,returning),{timeout:8})
+  if (req.scope?.resolve) {
+    return req.scope.resolve(Modules.LOCKING).execute(invoicePaymentLock({created_by:'api:woo-bill',display_id:r.number}),()=>persist(r,returning),{timeout:8})
+  }
+  return persist(r,returning)
 }

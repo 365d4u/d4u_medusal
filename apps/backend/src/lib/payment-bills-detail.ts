@@ -231,7 +231,7 @@ export async function paymentBillDetail(access: BillAccess, params: Row, before?
   const hasUpiRefs = uSchema.installed && (uSchema.hasIntentNo || uSchema.hasGatewayOrderNo)
   const upiGwExpr = uSchema.hasGatewayOrderNo ? 'u.gateway_order_no' : 'NULL::text'
   const upiIntentExpr = uSchema.hasIntentNo ? 'u.intent_no' : 'NULL::text'
-  const [sessions,payments,captures,refunds,notifications,history,names] = await Promise.all([
+  const [sessions,payments,captures,refunds,notifications,history,names,directIntents] = await Promise.all([
     db.query(`SELECT s.*,r.payload AS receipt,${checkout?'NULL':oceanHeldTimeSql('s')} AS held_at,
         ${hasUpiRefs ? `${upiGwExpr} AS gateway_order_no,${upiIntentExpr} AS intent_no` : 'NULL::text AS gateway_order_no,NULL::text AS intent_no'}
       FROM payment_session s LEFT JOIN d4u_content_record r
@@ -256,6 +256,19 @@ export async function paymentBillDetail(access: BillAccess, params: Row, before?
     checkout?{rows:[]}:invoiceNotifications(row.medusa_id),
     checkout?{events:[],next_cursor:null}:invoiceHistory(row.number,before),
     db.query("SELECT to_regprocedure('d4u_invoice_actor_name(text)') IS NOT NULL AS ready"),
+    !checkout && uSchema.installed
+      ? db.query(
+          `SELECT id, intent_no, ${uSchema.hasGatewayOrderNo ? 'gateway_order_no' : 'NULL::text AS gateway_order_no'},
+                  provider_id, channel, status, amount_cents, currency_code,
+                  provider_session_id, provider_payment_id, created_at, authorized_at,
+                  coalesce(captured_at, settled_at) AS captured_at, posting_session_id
+             FROM d4u_payment_intent
+            WHERE business_env = $1 AND target_type = 'invoice' AND target_id = $2
+              AND posting_session_id IS NULL
+            ORDER BY created_at DESC, id DESC`,
+          [businessEnvironment(), row.medusa_id],
+        )
+      : Promise.resolve({ rows: [] as Row[] }),
   ])
   if (names.rows[0].ready && item.created_by) {
     const result = await db.query('SELECT d4u_invoice_actor_name($1) AS name',[item.created_by])
@@ -270,6 +283,76 @@ export async function paymentBillDetail(access: BillAccess, params: Row, before?
   detail.receipt_events = callbackEvents(sessions.rows,payments.rows)
   detail.ocean_verified_receipt = [...detail.payments,...detail.attempts].find(p=>p.receipt)?.receipt ?? null
   detail.captures = captures.rows.map(c=>({id:c.id,payment_id:c.payment_id,amount_cents:cents(c.amount),created_at:iso(c.created_at)}))
+  if (directIntents.rows.length) {
+    for (const u of directIntents.rows) {
+      detail.attempts.push({
+        id: u.id,
+        provider_id: u.provider_id,
+        payment_session_id: text(u.intent_no),
+        amount_cents: Number(u.amount_cents),
+        currency_code: u.currency_code,
+        status: text(u.status),
+        created_at: iso(u.created_at),
+        authorized_at: iso(u.authorized_at),
+        captured_at: iso(u.captured_at),
+        canceled_at: null,
+        deleted_at: null,
+        transaction_id: text(u.provider_payment_id),
+        gateway_order_no: text(u.gateway_order_no),
+        intent_no: text(u.intent_no),
+        paypal_order_id: u.channel === 'paypal' ? text(u.provider_session_id) : null,
+        refund_id: null,
+        receipt: null,
+      })
+    }
+    const settledDirect = directIntents.rows.find(u => u.status === 'settled' && u.provider_payment_id)
+    if (settledDirect && detail.payments.length === 0) {
+      const timeBasis = settledDirect.channel === 'paypal' ? 'payment_captured_at' : 'receipt_received_at'
+      detail.payments.push({
+        id: settledDirect.id,
+        provider_id: settledDirect.provider_id,
+        payment_session_id: text(settledDirect.intent_no),
+        amount_cents: Number(settledDirect.amount_cents),
+        currency_code: settledDirect.currency_code,
+        status: 'captured',
+        created_at: iso(settledDirect.captured_at),
+        authorized_at: iso(settledDirect.authorized_at),
+        captured_at: iso(settledDirect.captured_at),
+        canceled_at: null,
+        deleted_at: null,
+        transaction_id: text(settledDirect.provider_payment_id),
+        gateway_order_no: text(settledDirect.gateway_order_no),
+        intent_no: text(settledDirect.intent_no),
+        paypal_order_id: settledDirect.channel === 'paypal' ? text(settledDirect.provider_session_id) : null,
+        refund_id: null,
+        receipt: null,
+      })
+      detail.captures.push({
+        id: text(settledDirect.provider_payment_id) ?? settledDirect.id,
+        payment_id: settledDirect.id,
+        amount_cents: Number(settledDirect.amount_cents),
+        created_at: iso(settledDirect.captured_at),
+      })
+      if (settledDirect.authorized_at) {
+        detail.receipt_events.push({
+          state: 'pending',
+          method: settledDirect.provider_id,
+          transaction_id: settledDirect.provider_payment_id,
+          amount_cents: Number(settledDirect.amount_cents),
+          created_at: iso(settledDirect.authorized_at),
+          time_basis: 'receipt_received_at',
+        })
+      }
+      detail.receipt_events.push({
+        state: 'captured',
+        method: settledDirect.provider_id,
+        transaction_id: settledDirect.provider_payment_id,
+        amount_cents: Number(settledDirect.amount_cents),
+        created_at: iso(settledDirect.captured_at),
+        time_basis: timeBasis,
+      })
+    }
+  }
   detail.refunds.push(...refunds.rows.map(r=>({id:r.id,payment_id:r.payment_id,status:r.status,note:text(r.note),
     amount_cents:cents(r.amount),created_at:iso(r.created_at),provider_refund_id:text(r.psp_refund_id)})))
   detail.notifications = notifications.rows.map(n=>({type:n.type,channel:n.channel,recipient:n.recipient,state:n.state,

@@ -46,6 +46,7 @@ const RAW_BODY_PRESERVE_PREFIXES = [
   '/api/internal/iam/session-revoked',
   '/webhooks/comms/',
   '/webhooks/tracking/crm-inquiry',
+  '/webhooks/woo-legacy/',
   '/admin/marketing-hub',
   '/admin/marketing-hub/',
 ] as const
@@ -177,7 +178,7 @@ export function buildFastifyApp(options: FastifyAppOptions = {}): FastifyInstanc
     const afterAudit = await runExpressMiddleware(staffAudit, expressReq, expressRes)
     if (!afterAudit || reply.sent) return reply
 
-    // 4. CRM integration boundary guard (blocks X-D4U-Integration-Key from all Fastify routes).
+    // 4. CRM integration boundary guard (validates X-D4U-Integration-Key against CRM whitelist and populates crmPrincipal).
     const afterCrm = await runExpressMiddleware(crmIntegrationAccess, expressReq, expressRes)
     if (!afterCrm || reply.sent) return reply
 

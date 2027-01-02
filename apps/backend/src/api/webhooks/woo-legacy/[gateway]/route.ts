@@ -11,7 +11,11 @@ export async function POST(req:MedusaRequest,res:MedusaResponse){
     if(path)return res.redirect(303,path)
     return res.status(200).type('text/plain').send('receive-ok')
   }catch{
-    req.scope.resolve('logger').warn('Legacy gateway receipt rejected or not yet confirmed.')
+    if (req.scope?.resolve) {
+      req.scope.resolve('logger').warn('Legacy gateway receipt rejected or not yet confirmed.')
+    } else {
+      console.warn('Legacy gateway receipt rejected or not yet confirmed.')
+    }
     return res.status(400).type('text/plain').send('notification-rejected')
   }
 }

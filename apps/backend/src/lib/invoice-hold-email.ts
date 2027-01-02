@@ -66,6 +66,8 @@ function unifiedPayPalHoldsSql(hasD4uInvoice: boolean) {
       AND u.status = 'awaiting_clearing' AND u.clearing_kind = 'paypal_pending'
       AND coalesce(u.authorized_at, u.updated_at) >= $2::timestamptz
       AND ${targetMatch}
+      AND NOT EXISTS (SELECT 1 FROM d4u_payment_intent settled WHERE settled.business_env = $1
+        AND settled.target_type = 'invoice' AND settled.target_id = u.target_id AND settled.status = 'settled')
       AND NOT EXISTS (SELECT 1 FROM d4u_payment_gateway_evidence e WHERE e.business_env = $1
         AND e.target_type = 'invoice' AND e.target_ref = u.target_id AND e.allocation_status <> 'resolved')`
 }

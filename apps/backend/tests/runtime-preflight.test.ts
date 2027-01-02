@@ -5,7 +5,7 @@ import { Pool } from 'pg'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { PGlite } from '@electric-sql/pglite'
-import { invoiceAuditHealthy, runtimeIssues, runtimePreflight } from '../src/lib/runtime-preflight'
+import { invoiceAuditHealthy, legacyInvoiceTriggersRequired, runtimeIssues, runtimePreflight } from '../src/lib/runtime-preflight'
 import { allowsStaffRequest, requireStaffAccess, staffAccessEnabled } from '../src/lib/staff-access'
 import { POST } from '../src/api/admin/store-management/[section]/route'
 import { GET } from '../src/api/ready/route'
@@ -65,6 +65,57 @@ test('production preflight validates the exact proxy list, origins and independe
   await assert.rejects(runtimePreflight(env, { query: async (sql: string) => ({
     rows: sql.includes('d4u_schema_migrations') ? [] : [{ healthy: true }],
   }) } as any), /pending: 00000000000000/)
+})
+
+test('Step 3C invoiceAuditHealthy relaxes 11-table trigger check by default while always enforcing audit & d4u_invoice baseline', async t => {
+  assert.equal(legacyInvoiceTriggersRequired({}), false)
+  assert.equal(legacyInvoiceTriggersRequired({ LEGACY_INVOICE_TRIGGERS_REQUIRED: 'false' }), false)
+  assert.equal(legacyInvoiceTriggersRequired({ LEGACY_INVOICE_TRIGGERS_REQUIRED: '0' }), false)
+  assert.equal(legacyInvoiceTriggersRequired({ LEGACY_INVOICE_TRIGGERS_REQUIRED: 'true' }), true)
+  assert.equal(legacyInvoiceTriggersRequired({ LEGACY_INVOICE_TRIGGERS_REQUIRED: ' 1 ' }), true)
+
+  const pg = new PGlite()
+  t.after(() => pg.close())
+  // Empty DB fails regardless of trigger switch
+  assert.equal(await invoiceAuditHealthy(pg, {}), false)
+  assert.equal(await invoiceAuditHealthy(pg, { LEGACY_INVOICE_TRIGGERS_REQUIRED: 'true' }), false)
+
+  // Provision required audit table + unique index + actor_name function + 3 d4u_invoice tables (NO 11-table triggers)
+  await pg.exec(`
+    CREATE TABLE public.d4u_invoice_audit (id bigserial primary key, event_key text);
+    CREATE UNIQUE INDEX d4u_invoice_audit_event_key ON public.d4u_invoice_audit (event_key) WHERE event_key IS NOT NULL;
+    CREATE FUNCTION d4u_invoice_actor_name(text) RETURNS text LANGUAGE sql AS 'SELECT $1';
+    CREATE TABLE public.d4u_invoice (id text primary key);
+    CREATE TABLE public.d4u_invoice_item (id text primary key);
+    CREATE TABLE public.d4u_invoice_refund (id text primary key);
+  `)
+
+  // Default (LEGACY_INVOICE_TRIGGERS_REQUIRED=false): PASSES even without 11-table triggers!
+  assert.equal(await invoiceAuditHealthy(pg, {}), true)
+  assert.equal(await invoiceAuditHealthy(pg, { LEGACY_INVOICE_TRIGGERS_REQUIRED: 'false' }), true)
+
+  // Strict legacy mode (LEGACY_INVOICE_TRIGGERS_REQUIRED=true): FAILS without 11-table triggers!
+  assert.equal(await invoiceAuditHealthy(pg, { LEGACY_INVOICE_TRIGGERS_REQUIRED: 'true' }), false)
+  assert.equal(await invoiceAuditHealthy(pg, { LEGACY_INVOICE_TRIGGERS_REQUIRED: '1' }), false)
+
+  // Dropping any mandatory object ALWAYS fails even when LEGACY_INVOICE_TRIGGERS_REQUIRED=false
+  await pg.exec('DROP TABLE public.d4u_invoice_refund;')
+  assert.equal(await invoiceAuditHealthy(pg, {}), false)
+  await pg.exec('CREATE TABLE public.d4u_invoice_refund (id text primary key);')
+  assert.equal(await invoiceAuditHealthy(pg, {}), true)
+
+  await pg.exec('DROP FUNCTION d4u_invoice_actor_name(text);')
+  assert.equal(await invoiceAuditHealthy(pg, {}), false)
+  await pg.exec("CREATE FUNCTION d4u_invoice_actor_name(text) RETURNS text LANGUAGE sql AS 'SELECT $1';")
+  assert.equal(await invoiceAuditHealthy(pg, {}), true)
+
+  await pg.exec('DROP INDEX d4u_invoice_audit_event_key;')
+  assert.equal(await invoiceAuditHealthy(pg, {}), false)
+  await pg.exec('CREATE UNIQUE INDEX d4u_invoice_audit_event_key ON public.d4u_invoice_audit (event_key) WHERE event_key IS NOT NULL;')
+  assert.equal(await invoiceAuditHealthy(pg, {}), true)
+
+  await pg.exec('DROP TABLE public.d4u_invoice_audit;')
+  assert.equal(await invoiceAuditHealthy(pg, {}), false)
 })
 
 test('production preflight supports passwordless TLS relay and validates PAID_SMTP/ACCOUNT_SMTP consistency', () => {

@@ -1,21 +1,24 @@
 import { plans } from '../modules/oceanpayment/installments'
 import { businessEnvironment } from '../modules/payment-shared/environment'
 import { installmentApprovedSql } from '../modules/payment-shared/ocean-finality'
-import { hasUnifiedPayments } from '../modules/payment-shared/target'
+import { unifiedPaymentSchema } from '../modules/payment-shared/target'
 import { isCustomNativeOrder, ordinaryOrderSql } from './custom-native-order'
 import { database } from '../modules/payment-shared/security'
 import { invoiceCompatKey } from './invoices'
 import {
   buildD4uInvoiceOrderSnapshot,
+  centsToMajorNumber,
   findD4uInvoiceById,
+  findLegacyDirectSettledIntent,
   hasD4uInvoiceTable,
   isD4uInvoiceId,
+  loadLegacyInvoiceOrderSnapshotPg,
 } from './invoice-pg'
 import { legacyOrder, nativeOrder, orderSource, metaObject, wooError, wpDate } from './woocommerce-contract'
 
 type OrderSearch = {
   term: string
-  predicate: (term: string, params: any[], hasD4uInvoice?: boolean) => string
+  predicate: (term: string, params: any[], hasD4uInvoice?: boolean, hasUnified?: boolean) => string
 }
 
 type ContactResolver = (pool:any, order:any, invoice:any, payments:any[]) =>
@@ -24,7 +27,12 @@ type ContactResolver = (pool:any, order:any, invoice:any, payments:any[]) =>
 const sqlLiteral = (value: string) => "'" + value.replace(/'/g, "''") + "'"
 
 // All three namespaces retain their existing IDs. A collision fails closed; neither wins silently.
-export function buildWooOrdersCTE(unifiedTablePresent: boolean, env = businessEnvironment(), hasD4uInvoice = false) {
+export function buildWooOrdersCTE(
+  unifiedTablePresent: boolean,
+  env = businessEnvironment(),
+  hasD4uInvoice = false,
+  hasDirectSettle = unifiedTablePresent,
+) {
   const unifiedApproved = unifiedTablePresent ? `, (
    SELECT u.provider_id FROM d4u_payment_intent u
    WHERE u.business_env=${sqlLiteral(env)}
@@ -75,14 +83,37 @@ export function buildWooOrdersCTE(unifiedTablePresent: boolean, env = businessEn
  ) d4u_upi ON true` : ''}
  WHERE di.business_env=${sqlLiteral(env)} AND di.deleted_at IS NULL` : ''
 
+  const directSettledJoin = hasDirectSettle ? `
+ LEFT JOIN LATERAL (
+   SELECT (u.amount_cents / 100.0)::numeric AS captured,
+     coalesce(u.captured_at, u.settled_at) AS paid_at,
+     u.channel IN ('klarna','afterpay') AS installment_captured
+   FROM d4u_payment_intent u
+   JOIN d4u_payment_gateway_evidence e ON e.business_env=u.business_env AND e.session_id=u.intent_no
+     AND e.psp_transaction_id=u.provider_payment_id AND e.target_type='invoice' AND e.target_ref=o.id
+     AND e.allocation_status='allocated' AND e.amount_minor=u.amount_cents AND lower(e.currency_code)=lower(o.currency_code)
+   WHERE u.business_env=${sqlLiteral(env)} AND u.target_type='invoice' AND u.target_id=o.id
+     AND u.status='settled' AND u.posting_session_id IS NULL
+     AND (u.fulfilled_order_id IS NULL OR u.fulfilled_order_id=o.id)
+     AND lower(u.currency_code)=lower(o.currency_code)
+   ORDER BY u.settled_at DESC NULLS LAST, u.created_at DESC, u.id DESC LIMIT 1
+ ) ds ON o.metadata->>'is_invoice'='true'` : ''
+  const nativeCapturedExpr = hasDirectSettle
+    ? `CASE WHEN COALESCE(p.captured,0)>0 THEN p.captured ELSE COALESCE(ds.captured,0) END`
+    : `COALESCE(p.captured,0)`
+  const nativePaidAtExpr = hasDirectSettle ? `COALESCE(p.paid_at,ds.paid_at)` : `p.paid_at`
+  const nativeInstallmentCapturedExpr = hasDirectSettle
+    ? `COALESCE(p.installment_captured,ds.installment_captured,false)`
+    : `p.installment_captured`
+
   return `WITH native AS (
  SELECT o.id,o.display_id::text AS number,'medusa'::text AS source,o.metadata,o.created_at,o.updated_at,
  COALESCE((s.totals->>'current_order_total')::numeric,p.amount,0) AS amount,
- COALESCE(p.captured,0) AS captured,COALESCE(p.refunded,0) AS refunded,COALESCE(p.authorized,0) AS authorized,
- o.status::text AS native_status,p.paid_at,p.installment_captured,
+ ${nativeCapturedExpr} AS captured,COALESCE(p.refunded,0) AS refunded,COALESCE(p.authorized,0) AS authorized,
+ o.status::text AS native_status,${nativePaidAtExpr} AS paid_at,${nativeInstallmentCapturedExpr} AS installment_captured,
  -- Only the current, bound invoice approval may use the Woo paid display
  -- before capture. paid_at and transaction evidence remain capture-only.
- CASE WHEN o.metadata->>'is_invoice'='true' AND coalesce(p.captured,0)=0 AND coalesce(p.refunded,0)=0
+ CASE WHEN o.metadata->>'is_invoice'='true' AND ${nativeCapturedExpr}=0 AND coalesce(p.refunded,0)=0
  THEN COALESCE((
    SELECT a.provider_id FROM d4u_content_record i
    JOIN payment_session a ON a.payment_collection_id=i.payload->>'payment_collection_id' AND a.deleted_at IS NULL
@@ -110,7 +141,7 @@ export function buildWooOrdersCTE(unifiedTablePresent: boolean, env = businessEn
      bool_or(provider_id IN (${plans.map(p=>`'${p.id}'`).join(',')})) AS installment_captured
      FROM payment WHERE payment_collection_id=c.id AND deleted_at IS NULL AND captured_at IS NOT NULL) pay ON true
    WHERE l.order_id=o.id AND l.deleted_at IS NULL
- ) p ON true
+ ) p ON true${directSettledJoin}
  WHERE o.deleted_at IS NULL AND NOT o.is_draft_order
    AND ${ordinaryOrderSql}
 ), orders AS (
@@ -139,27 +170,38 @@ export function buildWooOrdersCTE(unifiedTablePresent: boolean, env = businessEn
 
 export const wooOrdersCTE = buildWooOrdersCTE(false)
 
+async function wooUnifiedCapabilities(client: any): Promise<{ unified: boolean; directSettle: boolean; hasD4u: boolean }> {
+  const [schema, hasD4u, evRes] = await Promise.all([
+    unifiedPaymentSchema(client),
+    hasD4uInvoiceTable(client),
+    client.query("SELECT to_regclass('public.d4u_payment_gateway_evidence') IS NOT NULL AS ready")
+      .catch(() => ({ rows: [{ ready: false }] })),
+  ])
+  return {
+    unified: schema.installed,
+    directSettle: schema.installed && schema.hasIntentNo && evRes.rows[0]?.ready === true,
+    hasD4u,
+  }
+}
+
 export async function queryWithWooOrdersCTE<T = any>(
   client: any,
   buildSql: (cte: string) => string,
   params: any[]
 ): Promise<{ rows: T[] }> {
-  const [unified, hasD4u] = await Promise.all([
-    hasUnifiedPayments(client),
-    hasD4uInvoiceTable(client),
-  ])
+  const { unified, directSettle, hasD4u } = await wooUnifiedCapabilities(client)
   try {
-    return await client.query(buildSql(buildWooOrdersCTE(unified, businessEnvironment(), hasD4u)), params)
+    return await client.query(buildSql(buildWooOrdersCTE(unified, businessEnvironment(), hasD4u, directSettle)), params)
   } catch (error) {
     if ((unified || hasD4u) && (error as { code?: string }).code === '42P01') {
-      return await client.query(buildSql(buildWooOrdersCTE(false, businessEnvironment(), false)), params)
+      return await client.query(buildSql(buildWooOrdersCTE(false, businessEnvironment(), false, false)), params)
     }
     throw error
   }
 }
 
 export class WooRepository {
-  constructor(private scope:any,private pool:any=database(process.env.DATABASE_URL!),private zone=process.env.WOO_COMPAT_TIMEZONE||'UTC',
+  constructor(private scope:any=null,private pool:any=database(process.env.DATABASE_URL!),private zone=process.env.WOO_COMPAT_TIMEZONE||'UTC',
     private readonly resolveContact?: ContactResolver){}
   private async assertUnique(client:any,ids?:string[],mobileStaffId?:string,hasD4uOverride?:boolean){
     const hasD4u = hasD4uOverride ?? await hasD4uInvoiceTable(client)
@@ -201,10 +243,7 @@ export class WooRepository {
     let rows:any[],total:number
     try{
       await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
-      const [unified, hasD4u] = await Promise.all([
-        hasUnifiedPayments(client),
-        hasD4uInvoiceTable(client),
-      ])
+      const { unified, directSettle, hasD4u } = await wooUnifiedCapabilities(client)
       await this.assertUnique(client,undefined,mobileStaffId,hasD4u)
       let where=`($1='any' OR status=ANY(string_to_array($1,','))) AND ($2::timestamptz IS NULL OR created_at>$2) AND ($3::timestamptz IS NULL OR created_at<$3)`
       const params:any[]=[status,after,before]
@@ -215,7 +254,7 @@ export class WooRepository {
       if(options.modifiedAfter)where+=` AND updated_at>$${params.push(options.modifiedAfter)}::timestamptz`
       if(options.include?.length)where+=` AND number=ANY($${params.push(options.include)}::text[])`
       if(options.exclude?.length)where+=` AND NOT (number=ANY($${params.push(options.exclude)}::text[]))`
-      if(search?.term)where+=' AND '+search.predicate(search.term,params,hasD4u)
+      if(search?.term)where+=' AND '+search.predicate(search.term,params,hasD4u,directSettle)
       const direction=order==='asc'?'ASC':'DESC'
       const exact=search && /^\d+$/.test(search.term)?'$'+params.push(search.term):null
       const sorted=(prefix:string)=>`${prefix}${column} ${direction} NULLS LAST, ${prefix}number::bigint ${direction}`
@@ -227,7 +266,7 @@ export class WooRepository {
       )`:''
       // Match once for both totals and pagination. Only the requested page needs
       // archived documents. Android's first (timestamp-only) pass needs none.
-      const pageRows=await client.query(buildWooOrdersCTE(unified,businessEnvironment(),hasD4u)+`, filtered AS MATERIALIZED (
+      const pageRows=await client.query(buildWooOrdersCTE(unified,businessEnvironment(),hasD4u,directSettle)+`, filtered AS MATERIALIZED (
           SELECT id,number,source,created_at,updated_at,amount,status,paid_at,installment_approved_provider,
             source='wordpress' AND NOT (payload ? 'woo_rest') AS partial FROM orders WHERE ${where}
         )${exactLookup} SELECT page.*, counts.total AS match_count ${options.summaryOnly?'':', archive.payload'}
@@ -262,15 +301,43 @@ export class WooRepository {
         return {order:orderView,partial:false}
       }
     }
-    const {data}=await this.scope.resolve('query').graph({entity:'order',filters:{id:row.id},fields:['id','display_id','status','created_at','updated_at','email','customer_id','currency_code','total','tax_total','discount_total','shipping_total','metadata','items.*','items.tax_lines.*','items.adjustments.*','shipping_methods.*','shipping_methods.tax_lines.*','shipping_methods.adjustments.*','credit_lines.*','summary.*','shipping_address.*','billing_address.*']})
-    if(!data[0]||isCustomNativeOrder(data[0].metadata))throw wooError('woocommerce_rest_shop_order_invalid_id','Invalid ID.',404)
+    const nativeRow = this.scope?.resolve
+      ? (await this.scope.resolve('query').graph({entity:'order',filters:{id:row.id},fields:['id','display_id','status','created_at','updated_at','email','customer_id','currency_code','total','tax_total','discount_total','shipping_total','metadata','items.*','items.tax_lines.*','items.adjustments.*','shipping_methods.*','shipping_methods.tax_lines.*','shipping_methods.adjustments.*','credit_lines.*','summary.*','shipping_address.*','billing_address.*']})).data[0]
+      : await loadLegacyInvoiceOrderSnapshotPg(this.pool, row.id)
+    if(!nativeRow||isCustomNativeOrder(nativeRow.metadata))throw wooError('woocommerce_rest_shop_order_invalid_id','Invalid ID.',404)
     const invoice=(await this.pool.query("SELECT payload FROM d4u_content_record WHERE key=$1 AND deleted_at IS NULL",['invoice:'+row.number])).rows[0]?.payload
-    const payments=(await this.pool.query(`SELECT p.*,COALESCE(r.refunds,'[]'::jsonb) AS refunds FROM payment p
+    let payments=(await this.pool.query(`SELECT p.*,COALESCE(r.refunds,'[]'::jsonb) AS refunds FROM payment p
       JOIN order_payment_collection l ON l.payment_collection_id=p.payment_collection_id AND l.deleted_at IS NULL
       LEFT JOIN LATERAL (SELECT jsonb_agg(jsonb_build_object('id',id,'amount',amount,'note',note)) AS refunds FROM refund WHERE payment_id=p.id AND deleted_at IS NULL) r ON true
       WHERE l.order_id=$1 AND p.deleted_at IS NULL ORDER BY p.captured_at DESC NULLS LAST,p.created_at DESC,p.id`,[row.id])).rows
-    const contact = this.resolveContact && invoice ? await this.resolveContact(this.pool,data[0],invoice,payments) : null
-    const order = contact ? {...data[0],...contact} : data[0]
+    if (!payments.some((p:any)=>p.captured_at) && invoice && nativeRow.metadata?.is_invoice===true) {
+      const direct = await findLegacyDirectSettledIntent(this.pool, row.id)
+      if (direct) {
+        payments = [{
+          id: direct.id,
+          provider_id: direct.provider_id,
+          amount: centsToMajorNumber(direct.amount_cents),
+          currency_code: direct.currency_code,
+          captured_at: direct.paid_at,
+          canceled_at: null,
+          payment_session_id: direct.intent_no,
+          payment_collection_id: invoice.payment_collection_id,
+          data: {
+            invoice_payment_version: String(direct.payment_version),
+            unified_posting: direct.id,
+            ...(direct.channel === 'paypal'
+              ? { capture_id: direct.provider_payment_id }
+              : { ocean_payment_id: direct.provider_payment_id }),
+            ...(direct.channel === 'paypal' && direct.provider_session_id
+              ? { binding: { order_id: direct.provider_session_id } }
+              : {}),
+          },
+          refunds: [],
+        }]
+      }
+    }
+    const contact = this.resolveContact && invoice ? await this.resolveContact(this.pool,nativeRow,invoice,payments) : null
+    const order = contact ? {...nativeRow,...contact} : nativeRow
     return {order:nativeOrder(order,row,invoice,payments,invoice?invoiceCompatKey(invoice.token):'',process.env.STOREFRONT_URL||'',this.zone),partial:false}
   }
 }

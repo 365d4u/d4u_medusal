@@ -422,10 +422,52 @@ export const STEP3B_FASTIFY_ROUTES: readonly FastifyRouteEntry[] = [
 ] as const
 
 /**
+ * Step 3C pure-PG admin ops/reconciliation/management, pay CLI reads, store invoice reads/SSE,
+ * store staff reads, and woo-legacy webhook routes (18 path entries / 22 endpoints).
+ *
+ * Retained on Express (honestly deferred — zero fake `req.scope`):
+ * - `/admin/invoices/*` 5 write routes (Medusa workflows/Modules for legacy `"order"` or `D4U_INVOICE_WRITE_MODE=off`)
+ * - `/admin/catalog-cli/pay/invoices` POST + `/:number/{resend,void}` POST (3 write endpoints)
+ * - `/store/invoices/{by-token/:token,:number}/{method,payment,complete}` POST (6 legacy checkout write endpoints)
+ * - `/store/staff/invoices` POST + `/:number` POST (2 write endpoints)
+ * - 8 shared cart/invoice payment & PSP webhook routes (`/store/payments/{resolve,intents*,returns/confirm}`,
+ *   `/webhooks/oceanpayment`, `/hooks/payment/paypal_paypal`) -> Step 5B
+ */
+export const STEP3C_FASTIFY_ROUTES: readonly FastifyRouteEntry[] = [
+  // Admin standard IAM + RBAC + crmPrincipal (6 path entries / 8 endpoints)
+  { pattern: '/admin/payment-reconciliation/anomalies', methods: ['GET'], corsScope: 'admin' },
+  { pattern: '/admin/legacy-orders', methods: ['GET'], corsScope: 'admin' },
+  { pattern: '/admin/order-management', methods: ['GET'], corsScope: 'admin' },
+  { pattern: '/admin/order-management/pdf', methods: ['GET'], corsScope: 'admin' },
+  { pattern: '/admin/email-management', methods: ['GET', 'POST'], corsScope: 'admin' },
+  { pattern: '/admin/store-management/:section', methods: ['GET', 'POST'], corsScope: 'admin' },
+
+  // Admin Catalog CLI pay read & link (3 path entries / 4 endpoints)
+  { pattern: '/admin/catalog-cli/pay/invoices', methods: ['GET'], corsScope: 'admin' },
+  { pattern: '/admin/catalog-cli/pay/invoices/:number', methods: ['GET'], corsScope: 'admin' },
+  { pattern: '/admin/catalog-cli/pay/invoices/:number/link', methods: ['GET', 'POST'], corsScope: 'admin' },
+
+  // Store payment-policy, invoice reads & native SSE (4 path entries / 4 endpoints)
+  { pattern: '/store/payment-policy', methods: ['GET'], corsScope: 'store' },
+  { pattern: '/store/invoices/by-token/:token', methods: ['GET'], corsScope: 'store' },
+  { pattern: '/store/invoices/:number/events', methods: ['GET'], corsScope: 'store' },
+  { pattern: '/store/invoices/:number', methods: ['GET'], corsScope: 'store' },
+
+  // Store Staff Feishu-guarded reads (4 path entries / 4 endpoints)
+  { pattern: '/store/staff/session', methods: ['GET'], corsScope: 'store' },
+  { pattern: '/store/staff/invoices', methods: ['GET'], corsScope: 'store' },
+  { pattern: '/store/staff/invoices/:number', methods: ['GET'], corsScope: 'store' },
+  { pattern: '/store/staff/invoices/:number/history', methods: ['GET'], corsScope: 'store' },
+
+  // Webhooks: pure-PG woo-legacy (1 path entry / 2 endpoints)
+  { pattern: '/webhooks/woo-legacy/:gateway', methods: ['GET', 'POST'] },
+] as const
+
+/**
  * Complete deterministic manifest of all routes owned by the Fastify coprocess
- * (Step 2A + Step 2B-1 + Step 2B-2 + Step 4B + Step 5A-1 + Step 5A-2A/B + Step 3B). Only requests matching an entry here (and matching an
- * allowed method or CORS preflight for an allowed method) are dispatched to Fastify;
- * every other request passes untouched to Medusa's Express stack.
+ * (Step 2A + Step 2B-1 + Step 2B-2 + Step 4B + Step 5A-1 + Step 5A-2A/B + Step 3B + Step 3C).
+ * Only requests matching an entry here (and matching an allowed method or CORS preflight for an
+ * allowed method) are dispatched to Fastify; every other request passes untouched to Medusa's Express stack.
  */
 export const FASTIFY_COPROCESS_ROUTES: readonly FastifyRouteEntry[] = [
   ...STEP2A_FASTIFY_ROUTES,
@@ -436,6 +478,7 @@ export const FASTIFY_COPROCESS_ROUTES: readonly FastifyRouteEntry[] = [
   ...STEP5A2A_FASTIFY_ROUTES,
   ...STEP5A2B_FASTIFY_ROUTES,
   ...STEP3B_FASTIFY_ROUTES,
+  ...STEP3C_FASTIFY_ROUTES,
 ] as const
 
 interface CompiledRoute {

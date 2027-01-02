@@ -104,10 +104,66 @@ export async function invoiceSettledFact(db: Connection, intentId: string): Prom
   return rows.length === 1 ? rows[0] : undefined
 }
 
+export async function legacyInvoiceSettledFact(
+  db: Connection,
+  intentId: string,
+  orderId?: string,
+): Promise<PaymentFact | undefined> {
+  const { rows: [meta] } = await db.query<{ ready: boolean }>(
+    "SELECT to_regclass('public.d4u_payment_intent') IS NOT NULL AND to_regclass('public.\"order\"') IS NOT NULL AS ready",
+  )
+  if (!meta?.ready) return undefined
+  const { rows } = await db.query<PaymentFact>(
+    `SELECT u.intent_no AS source_session, NULL::text AS posting_session,
+            u.provider_id, u.channel, u.target_id, u.provider_payment_id AS transaction_id,
+            u.amount_cents::text, u.currency_code, coalesce(u.captured_at, u.settled_at) AS paid_at,
+            o.id AS order_id, o.customer_id AS customer_id, u.status
+       FROM d4u_payment_intent u
+       JOIN "order" o ON o.id = u.target_id
+         AND o.deleted_at IS NULL
+         AND o.status <> 'canceled'
+         AND o.metadata->>'is_invoice' = 'true'
+         AND lower(o.currency_code) = u.currency_code
+       JOIN d4u_content_record inv ON inv.key = 'invoice:' || o.display_id
+         AND inv.deleted_at IS NULL
+         AND inv.payload->>'order_id' = o.id
+         AND round((inv.payload->>'amount')::numeric * 100) = u.amount_cents
+       JOIN d4u_payment_gateway_evidence e ON e.business_env = u.business_env
+         AND e.session_id = u.intent_no
+         AND e.psp_transaction_id = u.provider_payment_id
+         AND e.allocation_status = 'allocated'
+         AND e.gateway_family = CASE WHEN u.channel = 'paypal' THEN 'paypal' ELSE 'ocean' END
+         AND e.target_type = 'invoice'
+         AND e.target_ref = o.id
+         AND e.amount_minor = u.amount_cents
+         AND e.currency_code = u.currency_code
+       JOIN d4u_payment_contact f ON f.business_env = u.business_env
+         AND f.session_id = u.intent_no
+         AND f.target_type = 'invoice'
+         AND f.target_id = o.id
+         AND f.provider_id = u.provider_id
+      WHERE u.business_env = $1 AND u.id = $2
+        AND u.target_type = 'invoice'
+        AND u.posting_session_id IS NULL
+        AND u.status IN ('settled', 'captured_pending_fulfillment')
+        AND (u.fulfilled_order_id IS NULL OR u.fulfilled_order_id = o.id)
+        AND ($3::text IS NULL OR o.id = $3)`,
+    [businessEnvironment(), intentId, orderId ?? null],
+  )
+  return rows.length === 1 ? rows[0] : undefined
+}
+
 export async function paidFact(db:Connection,p:Row,orderId:string) {
   if (!p.data?.unified_posting) return
   if (orderId.startsWith('inv_')) {
     const fact = await invoiceSettledFact(db, String(p.data.unified_posting))
+    if (!fact || fact.status !== 'settled' || fact.order_id !== orderId || p.provider_id !== fact.provider_id ||
+        minorUnits(p.amount) !== BigInt(fact.amount_cents) || fact.transaction_id !==
+          (fact.channel === 'paypal' ? p.data.capture_id : p.data.ocean_payment_id)) return
+    return fact
+  }
+  if (typeof p.payment_session_id === 'string' && p.payment_session_id.startsWith('d4u_pi_')) {
+    const fact = await legacyInvoiceSettledFact(db, String(p.data.unified_posting), orderId)
     if (!fact || fact.status !== 'settled' || fact.order_id !== orderId || p.provider_id !== fact.provider_id ||
         minorUnits(p.amount) !== BigInt(fact.amount_cents) || fact.transaction_id !==
           (fact.channel === 'paypal' ? p.data.capture_id : p.data.ocean_payment_id)) return
@@ -189,7 +245,10 @@ export async function installmentFacts(db:Connection,env:string,cutoff:string,se
             JOIN payment_collection pc ON pc.id=op.payment_collection_id AND pc.id=f.collection_id
             WHERE o.id=a.target_id AND o.deleted_at IS NULL AND o.status='pending' AND coalesce(pc.captured_amount,0)=0
               AND coalesce(pc.authorized_amount,0)=0 AND o.metadata->>'is_invoice'='true'
-              AND pc.amount*100=a.amount_cents AND lower(pc.currency_code)=a.currency_code AND pc.deleted_at IS NULL)))
+              AND pc.amount*100=a.amount_cents AND lower(pc.currency_code)=a.currency_code AND pc.deleted_at IS NULL)
+          AND NOT EXISTS (SELECT 1 FROM d4u_payment_intent other WHERE other.business_env=$1
+            AND other.target_type='invoice' AND other.target_id=a.target_id AND other.intent_no<>a.session_id
+            AND other.status IN ('settled','captured_pending_fulfillment','awaiting_clearing','manual_review_required'))))
         WHEN 'cart' THEN EXISTS (SELECT 1 FROM cart t WHERE t.id=a.target_id AND t.deleted_at IS NULL
           AND t.completed_at IS NULL AND lower(trim(t.email))=f.contact_json->>'email'
           AND t.customer_id IS NOT DISTINCT FROM (f.contact_json->>'customer_id'))

@@ -111,10 +111,19 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
         LEFT JOIN d4u_content_record legacy ON legacy.key=$3 AND legacy.deleted_at IS NULL
         WHERE o.id=$1 AND o.deleted_at IS NULL ORDER BY s.id`,[current.order_id,current.payment_collection_id,
           current.created_by==='api:woo-bill'?'order:'+current.display_id:null])
+      const intentRows = (await hasUnifiedPayments(db))
+        ? (await db.query(
+            `SELECT id, xmin::text AS intent_xmin, status, clearing_kind, version, posting_session_id
+               FROM d4u_payment_intent
+              WHERE business_env = $1 AND target_type = 'invoice' AND target_id = $2
+              ORDER BY id`,
+            [businessEnvironment(), current.order_id],
+          )).rows
+        : []
       if (closed()) return
       const protection = await invoiceProtection(db,current.order_id)
-      const next = JSON.stringify([protection.status,current.payment_version,current.payment_provider,current.amount,
-        current.installment_return_session_id,current.klarna_return_session_id,rows])
+      const next = JSON.stringify([protection.status,protection.payment_reason,current.payment_version,current.payment_provider,current.amount,
+        current.installment_return_session_id,current.klarna_return_session_id,rows,intentRows])
       if (version===next) return
       const order = await invoiceOrderSnapshot(req.scope, current, db)
       order.invoice_protection=protection

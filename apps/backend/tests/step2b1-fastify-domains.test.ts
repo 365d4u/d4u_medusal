@@ -667,7 +667,6 @@ test('Step 2B-1 static architecture guards: 0 @medusajs/* in server/**, namespac
     /^\/wp-login\.php/,
     /^\/xmlrpc\.php/,
     /^\/webhooks\/oceanpayment/,
-    /^\/webhooks\/woo-legacy/,
     /^\/hooks\/payment/,
     /^\/store\/track\/confirm$/,
     /^\/store\/account\/orders\/payment-requests$/,

@@ -2,7 +2,50 @@ import { oceanPaidTimeSql } from '../modules/payment-shared/ocean-payment-time'
 
 // Read-only projections over Medusa links. The report and order center bind
 // business_env as $1 per request and supply the same scoped order keys.
-function nativeLedgerSql(includePaidAt: boolean) {
+function nativeLedgerSql(includePaidAt: boolean, includeDirectSettled = false) {
+  const directCte = includeDirectSettled ? `,
+direct_settled_invoices AS (
+  SELECT b.id,c.collection_id,b.scale,b.currency_code,
+    u.id AS allocation_id,u.intent_no AS payment_session_id,
+    u.updated_at,coalesce(u.captured_at,u.settled_at) AS captured_at,
+    ${includePaidAt ? `CASE WHEN u.channel<>'paypal' THEN coalesce(u.captured_at,u.settled_at) END` : 'NULL::timestamptz'} AS callback_at,
+    CASE WHEN u.channel='paypal' THEN u.provider_payment_id END AS paypal_id,
+    CASE WHEN u.channel<>'paypal' THEN u.provider_payment_id END AS ocean_id,
+    lower(u.currency_code) IS DISTINCT FROM b.currency_code AS bad_currency,
+    u.amount_cents::numeric AS captured_minor
+  FROM scoped b
+  JOIN collections c ON c.id=b.id AND c.captured=0 AND c.refunded=0
+  JOIN d4u_payment_intent u ON u.business_env=$1 AND u.target_type='invoice'
+    AND u.target_id=b.id AND u.status='settled' AND u.posting_session_id IS NULL
+    AND (u.fulfilled_order_id IS NULL OR u.fulfilled_order_id=b.id)
+  WHERE b.order_kind='invoice'
+    AND NOT EXISTS (
+      SELECT 1 FROM payment p WHERE p.payment_collection_id=c.collection_id AND p.deleted_at IS NULL
+    )
+)` : ''
+  const directAllocUnion = includeDirectSettled ? `
+  UNION ALL
+  SELECT d.id,d.collection_id,d.scale,d.currency_code,d.allocation_id,d.payment_session_id,
+    d.updated_at,d.captured_at,d.callback_at,d.paypal_id,d.ocean_id,d.bad_currency,
+    1::bigint AS captures,d.updated_at AS changed_at,
+    d.captured_minor AS captured,0::numeric AS refunded,0::numeric AS reserved,
+    false AS uncertain,false AS guard_currency,
+    (d.captured_minor<=0 OR d.captured_at IS NULL OR (d.paypal_id IS NULL AND d.ocean_id IS NULL)) AS bad_payment
+  FROM direct_settled_invoices d` : ''
+  const directCollectionJoin = includeDirectSettled
+    ? `LEFT JOIN (SELECT DISTINCT id,collection_id FROM direct_settled_invoices) ds USING(id,collection_id)`
+    : ''
+  const collectionCapturedExpr = includeDirectSettled
+    ? `sum(CASE WHEN ds.id IS NOT NULL THEN coalesce(a.captured,0) ELSE c.captured END) AS captured`
+    : `sum(c.captured) AS captured`
+  const collectionDriftExpr = includeDirectSettled
+    ? `bool_or((ds.id IS NULL AND c.captured IS DISTINCT FROM coalesce(a.captured,0))
+      OR c.refunded IS DISTINCT FROM coalesce(a.refunded,0)) AS drift`
+    : `bool_or(c.captured IS DISTINCT FROM coalesce(a.captured,0)
+      OR c.refunded IS DISTINCT FROM coalesce(a.refunded,0)) AS drift`
+  const directEvidenceUnion = includeDirectSettled ? `
+  UNION SELECT d.id,e.gateway_family,e.psp_transaction_id FROM direct_settled_invoices d
+    JOIN live_evidence e ON e.session_id=d.payment_session_id AND e.target_type='invoice'` : ''
   return `
 collections AS (
   SELECT b.id,b.currency_code,b.scale,pc.id AS collection_id,pc.amount,
@@ -17,7 +60,7 @@ collections AS (
   FROM scoped b
   JOIN order_payment_collection l ON l.order_id=b.id AND l.deleted_at IS NULL
   LEFT JOIN payment_collection pc ON pc.id=l.payment_collection_id AND pc.deleted_at IS NULL
-),
+)${directCte},
 native_payments AS (
   SELECT c.id,c.collection_id,c.scale,c.currency_code,p.id AS allocation_id,p.payment_session_id,
     p.updated_at,p.captured_at,${includePaidAt ? oceanPaidTimeSql : 'NULL::timestamptz'} AS callback_at,p.data->>'capture_id' AS paypal_id,
@@ -77,7 +120,7 @@ native_allocations AS (
   FROM native_payments p
   LEFT JOIN native_captures cap USING (id,allocation_id)
   LEFT JOIN refund_totals r USING (id,allocation_id)
-  LEFT JOIN guard_totals g USING (id,allocation_id)
+  LEFT JOIN guard_totals g USING (id,allocation_id)${directAllocUnion}
 ),
 -- Medusa inserts capture before provider confirmation. Only the collection
 -- updated after confirmation proves its amount. Check each link separately,
@@ -91,15 +134,14 @@ collection_checks AS (
   FROM native_allocations GROUP BY id,collection_id
 ),
 collection_totals AS (
-  SELECT c.id,max(c.updated_at) AS updated_at,sum(c.captured) AS captured,sum(c.refunded) AS refunded,
+  SELECT c.id,max(c.updated_at) AS updated_at,${collectionCapturedExpr},sum(c.refunded) AS refunded,
     bool_or(a.single_capture) AS single_capture,bool_or(c.open_authorization) AS open_authorization,
     bool_or(c.bad_currency) AS bad_currency,max(a.paid_at) AS paid_at,sum(c.amount) AS amount,
     CASE WHEN count(*)=1 THEN max(c.collection_id) END AS single_collection,
     bool_or(c.bad_link) OR count(*)<>count(DISTINCT c.collection_id) AS bad_link,
-    bool_or(c.captured IS DISTINCT FROM coalesce(a.captured,0)
-      OR c.refunded IS DISTINCT FROM coalesce(a.refunded,0)) AS drift,
+    ${collectionDriftExpr},
     bool_or(a.invalid) AS invalid,bool_or(a.refund_review) AS refund_review
-  FROM collections c LEFT JOIN collection_checks a USING(id,collection_id) GROUP BY c.id
+  FROM collections c LEFT JOIN collection_checks a USING(id,collection_id) ${directCollectionJoin} GROUP BY c.id
 ),
 evidence_targets AS (
   SELECT id,'invoice' AS target_type,id AS target_ref FROM scoped WHERE order_kind='invoice'
@@ -128,7 +170,7 @@ evidence_keys AS (
     JOIN payment_session s ON s.payment_collection_id=c.collection_id
     JOIN live_evidence e ON e.session_id=s.id AND e.target_type<>'custom_order'
   UNION SELECT p.id,e.gateway_family,e.psp_transaction_id FROM native_payments p
-    JOIN live_evidence e ON e.session_id=p.payment_session_id AND e.target_type<>'custom_order'
+    JOIN live_evidence e ON e.session_id=p.payment_session_id AND e.target_type<>'custom_order'${directEvidenceUnion}
 ),
 native_evidence AS (
   SELECT k.id,max(e.updated_at) AS updated_at,
@@ -142,10 +184,11 @@ native_evidence AS (
   GROUP BY k.id
 )`
 }
-export const nativeLedger = nativeLedgerSql(true)
+export const nativeLedger = nativeLedgerSql(true, false)
+export const nativeLedgerDirectSettled = nativeLedgerSql(true, true)
 // Products does not expose receipt timestamps. Keep the same capture and
 // refund checks without requiring the optional invoice audit log.
-export const nativeProductLedger = nativeLedgerSql(false)
+export const nativeProductLedger = nativeLedgerSql(false, false)
 
 function jsonArray(expression: string) {
   return `CASE WHEN jsonb_typeof(${expression})='array' THEN ${expression} ELSE '[]'::jsonb END`

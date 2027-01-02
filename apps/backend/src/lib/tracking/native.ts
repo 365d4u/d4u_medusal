@@ -3,6 +3,8 @@ import { minorUnits } from '../../modules/payment-shared/money-amount'
 import { database } from '../../modules/payment-shared/security'
 import { attribution, mergeAttribution, snapshot, type TrackingDatabase } from '../../modules/tracking/service'
 import { metaProductContentId, purchaseSignals, parseAttributionSnapshot, trackingText, type TrackingItem } from '../../shared/contracts'
+import type { Pool } from 'pg'
+import { loadPaidOrder } from '../paid-order-reader'
 import { paymentMethod, promotionCode } from './purchase-dimensions'
 import { purchaseEventId, recentCapture, recordReceipt } from './authoritative'
 
@@ -146,4 +148,14 @@ export async function trackNative(scope: MedusaContainer, id: string, event = 'o
   const {data:[link]} = await query.graph({entity:'order_cart',filters:{order_id:orderId},fields:['cart_id']})
   await projectNativeOrder(database(process.env.DATABASE_URL!),order as unknown as NativeOrder,link?.cart_id,
     {paymentId:byPayment ? id : undefined,refundOnly:event==='payment.refunded',refundId})
+}
+
+/**
+ * Pure-PG Tracking Purchase Outbox publisher for direct-settled invoices
+ * (`d4u_invoice` and direct-settled legacy `"order"` invoices that bypass `postLocally()`).
+ */
+export async function trackDirectSettledInvoice(db: Pool, orderId: string) {
+  const order = await loadPaidOrder(db, orderId)
+  if (!order) return
+  await projectNativeOrder(db, order as unknown as NativeOrder)
 }

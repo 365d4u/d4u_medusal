@@ -10,6 +10,8 @@ import {
   effectiveD4uInvoiceOwnerEmail,
   findD4uInvoiceById,
   isD4uInvoiceRecord,
+  isUnifiedInvoiceDirectSettleLegacyEnabled,
+  legacyDirectSettledReceiptPayment,
   recordInvoiceAudit,
   type D4uInvoiceRecord,
   type D4uInvoiceRow,
@@ -37,7 +39,7 @@ import { businessEnvironment } from '../../payment-shared/environment'
 import { invoiceKey, lockTarget } from '../../payment-shared/target'
 import { minorUnits } from '../../payment-shared/money-amount'
 import { sha256 } from '../../payment-shared/security'
-import { invoiceSettledFact, postingFact } from '../payment-fact'
+import { invoiceSettledFact, legacyInvoiceSettledFact, postingFact } from '../payment-fact'
 import { postLocally, retireCartSessions } from '../posting'
 import { absent, changed, provider, type FulfillmentAdapter, type Intent, type Quote } from '../types'
 
@@ -127,9 +129,14 @@ export class InvoiceAdapter implements FulfillmentAdapter {
         (c.id!==collection.id || minorUnits(c.captured_amount)!==BigInt(cents) || Number(c.refunded_amount)>0))) changed()
     const invoice=preview?summary(invoiceView(sanitized,order),sharePath):undefined
     if (invoice && status==='paid') {
-      const times=await oceanPaidTimes(this.pool,capturedSessions(order))
-      invoice.receipt_payment=unifiedInvoiceSummarySchema.shape.receipt_payment.parse(
-        invoiceReceiptPayment(order.payment_collections,record.amount,times))
+      if (order.direct_settled_intent) {
+        invoice.receipt_payment=unifiedInvoiceSummarySchema.shape.receipt_payment.parse(
+          legacyDirectSettledReceiptPayment(order.direct_settled_intent))
+      } else {
+        const times=await oceanPaidTimes(this.pool,capturedSessions(order))
+        invoice.receipt_payment=unifiedInvoiceSummarySchema.shape.receipt_payment.parse(
+          invoiceReceiptPayment(order.payment_collections,record.amount,times))
+      }
       invoice.tracking_purchases=capturedPurchases(order,'invoice')
     }
     const paymentVersion=Number(record.payment_version??0)
@@ -186,10 +193,17 @@ export class InvoiceAdapter implements FulfillmentAdapter {
           (await invoiceSettledFact(this.pool, i.id))?.source_session===i.intent_no)) changed()
       return
     }
-    // A crash can occur after the local capture but before marking the intent
-    // settled. Only this exact posting may recover an already-paid invoice.
-    if (q.paid && !(stage==='posting' && q.status==='paid' && i.posting_session_id &&
-        (await postingFact(this.pool,i.posting_session_id,i.target_id))?.source_session===i.intent_no)) changed()
+    // A crash can occur after the local capture (or direct settle) but before
+    // marking the intent settled. Only this exact posting/intent may recover an already-paid invoice.
+    if (q.paid) {
+      if (stage==='posting' && q.status==='paid') {
+        if (i.posting_session_id &&
+            (await postingFact(this.pool,i.posting_session_id,i.target_id))?.source_session===i.intent_no) return
+        if (!i.posting_session_id &&
+            (await legacyInvoiceSettledFact(this.pool,i.id,i.target_id))?.source_session===i.intent_no) return
+      }
+      changed()
+    }
   }
   retireSessions(sessions:import('../../customization/store').Row[]) {return retireCartSessions(this.scope,sessions)}
   validate(i:Intent) {
@@ -377,12 +391,226 @@ export class InvoiceAdapter implements FulfillmentAdapter {
     return result
   }
 
-  async fulfill(i:Intent) {
-    const rec = await invoiceRecord(i.target_display_ref)
-    await this.check(i,'posting')
-    if (isD4uInvoiceRecord(rec)) {
-      return this.fulfillD4uInvoice(i, rec)
-    }
+  private async fulfillLegacyInvoiceDirect(i: Intent, record: any) {
+    const env = businessEnvironment()
+    const result = await accountDatabase(this.pool).run(work => work.transaction(async tx => {
+      await lockTarget(tx, [invoiceKey(record.order_id)])
+      const { rows: [liveIntent] } = await tx.query<Intent>(
+        `SELECT * FROM d4u_payment_intent WHERE id = $1 AND business_env = $2 FOR UPDATE`,
+        [i.id, env],
+      )
+      if (!liveIntent || liveIntent.status !== 'captured_pending_fulfillment' ||
+          liveIntent.recovery_lease_token !== i.recovery_lease_token ||
+          !liveIntent.provider_payment_id || liveIntent.posting_session_id !== null) {
+        changed()
+      }
+
+      const { rows: [orderRow] } = await tx.query(
+        `SELECT id, display_id, status, currency_code, customer_id, email, metadata
+           FROM "order"
+          WHERE id = $1 AND deleted_at IS NULL
+          FOR UPDATE`,
+        [record.order_id],
+      )
+      if (!orderRow || orderRow.id !== liveIntent.target_id ||
+          orderRow.status === 'canceled' ||
+          orderRow.metadata?.is_invoice !== true ||
+          String(orderRow.display_id) !== liveIntent.target_display_ref ||
+          String(orderRow.currency_code ?? '').toLowerCase() !== liveIntent.currency_code) {
+        changed()
+      }
+
+      const { rows: [docRow] } = await tx.query(
+        `SELECT payload FROM d4u_content_record
+          WHERE key = $1 AND deleted_at IS NULL
+          FOR UPDATE`,
+        ['invoice:' + String(orderRow.display_id)],
+      )
+      const doc = docRow?.payload
+      if (!doc || doc.order_id !== orderRow.id ||
+          String(doc.display_id) !== liveIntent.target_display_ref ||
+          String(doc.currency_code ?? '').toLowerCase() !== liveIntent.currency_code ||
+          minorUnits(doc.amount) !== BigInt(liveIntent.amount_cents) ||
+          Number(doc.payment_version ?? 0) !== Number(liveIntent.plan_json?.paymentVersion ?? 0) ||
+          doc.payment_collection_id !== liveIntent.plan_json?.collection) {
+        changed()
+      }
+
+      const { rows: [pcRow] } = await tx.query(
+        `SELECT pc.id, pc.amount, pc.captured_amount, pc.refunded_amount, pc.currency_code
+           FROM order_payment_collection opc
+           JOIN payment_collection pc ON pc.id = opc.payment_collection_id AND pc.deleted_at IS NULL
+          WHERE opc.order_id = $1 AND opc.payment_collection_id = $2 AND opc.deleted_at IS NULL
+          FOR UPDATE OF pc`,
+        [orderRow.id, doc.payment_collection_id],
+      )
+      if (!pcRow || minorUnits(pcRow.amount) !== BigInt(liveIntent.amount_cents) ||
+          String(pcRow.currency_code ?? '').toLowerCase() !== liveIntent.currency_code) {
+        changed()
+      }
+
+      // Anti-double-charge protection: reject if any native payment/capture or
+      // any other settled unified intent already covers this legacy order.
+      if (Number(pcRow.captured_amount ?? 0) > 0 || Number(pcRow.refunded_amount ?? 0) > 0) {
+        changed()
+      }
+      const { rows: nativeCaptures } = await tx.query(
+        `SELECT 1
+           FROM order_payment_collection opc
+           JOIN payment p ON p.payment_collection_id = opc.payment_collection_id AND p.deleted_at IS NULL
+          WHERE opc.order_id = $1 AND opc.deleted_at IS NULL
+            AND (p.captured_at IS NOT NULL OR EXISTS (
+              SELECT 1 FROM capture c WHERE c.payment_id = p.id AND c.deleted_at IS NULL
+            ))
+          LIMIT 1`,
+        [orderRow.id],
+      )
+      if (nativeCaptures.length) changed()
+
+      const { rows: otherSettled } = await tx.query(
+        `SELECT 1 FROM d4u_payment_intent
+          WHERE business_env = $1 AND target_type = 'invoice' AND target_id = $2
+            AND id <> $3 AND status = 'settled'
+          LIMIT 1`,
+        [env, orderRow.id, liveIntent.id],
+      )
+      if (otherSettled.length) changed()
+
+      const gatewayFamily = liveIntent.channel === 'paypal' ? 'paypal' : 'ocean'
+      const { rows: evRows } = await tx.query(
+        `SELECT 1
+           FROM d4u_payment_gateway_evidence
+          WHERE business_env = $1 AND session_id = $2 AND psp_transaction_id = $3
+            AND target_type = 'invoice' AND target_ref = $4 AND gateway_family = $5
+            AND allocation_status = 'allocated' AND amount_minor >= $6 AND currency_code = $7`,
+        [env, liveIntent.intent_no, liveIntent.provider_payment_id, orderRow.id,
+          gatewayFamily, liveIntent.amount_cents, liveIntent.currency_code],
+      )
+      if (evRows.length !== 1) changed()
+
+      const { rows: contactRows } = await tx.query(
+        `SELECT contact_json, payment_version, collection_id
+           FROM d4u_payment_contact
+          WHERE business_env = $1 AND session_id = $2 AND target_type = 'invoice'
+            AND target_id = $3 AND provider_id = $4`,
+        [env, liveIntent.intent_no, orderRow.id, liveIntent.provider_id],
+      )
+      if (contactRows.length !== 1) changed()
+      const contact = contactRows[0].contact_json as Record<string, any>
+      if (!contact?.email || !contact?.shipping_address || !contact?.billing_address) changed()
+
+      const paidAt = liveIntent.captured_at ?? new Date()
+      const paidTimeBasis = liveIntent.channel === 'paypal' ? 'payment_captured_at' : 'receipt_received_at'
+      const paidPaypalOrderId = liveIntent.channel === 'paypal' ? (liveIntent.provider_session_id ?? null) : null
+      const paidGatewayOrderNo = liveIntent.gateway_order_no ?? null
+      const targetOrderId = typeof doc.target_order_id === 'string' && doc.target_order_id
+        ? doc.target_order_id
+        : (typeof orderRow.metadata?.target_order_id === 'string' && orderRow.metadata.target_order_id
+          ? orderRow.metadata.target_order_id
+          : null)
+      const ownerCustomerId = doc.owner_id ?? orderRow.customer_id ?? null
+
+      // Atomically project d4u_order_payment_link & refreshPaid in the same PG transaction.
+      // Reject if a legacy pay_... link already exists for this order to prevent double counting.
+      const { rows: [linkTable] } = await tx.query<{ ready: boolean }>(
+        "SELECT to_regclass('public.d4u_order_payment_link') IS NOT NULL AS ready",
+      )
+      if (linkTable?.ready) {
+        const { rows: legacyPayLinks } = await tx.query(
+          `SELECT 1
+             FROM order_payment_collection opc
+             JOIN payment p ON p.payment_collection_id = opc.payment_collection_id AND p.deleted_at IS NULL
+             JOIN d4u_order_payment_link l ON l.business_env = $1 AND l.source_kind = 'invoice' AND l.source_ref = p.id
+            WHERE opc.order_id = $2 AND opc.deleted_at IS NULL
+            LIMIT 1`,
+          [env, orderRow.id],
+        )
+        if (legacyPayLinks.length) changed()
+
+        const cap = {
+          family: gatewayFamily,
+          tx: liveIntent.provider_payment_id,
+          kind: 'invoice' as const,
+          ref: orderRow.id as string,
+          amount: String(liveIntent.amount_cents),
+          at: paidAt,
+        }
+        const factKeys = ['K:' + digest([cap.family, cap.tx]), 'invoice:' + orderRow.id]
+        if (targetOrderId) factKeys.push('order:' + targetOrderId)
+        await lockFacts(tx, factKeys)
+        const ledger = await allocations(tx, cap)
+        const existingCap = ledger.existing('cap')
+        let targetKey = existingCap[0]?.target_key ?? 'unallocated'
+        if (!existingCap.length && targetOrderId) {
+          const { rows: [d4uOrderRow] } = await tx.query('SELECT * FROM d4u_order WHERE id = $1 FOR UPDATE', [targetOrderId])
+          const ownerRoot = ownerCustomerId
+            ? (await resolveRootCustomer(tx, { medusa_customer_id: ownerCustomerId }))?.root_customer_no
+            : null
+          const familyRoot = d4uOrderRow && eligibleTarget(d4uOrderRow) ? await allocationRoot(tx, d4uOrderRow) : null
+          if (familyRoot && (!ownerRoot || familyRoot === ownerRoot)) {
+            targetKey = 'order:' + d4uOrderRow.id
+          }
+        }
+        const targetOrderIds = targetKey.startsWith('order:') ? [targetKey.slice(6)] : []
+        const orders = targetOrderIds.length ? await lockOrders(tx, targetOrderIds) : []
+        const before = new Map(orders.map(o => [o.id, ledger.balance('order:' + o.id)]))
+        await ledger.capture([{ target: targetKey, cents: BigInt(liveIntent.amount_cents) }])
+        await ledger.verify()
+        if (orders.length) {
+          const changes = new Map<string, bigint>()
+          for (const o of orders) {
+            changes.set(o.id, ledger.balance('order:' + o.id) - before.get(o.id)!)
+          }
+          await refreshPaid(tx, orders, changes)
+        }
+      }
+
+      await recordInvoiceAudit(tx, {
+        invoiceId: orderRow.id,
+        invoiceNumber: orderRow.display_id,
+        source: 'd4u_invoice_direct_settle',
+        operation: 'PAYMENT_CAPTURED',
+        actor: 'payment_link',
+        beforeValue: {
+          id: orderRow.id,
+          display_id: Number(orderRow.display_id),
+          status: 'unpaid',
+          captured_cents: 0,
+        },
+        afterValue: {
+          id: orderRow.id,
+          display_id: Number(orderRow.display_id),
+          status: 'paid',
+          captured_cents: Number(liveIntent.amount_cents),
+          paid_intent_id: liveIntent.id,
+          paid_at: paidAt instanceof Date ? paidAt.toISOString() : String(paidAt),
+          paid_time_basis: paidTimeBasis,
+          paid_provider_id: liveIntent.provider_id,
+          paid_channel: liveIntent.channel,
+          paid_transaction_id: liveIntent.provider_payment_id,
+          paid_paypal_order_id: paidPaypalOrderId,
+          paid_gateway_order_no: paidGatewayOrderNo,
+          payer_email: String(contact.email).trim().toLowerCase(),
+        },
+        eventKey: 'invoice-paid:' + liveIntent.id,
+      })
+
+      return {
+        orderId: String(orderRow.id),
+        display: String(orderRow.display_id),
+        collectionId: String(doc.payment_collection_id),
+      }
+    }))
+
+    // Notify SSE listeners on both payment_collection_id (legacy) and order.id after commit.
+    await Promise.all([
+      this.pool.query("SELECT pg_notify('d4u_invoice_payment', $1)", [result.collectionId]).catch(() => {}),
+      this.pool.query("SELECT pg_notify('d4u_invoice_payment', $1)", [result.orderId]).catch(() => {}),
+    ])
+    return { orderId: result.orderId, display: result.display }
+  }
+
+  private async fulfillLegacyInvoiceViaPostLocally(i: Intent) {
     const collection=i.plan_json.collection
     await postLocally(this.scope,this.pool,i,collection,async session=>{
       if (await postingFact(this.pool,session,i.target_id)) return
@@ -393,5 +621,17 @@ export class InvoiceAdapter implements FulfillmentAdapter {
       if (!await postingFact(this.pool,session,i.target_id)) throw new Error('Invoice posting incomplete')
     })
     return {orderId:i.target_id,display:i.target_display_ref}
+  }
+
+  async fulfill(i:Intent) {
+    const rec = await invoiceRecord(i.target_display_ref)
+    await this.check(i,'posting')
+    if (isD4uInvoiceRecord(rec)) {
+      return this.fulfillD4uInvoice(i, rec)
+    }
+    if (isUnifiedInvoiceDirectSettleLegacyEnabled()) {
+      return this.fulfillLegacyInvoiceDirect(i, rec)
+    }
+    return this.fulfillLegacyInvoiceViaPostLocally(i)
   }
 }

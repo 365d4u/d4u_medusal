@@ -4,6 +4,7 @@ import { customizationRuntime } from '../../adapters/medusa-customization-acl'
 import { trackingClient } from '../../lib/tracking/client'
 import { paymentIp } from '../../lib/client-ip'
 import { enqueuePaidOrder } from '../../lib/paid-notifications'
+import { trackDirectSettledInvoice } from '../../lib/tracking/native'
 import { cartAccessError } from '../../lib/storefront-cart-access'
 import { projectPaidOrder } from '../customer-account/paid-order-projection'
 import { database } from '../payment-shared/security'
@@ -41,7 +42,15 @@ export function paymentCore(scope:MedusaContainer,req?:MedusaStoreRequest) {
       const work:Promise<unknown>[]=[]
       if (process.env.PAID_ORDER_PROJECTION_ENABLED==='true')
         work.push(projectPaidOrder(custom?'intent':'order',custom?i.id:i.fulfilled_order_id!,{scope}))
-      if (!custom && i.fulfilled_order_id) work.push(enqueuePaidOrder(scope,i.fulfilled_order_id))
+      if (!custom && i.fulfilled_order_id) {
+        work.push(enqueuePaidOrder(scope,i.fulfilled_order_id))
+        if (i.target_type==='invoice' && !i.posting_session_id) {
+          work.push(
+            trackDirectSettledInvoice(pool,i.fulfilled_order_id).catch(() =>
+              console.warn('Direct-settled invoice tracking deferred',i.id)),
+          )
+        }
+      }
       await Promise.all(work)
     },
   })

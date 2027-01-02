@@ -32,9 +32,9 @@ test('24 writes stay within domain boundaries and cannot shadow the 184 retained
   const remaining = apiMethods()
   const routes = FASTIFY_COPROCESS_ROUTES.flatMap(e => e.methods.map(m => m+' '+e.pattern))
   assert.equal(STEP5A2A_FASTIFY_ROUTES.length,24)
-  assert.equal(routes.length,321)
+  assert.equal(routes.length,343)
   for (const route of routes) assert.ok(remaining.delete(route),route)
-  assert.equal(remaining.size,184)
+  assert.equal(remaining.size,162)
   const {request,flags} = await listen(t)
   for (const route of remaining) {
     const [method,path] = route.split(' ')

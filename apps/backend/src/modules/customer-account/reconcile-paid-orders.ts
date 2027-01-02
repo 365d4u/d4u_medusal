@@ -6,8 +6,8 @@ import { projectPaidOrder } from './paid-order-projection'
 
 // Never lease or acknowledge delivery rows. A card can emit several events,
 // including one per tranche and one per delivery channel.
-function changesSql(hasD4uInvoice: boolean) {
-  const d4uBranch = hasD4uInvoice ? `
+function changesSql(hasD4uInvoice: boolean, hasUnified: boolean) {
+  const d4uBranch = hasD4uInvoice && hasUnified ? `
   UNION ALL
   SELECT 'order' kind, di.id, greatest(di.updated_at, u.updated_at, coalesce(e.updated_at, di.updated_at)) changed
   FROM public.d4u_invoice di
@@ -16,6 +16,17 @@ function changesSql(hasD4uInvoice: boolean) {
   WHERE di.business_env = $2 AND di.deleted_at IS NULL
     AND di.status IN ('paid', 'refunded') AND u.status = 'settled'
     AND ($5::timestamptz IS NULL OR di.created_at >= $5)` : ''
+  const legacyDirectBranch = hasUnified ? `
+  UNION ALL
+  SELECT 'order' kind, o.id, greatest(o.updated_at, u.updated_at, coalesce(e.updated_at, u.updated_at)) changed
+  FROM d4u_payment_intent u
+  JOIN "order" o ON o.id = u.target_id AND o.deleted_at IS NULL
+  JOIN d4u_content_record i ON i.key = 'invoice:' || o.display_id AND i.deleted_at IS NULL AND i.payload->>'order_id' = o.id
+  LEFT JOIN d4u_payment_gateway_evidence e ON e.session_id = u.intent_no AND e.business_env = $2
+  WHERE u.business_env = $2 AND u.target_type = 'invoice'
+    AND u.status = 'settled' AND u.posting_session_id IS NULL
+    AND ($5::timestamptz IS NULL OR o.created_at >= $5)
+    AND NOT EXISTS (SELECT 1 FROM d4u_custom_order c WHERE c.medusa_order_id = o.id)` : ''
   return `WITH events AS (
   SELECT event_key,aggregate_id,max(updated_at) changed FROM d4u_custom_outbox_event
   WHERE deleted_at IS NULL AND event_type IN ('custom_order.payment_recorded','custom_payment_card.settled',
@@ -36,6 +47,7 @@ function changesSql(hasD4uInvoice: boolean) {
   WHERE o.deleted_at IS NULL AND ($5::timestamptz IS NULL OR o.created_at>=$5)
     AND NOT EXISTS (SELECT 1 FROM d4u_custom_order c WHERE c.medusa_order_id=o.id)
   ${d4uBranch}
+  ${legacyDirectBranch}
   UNION ALL
   SELECT 'intent',i.id,greatest(i.updated_at,c.updated_at,t.updated_at,b.updated_at,r.updated_at,
     e.updated_at,o.updated_at,x.changed)
@@ -59,7 +71,8 @@ WHERE (changed,kind||':'||id)>($3::timestamptz,$4) ORDER BY changed,kind||':'||i
 export async function reconcilePaidOrders(full = false, scope?: MedusaContainer, pool?: Pool) {
   const db = pool ?? database(process.env.DATABASE_URL!)
   let includeD4u = true
-  let sql = changesSql(true)
+  let includeUnified = true
+  let sql = changesSql(true, true)
   const since = full ? '-infinity' : new Date(Date.now() - 48 * 3600000).toISOString()
   let stamp = since,
     cursor = '',
@@ -76,9 +89,10 @@ export async function reconcilePaidOrders(full = false, scope?: MedusaContainer,
         process.env.PAID_ORDER_CUTOVER_AT,
       ])
     } catch (error) {
-      if (includeD4u && (error as { code?: string })?.code === '42P01') {
+      if ((includeD4u || includeUnified) && (error as { code?: string })?.code === '42P01') {
         includeD4u = false
-        sql = changesSql(false)
+        includeUnified = false
+        sql = changesSql(false, false)
         page = await db.query(sql, [
           since,
           businessEnvironment(),

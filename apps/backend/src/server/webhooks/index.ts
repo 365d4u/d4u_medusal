@@ -6,13 +6,13 @@ import { managementDb } from '../../lib/store-management'
 import { withGatewayBudget } from '../../modules/payment-shared/gateway-budget'
 import { getExpressRequest } from '../core/express-bridge'
 import { registerWebhookTrackingRoutes } from './tracking'
+import { registerWebhookWooLegacyRoutes } from './woo-legacy'
 
 export interface WebhookRoutesOptions {}
 
 /**
- * Isolated Webhooks namespace for pure PG communications & tracking webhooks only.
- * Payment & Woo webhooks (/webhooks/oceanpayment, /webhooks/woo-legacy/*,
- * /hooks/payment/*) remain strictly untouched on Express.
+ * Isolated Webhooks namespace for pure PG communications, tracking & woo-legacy webhooks.
+ * Shared PSP webhooks (`/webhooks/oceanpayment`, `/hooks/payment/*`) remain on Express until Step 5B.
  */
 export async function registerWebhookRoutes(
   app: FastifyInstance,
@@ -78,4 +78,7 @@ export async function registerWebhookRoutes(
 
   // 3. POST /webhooks/tracking/crm-inquiry (128 KiB, HMAC-SHA256 over rawBody)
   await registerWebhookTrackingRoutes(app)
+
+  // 4. GET/POST /webhooks/woo-legacy/:gateway (256 KiB raw Buffer, 415 encoding guard, webhook_5xx alert)
+  await registerWebhookWooLegacyRoutes(app)
 }

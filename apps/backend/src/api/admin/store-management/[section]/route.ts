@@ -70,7 +70,15 @@ export async function GET(req:MedusaRequest,res:MedusaResponse){
   }),count,revision:data.revision||0,limit,offset})
  }
  if(section==='product-attributes'){
-  const p=await req.scope.resolve(Modules.PRODUCT).retrieveProduct(String(req.query.id),{select:['id','title','metadata']})
+  const productId=String(req.query.id ?? '')
+  let p: any
+  if(req.scope?.resolve){
+   p=await req.scope.resolve(Modules.PRODUCT).retrieveProduct(productId,{select:['id','title','metadata']})
+  }else{
+   const {rows:[row]}=await managementDb().query('SELECT id,title,metadata FROM product WHERE id=$1 AND deleted_at IS NULL',[productId])
+   if(!row)throw new MedusaError(MedusaError.Types.NOT_FOUND,'Product not found.')
+   p=row
+  }
   const legacy:any=p.metadata?.legacy||{}
   const fullPaymentOnly=isSemiFullPaymentOnly(legacy)
   return res.json({product:p,attributes:{...legacy,catalog_cover_video:p.metadata?.catalog_cover_video ?? null,
@@ -232,7 +240,51 @@ export async function POST(req:MedusaRequest,res:MedusaResponse){
    }
    throw error
   }
-  const product=await req.scope.resolve(Modules.PRODUCT).retrieveProduct(body.id,{relations:['options','options.values','tags']})
+  let product: any
+  if(req.scope?.resolve){
+   product=await req.scope.resolve(Modules.PRODUCT).retrieveProduct(body.id,{relations:['options','options.values','tags']})
+  }else{
+   const db=managementDb()
+   const {rows:[base]}=await db.query('SELECT * FROM product WHERE id=$1 AND deleted_at IS NULL',[body.id])
+   if(!base)throw new MedusaError(MedusaError.Types.NOT_FOUND,'Product not found.')
+   const {rows:[tables]}=await db.query<{has_opt:boolean;has_tags:boolean}>(
+    `SELECT (to_regclass('public.product_product_option') IS NOT NULL
+      AND to_regclass('public.product_option') IS NOT NULL
+      AND to_regclass('public.product_option_value') IS NOT NULL
+      AND to_regclass('public.product_product_option_value') IS NOT NULL) AS has_opt,
+      (to_regclass('public.product_tags') IS NOT NULL
+      AND to_regclass('public.product_tag') IS NOT NULL) AS has_tags`
+   )
+   const [optRes, tagRes] = await Promise.all([
+    tables?.has_opt
+     ? db.query(
+      `SELECT to_jsonb(o) || jsonb_build_object('values', COALESCE(ARRAY(
+         SELECT to_jsonb(val)
+           FROM product_product_option_value link
+           JOIN product_option_value val ON val.id=link.product_option_value_id AND val.deleted_at IS NULL
+          WHERE link.product_product_option_id=po.id AND link.deleted_at IS NULL AND val.option_id=o.id
+          ORDER BY val.id
+       ), ARRAY[]::jsonb[])) AS option
+         FROM product_product_option po
+         JOIN product_option o ON o.id=po.product_option_id AND o.deleted_at IS NULL
+        WHERE po.product_id=$1 AND po.deleted_at IS NULL
+        ORDER BY po.created_at, po.id`,
+      [body.id],
+     )
+     : Promise.resolve({ rows: [] as any[] }),
+    tables?.has_tags
+     ? db.query(
+      `SELECT to_jsonb(t) AS tag
+         FROM product_tags pt
+         JOIN product_tag t ON t.id=pt.product_tag_id AND t.deleted_at IS NULL
+        WHERE pt.product_id=$1
+        ORDER BY t.id`,
+      [body.id],
+     )
+     : Promise.resolve({ rows: [] as any[] }),
+   ])
+   product={...base,options:optRes.rows.map(r=>r.option),tags:tagRes.rows.map(r=>r.tag)}
+  }
   return res.json({product})
  }
  return res.status(404).json({message:'Page not found'})

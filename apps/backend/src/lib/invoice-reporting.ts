@@ -40,13 +40,20 @@ export const invoiceReportCTE=invoiceCaptureCTE+`, invoice_report AS (
   SELECT min(c.paid_at) AS paid_at FROM cumulative c WHERE c.payment_collection_id=r.payload->>'payment_collection_id' AND c.running_amount >= (r.payload->>'amount')::numeric
  ) p ON true
 )`
-function buildInvoiceReportCTE(hasD4uInvoice: boolean) {
-  if (!hasD4uInvoice) return invoiceReportCTE
+function buildInvoiceReportCTE(hasD4uInvoice: boolean, hasUnified = false) {
   const envLit = "'" + businessEnvironment().replace(/'/g, "''") + "'"
-  return invoiceCaptureCTE + `, invoice_report AS (
- SELECT r.payload, r.created_at, p.paid_at FROM records r LEFT JOIN LATERAL (
-  SELECT min(c.paid_at) AS paid_at FROM cumulative c WHERE c.payment_collection_id=r.payload->>'payment_collection_id' AND c.running_amount >= (r.payload->>'amount')::numeric
- ) p ON true
+  const legacyDirectJoin = hasUnified
+    ? ` LEFT JOIN LATERAL (
+  SELECT coalesce(u.captured_at, u.settled_at) AS paid_at
+    FROM d4u_payment_intent u
+   WHERE u.business_env=${envLit} AND u.target_type='invoice' AND u.target_id=r.payload->>'order_id'
+     AND u.status='settled' AND u.posting_session_id IS NULL
+     AND u.amount_cents >= round((r.payload->>'amount')::numeric * 100)
+   ORDER BY u.settled_at DESC NULLS LAST, u.created_at DESC LIMIT 1
+ ) ds ON true`
+    : ''
+  const legacyPaidAt = hasUnified ? 'coalesce(p.paid_at, ds.paid_at)' : 'p.paid_at'
+  const d4uUnion = hasD4uInvoice ? `
  UNION ALL
  SELECT jsonb_build_object(
    'storage_backend','d4u_invoice',
@@ -64,7 +71,12 @@ function buildInvoiceReportCTE(hasD4uInvoice: boolean) {
    'created_at',di.created_at
  ) AS payload, di.created_at, di.paid_at
  FROM public.d4u_invoice di
- WHERE di.business_env=${envLit} AND di.deleted_at IS NULL
+ WHERE di.business_env=${envLit} AND di.deleted_at IS NULL` : ''
+  if (!hasD4uInvoice && !hasUnified) return invoiceReportCTE
+  return invoiceCaptureCTE + `, invoice_report AS (
+ SELECT r.payload, r.created_at, ${legacyPaidAt} AS paid_at FROM records r LEFT JOIN LATERAL (
+  SELECT min(c.paid_at) AS paid_at FROM cumulative c WHERE c.payment_collection_id=r.payload->>'payment_collection_id' AND c.running_amount >= (r.payload->>'amount')::numeric
+ ) p ON true${legacyDirectJoin}${d4uUnion}
 )`
 }
 
@@ -72,8 +84,8 @@ export async function listInvoiceReport(_scope:any,query:any){
  const date=invoiceReportDate(query.date),limit=Math.min(100,Math.max(1,Math.trunc(Number(query.limit)||20))),offset=Math.max(0,Math.trunc(Number(query.offset)||0)),search=String(query.search||'').replace(/^#/,''),paidOnly=query.paid_only==='true'
  const params=[search,paidOnly,date,INVOICE_TIMEZONE]
  const where=`($1='' OR payload->>'order_id'=$1 OR payload->>'display_id'=$1) AND (NOT $2::boolean OR (paid_at AT TIME ZONE $4)::date=$3::date)`
- const hasD4u = await hasD4uInvoiceTable(db())
- const cte = buildInvoiceReportCTE(hasD4u)
+ const [hasD4u, hasUnified] = await Promise.all([hasD4uInvoiceTable(db()), hasUnifiedPayments(db())])
+ const cte = buildInvoiceReportCTE(hasD4u, hasUnified)
  const [page,totals]=await Promise.all([
   db().query(cte+` SELECT payload,paid_at FROM invoice_report WHERE ${where} ORDER BY created_at DESC,payload->>'display_id' DESC LIMIT $5 OFFSET $6`,[...params,limit,offset]),
   db().query(cte+` SELECT (SELECT count(*) FROM invoice_report WHERE ${where}) AS count,
@@ -178,13 +190,14 @@ export async function invoiceStaffDetail(_scope:any,number:string,compactHistory
    time_zone: INVOICE_TIMEZONE,
   }
  }
+ const hasUnified = await hasUnifiedPayments(db())
  const [sessions,payments,receipts,refunds,notifications,history,paid,captures]=await Promise.all([
   db().query('SELECT * FROM payment_session WHERE payment_collection_id=$1 ORDER BY created_at DESC',[record.payment_collection_id]),
   db().query('SELECT * FROM payment WHERE payment_collection_id=$1 ORDER BY created_at DESC',[record.payment_collection_id]),
   db().query(`SELECT s.id AS session_id,r.payload FROM d4u_content_record r JOIN payment_session s ON r.key='ocean-receipt:'||s.id WHERE s.payment_collection_id=$1 AND r.deleted_at IS NULL`,[record.payment_collection_id]),
   db().query('SELECT r.id,r.amount,r.created_at,r.note,r.payment_id FROM refund r JOIN payment p ON p.id=r.payment_id WHERE p.payment_collection_id=$1 AND r.deleted_at IS NULL ORDER BY r.created_at DESC',[record.payment_collection_id]),
   invoiceNotifications(record.order_id),
-  invoiceHistory(number,undefined,compactHistory),db().query(invoiceReportCTE+' SELECT paid_at FROM invoice_report WHERE payload->>\'display_id\'=$1',[number]),
+  invoiceHistory(number,undefined,compactHistory),db().query(buildInvoiceReportCTE(false, hasUnified)+' SELECT paid_at FROM invoice_report WHERE payload->>\'display_id\'=$1',[number]),
   db().query('SELECT c.id,c.payment_id,c.amount,c.created_at FROM capture c JOIN payment p ON p.id=c.payment_id WHERE p.payment_collection_id=$1 AND c.deleted_at IS NULL ORDER BY c.created_at',[record.payment_collection_id])
  ])
  const receiptMap=new Map(receipts.rows.map(r=>[r.session_id,r.payload]))
@@ -193,8 +206,13 @@ export async function invoiceStaffDetail(_scope:any,number:string,compactHistory
  if (unified && !unified.posting_session_id) attempts.unshift(paymentDetails(unified))
  const {rows:[names]}=await db().query("SELECT to_regprocedure('d4u_invoice_actor_name(text)') IS NOT NULL AS ready")
  const creator=names.ready ? await db().query('SELECT d4u_invoice_actor_name($1) AS first_name',[record.created_by]) : {rows:[]}
- return {invoice:{...invoiceView(record,order,true),shipping_address:address(order.shipping_address),billing_address:address(order.billing_address),paid_at:paid.rows[0]?.paid_at||null,creator_name:creator.rows[0]?.first_name||record.created_by,order_status:order.status},
-  payments:payments.rows.map(p=>({...paymentDetails(p,receiptMap.get(p.payment_session_id||p.data?.binding?.session_id)),captures:captures.rows.filter(c=>c.payment_id===p.id)})),
+ const detailPayments = payments.rows.length
+  ? payments.rows.map(p=>({...paymentDetails(p,receiptMap.get(p.payment_session_id||p.data?.binding?.session_id)),captures:captures.rows.filter(c=>c.payment_id===p.id)}))
+  : order.direct_settled_intent
+    ? (order.payment_collections||[]).flatMap((c:any)=>c.payments||[]).map((p:any)=>({...paymentDetails(p,null),captures:p.captures??[]}))
+    : []
+ return {invoice:{...invoiceView(record,order,true),shipping_address:address(order.shipping_address),billing_address:address(order.billing_address),paid_at:paid.rows[0]?.paid_at||order.direct_settled_intent?.paid_at||null,creator_name:creator.rows[0]?.first_name||record.created_by,order_status:order.status},
+  payments:detailPayments,
   attempts,
   captured_amount:(order.payment_collections||[]).reduce((n:number,p:any)=>n+Number(p.captured_amount||0),0),
   refunded_amount:refunds.rows.reduce((n:number,r:any)=>n+Number(r.amount),0),refunds:refunds.rows,notifications:notifications.rows,history,time_zone:INVOICE_TIMEZONE}

@@ -79,10 +79,20 @@ export function runtimeIssues(env: NodeJS.ProcessEnv) {
   return [...issues].sort()
 }
 
-export async function invoiceAuditHealthy(db: Connection) {
-  const {rows:[row]} = await db.query(`SELECT
-    to_regclass('d4u_invoice_audit') IS NOT NULL AND to_regclass('d4u_invoice_audit_event_key') IS NOT NULL
-    AND to_regprocedure('d4u_invoice_actor_name(text)') IS NOT NULL
+/**
+ * Controls whether startup preflight requires the legacy 11-table `d4u_invoice_change`
+ * PostgreSQL triggers. Strictly defaults to `false` in Step 3C so both blue-green slots
+ * can survive Step 3E trigger removal without boot failure.
+ */
+export function legacyInvoiceTriggersRequired(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = (env.LEGACY_INVOICE_TRIGGERS_REQUIRED ?? '').trim().toLowerCase()
+  return raw === 'true' || raw === '1'
+}
+
+export async function invoiceAuditHealthy(db: Connection, env: NodeJS.ProcessEnv = process.env) {
+  const requireLegacyTriggers = legacyInvoiceTriggersRequired(env)
+  const legacyTriggerChecks = requireLegacyTriggers
+    ? `
     AND to_regprocedure('d4u_invoice_snapshot(text,jsonb)') IS NOT NULL
     AND EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid=to_regclass('d4u_invoice_audit')
       AND tgname='d4u_invoice_actor_name' AND tgfoid=to_regprocedure('d4u_set_invoice_actor_name()') AND tgenabled IN ('O','A'))
@@ -90,7 +100,15 @@ export async function invoiceAuditHealthy(db: Connection) {
       'order_item','order_change','payment_session','payment','capture','refund','payment_collection']) t(name)
       WHERE NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid=to_regclass(quote_ident(t.name))
         AND tgname='d4u_invoice_change' AND tgfoid=to_regprocedure('d4u_record_invoice_change()')
-        AND tgenabled IN ('O','A'))) AS healthy`)
+        AND tgenabled IN ('O','A')))`
+    : ''
+  const {rows:[row]} = await db.query(`SELECT
+    to_regclass('public.d4u_invoice_audit') IS NOT NULL
+    AND to_regclass('d4u_invoice_audit_event_key') IS NOT NULL
+    AND to_regprocedure('d4u_invoice_actor_name(text)') IS NOT NULL
+    AND to_regclass('public.d4u_invoice') IS NOT NULL
+    AND to_regclass('public.d4u_invoice_item') IS NOT NULL
+    AND to_regclass('public.d4u_invoice_refund') IS NOT NULL${legacyTriggerChecks} AS healthy`)
   return row?.healthy===true
 }
 
@@ -116,7 +134,7 @@ export async function runtimePreflight(env: NodeJS.ProcessEnv=process.env, db?: 
   let healthy = false
   const connection = db ?? probeDatabase(env)
   try {
-    healthy = productionRuntime(env) ? await invoiceAuditHealthy(connection) : !!(await connection.query('SELECT 1')).rows.length
+    healthy = productionRuntime(env) ? await invoiceAuditHealthy(connection, env) : !!(await connection.query('SELECT 1')).rows.length
   } catch { throw new Error('DATABASE_URL') }
   if (!healthy) throw new Error('invoice-audit')
   await assertMigrationsCurrent(connection, { dir: migrationDirectory(), allowMissingBaseline: true })

@@ -26,7 +26,7 @@ export function mobileOrderSearchOptions(query: Record<string, unknown>) {
 // Use only customer-facing order fields from the current order version or the
 // returned archive snapshot. Private metadata, processor payloads and tokens
 // must never become searchable. strpos treats % and _ as literal characters.
-export function orderSearchPredicate(search: string, params: any[], hasD4uInvoice = false) {
+export function orderSearchPredicate(search: string, params: any[], hasD4uInvoice = false, hasUnified = false) {
   const placeholder = (value: string) => '$' + params.push(value)
   if (/^#\d+$/.test(search)) {
     const id = placeholder(search.slice(1))
@@ -67,13 +67,25 @@ export function orderSearchPredicate(search: string, params: any[], hasD4uInvoic
   const legacyItems = `CASE WHEN jsonb_typeof(payload->'woo_rest')='object' THEN
     (${array("payload#>'{woo_rest,line_items}'")}) || (${array("payload#>'{woo_rest,fee_lines}'")})
     ELSE ${array("payload->'items'")} END`
+  const directLegacySearch = hasUnified ? `
+        OR EXISTS (
+          SELECT 1 FROM d4u_payment_intent u
+          LEFT JOIN d4u_payment_contact f ON f.business_env=u.business_env AND f.session_id=u.intent_no
+            AND f.target_type='invoice' AND f.target_id=o.id AND f.provider_id=u.provider_id
+          WHERE u.target_type='invoice' AND u.target_id=o.id AND u.status='settled' AND u.posting_session_id IS NULL AND (
+            ${contains('u.provider_payment_id')}
+            OR ${contains("f.contact_json->>'email'")}
+            OR (${jsonbAddress("(f.contact_json->'shipping_address')")}${phone("f.contact_json->'shipping_address'->>'phone'")})
+            OR (${jsonbAddress("(f.contact_json->'billing_address')")}${phone("f.contact_json->'billing_address'->>'phone'")})
+          )
+        )` : ''
   return `(number=${term} OR (
     source='medusa' AND (EXISTS (
       SELECT 1 FROM "order" o WHERE o.id=orders.id AND (
         ${contains('o.email')}
         OR EXISTS (SELECT 1 FROM order_address a WHERE a.id IN (o.billing_address_id,o.shipping_address_id)
           AND a.deleted_at IS NULL AND (${nativeAddress}${phone('a.phone')}))
-        OR ${contains(transaction)}
+        OR ${contains(transaction)}${directLegacySearch}
         OR EXISTS (SELECT 1 FROM order_item oi JOIN order_line_item li ON li.id=oi.item_id AND li.deleted_at IS NULL
           WHERE oi.order_id=o.id AND oi.version=o.version AND oi.deleted_at IS NULL
           AND (${contains('li.title')} OR ${contains('li.product_title')} OR ${contains('li.variant_title')}))

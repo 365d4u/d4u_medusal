@@ -275,6 +275,17 @@ export function getExpressRequest(request: FastifyRequest): ExpressBridgeRequest
   return bridged
 }
 
+export function hijackForRawStream(reply: FastifyReply): ServerResponse {
+  const headers = reply.getHeaders()
+  for (const [key, val] of Object.entries(headers)) {
+    if (val !== undefined && !reply.raw.hasHeader(key)) {
+      reply.raw.setHeader(key, val as string | number | readonly string[])
+    }
+  }
+  reply.hijack()
+  return reply.raw
+}
+
 export function createExpressResponse(reply: FastifyReply): ExpressBridgeResponse {
   let pendingStatus = 200
   let responded = false
@@ -410,13 +421,7 @@ export function createExpressResponse(reply: FastifyReply): ExpressBridgeRespons
       if (!hijacked) {
         hijacked = true
         responded = true
-        const headers = reply.getHeaders()
-        for (const [key, val] of Object.entries(headers)) {
-          if (val !== undefined && !reply.raw.hasHeader(key)) {
-            reply.raw.setHeader(key, val as string | number | readonly string[])
-          }
-        }
-        reply.hijack()
+        return hijackForRawStream(reply)
       }
       return reply.raw
     },

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { orderCenterQuery, orderWindowQuery, type OrderAccess } from '../../adapters/order-center-query'
+import { hasUnifiedPayments } from '../payment-shared/target'
 import { approvedDifference, ContractValidationError, orderActions, orderAmounts, type OrderAlias, type OrderDetail,
   type OrderFinance, type OrderPage, type OrderQuery, type OrderSummary, type StaffOrderDetail } from '../../shared/contracts'
 import { evaluateOrderProgress } from '../../shared/customization-core'
@@ -129,7 +130,7 @@ function totals(row: Row): OrderPage['totals'][number] {
 export async function readStaffOrderWindow(db: Connection, access: OrderAccess, query: OrderQuery) {
   if (access.customerId !== null || Object.keys(query).some(k => k !== 'limit' && k !== 'offset'))
     throw new ContractValidationError('INVALID_ORDER_QUERY', 'Only pagination is allowed for the staff order window')
-  const { sql, params } = orderWindowQuery(access,query)
+  const { sql, params } = orderWindowQuery(access,query,await hasUnifiedPayments(db))
   const { rows } = await db.query(sql,params)
   return {
     orders: rows.filter(row => row.id).map(row => summary(row,access)),
@@ -140,7 +141,7 @@ export async function readStaffOrderWindow(db: Connection, access: OrderAccess, 
 export async function readOrderCenter(db: Connection, access: OrderAccess, query: OrderQuery, id?: string):
   Promise<OrderPage | { order: OrderDetail | StaffOrderDetail }> {
   // One statement shares an MVCC snapshot across authorization, balances, totals and the page.
-  const { sql, params } = orderCenterQuery(access, query, id)
+  const { sql, params } = orderCenterQuery(access, query, id, undefined, await hasUnifiedPayments(db))
   const { rows } = await db.query(sql,params)
   if (id !== undefined) {
     if (!rows.length) throw new ContractValidationError('ORDER_NOT_FOUND', 'Order not found')

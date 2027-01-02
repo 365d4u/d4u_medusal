@@ -757,8 +757,8 @@ test('Step 2B-2 static architecture guards, manifest precision, fallback files, 
   assert.equal(countEndpoints(STEP2B1_FASTIFY_ROUTES), 71)
   assert.equal(STEP2B2_FASTIFY_ROUTES.length, 113)
   assert.equal(countEndpoints(STEP2B2_FASTIFY_ROUTES), 122)
-  assert.equal(FASTIFY_COPROCESS_ROUTES.length, 298)
-  assert.equal(countEndpoints(FASTIFY_COPROCESS_ROUTES), 321)
+  assert.equal(FASTIFY_COPROCESS_ROUTES.length, 316)
+  assert.equal(countEndpoints(FASTIFY_COPROCESS_ROUTES), 343)
 
   // Every migrated Step 2B-2 route must retain its Express src/api/**/route.ts fallback intact.
   const toFallbackRouteFile = (pattern: string) => {
@@ -809,15 +809,13 @@ test('Step 2B-2 static architecture guards, manifest precision, fallback files, 
     ['POST', '/admin/tracking/events/evt_123/replay'],
     ['POST', '/store/tracking/attribution'],
     ['POST', '/admin/catalog-cli/tracking/events/evt_123/replay'],
-    // Excluded Medusa commerce/pay catalog-cli subdomains
-    ['GET', '/admin/catalog-cli/pay/invoices'],
+    // Excluded Medusa commerce/pay catalog-cli subdomains (writes stay on Express; read/link migrated in Step 3C)
     ['POST', '/admin/catalog-cli/pay/invoices'],
     ['POST', '/admin/catalog-cli/pay/invoices/1001/void'],
     // Protected payments / Woo / CRM / billing routes
     ['POST', '/wp-json/cus365d/v1/auto_create_order'],
     ['GET', '/wp-json/cus365d/v1/get_order_status'],
     ['POST', '/webhooks/oceanpayment'],
-    ['POST', '/webhooks/woo-legacy/order'],
     ['POST', '/hooks/payment/paypal_paypal'],
     ['POST', '/admin/invoices'],
     ['POST', '/admin/invoices/200001'],
@@ -1628,10 +1626,10 @@ test('real http.Server Step 2B-2 coprocess: unified-orders, order-media, marketi
       'Expected 200 banner upload CLI audit entry',
     )
 
-    // Excluded commerce/pay & req.scope CLI routes pass through untouched to Express!
+    // Excluded commerce/pay-write & req.scope CLI routes pass through untouched to Express!
     const expressBefore = expressReceived.length
     for (const [method, url] of [
-      ['GET', '/admin/catalog-cli/pay/invoices'],
+      ['POST', '/admin/catalog-cli/pay/invoices'],
       ['POST', '/admin/catalog-cli/tracking/events/evt_1/replay'],
     ] as const) {
       const r = await fetch(`${base}${url}`, {

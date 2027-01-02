@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyReply } from 'fastify'
 import { z } from 'zod'
 import { runPgTransaction } from '../../db/pg-reader'
 import { sharedPool } from '../../db/pool'
+import { crmPrincipal } from '../../lib/crm-integration-auth'
 import { createShortLink, listShortLinks, revokeShortLink } from '../../lib/short-links'
 import { allowsStaffRequest, currentStaffGrant, type StaffGrant } from '../../lib/staff-access'
 import {
@@ -33,6 +34,7 @@ import { registerAdminOrderProgressRoutes } from './order-progress'
 import { registerAdminPaymentBillsRoutes } from './payment-bills'
 import { registerAdminR2UploadRoutes } from './r2-uploads'
 import { registerAdminStaffAccessRoutes } from './staff-access'
+import { registerAdminStep3cRoutes } from './step3c-ops'
 import { registerAdminTrackingRoutes } from './tracking'
 import { registerAdminUnifiedOrdersRoutes } from './unified-orders'
 
@@ -132,6 +134,12 @@ export async function registerAdminRoutes(
       reply.header('cache-control', 'private, no-store')
       reply.header('referrer-policy', 'no-referrer')
       return reply.code(403).send({ code: 'READ_ONLY_PREVIEW_FORBIDDEN' })
+    }
+
+    // Mirror Express adminIntegrationAccess: allow CRM S2S requests that already passed
+    // root crmIntegrationAccess (X-D4U-Integration-Key + CRM path/method whitelist).
+    if (crmPrincipal(expressReq)) {
+      return
     }
 
     const ctx = expressReq.auth_context
@@ -317,4 +325,7 @@ export async function registerAdminRoutes(
   // --- Step 3B Pure PG Admin Invoice & Payment Bills Read/PDF Domains ---
   await registerAdminPaymentBillsRoutes(app)
   await registerAdminInvoicesRoutes(app)
+
+  // --- Step 3C Pure PG Admin Ops/Reconciliation/Management Domains ---
+  await registerAdminStep3cRoutes(app)
 }
