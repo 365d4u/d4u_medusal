@@ -1,0 +1,97 @@
+---
+import type { LpProductItemBlock } from '../../kit/contracts/lp-blocks'
+import { hydrateLpProductItems } from '../../kit/medusa'
+import ProductItemIsland from './ProductItemIsland'
+
+export interface Props {
+  block: LpProductItemBlock
+  disableLiveHydration?: boolean
+}
+
+const { block, disableLiveHydration = false } = Astro.props
+const variant = block.variant ?? 'product-grid'
+const surface = block.surface ?? 'white'
+const trackId = block.trackId ?? 'lp_product_item'
+const columns = block.columns ?? 4
+
+const isObsidian = surface === 'obsidian'
+const sectionBgClass =
+  surface === 'obsidian'
+    ? 'bg-[#0B0B0B] text-white border-[#22201D]'
+    : surface === 'stone'
+      ? 'bg-[#F7F6F3] text-[#0B0B0B] border-[#E7E2DA]'
+      : 'bg-[#FFFFFF] text-[#0B0B0B] border-[#E7E2DA]'
+
+const resolvedItems = await hydrateLpProductItems(block.items, {
+  enabled: !disableLiveHydration && block.hydrateLive !== false,
+})
+---
+
+<section
+  id={block.id}
+  data-lp-block="product-item"
+  data-lp-variant={variant}
+  data-lp-surface={surface}
+  data-track-id={trackId}
+  class={`w-full ${sectionBgClass} py-14 sm:py-20 border-b`}
+>
+  <div class="mx-auto max-w-[1240px] px-4 sm:px-6 lg:px-8">
+    <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-8 sm:mb-10">
+      <div class="max-w-2xl">
+        {block.eyebrow && (
+          <p
+            class={`m-0 text-[12px] font-semibold uppercase tracking-[0.14em] ${
+              isObsidian ? 'text-[#C9A96E]' : 'text-[#8A6C34]'
+            }`}
+          >
+            {block.eyebrow}
+          </p>
+        )}
+        <h2
+          class={`mt-2 mb-0 text-[26px] sm:text-[36px] font-semibold leading-tight ${
+            isObsidian ? 'text-white' : 'text-[#0B0B0B]'
+          }`}
+        >
+          {block.title}
+        </h2>
+        {block.subtitle && (
+          <p
+            class={`mt-2.5 mb-0 text-[14px] sm:text-[15px] leading-relaxed ${
+              isObsidian ? 'text-white/70' : 'text-[#555555]'
+            }`}
+          >
+            {block.subtitle}
+          </p>
+        )}
+      </div>
+
+      {block.headerCta && (
+        <a
+          href={block.headerCta.href}
+          data-d4u-cta={block.headerCta.ctaId ?? 'product_item_header_cta'}
+          data-d4u-event={block.headerCta.event ?? 'view_item'}
+          data-d4u-placement={block.headerCta.placement ?? 'lp_product_header'}
+          data-d4u-channel={block.headerCta.channel}
+          data-track-id={block.headerCta.trackId ?? 'lp_secondary_cta'}
+          class={`inline-flex items-center justify-center rounded-full border px-5 py-2.5 text-[13px] font-medium transition-colors no-underline self-start sm:self-auto whitespace-nowrap ${
+            isObsidian
+              ? 'border-white/30 bg-[#0B0B0B] text-white hover:border-white hover:bg-[#1A1917]'
+              : 'border-[#0B0B0B] bg-[#FFFFFF] text-[#0B0B0B] hover:bg-[#0B0B0B] hover:text-white'
+          }`}
+        >
+          {block.headerCta.label}
+        </a>
+      )}
+    </div>
+
+    <ProductItemIsland
+      client:load
+      variant={variant}
+      surface={surface}
+      columns={columns}
+      items={resolvedItems}
+      filters={block.filters}
+      enableFilters={block.enableFilters}
+    />
+  </div>
+</section>

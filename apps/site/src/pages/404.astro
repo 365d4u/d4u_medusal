@@ -1,0 +1,44 @@
+---
+export const prerender = true
+
+import SiteBaseLayout from '../kit/SiteBaseLayout.astro'
+---
+
+<SiteBaseLayout
+  mode="lp"
+  slug="404"
+  canonicalPath="/404"
+  title="Page Not Found"
+  description="The requested 365D4U showcase page could not be found."
+  noindex={true}
+  disableTracking={true}
+  headerMode="standard"
+>
+  <section class="w-full bg-[#FFFFFF] py-20 sm:py-28">
+    <div class="mx-auto max-w-[680px] px-4 sm:px-6 text-center space-y-5">
+      <p class="m-0 text-[12px] font-semibold uppercase tracking-[0.16em] text-[#8A6C34]">
+        404 · Showcase Not Found
+      </p>
+      <h1 class="m-0 text-[32px] sm:text-[42px] font-semibold text-[#0B0B0B]">
+        This piece has moved to our main collection
+      </h1>
+      <p class="m-0 text-[15px] leading-relaxed text-[#555555]">
+        Explore our full bespoke fine jewelry atelier or browse ready-to-ship favorites.
+      </p>
+      <div class="pt-3 flex flex-wrap items-center justify-center gap-3">
+        <a
+          href="/"
+          class="inline-flex items-center justify-center rounded-full bg-[#0B0B0B] px-6 py-3 text-[14px] font-medium text-white no-underline hover:bg-[#222222] transition-colors"
+        >
+          Return Home
+        </a>
+        <a
+          href="/product-category/high-custom"
+          class="inline-flex items-center justify-center rounded-full border border-[#0B0B0B] bg-white px-6 py-3 text-[14px] font-medium text-[#0B0B0B] no-underline hover:bg-[#F7F6F3] transition-colors"
+        >
+          Explore Custom Atelier
+        </a>
+      </div>
+    </div>
+  </section>
+</SiteBaseLayout>

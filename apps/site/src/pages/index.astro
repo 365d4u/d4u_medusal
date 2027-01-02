@@ -1,0 +1,134 @@
+---
+export const prerender = false
+
+import SiteBaseLayout from '../kit/SiteBaseLayout.astro'
+import { isPreviewHost, loadHomepageSsrData } from '../kit/homepage-api'
+import HeroBanner from '../sections/home/HeroBanner'
+import BrandScrollMarquee from '../sections/home/BrandScrollMarquee.astro'
+import LiveSaleSection from '../sections/home/LiveSaleSection'
+import HomepageStoriesSection from '../sections/home/HomepageStoriesSection'
+import WhatsHotShowcase from '../sections/home/WhatsHotShowcase'
+import ProductShelfCarousel from '../sections/home/ProductShelfCarousel'
+import CategoryShowcase from '../sections/home/CategoryShowcase'
+import OurServiceSection from '../sections/home/OurServiceSection.astro'
+import VideoShowcaseSection from '../sections/home/VideoShowcaseSection'
+import VerifiedReviewsGallery from '../sections/home/VerifiedReviewsGallery'
+
+// Read Cloudflare Workers runtime env bindings when running on edge, without ever reading user Cookie headers.
+const runtimeEnv = (
+  (Astro.locals as { runtime?: { env?: Record<string, string | undefined> } })?.runtime?.env ?? {}
+)
+const allowedHostsEnv =
+  runtimeEnv.PUBLIC_TRACKING_ALLOWED_HOSTS || import.meta.env.PUBLIC_TRACKING_ALLOWED_HOSTS || ''
+
+const requestHost = Astro.url.hostname
+const preview =
+  isPreviewHost(requestHost, allowedHostsEnv) ||
+  Astro.url.searchParams.get('preview') === '1' ||
+  Astro.url.searchParams.get('__no_track') === '1'
+
+const data = await loadHomepageSsrData({
+  runtimeEnv,
+  isPreview: preview,
+})
+
+// Set exact Cache-Control truncated to min(60, nextChangeAt - serverNow) seconds
+Astro.response.headers.set('Cache-Control', data.cacheControl)
+Astro.response.headers.set('Vary', 'Accept-Encoding')
+
+// Force noindex + zero tracking on preview domains (*.workers.dev, localhost, non-allowlisted hosts)
+if (preview) {
+  Astro.response.headers.set('X-Robots-Tag', 'noindex, nofollow')
+}
+
+const hasLiveSaleProducts = data.liveSaleProducts.length > 0
+---
+
+<SiteBaseLayout
+  mode="home"
+  slug="home"
+  canonicalPath="/"
+  title="365D4U | Custom Fine Jewelry & Iced Out Chains"
+  description="Shop custom fine jewelry, VVS moissanite & 14K/18K gold chains, custom pendants, signature designs, and ready-to-ship drops with 1.5 years free warranty."
+  ogImage="https://img.3654u.top/c365/brand/logo-365d4u-dark.png"
+  headerMode="standard"
+  announcements={data.announcements}
+  navItems={data.navItems}
+  showMessageUs={true}
+  showMobileTabBar={true}
+  showDailyShipments={true}
+  showStatementVideo={true}
+  noindex={preview}
+  disableTracking={preview}
+  siteVerifications={data.siteVerifications}
+>
+  <div class="w-full bg-white text-[#111111]">
+    {/* 1. Scheduled Hero Banner with monotonic nextChangeAt auto-refresh */}
+    <HeroBanner
+      client:load
+      slides={data.slides}
+      initialServerNow={data.bannerServerNow}
+      initialNextChangeAt={data.bannerNextChangeAt}
+    />
+
+    {/* 2. Scrolling Craftsmanship / Setting Styles Marquee (hidden when Live Sale active) */}
+    {!hasLiveSaleProducts && <BrandScrollMarquee />}
+
+    {/* 3. Live Ad & Live Sale Picks (conditional when active) */}
+    {(data.liveAd || hasLiveSaleProducts) && (
+      <LiveSaleSection
+        client:visible
+        liveAd={data.liveAd}
+        products={data.liveSaleProducts}
+      />
+    )}
+
+    {/* 4. Trending Now Hot Stories */}
+    {data.stories.length > 0 && (
+      <HomepageStoriesSection client:visible videos={data.stories} />
+    )}
+
+    {/* 5. What's Hot (Unified Pure-White Editorial Showcase + New Arrival Mixed Rail) */}
+    {data.hotTags.length > 0 && (
+      <WhatsHotShowcase
+        client:visible
+        tabs={data.hotTags}
+        initialItems={data.initialHotTagItems}
+        defaultMoreHref={data.hotTags[0]?.moreHref || '/shop'}
+      />
+    )}
+
+    {/* 6. Collections (Unified Pure-White Editorial Showcase) */}
+    {data.collections.length > 0 && (
+      <ProductShelfCarousel
+        client:visible
+        sectionKey="collections"
+        eyebrow="SIGNATURE STYLES"
+        title="Collections"
+        defaultMoreHref={data.collections[0]?.moreHref || '/shop'}
+        initialProducts={data.initialCollectionProducts}
+        tabs={data.collections}
+        shelfKind="collection"
+        showTopDivider={true}
+      />
+    )}
+
+    {/* 7. Category (Stacked Full-Width Cinematic Banners) */}
+    {data.categoryBanners.length > 0 && (
+      <CategoryShowcase client:visible banners={data.categoryBanners} />
+    )}
+
+    {/* 8. Our Service (3-Column Light Gray Trust Band) */}
+    <OurServiceSection />
+
+    {/* 9. Video Showcase (3-Column Square Grid on Desktop / Snap Carousel on Mobile) */}
+    {data.videos.length > 0 && (
+      <VideoShowcaseSection client:visible videos={data.videos} />
+    )}
+
+    {/* 10. Customer Says (Proposal A Buyer-Show Reviews Slider + Solid Lightbox) */}
+    {data.reviews.length > 0 && (
+      <VerifiedReviewsGallery client:visible reviews={data.reviews} />
+    )}
+  </div>
+</SiteBaseLayout>

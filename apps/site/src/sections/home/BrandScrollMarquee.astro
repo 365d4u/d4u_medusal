@@ -1,0 +1,44 @@
+---
+import { SITE_UI_ASSETS } from '../../kit/site-assets'
+
+const SETTING_BRAND_ICONS = [
+  { alt: 'Lab Setting', src: SITE_UI_ASSETS.settings['01'] },
+  { alt: 'Mosaic Setting', src: SITE_UI_ASSETS.settings['02'] },
+  { alt: 'Woven Setting', src: SITE_UI_ASSETS.settings['03'] },
+  { alt: 'Chandelier Setting', src: SITE_UI_ASSETS.settings['04'] },
+  { alt: 'Enamel Setting', src: SITE_UI_ASSETS.settings['05'] },
+  { alt: 'Galaxy Setting', src: SITE_UI_ASSETS.settings['06'] },
+  { alt: 'Honeycomb Setting', src: SITE_UI_ASSETS.settings['07'] },
+  { alt: 'Invisible Setting', src: SITE_UI_ASSETS.settings['08'] },
+] as const
+
+const REPEATED_SETS = [0, 1, 2, 3] as const
+---
+
+<section
+  aria-label="Setting Craftsmanship Styles"
+  class="w-full max-w-[2800px] mx-auto my-[18px] md:my-[24px] overflow-hidden bg-[#f8f9fa] py-[18px] md:py-[24px]"
+>
+  <div class="w-full">
+    <div class="d4u-brand-marquee flex items-center gap-[40px] md:gap-[60px]">
+      {REPEATED_SETS.map((setIdx) =>
+        SETTING_BRAND_ICONS.map((icon) => (
+          <div
+            aria-hidden={setIdx > 0 ? 'true' : undefined}
+            class="shrink-0 flex items-center justify-center px-[4px] py-[4px]"
+          >
+            <img
+              src={icon.src}
+              width={923}
+              height={859}
+              alt={setIdx === 0 ? icon.alt : ''}
+              loading="lazy"
+              decoding="async"
+              class="h-[60px] md:h-[80px] w-auto object-contain block transform-gpu transition-transform duration-300 ease-out hover:scale-[1.03]"
+            />
+          </div>
+        )),
+      )}
+    </div>
+  </div>
+</section>

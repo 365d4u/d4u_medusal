@@ -1,0 +1,359 @@
+{
+  "schemaVersion": 1,
+  "slug": "pinterest-custom-rings",
+  "title": "Bespoke Custom Rings Lookbook — Signet, Pavé & Heirloom Bands",
+  "description": "Explore 365D4U made-to-measure custom rings in 14K/18K solid gold and VVS stones. Vertical lookbook, precious metal comparison, and direct 3D atelier customization.",
+  "ogImage": "/_site/images/ring-hero.svg",
+  "ogType": "website",
+  "noindex": false,
+  "shell": {
+    "headerMode": "standard",
+    "showMessageUs": true
+  },
+  "blocks": [
+    {
+      "type": "hero",
+      "variant": "editorial-split",
+      "eyebrow": "365D4U Visual Lookbook · Custom Rings",
+      "badgeStyle": "eyebrow",
+      "headline": "Custom Rings Shaped Around Your Story.",
+      "subheadline": "Architectural signets, low-profile baguette eternity bands, and sculptural engraved rings—individually modeled to your exact quarter-size and cast in solid gold.",
+      "primaryCta": {
+        "label": "Design Your Custom Ring",
+        "href": "/product-category/high-custom",
+        "ctaId": "ring_hero_primary",
+        "event": "lead",
+        "placement": "pdp_custom_cta",
+        "trackId": "lp_primary_cta"
+      },
+      "secondaryCta": {
+        "label": "Browse Visual Archive",
+        "href": "#ring-lookbook",
+        "trackId": "lp_secondary_cta"
+      },
+      "highlights": [
+        {
+          "value": "US 4–14",
+          "label": "Quarter-size fit"
+        },
+        {
+          "value": "48h CAD",
+          "label": "Before casting"
+        },
+        {
+          "value": "3 Finishes",
+          "label": "High, satin, matte"
+        }
+      ],
+      "media": {
+        "src": "/_site/images/ring-hero.svg",
+        "alt": "365D4U bespoke custom architectural signet ring editorial plate",
+        "width": 720,
+        "height": 900,
+        "darkFrame": true,
+        "trackId": "lp_video_player"
+      }
+    },
+    {
+      "id": "ring-lookbook",
+      "type": "media-gallery",
+      "variant": "filterable-lookbook",
+      "eyebrow": "Curated Ring Archive",
+      "title": "Save a Silhouette. Make Every Detail Yours.",
+      "subtitle": "Every ring below can be personalized with your engraving, birthstone, stone cut, band width, or two-tone finish.",
+      "enableFilters": true,
+      "countUnitLabel": "bespoke silhouettes",
+      "filters": [
+        {
+          "id": "all",
+          "label": "All Styles"
+        },
+        {
+          "id": "signet",
+          "label": "Signet"
+        },
+        {
+          "id": "pave",
+          "label": "Pavé & Eternity"
+        },
+        {
+          "id": "sculptural",
+          "label": "Sculptural"
+        },
+        {
+          "id": "milestone",
+          "label": "Milestone"
+        }
+      ],
+      "items": [
+        {
+          "id": "look_signet_01",
+          "category": "signet",
+          "categoryLabel": "Signet",
+          "title": "Architectural Cushion Signet",
+          "caption": "Deep-engraved family crest or monogram table with brushed bevel shoulders.",
+          "metaPrimary": "14K Solid Yellow Gold",
+          "metaSecondary": "12.5 mm table",
+          "priceLabel": "From $1,290",
+          "imageUrl": "/_site/images/ring-signet.svg",
+          "href": "/product-category/high-custom",
+          "ctaLabel": "Customize",
+          "ctaId": "ring_lookbook_look_signet_01",
+          "ctaEvent": "lead",
+          "placement": "pdp_custom_cta",
+          "tall": true
+        },
+        {
+          "id": "look_pave_02",
+          "category": "pave",
+          "categoryLabel": "Pavé & Eternity",
+          "title": "Emerald & Baguette Eternity",
+          "caption": "Continuous calibrated baguette and emerald-cut stones set low for daily stackability.",
+          "metaPrimary": "18K Solid White Gold",
+          "metaSecondary": "4.8 mm band",
+          "priceLabel": "From $1,850",
+          "imageUrl": "/_site/images/ring-eternity.svg",
+          "href": "/product-category/high-custom",
+          "ctaLabel": "Customize",
+          "ctaId": "ring_lookbook_look_pave_02",
+          "ctaEvent": "lead",
+          "placement": "pdp_custom_cta",
+          "tall": false
+        },
+        {
+          "id": "look_milestone_03",
+          "category": "milestone",
+          "categoryLabel": "Milestone",
+          "title": "Legacy Championship Signet",
+          "caption": "Custom side reliefs, engraved dates, and bezel-locked center stone.",
+          "metaPrimary": "14K Two-Tone Gold",
+          "metaSecondary": "16.0 mm crown",
+          "priceLabel": "From $2,150",
+          "imageUrl": "/_site/images/ring-legacy.svg",
+          "href": "/product-category/high-custom",
+          "ctaLabel": "Customize",
+          "ctaId": "ring_lookbook_look_milestone_03",
+          "ctaEvent": "lead",
+          "placement": "pdp_custom_cta",
+          "tall": true
+        },
+        {
+          "id": "look_sculptural_04",
+          "category": "sculptural",
+          "categoryLabel": "Sculptural",
+          "title": "Sculptural Initial Ribbon Band",
+          "caption": "Organic bridged contour crafted to wrap seamlessly around a custom initial.",
+          "metaPrimary": "14K Rose or Yellow Gold",
+          "metaSecondary": "6.2 mm profile",
+          "priceLabel": "From $980",
+          "imageUrl": "/_site/images/ring-sculptural.svg",
+          "href": "/product-category/high-custom",
+          "ctaLabel": "Customize",
+          "ctaId": "ring_lookbook_look_sculptural_04",
+          "ctaEvent": "lead",
+          "placement": "pdp_custom_cta",
+          "tall": false
+        },
+        {
+          "id": "look_signet_05",
+          "category": "signet",
+          "categoryLabel": "Signet",
+          "title": "Monolith Bezel Statement Ring",
+          "caption": "Heavy solid-back band tailored to your exact finger size with flush VVS accent.",
+          "metaPrimary": "18K Solid Gold",
+          "metaSecondary": "11.0 mm table",
+          "priceLabel": "From $1,640",
+          "imageUrl": "/_site/images/ring-hero.svg",
+          "href": "/contact?intent=custom-ring&style=signet",
+          "ctaLabel": "Customize",
+          "ctaId": "ring_lookbook_look_signet_05",
+          "ctaEvent": "lead",
+          "placement": "pdp_custom_cta",
+          "tall": false
+        },
+        {
+          "id": "look_pave_06",
+          "category": "pave",
+          "categoryLabel": "Pavé & Eternity",
+          "title": "Triple-Row Micro-Pavé Dome",
+          "caption": "Honeycomb under-gallery engineered for effortless comfort and bright fire.",
+          "metaPrimary": "14K White Gold",
+          "metaSecondary": "7.4 mm dome",
+          "priceLabel": "From $1,520",
+          "imageUrl": "/_site/images/ring-eternity.svg",
+          "href": "/contact?intent=custom-ring&style=pave",
+          "ctaLabel": "Customize",
+          "ctaId": "ring_lookbook_look_pave_06",
+          "ctaEvent": "lead",
+          "placement": "pdp_custom_cta",
+          "tall": false
+        }
+      ]
+    },
+    {
+      "type": "material-compare",
+      "variant": "comparison-table",
+      "eyebrow": "Material Guide",
+      "title": "Compare Bespoke Precious Metals",
+      "items": [
+        {
+          "name": "18K Solid Gold (750)",
+          "featured": false,
+          "specs": [
+            {
+              "label": "Alloy Purity",
+              "value": "75.0% pure gold"
+            },
+            {
+              "label": "Surface Finish",
+              "value": "Deepest saturated luxury luster"
+            },
+            {
+              "label": "Everyday Wear",
+              "value": "Heirloom wear, naturally tarnish-free"
+            },
+            {
+              "label": "Recommended For",
+              "value": "Milestone signets & investment eternity bands"
+            }
+          ],
+          "startingPrice": "From $1,640",
+          "cta": {
+            "label": "Request Sample Quote",
+            "href": "/contact?intent=custom-ring&metal=18K%20Solid%20Gold",
+            "ctaId": "ring_metal_1",
+            "event": "lead",
+            "placement": "pdp_custom_quote",
+            "trackId": "lp_secondary_cta"
+          }
+        },
+        {
+          "name": "14K Solid Gold (585)",
+          "badge": "Most Chosen",
+          "featured": true,
+          "specs": [
+            {
+              "label": "Alloy Purity",
+              "value": "58.5% pure gold"
+            },
+            {
+              "label": "Surface Finish",
+              "value": "Balanced warm brilliance"
+            },
+            {
+              "label": "Everyday Wear",
+              "value": "Highest everyday scratch resistance"
+            },
+            {
+              "label": "Recommended For",
+              "value": "Daily bespoke rings & heavy micro-pavé settings"
+            }
+          ],
+          "startingPrice": "From $1,290",
+          "cta": {
+            "label": "Request Sample Quote",
+            "href": "/contact?intent=custom-ring&metal=14K%20Solid%20Gold",
+            "ctaId": "ring_metal_2",
+            "event": "lead",
+            "placement": "pdp_custom_quote",
+            "trackId": "lp_secondary_cta"
+          }
+        },
+        {
+          "name": "925 Sterling Silver",
+          "featured": false,
+          "specs": [
+            {
+              "label": "Alloy Purity",
+              "value": "92.5% fine silver"
+            },
+            {
+              "label": "Surface Finish",
+              "value": "Mirror rhodium or heavy 18K vermeil"
+            },
+            {
+              "label": "Everyday Wear",
+              "value": "Solid weight with accessible custom entry"
+            },
+            {
+              "label": "Recommended For",
+              "value": "Sculptural statements & first-time prototypes"
+            }
+          ],
+          "startingPrice": "From $580",
+          "cta": {
+            "label": "Request Sample Quote",
+            "href": "/contact?intent=custom-ring&metal=925%20Sterling%20Silver",
+            "ctaId": "ring_metal_3",
+            "event": "lead",
+            "placement": "pdp_custom_quote",
+            "trackId": "lp_secondary_cta"
+          }
+        }
+      ]
+    },
+    {
+      "type": "reviews-grid",
+      "variant": "editorial-quotes",
+      "eyebrow": "Client Stories",
+      "title": "Trusted by Collectors Worldwide",
+      "headerLink": {
+        "label": "Read More Verified Reviews",
+        "href": "/customer-says"
+      },
+      "reviews": [
+        {
+          "id": "rev_marcus_atl",
+          "author": "Marcus T.",
+          "location": "Atlanta, US",
+          "rating": 5,
+          "piece": "14K Solid Gold Custom Crest Pendant",
+          "quote": "Sent a rough sketch on Tuesday and had a photoreal 3D render by Thursday. The stone setting under natural light is cleaner than pieces I paid twice as much for locally.",
+          "verifiedLabel": "Verified Bespoke Client"
+        },
+        {
+          "id": "rev_elena_ldn",
+          "author": "Elena R.",
+          "location": "London, UK",
+          "rating": 5,
+          "piece": "18K Architectural Signet Ring",
+          "quote": "They adjusted the shank thickness twice during the 3D stage until the balance felt exact. Arrived hallmarked and insured ahead of our anniversary.",
+          "verifiedLabel": "Verified Bespoke Client"
+        },
+        {
+          "id": "rev_devon_tor",
+          "author": "Devon K.",
+          "location": "Toronto, CA",
+          "rating": 5,
+          "piece": "Two-Tone Custom Nameplate Ring",
+          "quote": "Every milestone had real workshop photos—wax mold, raw casting, and final polish. Zero guesswork from deposit to insured delivery.",
+          "verifiedLabel": "Verified Bespoke Client"
+        }
+      ]
+    },
+    {
+      "type": "closing-cta",
+      "variant": "ivory-minimal",
+      "eyebrow": "One-on-One Ring Concierge",
+      "title": "Bring Your Inspiration Board. We'll Sculpt the Ring.",
+      "subtitle": "Share any reference pin, finger size, or engraving idea with our jewelers for a complimentary 3D feasibility check and clear quote.",
+      "primaryCta": {
+        "label": "Start Custom Ring Brief",
+        "href": "/product-category/high-custom",
+        "ctaId": "ring_footer_primary",
+        "event": "lead",
+        "placement": "pdp_custom_cta",
+        "trackId": "lp_primary_cta"
+      },
+      "secondaryCta": {
+        "label": "Send Your Inspiration",
+        "href": "/contact?intent=custom-ring",
+        "ctaId": "ring_footer_contact",
+        "event": "contact",
+        "placement": "contact_page",
+        "channel": "email",
+        "trackId": "lp_secondary_cta"
+      }
+    }
+  ]
+}

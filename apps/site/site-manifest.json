@@ -1,0 +1,64 @@
+{
+  "schema_version": 1,
+  "site_id": "d4u-site",
+  "worker_name": "d4u-site",
+  "guardrail_version": "1.0.0",
+  "assets_prefix": "/_site/",
+  "editable_paths": [
+    "src/pages/index.astro",
+    "src/sections/home/**",
+    "src/content/pages/*.json",
+    "src/blocks/**",
+    "src/styles/custom.css",
+    "public/_site/images/**"
+  ],
+  "protected_paths": [
+    "src/kit/**",
+    "src/styles/tokens.css",
+    "src/pages/lp/**",
+    "src/pages/404.astro",
+    "public/_site/fonts/**",
+    "astro.config.mjs",
+    "wrangler.jsonc",
+    "package.json",
+    "package-lock.json",
+    "tsconfig.json",
+    "site-manifest.json",
+    "scripts/site-guardrails.mjs"
+  ],
+  "forbidden_routes": [
+    "/checkout",
+    "/pay",
+    "/payit",
+    "/cart",
+    "/account",
+    "/track",
+    "/sms-consent"
+  ],
+  "backdrop_blur_whitelist": [
+    "src/kit/MobileBottomTabBarIsland.tsx"
+  ],
+  "required_shell_components": [
+    "SiteHeaderIsland",
+    "SiteFooterIsland",
+    "MessageUsIsland"
+  ],
+  "required_tracking_anchors": [
+    "hero_cta",
+    "case_gallery",
+    "case_item",
+    "get_price_cta",
+    "custom_process_section",
+    "product_card",
+    "product_video",
+    "whatsapp_cta",
+    "sms_cta",
+    "live_chat_cta",
+    "contact_widget_open",
+    "collection_filter",
+    "lp_primary_cta",
+    "lp_secondary_cta",
+    "lp_faq_section",
+    "lp_video_player"
+  ]
+}

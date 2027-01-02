@@ -1,0 +1,19 @@
+{
+  "extends": "astro/tsconfigs/strict",
+  "include": [".astro/types.d.ts", "**/*"],
+  "exclude": ["dist", "node_modules", "tests"],
+  "compilerOptions": {
+    "jsx": "react-jsx",
+    "jsxImportSource": "react",
+    "strict": true,
+    "skipLibCheck": true,
+    "baseUrl": ".",
+    "paths": {
+      "@kit/*": ["src/kit/*"],
+      "@contracts/*": ["src/kit/contracts/*"],
+      "@sections/*": ["src/sections/*"],
+      "@blocks/*": ["src/blocks/*"],
+      "@components/*": ["src/components/*"]
+    }
+  }
+}

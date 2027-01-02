@@ -1,0 +1,76 @@
+---
+import type { LpFaqAccordionBlock } from '../../kit/contracts/lp-blocks'
+import FaqAccordionIsland from './FaqAccordionIsland'
+
+export interface Props {
+  block: LpFaqAccordionBlock
+}
+
+const { block } = Astro.props
+const variant = block.variant ?? 'clean-divider'
+const trackId = block.trackId ?? 'lp_faq_section'
+const bgClass = block.surface === 'stone' ? 'bg-[#F7F6F3]' : 'bg-[#FFFFFF]'
+---
+
+<section
+  id={block.id}
+  data-lp-block="faq-accordion"
+  data-lp-variant={variant}
+  data-track-id={trackId}
+  class={`w-full ${bgClass} py-16 sm:py-20 border-b border-[#E7E2DA]`}
+>
+  <div class="mx-auto max-w-[1240px] px-4 sm:px-6 lg:px-8">
+    {variant === 'two-column' ? (
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-start">
+        <div class="lg:col-span-4 space-y-3">
+          {block.eyebrow && (
+            <p class="m-0 text-[12px] font-semibold uppercase tracking-[0.14em] text-[#8A6C34]">
+              {block.eyebrow}
+            </p>
+          )}
+          <h2 class="m-0 text-[26px] sm:text-[32px] font-semibold leading-tight text-[#0B0B0B]">
+            {block.title}
+          </h2>
+          {block.subtitle && (
+            <p class="m-0 text-[14px] leading-relaxed text-[#555555]">{block.subtitle}</p>
+          )}
+          <p class="m-0 pt-2 text-[13px] text-[#737373]">
+            Need a tailored answer? Use <strong class="font-semibold text-[#0B0B0B]">Message Us</strong> anytime for 24/7 concierge assistance.
+          </p>
+        </div>
+
+        <div class="lg:col-span-8">
+          <FaqAccordionIsland
+            client:load
+            items={block.items}
+            defaultOpenIndex={block.defaultOpenIndex}
+          />
+        </div>
+      </div>
+    ) : (
+      <div class="max-w-3xl mx-auto">
+        <div class="text-center mb-8 space-y-2">
+          {block.eyebrow && (
+            <p class="m-0 text-[12px] font-semibold uppercase tracking-[0.14em] text-[#8A6C34]">
+              {block.eyebrow}
+            </p>
+          )}
+          <h2 class="m-0 text-[24px] sm:text-[32px] font-semibold text-[#0B0B0B]">
+            {block.title}
+          </h2>
+          {block.subtitle && (
+            <p class="m-0 text-[14px] leading-relaxed text-[#555555] max-w-xl mx-auto">
+              {block.subtitle}
+            </p>
+          )}
+        </div>
+
+        <FaqAccordionIsland
+          client:load
+          items={block.items}
+          defaultOpenIndex={block.defaultOpenIndex}
+        />
+      </div>
+    )}
+  </div>
+</section>

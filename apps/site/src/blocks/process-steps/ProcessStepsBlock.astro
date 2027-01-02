@@ -1,0 +1,92 @@
+---
+import type { LpProcessStepsBlock } from '../../kit/contracts/lp-blocks'
+
+export interface Props {
+  block: LpProcessStepsBlock
+}
+
+const { block } = Astro.props
+const variant = block.variant ?? 'four-step-grid'
+const trackId = block.trackId ?? 'lp_process_steps'
+const bgClass = block.surface === 'stone' ? 'bg-[#F7F6F3]' : 'bg-[#FFFFFF]'
+const cardBgClass = block.surface === 'stone' ? 'bg-[#FFFFFF]' : 'bg-[#F7F6F3]'
+---
+
+<section
+  id={block.id}
+  data-lp-block="process-steps"
+  data-lp-variant={variant}
+  data-track-id={trackId}
+  class={`w-full ${bgClass} py-16 sm:py-20 border-b border-[#E7E2DA]`}
+>
+  <div class="mx-auto max-w-[1240px] px-4 sm:px-6 lg:px-8">
+    <div class="max-w-2xl mb-10 sm:mb-12">
+      {block.eyebrow && (
+        <p class="m-0 text-[12px] font-semibold uppercase tracking-[0.14em] text-[#8A6C34]">
+          {block.eyebrow}
+        </p>
+      )}
+      <h2 class="mt-2 mb-0 text-[28px] sm:text-[36px] font-semibold leading-tight text-[#0B0B0B]">
+        {block.title}
+      </h2>
+      {block.subtitle && (
+        <p class="mt-2.5 mb-0 text-[14.5px] leading-relaxed text-[#555555]">
+          {block.subtitle}
+        </p>
+      )}
+    </div>
+
+    {variant === 'numbered-list' ? (
+      <ol class="m-0 p-0 list-none divide-y divide-[#E7E2DA] border-y border-[#E7E2DA]">
+        {block.steps.map((item) => (
+          <li class="py-6 sm:py-7 grid grid-cols-1 md:grid-cols-12 gap-3 md:gap-8 items-start">
+            <div class="md:col-span-2 flex items-center gap-3">
+              <span class="text-[28px] sm:text-[34px] font-semibold leading-none tracking-tight text-[#C9A96E] tabular-nums">
+                {item.step}
+              </span>
+              {item.duration && (
+                <span class="md:hidden inline-flex items-center rounded-full border border-[#E7E2DA] bg-[#F7F6F3] px-2.5 py-0.5 text-[11px] font-medium text-[#555555] tabular-nums">
+                  {item.duration}
+                </span>
+              )}
+            </div>
+            <div class="md:col-span-4 space-y-1">
+              <h3 class="m-0 text-[18px] sm:text-[19px] font-semibold text-[#0B0B0B]">
+                {item.title}
+              </h3>
+              {item.duration && (
+                <p class="hidden md:block m-0 text-[12px] font-medium text-[#8A6C34] tabular-nums">
+                  {item.duration}
+                </p>
+              )}
+            </div>
+            <p class="md:col-span-6 m-0 text-[14px] leading-relaxed text-[#555555]">
+              {item.summary}
+            </p>
+          </li>
+        ))}
+      </ol>
+    ) : (
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+        {block.steps.map((item) => (
+          <div class={`rounded-xl border border-[#E7E2DA] ${cardBgClass} p-6 flex flex-col justify-between space-y-4`}>
+            <div class="flex items-center justify-between gap-2">
+              <span class="inline-flex h-9 w-9 items-center justify-center rounded-full bg-[#0B0B0B] text-white text-[12px] font-semibold tabular-nums">
+                {item.step}
+              </span>
+              {item.duration && (
+                <span class="rounded-full border border-[#E7E2DA] bg-[#FFFFFF] px-2.5 py-0.5 text-[11px] font-medium text-[#555555] tabular-nums">
+                  {item.duration}
+                </span>
+              )}
+            </div>
+            <div class="space-y-2">
+              <h3 class="m-0 text-[17px] font-semibold text-[#0B0B0B]">{item.title}</h3>
+              <p class="m-0 text-[13.5px] leading-relaxed text-[#555555]">{item.summary}</p>
+            </div>
+          </div>
+        ))}
+      </div>
+    )}
+  </div>
+</section>

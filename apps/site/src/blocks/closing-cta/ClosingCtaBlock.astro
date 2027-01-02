@@ -1,0 +1,100 @@
+---
+import type { LpClosingCtaBlock } from '../../kit/contracts/lp-blocks'
+
+export interface Props {
+  block: LpClosingCtaBlock
+}
+
+const { block } = Astro.props
+const variant = block.variant ?? 'obsidian-atelier'
+const trackId = block.trackId ?? 'lp_closing_cta'
+const isObsidian = variant === 'obsidian-atelier'
+---
+
+<section
+  id={block.id}
+  data-lp-block="closing-cta"
+  data-lp-variant={variant}
+  data-track-id={trackId}
+  class="w-full bg-[#FFFFFF] py-16 sm:py-20"
+>
+  <div class="mx-auto max-w-[1240px] px-4 sm:px-6 lg:px-8">
+    <div
+      class={`rounded-xl px-6 py-12 sm:px-12 sm:py-16 text-center space-y-6 ${
+        isObsidian
+          ? 'bg-[#0B0B0B] text-white border border-[#22201D]'
+          : 'bg-[#F7F6F3] text-[#0B0B0B] border border-[#E7E2DA]'
+      }`}
+    >
+      {block.eyebrow && (
+        <p
+          class={`m-0 text-[12px] font-semibold uppercase tracking-[0.16em] ${
+            isObsidian ? 'text-[#C9A96E]' : 'text-[#8A6C34]'
+          }`}
+        >
+          {block.eyebrow}
+        </p>
+      )}
+
+      <h2
+        class={`m-0 text-[28px] sm:text-[40px] font-semibold leading-tight max-w-2xl mx-auto ${
+          isObsidian ? 'text-white' : 'text-[#0B0B0B]'
+        }`}
+      >
+        {block.title}
+      </h2>
+
+      {block.subtitle && (
+        <p
+          class={`m-0 text-[14px] sm:text-[16px] max-w-xl mx-auto leading-relaxed ${
+            isObsidian ? 'text-white/70' : 'text-[#555555]'
+          }`}
+        >
+          {block.subtitle}
+        </p>
+      )}
+
+      <div class="pt-2 flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-3">
+        <a
+          href={block.primaryCta.href}
+          data-d4u-cta={block.primaryCta.ctaId ?? 'closing_primary'}
+          data-d4u-event={block.primaryCta.event ?? 'lead'}
+          data-d4u-placement={block.primaryCta.placement ?? 'pdp_custom_cta'}
+          data-d4u-channel={block.primaryCta.channel}
+          data-track-id={block.primaryCta.trackId ?? 'lp_primary_cta'}
+          class={`w-full sm:w-auto inline-flex items-center justify-center rounded-full px-8 py-3.5 text-[14px] font-semibold transition-colors no-underline ${
+            isObsidian
+              ? 'bg-[#FFFFFF] text-[#0B0B0B] hover:bg-[#EFECE6]'
+              : 'bg-[#0B0B0B] text-white hover:bg-[#222222]'
+          }`}
+        >
+          {block.primaryCta.label}
+        </a>
+
+        {block.secondaryCta && (
+          <a
+            href={block.secondaryCta.href}
+            data-d4u-cta={block.secondaryCta.ctaId ?? 'closing_secondary'}
+            data-d4u-event={block.secondaryCta.event ?? 'contact'}
+            data-d4u-placement={block.secondaryCta.placement ?? 'contact_page'}
+            data-d4u-channel={block.secondaryCta.channel}
+            data-track-id={block.secondaryCta.trackId ?? 'lp_secondary_cta'}
+            class={`w-full sm:w-auto inline-flex items-center justify-center rounded-full border px-8 py-3.5 text-[14px] font-medium transition-colors no-underline ${
+              isObsidian
+                ? 'border-white/30 bg-[#0B0B0B] text-white hover:border-white'
+                : 'border-[#0B0B0B] bg-[#FFFFFF] text-[#0B0B0B] hover:bg-[#0B0B0B] hover:text-white'
+            }`}
+          >
+            {block.secondaryCta.label}
+          </a>
+        )}
+      </div>
+
+      {block.footnote && (
+        <p class={`m-0 text-[12px] ${isObsidian ? 'text-white/50' : 'text-[#737373]'}`}>
+          {block.footnote}
+        </p>
+      )}
+    </div>
+  </div>
+</section>

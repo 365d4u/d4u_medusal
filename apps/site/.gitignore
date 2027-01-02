@@ -1,0 +1,7 @@
+dist/
+.astro/
+node_modules/
+.wrangler/
+.env
+.env.*
+!.env.example

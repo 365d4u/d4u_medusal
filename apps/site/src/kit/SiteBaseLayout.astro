@@ -1,0 +1,219 @@
+---
+import '../styles/tokens.css'
+import BrandLogo from './BrandLogo.astro'
+import SiteHeaderIsland, {
+  type SiteHeaderNavMenuItem,
+  type SiteTopAnnouncement,
+} from './SiteHeaderIsland'
+import SiteFooterIsland from './SiteFooterIsland'
+import MessageUsIsland from './MessageUsIsland'
+import MobileBottomTabBarIsland from './MobileBottomTabBarIsland'
+import DailyShipmentsToastIsland from './DailyShipmentsToastIsland'
+import StatementVideoIsland from './StatementVideoIsland'
+import { fetchLpTopAnnouncements } from './medusa'
+import type { LpHeaderMode } from './contracts/lp-blocks'
+
+export interface Props {
+  mode?: 'home' | 'lp'
+  slug?: string
+  canonicalPath?: string
+  title: string
+  description: string
+  ogImage?: string
+  ogType?: 'website' | 'article'
+  noindex?: boolean
+  headerMode?: LpHeaderMode
+  headerTagline?: string
+  headerCtaLabel?: string
+  headerCtaHref?: string
+  announcements?: readonly SiteTopAnnouncement[]
+  navItems?: readonly SiteHeaderNavMenuItem[]
+  showMessageUs?: boolean
+  showMobileTabBar?: boolean
+  showDailyShipments?: boolean
+  showStatementVideo?: boolean
+  disableTracking?: boolean
+  siteVerifications?: ReadonlyArray<{ name: string; content: string }>
+}
+
+const {
+  mode = 'lp',
+  slug = '',
+  canonicalPath,
+  title,
+  description,
+  ogImage = '/_site/images/pendant-crest.svg',
+  ogType = 'website',
+  noindex = false,
+  headerMode = mode === 'home' ? 'standard' : 'minimal',
+  headerTagline = 'High Custom Fine Jewelry Atelier · 48h 3D CAD',
+  headerCtaLabel = 'Start Inquiry',
+  headerCtaHref = '/contact',
+  announcements: passedAnnouncements,
+  navItems,
+  showMessageUs = true,
+  showMobileTabBar = mode === 'home',
+  showDailyShipments = mode === 'home',
+  showStatementVideo = mode === 'home',
+  disableTracking = false,
+  siteVerifications = [],
+} = Astro.props
+
+const siteOrigin = (import.meta.env.PUBLIC_SITE_ORIGIN || 'https://www.365d4u.com').replace(/\/+$/, '')
+const cleanSlug = slug.replace(/^\/+|\/+$/g, '')
+const resolvedCanonicalPath =
+  canonicalPath ?? (mode === 'home' ? '/' : cleanSlug ? `/lp/${cleanSlug}` : '/lp')
+const canonicalUrl = `${siteOrigin}${resolvedCanonicalPath}`
+const fullTitle = title.includes('365D4U') ? title : `${title} | 365D4U`
+const resolvedOgImage = ogImage.startsWith('http') ? ogImage : `${siteOrigin}${ogImage}`
+const trackingConfigUrl = import.meta.env.PUBLIC_TRACKING_CONFIG_URL || '/api/store/tracking/config'
+const trackingEventsUrl = import.meta.env.PUBLIC_TRACKING_EVENTS_URL || '/api/tracking/events'
+const trackingAllowedHosts = import.meta.env.PUBLIC_TRACKING_ALLOWED_HOSTS || ''
+
+const ALLOWED_BRAND_HOSTS = new Set(['img.3654u.top', 'img.365d4u.com'])
+const configuredBrandHost = (import.meta.env.PUBLIC_R2_PUBLIC_URL || '').trim().replace(/\/+$/, '')
+const mediaOrigin =
+  configuredBrandHost && [...ALLOWED_BRAND_HOSTS].some((host) => configuredBrandHost === `https://${host}`)
+    ? configuredBrandHost
+    : 'https://img.3654u.top'
+const brandOrigin = `${mediaOrigin}/c365/brand`
+const darkLogoSrc = `${brandOrigin}/logo-365d4u-dark.png`
+
+const announcements =
+  passedAnnouncements !== undefined
+    ? passedAnnouncements
+    : headerMode === 'standard'
+      ? await fetchLpTopAnnouncements()
+      : []
+
+const trackingSlug = mode === 'home' ? 'home' : cleanSlug || 'index'
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <title>{fullTitle}</title>
+    <meta name="description" content={description} />
+    <link rel="canonical" href={canonicalUrl} />
+    {noindex && <meta name="robots" content="noindex, nofollow" />}
+
+    {siteVerifications.map((tag) => (
+      <meta name={tag.name} content={tag.content} />
+    ))}
+
+    <meta property="og:site_name" content="365D4U" />
+    <meta property="og:type" content={ogType} />
+    <meta property="og:title" content={fullTitle} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={canonicalUrl} />
+    <meta property="og:image" content={resolvedOgImage} />
+
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content={fullTitle} />
+    <meta name="twitter:description" content={description} />
+    <meta name="twitter:image" content={resolvedOgImage} />
+
+    <link rel="icon" href={`${brandOrigin}/favicon.ico`} sizes="any" />
+    <link rel="apple-touch-icon" href={`${brandOrigin}/apple-touch-icon.png`} />
+  </head>
+  <body
+    class="min-h-screen flex flex-col bg-[#FFFFFF] text-[#111111] antialiased selection:bg-[#0B0B0B] selection:text-white"
+    data-d4u-site-mode={mode}
+    data-d4u-lp-slug={trackingSlug}
+    data-d4u-lp-header-mode={headerMode}
+    data-d4u-tracking-config-url={trackingConfigUrl}
+    data-d4u-tracking-events-url={trackingEventsUrl}
+    data-d4u-tracking-allowed-hosts={trackingAllowedHosts}
+    data-d4u-tracking-disabled={disableTracking ? 'true' : 'false'}
+  >
+    {/* Locked 365D4U Global Header */}
+    {headerMode === 'standard' ? (
+      <SiteHeaderIsland
+        client:load
+        announcements={announcements}
+        navItems={navItems}
+        logoSrc={darkLogoSrc}
+      />
+    ) : (
+      <header
+        data-lp-header-mode="minimal"
+        class="sticky top-0 z-40 shrink-0 w-full bg-white border-b border-[#ece9e2]"
+      >
+        <div class="mx-auto max-w-[1340px] px-4 sm:px-5 lg:px-6 h-[56px] lg:h-[68px] flex items-center justify-between gap-4">
+          <a
+            href="/"
+            aria-label="365D4U Home"
+            class="inline-flex items-center shrink-0 focus-visible:outline-1 focus-visible:outline-offset-4 focus-visible:outline-[#111111]"
+          >
+            <BrandLogo tone="dark" class="h-[34px] lg:h-[38px] xl:h-[40px]" />
+          </a>
+
+          <p class="hidden md:flex items-center gap-2.5 m-0 text-[12px] font-medium uppercase tracking-[0.14em] text-[#555555]">
+            <span class="h-1.5 w-1.5 rounded-full bg-[#C9A96E]" aria-hidden="true" />
+            <span>{headerTagline}</span>
+          </p>
+
+          <a
+            href={headerCtaHref}
+            data-d4u-cta="header_contact"
+            data-d4u-event="contact"
+            data-d4u-placement="header_contact"
+            data-d4u-channel="email"
+            data-track-id="lp_secondary_cta"
+            class="inline-flex items-center justify-center rounded-full bg-[#0B0B0B] px-4 sm:px-5 py-2.5 text-[13px] font-medium text-white hover:bg-[#222222] transition-colors no-underline whitespace-nowrap shrink-0"
+          >
+            {headerCtaLabel}
+          </a>
+        </div>
+      </header>
+    )}
+
+    <main id="main-content" class="flex-1 w-full">
+      <slot />
+    </main>
+
+    {/* Locked 365D4U Global Footer */}
+    <SiteFooterIsland
+      client:load
+      slug={trackingSlug}
+      disableTracking={disableTracking}
+    />
+
+    {showMessageUs && (
+      <MessageUsIsland
+        client:load
+        slug={trackingSlug}
+        disableTracking={disableTracking}
+        hasMobileTabBar={showMobileTabBar}
+      />
+    )}
+
+    {showStatementVideo && <StatementVideoIsland client:idle />}
+    {showDailyShipments && <DailyShipmentsToastIsland client:idle />}
+
+    {showMobileTabBar && (
+      <MobileBottomTabBarIsland
+        client:load
+        currentPath={resolvedCanonicalPath}
+        slug={trackingSlug}
+        disableTracking={disableTracking}
+      />
+    )}
+
+    <script>
+      import { initLpTracking } from './tracking'
+
+      const body = document.body
+      initLpTracking({
+        slug: body.dataset.d4uLpSlug || 'home',
+        configUrl: body.dataset.d4uTrackingConfigUrl || '/api/store/tracking/config',
+        eventsUrl: body.dataset.d4uTrackingEventsUrl || '/api/tracking/events',
+        allowedHosts: body.dataset.d4uTrackingAllowedHosts || '',
+        disabled: body.dataset.d4uTrackingDisabled === 'true',
+      })
+    </script>
+  </body>
+</html>

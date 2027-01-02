@@ -1,0 +1,270 @@
+---
+import type { LpHeroBlock } from '../../kit/contracts/lp-blocks'
+
+export interface Props {
+  block: LpHeroBlock
+}
+
+const { block } = Astro.props
+const variant = block.variant ?? 'editorial-split'
+const trackId = block.trackId ?? 'lp_hero_section'
+const isShowcase = variant === 'media-showcase'
+const isCentered = variant === 'minimal-center'
+const hasHighlights = Array.isArray(block.highlights) && block.highlights.length > 0
+---
+
+{isShowcase ? (
+  <section
+    id={block.id}
+    data-lp-block="hero"
+    data-lp-variant={variant}
+    data-track-id={trackId}
+    class="w-full bg-[#0B0B0B] text-white border-b border-[#22201D]"
+  >
+    <div class="mx-auto max-w-[1240px] px-4 sm:px-6 lg:px-8 py-14 sm:py-18 lg:py-22">
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center">
+        <div class="lg:col-span-6 space-y-6">
+          <div class="inline-flex items-center gap-2 rounded-full border border-white/15 bg-[#161513] px-3.5 py-1.5 text-[11.5px] font-semibold uppercase tracking-[0.14em] text-[#E7D8B9]">
+            <span class="h-1.5 w-1.5 rounded-full bg-[#C9A96E]" aria-hidden="true" />
+            <span>{block.eyebrow}</span>
+          </div>
+
+          <h1 class="m-0 text-[34px] sm:text-[46px] lg:text-[52px] font-semibold leading-[1.06] tracking-[-0.03em] text-white">
+            {block.headline}
+          </h1>
+
+          <p class="m-0 text-[15px] sm:text-[17px] leading-relaxed text-white/75 max-w-xl">
+            {block.subheadline}
+          </p>
+
+          <div class="pt-2 flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+            <a
+              href={block.primaryCta.href}
+              data-d4u-cta={block.primaryCta.ctaId ?? 'hero_primary'}
+              data-d4u-event={block.primaryCta.event ?? 'lead'}
+              data-d4u-placement={block.primaryCta.placement ?? 'pdp_custom_cta'}
+              data-d4u-channel={block.primaryCta.channel}
+              data-d4u-product-handle={block.primaryCta.productHandle}
+              data-track-id={block.primaryCta.trackId ?? 'lp_primary_cta'}
+              class="w-full sm:w-auto inline-flex items-center justify-center rounded-full bg-[#FFFFFF] px-7 py-3.5 text-[14px] font-semibold text-[#0B0B0B] hover:bg-[#EFECE6] transition-colors no-underline"
+            >
+              {block.primaryCta.label}
+            </a>
+            {block.secondaryCta && (
+              <a
+                href={block.secondaryCta.href}
+                data-d4u-cta={block.secondaryCta.ctaId}
+                data-d4u-event={block.secondaryCta.event}
+                data-d4u-placement={block.secondaryCta.placement}
+                data-d4u-channel={block.secondaryCta.channel}
+                data-d4u-product-handle={block.secondaryCta.productHandle}
+                data-track-id={block.secondaryCta.trackId ?? 'lp_secondary_cta'}
+                class="w-full sm:w-auto inline-flex items-center justify-center rounded-full border border-white/30 bg-[#0B0B0B] px-7 py-3.5 text-[14px] font-medium text-white hover:border-white transition-colors no-underline"
+              >
+                {block.secondaryCta.label}
+              </a>
+            )}
+          </div>
+
+          {block.footnote && (
+            <p class="m-0 text-[12px] text-white/55">{block.footnote}</p>
+          )}
+        </div>
+
+        {block.media && (
+          <div class="lg:col-span-6">
+            <div
+              data-track-id={block.media.trackId ?? 'lp_video_player'}
+              class="rounded-xl border border-white/15 bg-[#161513] overflow-hidden"
+            >
+              <img
+                src={block.media.src}
+                alt={block.media.alt}
+                width={block.media.width}
+                height={block.media.height}
+                loading="eager"
+                decoding="async"
+                class="w-full h-auto block"
+              />
+              {block.media.caption && (
+                <div class="px-5 py-3 border-t border-white/10 text-[12px] text-white/70 flex items-center justify-between gap-2">
+                  <span>{block.media.caption}</span>
+                  <span class="text-[#C9A96E] font-medium uppercase tracking-[0.12em] text-[10.5px]">365D4U Atelier</span>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  </section>
+) : isCentered ? (
+  <section
+    id={block.id}
+    data-lp-block="hero"
+    data-lp-variant={variant}
+    data-track-id={trackId}
+    class="w-full bg-[#FFFFFF] border-b border-[#E7E2DA]"
+  >
+    <div class="mx-auto max-w-[920px] px-4 sm:px-6 lg:px-8 py-14 sm:py-20 lg:py-24 text-center space-y-6">
+      <div class="inline-flex items-center gap-2 rounded-full border border-[#E7E2DA] bg-[#FAF7F0] px-4 py-1.5 text-[11.5px] font-semibold uppercase tracking-[0.14em] text-[#8A6C34]">
+        <span class="h-1.5 w-1.5 rounded-full bg-[#C9A96E]" aria-hidden="true" />
+        <span>{block.eyebrow}</span>
+      </div>
+
+      <h1 class="m-0 text-[36px] sm:text-[50px] lg:text-[56px] font-semibold leading-[1.06] tracking-[-0.03em] text-[#0B0B0B]">
+        {block.headline}
+      </h1>
+
+      <p class="m-0 text-[15px] sm:text-[17px] leading-relaxed text-[#555555] max-w-2xl mx-auto">
+        {block.subheadline}
+      </p>
+
+      <div class="pt-2 flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-3">
+        <a
+          href={block.primaryCta.href}
+          data-d4u-cta={block.primaryCta.ctaId ?? 'hero_primary'}
+          data-d4u-event={block.primaryCta.event ?? 'lead'}
+          data-d4u-placement={block.primaryCta.placement ?? 'pdp_custom_cta'}
+          data-d4u-channel={block.primaryCta.channel}
+          data-d4u-product-handle={block.primaryCta.productHandle}
+          data-track-id={block.primaryCta.trackId ?? 'lp_primary_cta'}
+          class="w-full sm:w-auto inline-flex items-center justify-center rounded-full bg-[#0B0B0B] px-8 py-3.5 text-[14px] font-medium text-white hover:bg-[#222222] transition-colors no-underline"
+        >
+          {block.primaryCta.label}
+        </a>
+        {block.secondaryCta && (
+          <a
+            href={block.secondaryCta.href}
+            data-d4u-cta={block.secondaryCta.ctaId}
+            data-d4u-event={block.secondaryCta.event}
+            data-d4u-placement={block.secondaryCta.placement}
+            data-d4u-channel={block.secondaryCta.channel}
+            data-d4u-product-handle={block.secondaryCta.productHandle}
+            data-track-id={block.secondaryCta.trackId ?? 'lp_secondary_cta'}
+            class="w-full sm:w-auto inline-flex items-center justify-center rounded-full border border-[#0B0B0B] bg-[#FFFFFF] px-8 py-3.5 text-[14px] font-medium text-[#0B0B0B] hover:bg-[#F7F6F3] transition-colors no-underline"
+          >
+            {block.secondaryCta.label}
+          </a>
+        )}
+      </div>
+
+      {hasHighlights && (
+        <div class="pt-6 grid grid-cols-3 gap-4 border-t border-[#E7E2DA] max-w-xl mx-auto">
+          {block.highlights!.map((item) => (
+            <div>
+              <p class="m-0 text-[20px] sm:text-[22px] font-semibold text-[#0B0B0B] tabular-nums">
+                {item.value}
+              </p>
+              <p class="m-0 text-[12px] text-[#737373]">{item.label}</p>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {block.footnote && (
+        <p class="m-0 text-[12px] text-[#737373]">{block.footnote}</p>
+      )}
+    </div>
+  </section>
+) : (
+  <section
+    id={block.id}
+    data-lp-block="hero"
+    data-lp-variant={variant}
+    data-track-id={trackId}
+    class="w-full bg-[#FFFFFF] border-b border-[#E7E2DA]"
+  >
+    <div class="mx-auto max-w-[1240px] px-4 sm:px-6 lg:px-8 py-12 sm:py-16 lg:py-20">
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center">
+        <div class={`${hasHighlights ? 'lg:col-span-7' : 'lg:col-span-6'} space-y-6`}>
+          {block.badgeStyle === 'pill' ? (
+            <div class="inline-flex items-center gap-2 rounded-full border border-[#E7E2DA] bg-[#F7F6F3] px-3.5 py-1.5 text-[12px] font-medium text-[#111111]">
+              <span class="h-1.5 w-1.5 rounded-full bg-[#C9A96E]" aria-hidden="true" />
+              <span>{block.eyebrow}</span>
+            </div>
+          ) : (
+            <p class="m-0 text-[12px] font-semibold uppercase tracking-[0.16em] text-[#8A6C34]">
+              {block.eyebrow}
+            </p>
+          )}
+
+          <h1 class="m-0 text-[34px] sm:text-[48px] lg:text-[54px] font-semibold leading-[1.06] tracking-[-0.03em] text-[#0B0B0B]">
+            {block.headline}
+          </h1>
+
+          <p class="m-0 text-[15px] sm:text-[17px] leading-relaxed text-[#555555] max-w-xl">
+            {block.subheadline}
+          </p>
+
+          <div class="pt-2 flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+            <a
+              href={block.primaryCta.href}
+              data-d4u-cta={block.primaryCta.ctaId ?? 'hero_primary'}
+              data-d4u-event={block.primaryCta.event ?? 'lead'}
+              data-d4u-placement={block.primaryCta.placement ?? 'pdp_custom_cta'}
+              data-d4u-channel={block.primaryCta.channel}
+              data-d4u-product-handle={block.primaryCta.productHandle}
+              data-track-id={block.primaryCta.trackId ?? 'lp_primary_cta'}
+              class="w-full sm:w-auto inline-flex items-center justify-center rounded-full bg-[#0B0B0B] px-7 py-3.5 text-[14px] font-medium text-white hover:bg-[#222222] transition-colors no-underline"
+            >
+              {block.primaryCta.label}
+            </a>
+            {block.secondaryCta && (
+              <a
+                href={block.secondaryCta.href}
+                data-d4u-cta={block.secondaryCta.ctaId}
+                data-d4u-event={block.secondaryCta.event}
+                data-d4u-placement={block.secondaryCta.placement}
+                data-d4u-channel={block.secondaryCta.channel}
+                data-d4u-product-handle={block.secondaryCta.productHandle}
+                data-track-id={block.secondaryCta.trackId ?? 'lp_secondary_cta'}
+                class="w-full sm:w-auto inline-flex items-center justify-center rounded-full border border-[#0B0B0B] bg-[#FFFFFF] px-7 py-3.5 text-[14px] font-medium text-[#0B0B0B] hover:bg-[#F7F6F3] transition-colors no-underline"
+              >
+                {block.secondaryCta.label}
+              </a>
+            )}
+          </div>
+
+          {hasHighlights && (
+            <div class="pt-4 grid grid-cols-3 gap-4 border-t border-[#E7E2DA] max-w-lg">
+              {block.highlights!.map((item) => (
+                <div>
+                  <p class="m-0 text-[19px] sm:text-[22px] font-semibold text-[#0B0B0B] tabular-nums">
+                    {item.value}
+                  </p>
+                  <p class="m-0 text-[12px] text-[#737373]">{item.label}</p>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {block.footnote && (
+            <p class="m-0 text-[12px] text-[#737373]">{block.footnote}</p>
+          )}
+        </div>
+
+        {block.media && (
+          <div class={hasHighlights ? 'lg:col-span-5' : 'lg:col-span-6'}>
+            <div
+              data-track-id={block.media.trackId ?? 'lp_video_player'}
+              class={`rounded-xl border border-[#E7E2DA] overflow-hidden ${
+                block.media.darkFrame ? 'bg-[#0B0B0B]' : 'bg-[#F7F6F3]'
+              }`}
+            >
+              <img
+                src={block.media.src}
+                alt={block.media.alt}
+                width={block.media.width}
+                height={block.media.height}
+                loading="eager"
+                decoding="async"
+                class="w-full h-auto block"
+              />
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  </section>
+)}

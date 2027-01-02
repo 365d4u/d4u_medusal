@@ -1,0 +1,62 @@
+---
+export const prerender = true
+
+import SiteBaseLayout from '../../kit/SiteBaseLayout.astro'
+import LpBlockRenderer from '../../blocks/LpBlockRenderer.astro'
+import CatalogPage from './_catalog.astro'
+import { lpPageSchema, type LpPageConfig } from '../../kit/contracts/lp-blocks'
+
+type StaticRouteProps =
+  | { kind: 'catalog' }
+  | { kind: 'page'; page: LpPageConfig }
+
+export function getStaticPaths() {
+  const modules = import.meta.glob<{ default?: unknown }>('../../content/pages/*.json', { eager: true })
+  const paths: Array<{ params: { slug: string }; props: StaticRouteProps }> = [
+    {
+      params: { slug: '_catalog' },
+      props: { kind: 'catalog' },
+    },
+  ]
+
+  for (const [filePath, mod] of Object.entries(modules)) {
+    const raw = mod && typeof mod === 'object' && 'default' in mod ? mod.default : mod
+    const page = lpPageSchema.parse(raw)
+    const fileSlug = filePath.split('/').pop()?.replace(/\.json$/, '')
+    if (fileSlug && fileSlug !== page.slug) {
+      throw new Error(`LP JSON slug mismatch: file "${fileSlug}.json" declares slug "${page.slug}".`)
+    }
+    paths.push({
+      params: { slug: page.slug },
+      props: { kind: 'page', page },
+    })
+  }
+
+  return paths
+}
+
+type Props = StaticRouteProps
+
+const props = Astro.props
+---
+
+{props.kind === 'catalog' ? (
+  <CatalogPage />
+) : (
+  <SiteBaseLayout
+    mode="lp"
+    slug={props.page.slug}
+    title={props.page.title}
+    description={props.page.description}
+    ogImage={props.page.ogImage}
+    ogType={props.page.ogType}
+    noindex={props.page.noindex}
+    headerMode={props.page.shell.headerMode}
+    headerTagline={props.page.shell.headerTagline}
+    headerCtaLabel={props.page.shell.headerCtaLabel}
+    headerCtaHref={props.page.shell.headerCtaHref}
+    showMessageUs={props.page.shell.showMessageUs}
+  >
+    <LpBlockRenderer blocks={props.page.blocks} />
+  </SiteBaseLayout>
+)}

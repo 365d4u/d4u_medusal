@@ -1,0 +1,48 @@
+---
+import type { LpEstimatorCtaBlock } from '../../kit/contracts/lp-blocks'
+import PendantEstimatorIsland from '../../components/PendantEstimatorIsland'
+
+export interface Props {
+  block: LpEstimatorCtaBlock
+}
+
+const { block } = Astro.props
+const variant = block.variant ?? 'split-calculator'
+const trackId = block.trackId ?? 'lp_estimator_section'
+const bgClass = block.surface === 'stone' ? 'bg-[#F7F6F3]' : 'bg-[#FFFFFF]'
+---
+
+<section
+  id={block.id}
+  data-lp-block="estimator-cta"
+  data-lp-variant={variant}
+  data-track-id={trackId}
+  class={`w-full ${bgClass} py-16 sm:py-20 border-b border-[#E7E2DA]`}
+>
+  <div class="mx-auto max-w-[1240px] px-4 sm:px-6 lg:px-8">
+    <PendantEstimatorIsland
+      client:load
+      variant={variant}
+      eyebrow={block.eyebrow}
+      title={block.title}
+      subtitle={block.subtitle}
+      intent={block.intent}
+      metalHeading={block.metalHeading}
+      stoneHeading={block.stoneHeading}
+      sizeHeading={block.sizeHeading}
+      metals={block.metals}
+      stones={block.stones}
+      sizes={block.sizes}
+      defaultMetalId={block.defaultMetalId}
+      defaultStoneId={block.defaultStoneId}
+      defaultSizeId={block.defaultSizeId}
+      standardLeadTime={block.standardLeadTime}
+      extendedLeadTime={block.extendedLeadTime}
+      guarantees={block.guarantees}
+      primaryCtaLabel={block.primaryCtaLabel}
+      primaryCtaId={block.primaryCtaId}
+      secondaryCta={block.secondaryCta}
+      disclaimer={block.disclaimer}
+    />
+  </div>
+</section>

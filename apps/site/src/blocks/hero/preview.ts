@@ -1,0 +1,100 @@
+import type { LpHeroBlock } from '../../kit/contracts/lp-blocks'
+
+export const heroPreviews: Record<LpHeroBlock['variant'], LpHeroBlock> = {
+  'editorial-split': {
+    type: 'hero',
+    variant: 'editorial-split',
+    eyebrow: '365D4U High Custom Atelier',
+    badgeStyle: 'pill',
+    headline: 'Your Emblem. Sculpted in Solid Gold & VVS Fire.',
+    subheadline:
+      'From rough sketch to hallmarked heirloom pendant. Approve every millimeter in photoreal 3D CAD before our master jewelers cast and hand-set a single stone.',
+    primaryCta: {
+      label: 'Start Your Custom Pendant',
+      href: '/product-category/high-custom',
+      ctaId: 'preview_hero_primary',
+      event: 'lead',
+      placement: 'pdp_custom_cta',
+      trackId: 'lp_primary_cta',
+    },
+    secondaryCta: {
+      label: 'Consult a Master Jeweler',
+      href: '/contact?intent=custom-pendant',
+      ctaId: 'preview_hero_secondary',
+      event: 'contact',
+      placement: 'pdp_custom_quote',
+      channel: 'email',
+      trackId: 'lp_secondary_cta',
+    },
+    footnote: 'No obligation on initial concept review · 14K / 18K Solid Gold · Insured Courier',
+    media: {
+      src: '/_site/images/pendant-hero.svg',
+      alt: '365D4U bespoke custom diamond pendant atelier CAD plate',
+      width: 800,
+      height: 920,
+      darkFrame: false,
+      trackId: 'lp_video_player',
+    },
+  },
+  'minimal-center': {
+    type: 'hero',
+    variant: 'minimal-center',
+    eyebrow: 'Bespoke Fine Jewelry Commission',
+    badgeStyle: 'eyebrow',
+    headline: 'Tailored to Your Exact Millimeter.',
+    subheadline:
+      'Work directly with our private studio designers for 48-hour 3D CAD modeling, solid gold hallmarking, and transparent bench-to-door progress updates.',
+    primaryCta: {
+      label: 'Begin Private Brief',
+      href: '/product-category/high-custom',
+      ctaId: 'preview_center_primary',
+      event: 'lead',
+      trackId: 'lp_primary_cta',
+    },
+    secondaryCta: {
+      label: 'Message Our Atelier',
+      href: '/contact',
+      ctaId: 'preview_center_secondary',
+      event: 'contact',
+      trackId: 'lp_secondary_cta',
+    },
+    highlights: [
+      { value: '48 Hours', label: '3D CAD Turnaround' },
+      { value: '585 / 750', label: 'Hallmarked Solid Gold' },
+      { value: 'Insured', label: 'Worldwide Express' },
+    ],
+  },
+  'media-showcase': {
+    type: 'hero',
+    variant: 'media-showcase',
+    eyebrow: 'Obsidian Atelier Showcase',
+    badgeStyle: 'pill',
+    headline: 'Architectural Signets Built to Outlast Generations.',
+    subheadline:
+      'Deep-cut crests, low-profile baguette eternity bands, and micro-pavé crowns crafted in 14K & 18K solid gold.',
+    primaryCta: {
+      label: 'Design Your Custom Ring',
+      href: '/product-category/high-custom',
+      ctaId: 'preview_showcase_primary',
+      event: 'lead',
+      trackId: 'lp_primary_cta',
+    },
+    secondaryCta: {
+      label: 'Explore Ring Archive',
+      href: '/lp/pinterest-custom-rings',
+      ctaId: 'preview_showcase_secondary',
+      event: 'view_item',
+      trackId: 'lp_secondary_cta',
+    },
+    footnote: 'Quarter-size precision US 4–14 · Complimentary 3D CAD preview',
+    media: {
+      src: '/_site/images/ring-hero.svg',
+      alt: '365D4U obsidian atelier custom ring showcase',
+      width: 720,
+      height: 900,
+      darkFrame: true,
+      caption: '18K Solid Gold Architectural Signet · Bench Edition',
+      trackId: 'lp_video_player',
+    },
+  },
+}
