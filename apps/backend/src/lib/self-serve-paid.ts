@@ -16,7 +16,8 @@ const methods = new Map([
 // while the receipt binds exactly one allocation to this order and tranche.
 export async function selfServeEvent(db: Connection, id: string) {
   const { rows } = await db.query(`SELECT t.id,t.custom_order_id,t.payment_card_id,t.provider,t.provider_payment_id,
-    t.amount_cents,t.paid_at,n.id AS order_id,n.display_id::text AS order_no,n.created_at,
+    t.amount_cents,t.paid_at,coalesce(n.id,c.id) AS order_id,coalesce(n.display_id::text,nullif(to_jsonb(c)->>'display_id','')) AS order_no,
+    coalesce(n.created_at,c.created_at) AS created_at,
     i.customer_email,coalesce(nullif(trim(c.spec_json->>'product_title'),''),c.title) AS title,
     t.metadata_json->'receipt'->'progress'->'is_fully_paid' AS fully_paid,
     coalesce(t.metadata_json->'storefront_payment_sequence',to_jsonb(
@@ -25,7 +26,7 @@ export async function selfServeEvent(db: Connection, id: string) {
     FROM d4u_custom_payment_tranche t
     JOIN d4u_custom_order c ON c.id=t.custom_order_id AND c.deleted_at IS NULL
       AND c.source='storefront_self_serve' AND c.promoted_at IS NOT NULL AND c.status NOT IN ('draft','cancelled','canceled')
-    JOIN "order" n ON n.id=c.medusa_order_id AND n.deleted_at IS NULL AND n.customer_id=c.customer_id
+    LEFT JOIN "order" n ON n.id=c.medusa_order_id AND n.deleted_at IS NULL AND n.customer_id=c.customer_id
       AND n.metadata->>'custom_order_id'=c.id AND n.metadata->>'is_invoice' IS DISTINCT FROM 'true'
       AND NOT n.is_draft_order AND n.status::text NOT IN ('draft','canceled','cancelled')
     JOIN d4u_custom_payment_intent i ON i.id=t.metadata_json->>'payment_intent_id'
@@ -41,6 +42,8 @@ export async function selfServeEvent(db: Connection, id: string) {
       AND e.gateway_family=CASE WHEN t.provider LIKE 'paypal%' THEN 'paypal' ELSE 'ocean' END
     WHERE t.id=$1 AND t.deleted_at IS NULL AND t.status='captured' AND lower(t.currency_code)='usd'
       AND t.amount_cents>0 AND t.amount_cents<=i.amount_cents AND t.provider_payment_id<>''
+      AND ((c.medusa_order_id IS NOT NULL AND n.id IS NOT NULL)
+        OR (c.medusa_order_id IS NULL AND nullif(to_jsonb(c)->>'display_id','') IS NOT NULL))
       AND ((i.target_type='payment_card' AND i.payment_card_id=t.payment_card_id)
         OR (i.target_type='custom_order' AND t.payment_card_id IS NULL AND i.custom_order_id=c.id
           AND i.amount_cents=t.amount_cents AND i.settlement_receipt_json->>'tranche_id'=t.id))
@@ -117,6 +120,6 @@ export async function reconcileSelfServe(db:Connection,cutoff:string,logger:{war
       AND t.paid_at >= $5::timestamptz AND c.source='storefront_self_serve' AND c.deleted_at IS NULL
       AND EXISTS (SELECT 1 FROM (VALUES ('email'),('queue')) AS ch(name)
         WHERE NOT EXISTS (SELECT 1 FROM d4u_content_record r WHERE r.deleted_at IS NULL
-        AND r.key='paid-notification:'||$1||':'||c.medusa_order_id||':'||ch.name||':'||t.id))`,
+        AND r.key='paid-notification:'||$1||':'||coalesce(c.medusa_order_id,c.id)||':'||ch.name||':'||t.id))`,
     [cutoff],async row=>enqueueSelfServe(db,await selfServeEvent(db,row.id)),logger)
 }

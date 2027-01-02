@@ -114,6 +114,8 @@ export async function registerAccountRoutes(app: FastifyInstance) {
   }))
 
   app.get('/store/account/orders', member, endpoint((s, r) => s.orders(accountActor(r), accountInput.orders(r.query))))
+  app.get('/store/account/orders/payment-requests', member, endpoint((s, r) =>
+    s.paymentRequests(accountActor(r), accountInput.orders(r.query))))
   app.get('/store/account/orders/unified', member, endpoint((s, r) =>
     s.unifiedOrders(accountActor(r), family(r.auth_context.app_metadata), { query: r.query })))
   app.get('/store/account/orders/unified/:id', member, endpoint((s, r) =>

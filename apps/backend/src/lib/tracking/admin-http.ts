@@ -9,7 +9,8 @@ import { TRACKING_CHANNELS, TRACKING_ADAPTERS, TRACKING_ENTITIES, TRACKING_EVENT
   type TrackingAttributionRecord, type TrackingOutboxEvent, type TrackingDeliveryLog } from '../../shared/contracts'
 import { allowsStaffRequest, currentStaffGrant, type StaffGrant } from '../staff-access'
 import { publicEvent, publicTouch, trackingService, type TrackingDatabase } from '../../modules/tracking/service'
-import { destinations, dispatcher } from './dispatcher'
+import { destinations, dispatcher, trackingDispatcher } from './dispatcher'
+import { workerReaders } from './worker-readers'
 
 type Request = AuthenticatedMedusaRequest & {staff_grant?:StaffGrant}
 
@@ -118,10 +119,12 @@ export const replay = admin(async (req,res,db)=>{
   trackingObject(req.body ?? {},[])
   const id = trackingId(req.params.id)
   const rowId = cliActor(req) ? (await db.query('SELECT id FROM d4u_tracking_outbox_event WHERE event_id=$1',[id])).rows[0]?.id : id
-  const result = rowId && await dispatcher(req.scope).replay(rowId)
+  const runner = req.scope ? dispatcher(req.scope) : trackingDispatcher(db,workerReaders(db))
+  const result = rowId && await runner.replay(rowId)
   return result ? res.json(result) : res.status(409).json({code:'EVENT_NOT_REPLAYABLE'})
 })
-export const dispatch = admin(async (req,res)=>{
+export const dispatch = admin(async (req,res,db)=>{
   const input = trackingObject(req.body ?? {},['limit'])
-  return res.json(await dispatcher(req.scope).dispatch(trackingInteger(input.limit ?? 25,1,100)))
+  const runner = req.scope ? dispatcher(req.scope) : trackingDispatcher(db,workerReaders(db))
+  return res.json(await runner.dispatch(trackingInteger(input.limit ?? 25,1,100)))
 })

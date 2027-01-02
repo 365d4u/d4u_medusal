@@ -9,6 +9,7 @@ import { registerAdminRoutes, type AdminRoutesOptions } from '../admin'
 import { registerCatalogCliRoutes } from '../admin/catalog-cli'
 import { registerSitePublishRoutes } from '../admin/site-publish'
 import { noteAuditActor } from '../../modules/staff-iam/audit-actor'
+import { registerAdminFlowSyncRoutes } from '../admin/flow-sync'
 import { registerMarketingHubRoutes } from '../admin/marketing-hub'
 import { registerAdminOrderMediaPdsImportRoutes } from '../admin/order-media'
 import { registerAuthRoutes, type AuthRoutesOptions } from '../auth'
@@ -279,6 +280,9 @@ export function buildFastifyApp(options: FastifyAppOptions = {}): FastifyInstanc
   })
   void app.register(async instance => {
     await registerAdminOrderMediaPdsImportRoutes(instance)
+  })
+  void app.register(async instance => {
+    await registerAdminFlowSyncRoutes(instance)
   })
 
   if (options.registerShutdown !== false) {

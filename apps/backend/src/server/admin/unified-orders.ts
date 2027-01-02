@@ -3,15 +3,15 @@ import { unifiedOrders } from '../../lib/unified-orders'
 import { runExpressHandler } from '../core/express-bridge'
 
 /**
- * Pure PG `/admin/unified-orders/*` routes (19 path entries / 21 method+path endpoints).
+ * Pure PG `/admin/unified-orders/*` routes (19 path entries / 22 method+path endpoints).
  * Mounted inside the standard Admin IAM + RBAC plugin (`registerAdminRoutes`).
  *
- * Routes staying on Express due to genuine `req.scope` / Medusa module usage:
- * - POST /admin/unified-orders (`createUnifiedOrder` -> `genericLine` -> `scope.resolve('product')`)
+ * Route staying on Express due to genuine `req.scope` / Medusa module usage:
  * - PATCH /admin/unified-orders/:id/milestones (`syncNativeMilestone` -> `Modules.INVENTORY` / `Modules.ORDER` + Medusa workflows)
  */
 export async function registerAdminUnifiedOrdersRoutes(app: FastifyInstance): Promise<void> {
   const list = unifiedOrders('list')
+  const create = unifiedOrders('create')
   const products = unifiedOrders('products')
   const claim = unifiedOrders('claim')
   const detail = unifiedOrders('detail')
@@ -35,6 +35,10 @@ export async function registerAdminUnifiedOrdersRoutes(app: FastifyInstance): Pr
 
   app.get('/admin/unified-orders', async (request, reply) => {
     await runExpressHandler(list, request, reply)
+  })
+
+  app.post('/admin/unified-orders', async (request, reply) => {
+    await runExpressHandler(create, request, reply)
   })
 
   app.get('/admin/unified-orders/products', async (request, reply) => {

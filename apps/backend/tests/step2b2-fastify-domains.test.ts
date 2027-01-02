@@ -757,8 +757,8 @@ test('Step 2B-2 static architecture guards, manifest precision, fallback files, 
   assert.equal(countEndpoints(STEP2B1_FASTIFY_ROUTES), 71)
   assert.equal(STEP2B2_FASTIFY_ROUTES.length, 113)
   assert.equal(countEndpoints(STEP2B2_FASTIFY_ROUTES), 122)
-  assert.equal(FASTIFY_COPROCESS_ROUTES.length, 316)
-  assert.equal(countEndpoints(FASTIFY_COPROCESS_ROUTES), 343)
+  assert.equal(FASTIFY_COPROCESS_ROUTES.length, 364)
+  assert.equal(countEndpoints(FASTIFY_COPROCESS_ROUTES), 395)
 
   // Every migrated Step 2B-2 route must retain its Express src/api/**/route.ts fallback intact.
   const toFallbackRouteFile = (pattern: string) => {
@@ -802,17 +802,13 @@ test('Step 2B-2 static architecture guards, manifest precision, fallback files, 
     ['GET', '/admin/catalog-cli/whoami'],
   ] as const) assert.ok(matcher.match(method, path), path)
   const mustStayOnExpress: Array<[string, string]> = [
-    // Step 2B-2 req.scope / Medusa-coupled routes
-    ['POST', '/admin/unified-orders'],
+    // Step 2B-2 req.scope / Medusa-coupled routes still retained on Express
     ['PATCH', '/admin/unified-orders/ord_123/milestones'],
-    ['POST', '/admin/tracking/dispatch'],
-    ['POST', '/admin/tracking/events/evt_123/replay'],
     ['POST', '/store/tracking/attribution'],
-    ['POST', '/admin/catalog-cli/tracking/events/evt_123/replay'],
     // Excluded Medusa commerce/pay catalog-cli subdomains (writes stay on Express; read/link migrated in Step 3C)
     ['POST', '/admin/catalog-cli/pay/invoices'],
     ['POST', '/admin/catalog-cli/pay/invoices/1001/void'],
-    // Protected payments / Woo / CRM / billing routes
+    // Protected payments / Woo / CRM / billing / native-anchor write routes
     ['POST', '/wp-json/cus365d/v1/auto_create_order'],
     ['GET', '/wp-json/cus365d/v1/get_order_status'],
     ['POST', '/webhooks/oceanpayment'],
@@ -822,8 +818,10 @@ test('Step 2B-2 static architecture guards, manifest precision, fallback files, 
     ['POST', '/admin/invoices/200001/void'],
     ['POST', '/admin/invoices/200001/payment-policy'],
     ['POST', '/admin/invoices/200001/resend'],
-    ['GET', '/admin/shipping-fee-bills'],
-    ['GET', '/admin/custom-orders'],
+    ['POST', '/admin/custom-orders/co_1/payments'],
+    ['POST', '/admin/custom-orders/co_1/cancel'],
+    ['POST', '/admin/payment-cards/cc_1/payments'],
+    ['POST', '/admin/order-center/orders/ord_1/actions'],
     ['POST', '/store/checkout/attempts'],
   ]
   for (const [method, url] of mustStayOnExpress) {
@@ -1110,15 +1108,14 @@ test('real http.Server Step 2B-2 coprocess: unified-orders, order-media, marketi
     assert.equal(pdsCliReachesHandler.status, 400)
     assert.equal(((await pdsCliReachesHandler.json()) as any).code, 'INVALID_PDS_REQUEST')
 
-    // req.scope routes stay on Express (POST /admin/unified-orders & PATCH /:id/milestones)
+    // POST /admin/unified-orders is now migrated to Fastify (401 without IAM auth); PATCH /:id/milestones stays on Express
     const expressBefore = expressReceived.length
-    const passthroughCreate = await fetch(`${base}/admin/unified-orders`, {
+    const fastifyCreate = await fetch(`${base}/admin/unified-orders`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ title: 'passthrough' }),
+      body: JSON.stringify({ title: 'requires-iam' }),
     })
-    assert.equal(passthroughCreate.status, 200)
-    assert.equal(((await passthroughCreate.json()) as any).handled_by, 'express')
+    assert.equal(fastifyCreate.status, 401)
 
     const passthroughMilestone = await fetch(`${base}/admin/unified-orders/ord_u_1/milestones`, {
       method: 'PATCH',
@@ -1127,7 +1124,7 @@ test('real http.Server Step 2B-2 coprocess: unified-orders, order-media, marketi
     })
     assert.equal(passthroughMilestone.status, 200)
     assert.equal(((await passthroughMilestone.json()) as any).handled_by, 'express')
-    assert.equal(expressReceived.length, expressBefore + 2)
+    assert.equal(expressReceived.length, expressBefore + 1)
   }
 
   // =========================================================================
@@ -1320,17 +1317,15 @@ test('real http.Server Step 2B-2 coprocess: unified-orders, order-media, marketi
     assert.equal(secretHttps.status, 200)
     assert.equal(((await secretHttps.json()) as any).has_secret, false)
 
-    // Admin tracking req.scope routes stay on Express
-    const expressBefore = expressReceived.length
+    // Admin tracking dispatch & feeds/refresh are now handled by Fastify (401 without IAM auth)
     const trDispatch = await fetch(`${base}/admin/tracking/dispatch`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: '{}',
     })
-    assert.equal(((await trDispatch.json()) as any).handled_by, 'express')
+    assert.equal(trDispatch.status, 401)
     const trFeeds = await fetch(`${base}/admin/tracking/feeds/refresh`, { method: 'POST' })
     assert.equal(trFeeds.status, 401)
-    assert.equal(expressReceived.length, expressBefore + 1)
 
     // Store tracking: config (SWR Cache-Control) & behavior (publishable key, CORS, rate limit, no-store)
     const stNoKey = await fetch(`${base}/store/tracking/behavior`, {
@@ -1639,11 +1634,11 @@ test('real http.Server Step 2B-2 coprocess: unified-orders, order-media, marketi
       'Expected 200 banner upload CLI audit entry',
     )
 
-    // Excluded commerce/pay-write & req.scope CLI routes pass through untouched to Express!
+    // Excluded commerce/pay-write CLI routes pass through untouched to Express!
     const expressBefore = expressReceived.length
     for (const [method, url] of [
       ['POST', '/admin/catalog-cli/pay/invoices'],
-      ['POST', '/admin/catalog-cli/tracking/events/evt_1/replay'],
+      ['POST', '/admin/catalog-cli/pay/invoices/1001/void'],
     ] as const) {
       const r = await fetch(`${base}${url}`, {
         method,

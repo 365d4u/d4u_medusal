@@ -111,7 +111,7 @@ function financeDetail(row: Row): OrderFinance {
 function detail(row: Row, access: OrderAccess): OrderDetail | StaffOrderDetail {
   const order = { ...summary(row,access), custom: customDetail(row) }
   if (access.customerId !== null) return order
-  const aliases: OrderAlias[] = [{ source: 'medusa', value: row.display_id }]
+  const aliases: OrderAlias[] = row.display_id ? [{ source: 'medusa', value: row.display_id }] : []
   if (row.custom_id) aliases.push({ source: 'custom_id', value: row.custom_id },
     { source: 'custom_number', value: row.custom_number })
   if (row.order_kind === 'invoice') aliases.push({ source: 'invoice', value: row.order_no })

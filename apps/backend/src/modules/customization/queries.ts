@@ -43,7 +43,7 @@ export function publicOrder(o: CustomOrder) {
 
 // Only format outward reads. publicOrder and publicCard also build immutable ledger snapshots.
 async function customerOrders(db: Connection, customerId: string, orders: CustomOrder[]) {
-  const ids = orders.filter(o=>o.source==='storefront_self_serve' && o.medusa_order_id).map(o=>o.id)
+  const ids = orders.filter(o=>o.source==='storefront_self_serve' && (o.promoted_at || o.medusa_order_id)).map(o=>o.id)
   const numbers = await depositOrderNumbers(db,customerId,ids)
   return orders.map(o=>({ ...publicOrder(o), order_no:numbers.get(o.id) ?? o.order_no }))
 }
@@ -198,8 +198,9 @@ export async function orderDetail(db: Connection, identifier: string, actor: Act
   owned(o, actor)
   const p = await progress(db, o)
   if (p.can_ship) {
-    const ready=o.medusa_order_id && (await db.query("SELECT to_regclass('order_address') IS NOT NULL AS ready")).rows[0].ready
-    const native=ready ? await authoritativeOrder(db,o.medusa_order_id!,internalAccess) : null
+    const authId=o.medusa_order_id ?? (o.promoted_at ? o.id : null)
+    const ready=authId && (await db.query("SELECT to_regclass('order_address') IS NOT NULL AS ready")).rows[0].ready
+    const native=ready ? await authoritativeOrder(db,authId!,internalAccess) : null
     if (!native || native.custom_id!==o.id || !summary(native,internalAccess).allowed_actions.includes('ship')) {
       p.can_ship=false
       p.ship_blocked_reason='ORDER_NOT_READY_TO_SHIP'
@@ -230,7 +231,7 @@ export async function orderDetail(db: Connection, identifier: string, actor: Act
   const order_refundable_cents = orderRefundableCents(o, Number(pending.rows[0].cents))
   // The CRM integration can be represented by a staff actor but is not an Admin reader.
   const staffOnly = !actor.crm
-  const shipping_address = staffOnly && o.medusa_order_id ? await currentShippingAddress(db,id) : null
+  const shipping_address = staffOnly && (o.medusa_order_id || o.promoted_at || o.shipping_address_json) ? await currentShippingAddress(db,id) : null
   const contacts = new Map<string,CardPaymentSubmittedContact>()
   if (staffOnly) for (const t of payments) {
     if (t.status!=='captured') continue
@@ -252,7 +253,7 @@ export async function listOrders(db: Connection, filter: Row, actor: Actor) {
   const args: any[] = []
   const where = ['deleted_at IS NULL']
   if (actor.type === 'customer')
-    where.push("(spec_json->>'origin' IS DISTINCT FROM 'guest_self_serve' OR medusa_order_id IS NOT NULL)")
+    where.push("(spec_json->>'origin' IS DISTINCT FROM 'guest_self_serve' OR promoted_at IS NOT NULL OR medusa_order_id IS NOT NULL)")
   const filters = actor.type === 'customer' ? { customer_id: actor.id } : filter
   for (const key of ['customer_id','crm_contact_id','customer_email','status','bundle_group_no']) {
     if (filters[key] === undefined) continue

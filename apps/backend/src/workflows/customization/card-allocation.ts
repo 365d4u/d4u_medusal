@@ -1,6 +1,6 @@
 import { projectProgressCard } from '../../modules/customer-account/paid-order-projection'
 import { validateFlowCard } from './flow-card'
-import { currentPhysicalAnchor } from '../../adapters/medusa-customization-acl'
+import { currentPhysicalAnchor } from '../../adapters/pg-customization-acl'
 import { contactSavepoint, resolveSettledCardContact } from '../../modules/customization/card-contact'
 import type { PaymentIntent } from '../../adapters/custom-payment-gateway'
 import { billsById, changeBill, rawCents, requirePayable, shippingMetadata } from '../../modules/customization/shipping-bills'

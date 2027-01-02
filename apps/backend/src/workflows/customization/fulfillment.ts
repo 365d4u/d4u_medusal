@@ -38,7 +38,7 @@ export async function shipCustomOrder(rt: CustomizationRuntime, { actor, id, bod
     if (!tx.checkOrder) throw new CustomizationError(409,'ORDER_NOT_READY_TO_SHIP','Address verification unavailable')
     await tx.checkOrder(order,'ship')
     await tx.query(`INSERT INTO d4u_order_task(order_id,kind,reference,cause) VALUES ($1,'ship','unit',$2)`,
-      [order.medusa_order_id,order.id+':'+order.version])
+      [order.medusa_order_id ?? order.id,order.id+':'+order.version])
     await recordShippingOverride(tx,override)
     const shipped_at = await auditTime(tx)
     const result = await update<CustomOrder>(tx, 'order', order.id, { ...shipment, shipped_at, shipped_by: employee.id, status: 'shipped' })

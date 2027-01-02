@@ -10,7 +10,7 @@ import { assertCardOceanMode, assertCardPaymentContact, buildOrderNotificationCo
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import type { CaptureOptions, GatewayNotification, GatewaySession, PaymentIntent, VerifiedCapture } from '../../adapters/custom-payment-gateway'
 import { customProviders, embeddedOcean } from '../../adapters/custom-payment-gateway'
-import { currentPhysicalAnchor } from '../../adapters/medusa-customization-acl'
+import { currentPhysicalAnchor } from '../../adapters/pg-customization-acl'
 import { oceanHostedBillingFields } from '../../modules/oceanpayment/session'
 import { installmentItems, installmentLines } from '../../modules/oceanpayment/installments'
 import { intentProviderSql, isOceanInstallment, storedProvider } from '../../modules/customization/payment-provider'
@@ -129,7 +129,7 @@ export async function correctGuestContact(tx: Connection, card: PaymentCard, ord
   if (card.status !== 'open' || card.source !== 'storefront_self_serve' || card.paid_at ||
       card.provider_payment_id || card.receipt_json || card.items_json.length !== 1 ||
       card.items_json[0].item_kind !== 'new_draft_deposit' || orders.length !== 1 ||
-      draft.status !== 'draft' || draft.medusa_order_id || Number(draft.paid_total_cents) !== 0 ||
+      draft.status !== 'draft' || draft.medusa_order_id || draft.promoted_at || Number(draft.paid_total_cents) !== 0 ||
       draft.spec_json?.origin !== 'guest_self_serve' || draft.spec_json.guest_card_id !== card.id)
     conflict('Deposit checkout unavailable')
   const { rows } = await tx.query<PaymentIntent>(`SELECT * FROM d4u_custom_payment_intent
@@ -1006,7 +1006,31 @@ async function scheduleRecovery(rt: CustomizationRuntime, previous: PaymentInten
     {round:manual.round,classification:manual.classification})
 }
 
-export async function recoverCapturedIntents(rt: CustomizationRuntime) {
+export interface CustomPaymentRecoveryOptions {
+  /** Skip intents referencing a `draft` custom order (requires native Medusa anchor when CUSTOM_NATIVE_ANCHOR_ENABLED=true). */
+  skipDraftPromotions?: boolean
+  /** Process ONLY intents referencing a `draft` custom order (used by 165 fallback when worker 69 handles active orders). */
+  onlyDraftPromotions?: boolean
+}
+
+export async function recoverCapturedIntents(
+  rt: CustomizationRuntime,
+  options?: CustomPaymentRecoveryOptions,
+) {
+  const draftPredicate = `EXISTS (
+    SELECT 1 FROM d4u_custom_order o
+    WHERE o.status='draft' AND o.deleted_at IS NULL
+      AND (
+        o.id=d4u_custom_payment_intent.custom_order_id
+        OR (jsonb_typeof(d4u_custom_payment_intent.selected_order_ids_json)='array'
+            AND d4u_custom_payment_intent.selected_order_ids_json ? o.id)
+      )
+  )`
+  const extraFilter = options?.skipDraftPromotions
+    ? `AND NOT ${draftPredicate}`
+    : options?.onlyDraftPromotions
+      ? `AND ${draftPredicate}`
+      : ''
   const due = await rt.reader.query<PaymentIntent>(`SELECT * FROM d4u_custom_payment_intent WHERE deleted_at IS NULL
     AND gateway_session_json#>>'{recovery,manual_review}' IS DISTINCT FROM 'true'
     AND coalesce((gateway_session_json#>>'{recovery,next_recovery_at}')::timestamptz,'-infinity') <= now()
@@ -1015,14 +1039,22 @@ export async function recoverCapturedIntents(rt: CustomizationRuntime) {
       AND (updated_at < now()-interval '2 minutes' OR expires_at <= now()))
       OR (status='expired' AND payment_card_id IS NOT NULL AND provider_session_id IS NOT NULL
         AND gateway_session_json#>>'{recovery,retired}' IS DISTINCT FROM 'true'))
+    ${extraFilter}
     ORDER BY updated_at,id LIMIT 20`)
   for (const row of due.rows) {
     const i = normalized(row)
     let failed = false
+    let deferredToContainer = false
     try {
       if (i.status === 'captured_pending_allocation') await finishAllocation(rt,i)
       else await reconcileIntent(rt,i)
-    } catch { failed = true }
-    await scheduleRecovery(rt,i,failed)
+    } catch (error) {
+      if ((error as { retryable?: boolean } | null)?.retryable === true) {
+        deferredToContainer = true
+      } else {
+        failed = true
+      }
+    }
+    if (!deferredToContainer) await scheduleRecovery(rt,i,failed)
   }
 }

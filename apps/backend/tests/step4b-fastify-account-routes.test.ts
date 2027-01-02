@@ -26,11 +26,10 @@ import { migrateFavorites } from './storefront-fixture'
 
 const src = join(__dirname, '../src')
 const retained = [
-  ['GET', '/store/account/orders/payment-requests'],
   ['GET', '/store/customers/me/active-cart'],
   ['POST', '/store/tracking/attribution'],
   ['POST', '/store/track/confirm'],
-  ['GET', '/store/order-center/orders'],
+  ['POST', '/store/order-center/orders/ord_1/actions'],
   ['POST', '/store/payments/intents'],
   ['POST', '/store/invoices/1001/payment'],
   ['POST', '/store/payment-cards/returns/confirm'],
@@ -60,7 +59,7 @@ test('Step 4B boundaries, exact method ownership, fallback coverage and retained
   }
   const matcher = createRouteMatcher()
   for (const [routes, entries, count] of [
-    [STEP4B_FASTIFY_ROUTES, 40, 44], [FASTIFY_COPROCESS_ROUTES, 316, 343],
+    [STEP4B_FASTIFY_ROUTES, 40, 44], [FASTIFY_COPROCESS_ROUTES, 364, 395],
   ] as const) {
     assert.equal(routes.length, entries)
     const methods = routes.flatMap(e => e.methods.map(m => m + ' ' + e.pattern))

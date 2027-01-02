@@ -155,6 +155,8 @@ test('workerCronItems and websiteTasks enforce env gating, PRIORITY_LOW, dedicat
     DAILY_FEISHU_ENABLED: 'true',
     PAID_ORDER_PROJECTION_ENABLED: 'true',
     PDS_AUTO_SYNC_ENABLED: 'true',
+    WORKER_CUSTOM_PAYMENT_RECOVERY_ENABLED: 'true',
+    WORKER_UNIFIED_NON_CART_SWEEP_ENABLED: 'true',
   }
 
   const cronItems = workerCronItems()

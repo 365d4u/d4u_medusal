@@ -44,7 +44,7 @@ const customerOwner = "order_kind<>'custom' OR valid_owner"
 // Staff search uses the invoice alias. The Order Center binds its customer scope at $2.
 const orderNumber = (customerIdSql: 'NULL' | '$2') => `
     CASE WHEN order_kind='invoice' THEN 'INV-'||display_id
-      WHEN custom_source='storefront_self_serve' AND valid_owner AND promoted_at IS NOT NULL
+      WHEN custom_source='storefront_self_serve' AND valid_owner AND promoted_at IS NOT NULL AND display_id IS NOT NULL
         THEN (CASE WHEN ${customerIdSql} IS NULL THEN 'INV-' ELSE '#' END)||display_id
       WHEN order_kind='custom' THEN coalesce(custom_number,'#'||display_id)
       ELSE '#'||display_id END AS order_no`
@@ -57,6 +57,14 @@ export const customerOrderAttribution = `
       c.order_no AS custom_number,c.source AS custom_source,c.promoted_at,${orderKindAndOwner}
     FROM "order" o ${identityJoins}
     WHERE ${publishedOrders} AND o.customer_id IS NOT NULL
+    UNION ALL
+    SELECT c.id,nullif(to_jsonb(c)->>'display_id','') AS display_id,c.customer_id,
+      c.order_no AS custom_number,c.source AS custom_source,c.promoted_at,
+      'custom'::text AS order_kind,
+      NOT EXISTS (SELECT 1 FROM "order" ox WHERE ox.deleted_at IS NULL AND ox.metadata->>'custom_order_id'=c.id) AS valid_owner
+    FROM d4u_custom_order c
+    WHERE c.deleted_at IS NULL AND c.medusa_order_id IS NULL AND c.promoted_at IS NOT NULL
+      AND c.status<>'draft' AND c.customer_id IS NOT NULL
   )
   SELECT id,customer_id,display_id,custom_number,${orderNumber('NULL')}
   FROM identities WHERE order_kind=ANY($1::text[]) AND (${customerOwner})`
@@ -68,7 +76,7 @@ function identityScope(mode: 'all' | 'index' | 'page' | 'products') {
   return `
 WITH ${duplicateAnchors}, identities AS (
   SELECT o.id,o.display_id::text AS display_id,o.created_at,o.updated_at,o.version AS native_version,
-    o.status::text AS native_status,o.customer_id,lower(o.currency_code) AS currency_code,
+    o.status::text AS native_status,true AS has_native_anchor,o.customer_id,lower(o.currency_code) AS currency_code,
     ${indexOnly ? '' : `CASE WHEN nullif(trim(addr.first_name),'') IS NOT NULL AND nullif(trim(addr.last_name),'') IS NOT NULL
       AND nullif(trim(addr.address_1),'') IS NOT NULL AND nullif(trim(addr.city),'') IS NOT NULL
       AND nullif(trim(addr.postal_code),'') IS NOT NULL AND addr.country_code ~ '^[A-Za-z]{2}$'
@@ -106,6 +114,51 @@ WITH ${duplicateAnchors}, identities AS (
     AND ${mode === 'products' ? 'o.customer_id=$2::text' : '($2::text IS NULL OR o.customer_id=$2)'}
     AND ($4::text IS NULL OR o.id=$4)
     AND ($5::text IS NULL OR lower(o.currency_code)=$5)
+  UNION ALL
+  SELECT c.id,nullif(to_jsonb(c)->>'display_id','') AS display_id,c.created_at,c.updated_at,NULL::int AS native_version,
+    CASE WHEN c.status='cancelled' THEN 'canceled' WHEN c.status='completed' THEN 'completed' ELSE 'pending' END AS native_status,
+    false AS has_native_anchor,c.customer_id,lower(c.currency_code) AS currency_code,
+    ${indexOnly ? '' : `CASE WHEN jsonb_typeof(to_jsonb(c)->'shipping_address_json')='object'
+      AND nullif(trim(to_jsonb(c)->'shipping_address_json'->>'first_name'),'') IS NOT NULL
+      AND nullif(trim(to_jsonb(c)->'shipping_address_json'->>'last_name'),'') IS NOT NULL
+      AND nullif(trim(to_jsonb(c)->'shipping_address_json'->>'address_1'),'') IS NOT NULL
+      AND nullif(trim(to_jsonb(c)->'shipping_address_json'->>'city'),'') IS NOT NULL
+      AND nullif(trim(to_jsonb(c)->'shipping_address_json'->>'postal_code'),'') IS NOT NULL
+      AND (to_jsonb(c)->'shipping_address_json'->>'country_code') ~ '^[A-Za-z]{2}$'
+      AND nullif(trim(to_jsonb(c)->'shipping_address_json'->>'phone'),'') IS NOT NULL
+      THEN encode(sha256(convert_to(jsonb_build_array(
+        c.id,extract(epoch FROM coalesce(nullif(to_jsonb(c)->>'shipping_address_updated_at','')::timestamptz,c.updated_at)),
+        to_jsonb(c)->'shipping_address_json'->>'first_name',to_jsonb(c)->'shipping_address_json'->>'last_name',
+        to_jsonb(c)->'shipping_address_json'->>'company',to_jsonb(c)->'shipping_address_json'->>'address_1',
+        to_jsonb(c)->'shipping_address_json'->>'address_2',to_jsonb(c)->'shipping_address_json'->>'city',
+        to_jsonb(c)->'shipping_address_json'->>'province',to_jsonb(c)->'shipping_address_json'->>'country_code',
+        to_jsonb(c)->'shipping_address_json'->>'postal_code',to_jsonb(c)->'shipping_address_json'->>'phone'
+      )::text,'UTF8')),'hex') END AS address_digest,
+    nullif(to_jsonb(c)->>'shipping_address_updated_at','')::timestamptz AS address_updated,
+    coalesce(cur.decimal_digits,CASE WHEN lower(c.currency_code)='usd' THEN 2 END) AS minor_digits,
+    power(10::numeric,coalesce(cur.decimal_digits,CASE WHEN lower(c.currency_code)='usd' THEN 2 END)) AS scale,`}
+    NULL::text AS cd_no,
+    c.id AS custom_id,c.order_no AS custom_number,c.version AS custom_version,c.updated_at AS custom_updated,
+    c.status AS custom_status,c.source AS custom_source,c.promoted_at,
+    ${indexOnly ? '' : `${decimal("c.cancellation_summary_json->>'final_retained_cents'")} AS retained,
+    ${decimal("c.cancellation_summary_json->>'approved_refund_cents'")} AS approved_refund,
+    ${decimal("c.cancellation_summary_json->>'refunded_at_cancellation_cents'")} AS prior_refunds,
+    c.product_total_cents,c.shipping_fee_cents,c.paid_total_cents,c.refunded_total_cents,
+    c.threshold_policy_snapshot_json AS policy,c.custom_stage_thresholds_json AS overrides,
+    CASE WHEN c.stage_started THEN c.current_stage ELSE 0 END AS custom_stage,`}
+    'custom'::text AS order_kind,
+    NOT EXISTS (SELECT 1 FROM "order" ox WHERE ox.deleted_at IS NULL AND ox.metadata->>'custom_order_id'=c.id) AS valid_owner
+    ${indexOnly ? '' : `,false AS custom_currency_mismatch,
+    false AS legacy_review,
+    false AS bad_invoice,NULL::numeric AS invoice_total,NULL::text AS invoice_collection,
+    NULL::numeric AS native_total,NULL::numeric AS original_total,NULL::numeric AS credit_total,NULL::numeric AS summary_refunded`}
+  FROM d4u_custom_order c
+  ${mode === 'page' ? 'JOIN page_keys pk ON pk.id=c.id' : ''}
+  ${indexOnly ? '' : `LEFT JOIN currency cur ON cur.code=lower(c.currency_code) AND cur.deleted_at IS NULL AND cur.decimal_digits BETWEEN 0 AND 6`}
+  WHERE c.deleted_at IS NULL AND c.medusa_order_id IS NULL AND c.promoted_at IS NOT NULL AND c.status<>'draft'
+    AND ${mode === 'products' ? 'c.customer_id=$2::text' : '($2::text IS NULL OR c.customer_id=$2)'}
+    AND ($4::text IS NULL OR c.id=$4)
+    AND ($5::text IS NULL OR lower(c.currency_code)=$5)
 ),
 numbered AS (
   SELECT i.*,

@@ -135,7 +135,7 @@ async function reserve(rt: CustomizationRuntime,actor: Actor,access: OrderAccess
       AND actor_id=$3 AND request_key=$4 FOR UPDATE`,owner)).rows[0]
     if (prior && prior.request_hash!==hash) conflict('Key already bound')
     if (!prior && cmd.action!=='pay') {
-      const linked=await tx.query('SELECT id FROM d4u_custom_order WHERE medusa_order_id=$1 AND deleted_at IS NULL',[id])
+      const linked=await tx.query('SELECT id FROM d4u_custom_order WHERE (medusa_order_id=$1 OR (medusa_order_id IS NULL AND id=$1)) AND deleted_at IS NULL',[id])
       await assertCustomWritable(tx,null,linked.rows.map(o=>o.id))
     }
     // Wait for concurrent reservations to commit before rechecking shipment gates.
@@ -144,7 +144,7 @@ async function reserve(rt: CustomizationRuntime,actor: Actor,access: OrderAccess
       const lock=await tx.query('SELECT pg_try_advisory_xact_lock(hashtextextended($1,0)) AS acquired',['oc:'+id])
       if (!lock.rows[0].acquired) conflict('Order is busy')
     }
-    await tx.query('SELECT id FROM d4u_custom_order WHERE medusa_order_id=$1 ORDER BY id FOR UPDATE',[id])
+    await tx.query('SELECT id FROM d4u_custom_order WHERE medusa_order_id=$1 OR (medusa_order_id IS NULL AND id=$1) ORDER BY id FOR UPDATE',[id])
     const row=await authoritativeOrder(tx,id,access)
     authorize(actor,access,row,cmd)
     if (actor.type==='staff' && row.order_kind==='custom' &&
@@ -169,7 +169,7 @@ async function reserve(rt: CustomizationRuntime,actor: Actor,access: OrderAccess
       if (cmd.action==='cancel' && row.order_kind==='custom' && row.custom_status==='cancelled' &&
           row.valid_owner && row.native_status==='pending' && prior.resource_id===row.custom_id &&
           prior.order_id===id && prior.action==='cancel' && row.busy_id===prior.id) {
-        const fact=await tx.query(`SELECT id FROM d4u_custom_order WHERE id=$1 AND medusa_order_id=$2
+        const fact=await tx.query(`SELECT id FROM d4u_custom_order WHERE id=$1 AND (medusa_order_id=$2 OR (medusa_order_id IS NULL AND id=$2))
           AND status='cancelled' AND cancelled_at IS NOT NULL AND deleted_at IS NULL
           AND cancellation_summary_json->>'cancelled_by'=$3 AND cancellation_summary_json->>'reason'=$4`,
           [row.custom_id,id,actor.id,cmd.reason])
@@ -185,7 +185,7 @@ async function reserve(rt: CustomizationRuntime,actor: Actor,access: OrderAccess
     const custom=row.order_kind==='custom'
     const native=cmd.action==='set_address' || (!custom && cmd.action!=='verify_address')
     if (native) await validateNative(tx,row,cmd)
-    const external=native || ['pay','cancel'].includes(cmd.action)
+    const external=native || cmd.action==='pay' || (cmd.action==='cancel' && (!custom || row.has_native_anchor!==false))
     const key=newId('oca')
     const receipt: OrderCommandReceipt={action_id:key,order_id:id,previous_version:cmd.version,action:cmd.action,status:'applied'}
     if (!native && cmd.action!=='pay')
@@ -226,7 +226,7 @@ export async function executeOrderCommand(rt: CustomizationRuntime,scope: Medusa
     let validating=false
     try {
       if (custom && cmd.action==='cancel') {
-        await rt.acl.cancelMedusaOrder(id)
+        if (row.has_native_anchor!==false) await rt.acl.cancelMedusaOrder(id)
       } else if (custom && cmd.action==='pay') {
         const checkout=await createPaymentIntent(runtime,{actor,id:row.custom_id,ip,body:{
           amount_cents:cmd.amount_minor,currency_code:cmd.currency_code,payment_provider:cmd.payment_provider,

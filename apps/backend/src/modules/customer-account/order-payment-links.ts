@@ -516,13 +516,16 @@ export async function customFacts(db:Connection,id:string,postingCard?:string):P
   const i=matches[0]
   if (i.settled?.[0]?.item_type==='flow_order_milestone') return [await progressFact(db,i,postingCard===i.card)]
   if (postingCard || i.allocation_status!=='allocated') return []
-  const {rows}=await db.query(`SELECT t.id tranche,t.amount_cents::bigint::text amount,o.*,n.display_id::text display
+  const {rows}=await db.query(`SELECT t.id tranche,t.amount_cents::bigint::text amount,o.*,
+    coalesce(n.display_id::text,nullif(to_jsonb(o)->>'display_id',''),o.order_no) display
     FROM d4u_custom_payment_tranche t JOIN d4u_custom_order o ON o.id=t.custom_order_id
-    JOIN "order" n ON n.id=o.medusa_order_id AND n.deleted_at IS NULL
+    LEFT JOIN "order" n ON n.id=o.medusa_order_id AND n.deleted_at IS NULL
     WHERE t.payment_card_id IS NOT DISTINCT FROM $1::text AND ($1 IS NOT NULL OR t.custom_order_id=$2)
       AND t.provider_payment_id=$3 AND t.provider=$4 AND t.deleted_at IS NULL AND t.status='captured'
       AND lower(t.currency_code)='usd' AND o.customer_id=$5 AND lower(o.currency_code)='usd'
-      AND o.deleted_at IS NULL AND o.status<>'draft' ORDER BY o.id`,[i.card,i.custom_order_id,i.tx,i.provider,i.customer_id])
+      AND o.deleted_at IS NULL AND o.status<>'draft'
+      AND ((o.medusa_order_id IS NULL AND o.promoted_at IS NOT NULL) OR n.id IS NOT NULL)
+    ORDER BY o.id`,[i.card,i.custom_order_id,i.tx,i.provider,i.customer_id])
   const parts:Part[]=rows.map(o=>({order:o,amount:o.amount,tranche:o.tranche}))
   if (i.card) {
     const bills=await db.query(`SELECT id,paid_total_cents::bigint::text amount FROM d4u_shipping_fee_bill

@@ -6,7 +6,7 @@ import { reviewNotification } from '../../lib/notification-scan'
 import { mailAttemptLimit, mailCode, mailRetrySeconds } from '../../lib/mail-retry'
 import { smtpFailure, SmtpUnknown } from '../../lib/mail-outbox'
 import { createHmac, randomUUID } from 'node:crypto'
-import type { CustomDomainEventSink } from '../../adapters/medusa-customization-acl'
+import type { CustomDomainEventSink } from '../../adapters/pg-customization-acl'
 import { customAmqpSender, amqpEvent } from '../../adapters/custom-outbox-amqp'
 import { customEmailSender, type ReceiptEmail } from '../../adapters/custom-outbox-email'
 import { validInvoiceEmail } from '../../lib/invoice-note'
@@ -278,16 +278,18 @@ async function verifyReceipt(rt:DeliveryRuntime,event:Delivery) {
     }
     return null
   }
-  const {rows}=await db.query(`SELECT c.id,c.order_no,c.medusa_order_id,c.customer_id,c.customer_email,
+  const {rows}=await db.query(`SELECT c.id,c.order_no,c.medusa_order_id,c.promoted_at,c.customer_id,c.customer_email,
     u.email AS current_email,o.email AS native_email,t.amount_cents,t.currency_code,
     c.source='storefront_self_serve' AND t.id=(SELECT first.id FROM d4u_custom_payment_tranche first
       WHERE first.custom_order_id=c.id AND first.deleted_at IS NULL AND first.status='captured'
       ORDER BY first.paid_at,first.created_at,first.id LIMIT 1) AS deposit,
     coalesce(c.spec_json->>'product_title',c.title) AS reference_title
     FROM d4u_custom_payment_tranche t JOIN d4u_custom_order c ON c.id=t.custom_order_id AND c.deleted_at IS NULL
-    JOIN "order" o ON o.id=c.medusa_order_id AND o.deleted_at IS NULL
+    LEFT JOIN "order" o ON o.id=c.medusa_order_id AND o.deleted_at IS NULL
     JOIN customer u ON u.id=c.customer_id AND u.deleted_at IS NULL
     WHERE t.deleted_at IS NULL AND t.status='captured'
+      AND ((c.medusa_order_id IS NOT NULL AND o.id IS NOT NULL)
+        OR (c.medusa_order_id IS NULL AND c.promoted_at IS NOT NULL))
       AND CASE WHEN $1='captured' THEN t.id=$2 AND t.payment_card_id IS NULL ELSE t.payment_card_id=$2 END`,[kind,id])
   if (kind==='card-settled') {
     const bills=await db.query(`SELECT id,bill_no AS order_no,source_order_no,customer_id,customer_email,status,
@@ -317,10 +319,11 @@ async function verifyReceipt(rt:DeliveryRuntime,event:Delivery) {
       if (Number(r.refunded_total_cents)>0) return 'SUPPRESS_LEDGER_REVIEW'
       continue
     }
-    if ([r.current_email,r.native_email].some(v=>v?.trim().toLowerCase()!==email.recipient.toLowerCase()))
+    const emailsToCheck = r.medusa_order_id ? [r.current_email,r.native_email] : [r.current_email]
+    if (emailsToCheck.some(v=>v?.trim().toLowerCase()!==email.recipient.toLowerCase()))
       return 'SUPPRESS_RECIPIENT_CHANGED'
     if (item.item_type==='shipping_fee_bill') return 'INVALID_OUTBOX_PAYLOAD'
-    const row=await authoritativeOrder(db,r.medusa_order_id,internalAccess)
+    const row=await authoritativeOrder(db,r.medusa_order_id ?? r.id,internalAccess)
     if (row.order_status==='cancelled' || ['cancelled','canceled'].includes(row.native_status)) return 'SUPPRESS_ORDER_CANCELLED'
     if (row.refund_status==='full') return 'SUPPRESS_FULL_REFUND'
     if (!row.valid_owner || row.custom_id!==r.id || !row.priced || row.refund_status!=='none' || row.order_status==='review')

@@ -1,5 +1,6 @@
 import type { CronItem, TaskList } from 'graphile-worker' with { 'resolution-mode': 'import' }
 import type { Pool } from 'pg'
+import { isCustomNativeAnchorEnabled, pgCustomizationRuntime } from '../adapters/pg-customization-acl'
 import { graphileInvoice } from '../lib/invoice-email-queue'
 import { graphilePaid } from '../lib/paid-notifications-queue'
 import { pdsCron } from '../lib/pds-media/tasks'
@@ -8,6 +9,11 @@ import { graphileTracking } from '../lib/tracking/queue'
 import { workerReaders } from '../lib/tracking/worker-readers'
 import { deliveryRuntime, graphileCustom, graphileOrders } from '../modules/customization/outbox-queue'
 import { iamConfig, iamEnabled } from '../modules/staff-iam/config'
+import {
+  runWorkerUnifiedNonCartSweep,
+  workerCustomPaymentRecoveryEnabled,
+  workerUnifiedNonCartSweepEnabled,
+} from '../modules/unified-payment/worker-runtime'
 import { PRIORITY_LOW } from './priorities'
 import { log } from './runtime'
 
@@ -21,6 +27,9 @@ export const DAILY_SHIPMENTS_CRON_TASK = 'daily_shipments.sync'
 export const GUEST_DEPOSIT_EXPIRY_CRON_TASK = 'customization.expire_guest_deposits'
 export const CUSTOMER_AUTH_MAINTENANCE_CRON_TASK = 'customer_auth.maintenance'
 export const RECONCILE_PAID_ORDERS_CRON_TASK = 'orders.reconcile_paid'
+export const CUSTOM_PAYMENT_RECOVERY_CRON_TASK = 'customization.payment_recovery'
+export const UNIFIED_PAYMENT_RECOVERY_NON_CART_CRON_TASK = 'unified_payment.recovery_non_cart'
+export const UNIFIED_PAYMENT_EXPIRY_NON_CART_CRON_TASK = 'unified_payment.expiry_non_cart'
 
 export const WORKER_CRON_TASKS = [
   TRACKING_REPAIR_CRON_TASK,
@@ -33,6 +42,9 @@ export const WORKER_CRON_TASKS = [
   GUEST_DEPOSIT_EXPIRY_CRON_TASK,
   CUSTOMER_AUTH_MAINTENANCE_CRON_TASK,
   RECONCILE_PAID_ORDERS_CRON_TASK,
+  CUSTOM_PAYMENT_RECOVERY_CRON_TASK,
+  UNIFIED_PAYMENT_RECOVERY_NON_CART_CRON_TASK,
+  UNIFIED_PAYMENT_EXPIRY_NON_CART_CRON_TASK,
 ] as const
 
 const cronEnabled = () => process.env.WEBSITE_WORKER_CRON_DISABLED !== 'true'
@@ -202,6 +214,32 @@ export function workerCronItems(): CronItem[] {
       cronItem(RECONCILE_PAID_ORDERS_CRON_TASK, 'reconcile_paid_orders', '* * * * *', 'cron_reconcile_paid_orders'),
     )
   }
+  if (workerCustomPaymentRecoveryEnabled()) {
+    items.push(
+      cronItem(
+        CUSTOM_PAYMENT_RECOVERY_CRON_TASK,
+        'custom_payment_recovery',
+        '* * * * *',
+        'cron_custom_payment_recovery',
+      ),
+    )
+  }
+  if (workerUnifiedNonCartSweepEnabled()) {
+    items.push(
+      cronItem(
+        UNIFIED_PAYMENT_RECOVERY_NON_CART_CRON_TASK,
+        'unified_payment_recovery_non_cart',
+        '* * * * *',
+        'cron_unified_payment_recovery_non_cart',
+      ),
+      cronItem(
+        UNIFIED_PAYMENT_EXPIRY_NON_CART_CRON_TASK,
+        'unified_payment_expiry_non_cart',
+        '* * * * *',
+        'cron_unified_payment_expiry_non_cart',
+      ),
+    )
+  }
   return items
 }
 
@@ -303,6 +341,49 @@ export function workerCronTasks(db: Pool, tracking?: ReturnType<typeof trackingD
       const now = new Date()
       await reconcilePaidOrders(now.getUTCHours() === 18 && now.getUTCMinutes() === 0, undefined, db)
     })
+  }
+
+  if (workerCustomPaymentRecoveryEnabled()) {
+    tasks[CUSTOM_PAYMENT_RECOVERY_CRON_TASK] = wrapCronTask(db, 'custom_payment_recovery', async () => {
+      if (!workerCustomPaymentRecoveryEnabled()) return
+      if (!(await tableExists(db, 'public.d4u_custom_payment_intent'))) return
+      const runtime = pgCustomizationRuntime({ pool: db })
+      const { recoverCapturedIntents }: typeof import('../workflows/customization/intents') =
+        require('../workflows/customization/intents')
+      const { recoverPendingRefunds }: typeof import('../workflows/customization/refunds') =
+        require('../workflows/customization/refunds')
+      await recoverCapturedIntents(runtime, {
+        skipDraftPromotions: isCustomNativeAnchorEnabled(),
+      })
+      const pending = await recoverPendingRefunds(runtime)
+      if (pending.length) {
+        workerLogger.warn(
+          'Custom refunds require manual reconciliation: ' + pending.map(row => row.id).join(', '),
+        )
+      }
+    })
+  }
+
+  if (workerUnifiedNonCartSweepEnabled()) {
+    tasks[UNIFIED_PAYMENT_RECOVERY_NON_CART_CRON_TASK] = wrapCronTask(
+      db,
+      'unified_payment_recovery_non_cart',
+      async () => {
+        if (!workerUnifiedNonCartSweepEnabled()) return
+        if (!(await tableExists(db, 'public.d4u_payment_intent'))) return
+        await runWorkerUnifiedNonCartSweep(db, false)
+      },
+    )
+
+    tasks[UNIFIED_PAYMENT_EXPIRY_NON_CART_CRON_TASK] = wrapCronTask(
+      db,
+      'unified_payment_expiry_non_cart',
+      async () => {
+        if (!workerUnifiedNonCartSweepEnabled()) return
+        if (!(await tableExists(db, 'public.d4u_payment_intent'))) return
+        await runWorkerUnifiedNonCartSweep(db, true)
+      },
+    )
   }
 
   return tasks

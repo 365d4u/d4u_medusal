@@ -2,7 +2,7 @@ import { STORE_PAYMENT_METHODS, storePaymentMethodById, type PaymentCardChannel,
 import { plans } from '../modules/oceanpayment/installments'
 import { hasOceanCredentials } from '../modules/oceanpayment/protocol'
 import { paymentConnections, type Connections } from './payment-connections'
-import { checkoutPaymentSettings } from './store-management'
+import { checkoutPaymentSettings } from './payment-settings-store'
 
 export const customPlan = (provider: string) => plans.find(plan => plan.method.toLowerCase() === provider)
 

@@ -26,12 +26,13 @@ export function assertRefundLimit(row: Row,amount: number) {
 // closure and uses the existing captured/unallocated recovery workflow.
 export async function checkCustomOrder(db: Connection,order: CustomOrder,action: string,amount?: number,
   exceptIntent?: string,ownAction?: string): Promise<void | CustomRefundAuthorization> {
-  if (order.status==='draft' && !order.medusa_order_id) {
+  if (order.status==='draft' && !order.medusa_order_id && !order.promoted_at) {
     if (['pay','capture','record_payment'].includes(action)) await assertNoPending(db,null,[order.id],exceptIntent)
     return
   }
-  if (!order.medusa_order_id) conflict('Missing native order')
-  const row=await authoritativeOrder(db,order.medusa_order_id,internalAccess,exceptIntent)
+  const authoritativeId = order.medusa_order_id ?? (order.promoted_at ? order.id : null)
+  if (!authoritativeId) conflict('Missing native order')
+  const row=await authoritativeOrder(db,authoritativeId,internalAccess,exceptIntent)
   if (row.custom_id!==order.id || !row.valid_owner || !row.priced || row.bad_currency)
     conflict('Order requires reconciliation')
   // The provider has already captured this principal. Never authorize a new

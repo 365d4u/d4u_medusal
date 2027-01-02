@@ -2,7 +2,7 @@ import { customPaymentBlocked } from '../payment-shared/custom-protection'
 import { customOrderCapabilities } from '../../shared/contracts/staff-access'
 import { randomUUID } from 'node:crypto'
 import type { CustomRefundAuthorization, CombinedCardConflictReason, CustomOrderLedgerStatus, PhysicalJewelryAnchor, FulfillmentStageNo, StageThresholdOverrides, ThresholdPolicyTemplate, StoredPaymentCardItem } from '../../shared/contracts'
-import type { MedusaCustomizationAcl, CaptureVerifier, CustomDomainEventSink } from '../../adapters/medusa-customization-acl'
+import type { MedusaCustomizationAcl, CaptureVerifier, CustomDomainEventSink } from '../../adapters/pg-customization-acl'
 
 export type Row = Record<string, any>
 export interface CustomOrder extends Row {
@@ -14,6 +14,10 @@ export interface CustomOrder extends Row {
   title: string
   sku: string
   medusa_order_id: string | null
+  display_id?: string | number | null
+  shipping_address_json?: Row | null
+  shipping_address_updated_at?: string | Date | null
+  promoted_at?: string | Date | null
   current_stage: FulfillmentStageNo
   stage_started: boolean
   product_total_cents: number
@@ -56,7 +60,7 @@ export interface Transaction extends Connection {
   observeOrder?: (id:string)=>void
   /** The production adapter verifies the native link and financial snapshot under the custom order lock. */
   checkOrder?: (order: CustomOrder, action: string, amount?: number, exceptIntent?: string) => Promise<void | CustomRefundAuthorization>
-  promoteDraftToMedusaOrder(order: CustomOrder, shipping?: import('../../shared/contracts').CardPaymentAddress): Promise<string>
+  promoteDraftToMedusaOrder(order: CustomOrder, shipping?: import('../../shared/contracts').CardPaymentAddress): Promise<string | null>
   eventSink: CustomDomainEventSink
 }
 export interface CustomizationRuntime {
@@ -96,7 +100,7 @@ export function owned(order: CustomOrder, actor: Actor) {
   if (actor.type !== 'customer') return
   if (order.customer_id !== actor.id) notFound()
   // A guest-supplied email is not proof that the owner initiated the draft.
-  if (order.spec_json?.origin === 'guest_self_serve' && !order.medusa_order_id) notFound()
+  if (order.spec_json?.origin === 'guest_self_serve' && !order.promoted_at && !order.medusa_order_id) notFound()
 }
 // The first customer payment for a storefront Draft must use its fixed card.
 export function requireDirectPaymentAccess(order: CustomOrder, actor: Actor) {
@@ -201,11 +205,12 @@ export async function update<T extends Row = Row>(db: Connection, table: Table, 
     !(await db.query('SELECT stage_started AND current_stage>=3 AS started FROM d4u_custom_order WHERE id=$1 FOR UPDATE',[id])).rows[0]?.started
   const result = (await db.query<T>(`UPDATE ${tableName(table)} SET ${keys.map((k, i) => k + ' = $' + (i + 2)).join(', ')},
     updated_at = now()${version} WHERE id = $1 RETURNING *`, [id, ...values(fields)])).rows[0]
-  if (table==='order' && result?.medusa_order_id) (db as Transaction).observeOrder?.(result.medusa_order_id)
-  if (enteringProduction && result?.medusa_order_id && result.stage_started && result.current_stage>=3 &&
+  const orderKey = result?.medusa_order_id ?? (result?.promoted_at ? result.id : null)
+  if (table==='order' && orderKey) (db as Transaction).observeOrder?.(orderKey)
+  if (enteringProduction && orderKey && result.stage_started && result.current_stage>=3 &&
       result.status==='active') {
     await db.query(`INSERT INTO d4u_order_task(order_id,kind,reference,cause) VALUES ($1,'production','unit',$2)
-      ON CONFLICT DO NOTHING`,[result.medusa_order_id,id+':'+result.version])
+      ON CONFLICT DO NOTHING`,[orderKey,id+':'+result.version])
   }
   return result
 }

@@ -11,8 +11,8 @@ export async function profile(db: Connection, native: ReturnType<typeof medusaAc
   options:{customerNo?:string|null,transaction?:boolean}={}): Promise<AccountCustomerProfile> {
   const { email,first_name,last_name,phone } = await native.get(id)
   const { rows: [summary] } = await db.query(`SELECT
-    EXISTS (SELECT 1 FROM d4u_custom_order WHERE customer_id=$1 AND deleted_at IS NULL
-      AND status='active' AND medusa_order_id IS NOT NULL) AS has_orders,
+    EXISTS (SELECT 1 FROM d4u_custom_order co WHERE co.customer_id=$1 AND co.deleted_at IS NULL
+      AND co.status='active' AND (nullif(to_jsonb(co)->>'promoted_at','') IS NOT NULL OR co.medusa_order_id IS NOT NULL)) AS has_orders,
     (SELECT count(*) FROM d4u_customer_refresh_session WHERE customer_id=$1 AND ${liveSession}) AS sessions,
     ARRAY(SELECT DISTINCT provider FROM d4u_customer_auth_identity WHERE customer_id=$1 AND deleted_at IS NULL ORDER BY provider) AS providers`, [id])
   const { sql, params } = accountOrderQuery(id)

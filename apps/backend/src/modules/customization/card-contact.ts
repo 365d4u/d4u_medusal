@@ -58,6 +58,26 @@ export async function contactSavepoint<T>(db:Connection, run:()=>Promise<T>):Pro
 }
 
 export async function currentShippingAddress(db:Connection, orderId:string) {
+  const {rows:[custom]} = await db.query(`SELECT c.medusa_order_id,to_jsonb(c)->'shipping_address_json' AS shipping_address_json
+    FROM d4u_custom_order c
+    WHERE c.id=$1 AND c.deleted_at IS NULL`,[orderId])
+  if (!custom) return null
+  if (custom.shipping_address_json && typeof custom.shipping_address_json === 'object') {
+    const a = custom.shipping_address_json
+    return {
+      first_name: a.first_name ?? null,
+      last_name: a.last_name ?? null,
+      address_1: a.address_1 ?? null,
+      address_2: a.address_2 ?? null,
+      city: a.city ?? null,
+      province: a.province ?? null,
+      postal_code: a.postal_code ?? null,
+      country_code: a.country_code ?? null,
+      phone: a.phone ?? null,
+      company: a.company ?? null,
+    }
+  }
+  if (!custom.medusa_order_id) return null
   // Some standalone ledger installations do not include the native order module.
   if (!(await db.query("SELECT to_regclass('order_address') IS NOT NULL AS ready")).rows[0].ready) return null
   const {rows:[a]} = await db.query(`SELECT a.first_name,a.last_name,a.address_1,a.address_2,a.city,

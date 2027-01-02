@@ -1158,7 +1158,7 @@ test('Step 3B phased invoice write cutover, 5 entrypoints, T-12 rollback & 7 Fas
     }
     assert.equal(STEP3B_FASTIFY_ROUTES.length, 7)
     const allEndpoints = FASTIFY_COPROCESS_ROUTES.flatMap(r => r.methods.map(m => `${m} ${r.pattern}`))
-    assert.equal(allEndpoints.length, 343)
+    assert.equal(allEndpoints.length, 395)
 
     // Strict default OFF
     assert.equal(invoiceWriteMode({}), 'off')

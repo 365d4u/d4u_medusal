@@ -16,7 +16,7 @@ import {
 } from '../../lib/contact-channels'
 import { adminSlides } from '../../lib/homepage-banners'
 import { contentRecord } from '../../lib/store-management'
-import { attributions, events } from '../../lib/tracking/admin-http'
+import { attributions, events, replay as trackingReplay } from '../../lib/tracking/admin-http'
 import { summary } from '../../lib/tracking/behavior-http'
 import { channels, testEvent, updateChannel, updateSecret } from '../../lib/tracking/channel-http'
 import {
@@ -118,6 +118,7 @@ export async function registerCatalogCliRoutes(app: FastifyInstance): Promise<vo
     ['media/complete', catalogRoute('complete'), MEDIA_BODY_LIMIT],
     ['media/prepare', catalogRoute('prepare'), MEDIA_BODY_LIMIT],
     ['tracking/feeds/refresh', refresh, 100 * 1024],
+    ['tracking/events/:id/replay', trackingReplay, 100 * 1024],
     ['products/upsert', catalogRoute('upsert'), 100 * 1024],
     ['products/publish', catalogRoute('publish'), 100 * 1024],
     ['categories/:handle/publish', categoryRoute('publish'), CATEGORY_BODY_LIMIT],

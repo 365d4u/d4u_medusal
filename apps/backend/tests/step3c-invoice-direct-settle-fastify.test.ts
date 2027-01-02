@@ -994,10 +994,10 @@ test('Step 3C static boundaries, switches, and route manifest invariants (343 Fa
   assert.equal(step3cEndpoints.length, 22)
   assert.equal(new Set(step3cEndpoints).size, 22)
 
-  assert.equal(FASTIFY_COPROCESS_ROUTES.length, 316)
+  assert.equal(FASTIFY_COPROCESS_ROUTES.length, 364)
   const allEndpoints = FASTIFY_COPROCESS_ROUTES.flatMap(r => r.methods.map(m => `${m} ${r.pattern}`))
-  assert.equal(allEndpoints.length, 343)
-  assert.equal(new Set(allEndpoints).size, 343)
+  assert.equal(allEndpoints.length, 395)
+  assert.equal(new Set(allEndpoints).size, 395)
 
   // Every Step 3C route has an intact Express src/api/**/route.ts fallback
   for (const entry of STEP3C_FASTIFY_ROUTES) {
@@ -1891,8 +1891,8 @@ test('Step 3C real HTTP Fastify 5 guardrails & all 22 migrated routes + FASTIFY_
 
   // 1) Verify crmPrincipal S2S guardrail inside registerAdminRoutes
   const crmProbeApp = buildFastifyApp({ pool: () => pool, registerShutdown: false })
-  let crmProbeHit = false
   // Mount a dedicated admin app verifying crmPrincipal bypasses human IAM on whitelisted CRM path
+  // (GET /admin/custom-orders is now registered natively inside registerAdminRoutes in Step 3D)
   const isolatedAdmin = Fastify({ logger: false })
   isolatedAdmin.addHook('onRequest', async (request, reply) => {
     const ok = await runExpressMiddleware(crmIntegrationAccess, getExpressRequest(request), createExpressResponse(reply))
@@ -1900,10 +1900,6 @@ test('Step 3C real HTTP Fastify 5 guardrails & all 22 migrated routes + FASTIFY_
   })
   await isolatedAdmin.register(async inst => {
     await registerAdminRoutes(inst)
-    inst.get('/admin/custom-orders', async (_req, reply) => {
-      crmProbeHit = true
-      return reply.code(200).send({ ok: true, principal: 'crm' })
-    })
   })
   await isolatedAdmin.ready()
   t.after(() => isolatedAdmin.close())
@@ -1916,7 +1912,7 @@ test('Step 3C real HTTP Fastify 5 guardrails & all 22 migrated routes + FASTIFY_
     headers: { 'x-d4u-integration-key': crmSecret },
   })
   assert.equal(crmOk.statusCode, 200)
-  assert.equal(crmProbeHit, true)
+  assert.ok(Array.isArray(crmOk.json().orders))
 
   // CRM key on non-whitelisted admin path -> 403 CRM_SCOPE_FORBIDDEN
   const crmForbidden = await isolatedAdmin.inject({

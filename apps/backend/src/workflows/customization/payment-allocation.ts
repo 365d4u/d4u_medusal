@@ -1,5 +1,5 @@
 import { customReceipt } from '../../lib/tracking/authoritative'
-import { attachCardShipping } from '../../adapters/medusa-customization-acl'
+import { attachCardShipping } from '../../adapters/pg-customization-acl'
 import type { CardPaymentAddress } from '../../shared/contracts'
 import { enqueueDepositNotice, enqueueReceipt } from '../../modules/customization/outbox'
 import { sha256 } from '../../modules/payment-shared/security'
@@ -56,7 +56,7 @@ export async function postTranche(tx: Transaction, o: CustomOrder, actor: Actor,
   const paidAt = p.paid_at ? new Date(p.paid_at).toISOString() : now
   const shipping = 'cardId' in origin ? origin.shipping : undefined
   const medusaId = promoted ? await tx.promoteDraftToMedusaOrder(o,shipping) : o.medusa_order_id
-  if (!promoted && medusaId && shipping) await attachCardShipping(tx,o,medusaId,shipping)
+  if (!promoted && shipping) await attachCardShipping(tx,o,medusaId,shipping)
   const order = await update<CustomOrder>(tx, 'order', o.id, { paid_total_cents: captured, status: 'active',
     medusa_order_id: medusaId, promoted_at: promoted ? now : o.promoted_at,
     stage_started: evaluation.current_unlocked_stage > 0, current_stage: evaluation.current_unlocked_stage || 1 })

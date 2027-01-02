@@ -98,10 +98,10 @@ test('Step 5A-1 static boundaries, exact ownership, all retained API templates a
   assert.equal(api.size,505)
   const matcher = createRouteMatcher()
   const routes = FASTIFY_COPROCESS_ROUTES.flatMap(e => e.methods.map(m => m+' '+e.pattern))
-  assert.equal(routes.length,343)
-  assert.equal(new Set(routes).size,343)
+  assert.equal(routes.length,395)
+  assert.equal(new Set(routes).size,395)
   for (const route of routes) assert.ok(api.delete(route),route)
-  assert.equal(api.size,162)
+  assert.equal(api.size,110)
   for (const entry of STEP5A1_FASTIFY_ROUTES) {
     const method = entry.methods[0]
     const path = concrete(entry.pattern)

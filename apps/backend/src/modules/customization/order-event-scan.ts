@@ -46,6 +46,22 @@ const inputs = [
     OR s.payment_intent_id IN (SELECT id FROM intents)`],
 ]
 
+const unboundInputs = [
+  ['"order"', "s.metadata->>'custom_order_id'=c.id"],
+  ['currency', 's.code=lower(c.currency_code)'],
+  ['d4u_order_action', 's.business_env=$1 AND s.order_id=c.id'],
+  ['d4u_payment_gateway_evidence', `s.business_env=$1 AND (s.target_ref=c.id
+    OR s.target_ref IN (SELECT id FROM cards) OR s.session_id IN (SELECT intent_no FROM intents))`],
+  ['d4u_custom_order', 's.id=c.id OR s.id IN (SELECT custom_order_id FROM tranches)'],
+  ['d4u_custom_quote_revision', 's.custom_order_id=c.id'],
+  ['d4u_custom_artifact', 's.custom_order_id=c.id'],
+  ['d4u_custom_payment_tranche', 's.custom_order_id=c.id OR s.payment_card_id IN (SELECT id FROM cards)'],
+  ['d4u_custom_payment_card', 's.id IN (SELECT id FROM cards)'],
+  ['d4u_custom_payment_intent', 's.id IN (SELECT id FROM intents)'],
+  ['d4u_custom_refund', `s.custom_order_id=c.id OR s.tranche_id IN (SELECT id FROM tranches)
+    OR s.payment_intent_id IN (SELECT id FROM intents)`],
+]
+
 export const orderEventSources=`SELECT o.id,o.created_at,history.revision
   FROM "order" o LEFT JOIN d4u_custom_order c ON c.medusa_order_id=o.id AND c.deleted_at IS NULL
   CROSS JOIN LATERAL (
@@ -74,4 +90,25 @@ export const orderEventSources=`SELECT o.id,o.created_at,history.revision
   WHERE o.deleted_at IS NULL AND NOT o.is_draft_order AND o.status<>'draft'
     AND (history.changed>=$5::timestamptz OR EXISTS (
       SELECT 1 FROM d4u_notification_review r WHERE r.business_env=$1 AND r.job=$2 AND r.source_id=o.id
+        AND r.state IN ('quarantined','retry') AND r.revision<>history.revision))
+  UNION ALL
+  SELECT c.id,c.created_at,history.revision
+  FROM d4u_custom_order c
+  CROSS JOIN LATERAL (
+    WITH cards AS (SELECT id FROM d4u_custom_payment_card WHERE customer_id=c.customer_id
+      UNION ALL SELECT payment_card_id FROM d4u_custom_payment_tranche WHERE custom_order_id=c.id),
+    tranches AS (SELECT id,custom_order_id FROM d4u_custom_payment_tranche
+      WHERE custom_order_id=c.id OR payment_card_id IN (SELECT id FROM cards)),
+    intents AS (SELECT id,intent_no FROM d4u_custom_payment_intent
+      WHERE custom_order_id=c.id OR customer_id=c.customer_id OR payment_card_id IN (SELECT id FROM cards)),
+    changes AS (
+      ${unboundInputs.map(([table,predicate],i)=>`SELECT ${i} AS source,s.updated_at,s.xmin::text AS revision
+        FROM ${table} s WHERE ${predicate}`).join('\n      UNION ALL ')}
+    )
+    SELECT max(updated_at) AS changed,md5(string_agg(source||':'||updated_at||':'||revision,','
+      ORDER BY source,updated_at,revision)) AS revision FROM changes
+  ) history
+  WHERE c.deleted_at IS NULL AND c.medusa_order_id IS NULL AND c.promoted_at IS NOT NULL AND c.status<>'draft'
+    AND (history.changed>=$5::timestamptz OR EXISTS (
+      SELECT 1 FROM d4u_notification_review r WHERE r.business_env=$1 AND r.job=$2 AND r.source_id=c.id
         AND r.state IN ('quarantined','retry') AND r.revision<>history.revision))`

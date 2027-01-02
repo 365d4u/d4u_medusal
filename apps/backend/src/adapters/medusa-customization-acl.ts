@@ -1,45 +1,55 @@
-import { ensureGenericCustomProduct, genericHandle } from '../lib/generic-custom-product'
-import { bestEffort } from '../lib/tracking/authoritative'
-import { canAttachShipping, contactSavepoint } from '../modules/customization/card-contact'
-import type { CardPaymentAddress } from '../shared/contracts'
-import { newId } from '../modules/customization/store'
-import { recordOrderEvents } from '../modules/customization/order-events'
-import { checkCustomOrder } from '../modules/customization/order-authority'
 import { Modules } from '@medusajs/framework/utils'
-import type { MedusaContainer, IOrderModuleService, IProductModuleService } from '@medusajs/framework/types'
+import type { MedusaContainer, IOrderModuleService } from '@medusajs/framework/types'
+import type { Pool } from 'pg'
+import { paymentSettings } from '../lib/store-management'
+import { bestEffort } from '../lib/tracking/authoritative'
+import { checkCustomOrder } from '../modules/customization/order-authority'
+import { recordOrderEvents } from '../modules/customization/order-events'
+import { customOutbox } from '../modules/customization/outbox'
+import {
+  conflict,
+  type Connection,
+  type CustomizationRuntime,
+  type CustomOrder,
+} from '../modules/customization/store'
+import { database } from '../modules/payment-shared/security'
+import {
+  formatCentsToMajorString,
+  type CardPaymentAddress,
+} from '../shared/contracts'
+import { createCustomPaymentGateway } from './custom-payment-gateway'
 import {
   AmbiguousCustomerEmail,
-  customerByEmailPg,
-  resolveOrEnsureCustomerPg,
-  type PgQueryable,
-} from '../lib/auth/pg-customer-master'
-import type { Pool } from 'pg'
-import { database } from '../modules/payment-shared/security'
-import { createCustomPaymentGateway } from './custom-payment-gateway'
-import { customOutbox } from '../modules/customization/outbox'
-import { paymentSettings } from '../lib/store-management'
-import { ContractValidationError, assertNonEmptyString, assertPhysicalJewelryAnchor, DEFAULT_GENERIC_CUSTOM_JEWELRY_SKU as GENERIC, PRODUCT_CLASSIFICATIONS, formatCentsToMajorString, isSimpleEmail,
-  type PhysicalJewelryAnchor, type CustomOutboxEvent, type PaymentProviderCode } from '../shared/contracts'
-import { conflict, CustomizationError, type CustomOrder, type Connection, type CustomizationRuntime } from '../modules/customization/store'
+  attachCardShipping,
+  currentPhysicalAnchor,
+  customerByEmail,
+  isCustomNativeAnchorEnabled,
+  persistCustomDisplayId,
+  pgTransaction,
+  promoteDraftUnboundPg,
+  resolveOrEnsureCustomer,
+  resolvePhysicalAnchorSkuPg,
+  shippingSourcePg,
+  type AnchorInput,
+  type CaptureVerifier,
+  type CustomDomainEventSink,
+  type CustomerInput,
+  type MedusaCustomizationAcl,
+} from './pg-customization-acl'
 
-export interface AnchorInput { sku?: string; product_id?: string; variant_id?: string }
-export interface CustomerInput { customer_id?: string; customer_email?: string }
-export interface MedusaCustomizationAcl {
-  resolvePhysicalAnchorSku(input: AnchorInput): Promise<PhysicalJewelryAnchor>
-  resolveOrEnsureCustomer(input: CustomerInput): Promise<{ id: string; email: string }>
-  shippingSource?(id: string): Promise<{ order_no: string; customer_id?: string | null; email?: string | null } | undefined>
-  cancelMedusaOrder(id: string): Promise<void>
+export {
+  AmbiguousCustomerEmail,
+  attachCardShipping,
+  currentPhysicalAnchor,
+  customerByEmail,
+  isCustomNativeAnchorEnabled,
+  resolveOrEnsureCustomer,
+  type AnchorInput,
+  type CaptureVerifier,
+  type CustomDomainEventSink,
+  type CustomerInput,
+  type MedusaCustomizationAcl,
 }
-export interface CaptureVerifier {
-  // Verify an already captured receipt bound to this resource, amount, currency and key.
-  verifyCapture(input: { resource_id: string; idempotency_key: string; amount_cents: number;
-    currency_code: string; provider: PaymentProviderCode; receipt_reference: string }): Promise<{ provider_payment_id: string }>
-}
-export interface CustomDomainEventSink {
-  append(db: Connection, events: CustomOutboxEvent[], paymentCardId?: string): Promise<void>
-}
-
-function invalid(message: string): never { throw new CustomizationError(422, 'INVALID_ANCHOR_OR_CUSTOMER', message) }
 
 function orderMetadata(customOrderId: string) {
   return { custom_order_id: customOrderId, d4u_ledger_authority: 'customization_module', order_kind: 'custom_bespoke' }
@@ -53,57 +63,11 @@ async function tagNativeOrder(orders: IOrderModuleService, native: { id: string;
     await orders.updateOrders(native.id, { metadata: { ...native.metadata, ...metadata } })
 }
 
-export { AmbiguousCustomerEmail }
-
-export async function customerByEmail(db: PgQueryable, email: string) {
-  return customerByEmailPg(db, email)
-}
-
-export async function resolveOrEnsureCustomer(db: PgQueryable, input: CustomerInput) {
-  return resolveOrEnsureCustomerPg(db, input)
-}
-
-function medusaAcl(scope: MedusaContainer, getOrders: () => IOrderModuleService, pool: Pool): MedusaCustomizationAcl {
-  let productsService: IProductModuleService | undefined
-  const products = () => (productsService ??= scope.resolve<IProductModuleService>(Modules.PRODUCT))
+function medusaAcl(_scope: MedusaContainer, getOrders: () => IOrderModuleService, pool: Pool): MedusaCustomizationAcl {
   return {
-    async shippingSource(id) {
-      const [order] = await getOrders().listOrders({ id }, { select: ['id','display_id','customer_id','email','metadata'], take: 1 })
-      if (!order || order.metadata?.custom_order_id) return
-      return { order_no: String(order.display_id), customer_id: order.customer_id, email: order.email }
-    },
-    async resolvePhysicalAnchorSku(input) {
-      for (const [field, value] of Object.entries(input)) if (value !== undefined) assertNonEmptyString(value, field)
-      const sku = input.sku ?? (!input.variant_id && !input.product_id ? GENERIC : undefined)
-      const productModule = products()
-      const find = () => productModule.listProductVariants({ ...(sku ? { sku } : {}), ...(input.variant_id ? { id: input.variant_id } : {}),
-        ...(input.product_id ? { product_id: input.product_id } : {}) }, { relations: ['product'], take: 2 })
-      if (sku===GENERIC) await ensureGenericCustomProduct(productModule)
-      const variants = await find()
-      if (variants.length > 1) invalid('Select a specific physical variant')
-      const variant = variants[0]
-      if (!variant || variant.deleted_at || variant.product?.deleted_at || !variant.product ||
-          (variant.product.handle===genericHandle
-            ? variant.product.status!=='draft' || variant.sku!==GENERIC || variant.product.metadata?.internal_only!==true
-            : variant.product.status!=='published' || variant.sku===GENERIC)) invalid('Refresh the SKU and select a published physical variant')
-      const product = variant.product
-      const facts = [variant.metadata, product.metadata]
-      if (facts.some(m => m?.product_classification != null && !PRODUCT_CLASSIFICATIONS.some(c => c === m.product_classification)))
-        invalid('Refresh the SKU and select a physical jewelry variant')
-      const { data } = await scope.resolve('query').graph({ entity: 'variant', filters: { id: variant.id },
-        fields: ['id', 'inventory_items.inventory.requires_shipping', 'product.shipping_profile.id'] })
-      const item = data[0]
-      if (!item) invalid('Refresh the SKU and select a current physical variant')
-      const inventory = item.inventory_items ?? []
-      const shippable = inventory.length ? inventory.every(link => link?.inventory?.requires_shipping === true)
-        : variant.requires_shipping === true || facts.some(m => m?.requires_shipping === true) || !!item.product?.shipping_profile?.id
-      return assertPhysicalJewelryAnchor({ physical_product_id: variant.product_id, physical_variant_id: variant.id,
-        physical_sku: variant.sku, product_classification: variant.metadata?.product_classification ?? product.metadata?.product_classification,
-        requires_shipping: variant.requires_shipping !== false && !facts.some(m => m?.requires_shipping === false) && shippable,
-        is_billable_digital_good: product.is_giftcard === true || facts.some(m => m?.is_billable_digital_good === true),
-        is_generic_fallback: variant.sku === GENERIC })
-    },
-    resolveOrEnsureCustomer: input => resolveOrEnsureCustomerPg(pool, input),
+    shippingSource: id => shippingSourcePg(pool, id),
+    resolvePhysicalAnchorSku: input => resolvePhysicalAnchorSkuPg(pool, input),
+    resolveOrEnsureCustomer: input => resolveOrEnsureCustomer(pool, input),
     async cancelMedusaOrder(id) {
       // Ledger cancellation is already committed. Serialize simultaneous delivery/retry of the native cancellation.
       await pgTransaction(pool, 'BEGIN', async db => {
@@ -119,16 +83,6 @@ function medusaAcl(scope: MedusaContainer, getOrders: () => IOrderModuleService,
   }
 }
 
-export async function currentPhysicalAnchor(acl: MedusaCustomizationAcl, order: CustomOrder) {
-  try {
-    return await acl.resolvePhysicalAnchorSku({ product_id: order.product_id, variant_id: order.variant_id, sku: order.sku })
-  } catch (error) {
-    if (error instanceof ContractValidationError || (error instanceof CustomizationError && error.httpStatus === 422))
-      throw new CustomizationError(422, 'PHYSICAL_ANCHOR_UNAVAILABLE', 'Refresh the SKU and select a published, shippable physical jewelry variant')
-    throw error
-  }
-}
-
 async function findNativeOrder(db: Connection, order: CustomOrder) {
   // Filtering by the requested customer here would hide an identity conflict
   // and create a second anchor when the first commit is being recovered.
@@ -138,41 +92,12 @@ async function findNativeOrder(db: Connection, order: CustomOrder) {
   return matches[0]
 }
 
-// Atomic allocation exception (Medusa 2.23). updateOrders cannot enlist in
-// the ledger's pg savepoint. A separate connection would wait on our order
-// row lock and could commit customer PII even if allocation rolls back.
-// Limit writes to a fresh address and its FK under the checks below. A new
-// address ID invalidates any prior verification.
-export async function attachCardShipping(db:Connection, order:CustomOrder, nativeId:string, address:CardPaymentAddress) {
-  if (order.shipped_at || !['draft','active'].includes(order.status)) return
-  await contactSavepoint(db, async () => {
-    const {rows:[native]} = await db.query(`SELECT o.shipping_address_id FROM "order" o
-      WHERE o.id=$1 AND o.deleted_at IS NULL AND o.status='pending' AND o.customer_id=$2
-        AND o.metadata->>'custom_order_id'=$3 AND o.metadata->>'is_invoice' IS DISTINCT FROM 'true'
-        AND NOT EXISTS (SELECT 1 FROM order_fulfillment l JOIN fulfillment f ON f.id=l.fulfillment_id
-          WHERE l.order_id=o.id AND l.deleted_at IS NULL AND f.deleted_at IS NULL AND f.canceled_at IS NULL
-            AND (f.shipped_at IS NOT NULL OR f.delivered_at IS NOT NULL))
-        AND NOT EXISTS (SELECT 1 FROM order_item line WHERE line.order_id=o.id AND line.version=o.version
-          AND line.deleted_at IS NULL AND (line.shipped_quantity>0 OR line.delivered_quantity>0))
-        AND NOT EXISTS (SELECT 1 FROM d4u_order_action a WHERE a.order_id=o.id AND a.state IN ('running','uncertain'))
-      FOR UPDATE OF o NOWAIT`,[nativeId,order.customer_id,order.id])
-    if (!native) return
-    if (native.shipping_address_id) {
-      const {rows:[prior]} = await db.query('SELECT * FROM order_address WHERE id=$1 AND deleted_at IS NULL FOR UPDATE NOWAIT',
-        [native.shipping_address_id])
-      if (!prior || !canAttachShipping(prior,address)) return
-    }
-    const id = newId('ordaddr')
-    await db.query(`INSERT INTO order_address
-      (id,first_name,last_name,address_1,address_2,city,province,postal_code,country_code,phone)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,[id,address.first_name,address.last_name,address.address_1,
-      address.address_2,address.city,address.province,address.postal_code,address.country_code,address.phone])
-    await db.query('UPDATE "order" SET shipping_address_id=$2,updated_at=now() WHERE id=$1',[nativeId,id])
-  })
-}
-
-async function promoteDraftToMedusaOrder(acl: MedusaCustomizationAcl, orders: IOrderModuleService, order: CustomOrder, db: Connection,
-  shipping?: CardPaymentAddress) {
+async function promoteDraftToMedusaOrder(acl: MedusaCustomizationAcl, getOrders: () => IOrderModuleService, order: CustomOrder, db: Connection,
+  shipping?: CardPaymentAddress): Promise<string | null> {
+  if (!isCustomNativeAnchorEnabled()) {
+    return promoteDraftUnboundPg(acl, order, db, shipping)
+  }
+  const orders = getOrders()
   await currentPhysicalAnchor(acl, order)
   const found=await findNativeOrder(db,order)
   if (order.medusa_order_id && found?.id!==order.medusa_order_id) conflict('Native order identity changed')
@@ -192,6 +117,7 @@ async function promoteDraftToMedusaOrder(acl: MedusaCustomizationAcl, orders: IO
       UNION ALL SELECT 1 FROM d4u_custom_order WHERE medusa_order_id=$1 AND id<>$2 LIMIT 1`,[existing.id,order.id])
     if (rows.length) conflict('Native anchor already in use')
     await tagNativeOrder(orders, existing, order.id)
+    await persistCustomDisplayId(db, order.id, existing.display_id)
     if (shipping) await attachCardShipping(db, order, existing.id, shipping)
     return existing.id
   }
@@ -202,25 +128,9 @@ async function promoteDraftToMedusaOrder(acl: MedusaCustomizationAcl, orders: IO
     items: [{ title: order.title, product_id: order.product_id, variant_id: order.variant_id, variant_sku: order.sku,
       quantity: 1, requires_shipping: true, unit_price: formatCentsToMajorString(order.product_total_cents) }],
     shipping_methods: [{ name: 'Custom jewelry shipping', amount: formatCentsToMajorString(order.shipping_fee_cents) }] })
+  await persistCustomDisplayId(db, order.id, native.display_id)
   if (shipping) await attachCardShipping(db, order, native.id, shipping)
   return native.id
-}
-
-async function pgTransaction<T>(pool: Pool, begin: string, run: (db: Connection) => Promise<T>): Promise<T> {
-  const client = await pool.connect()
-  let discard = false
-  try {
-    await client.query(begin)
-    const result = await run(client)
-    const commit = await client.query('COMMIT')
-    if (commit.command !== 'COMMIT') throw new Error('Database rolled back the transaction')
-    return result
-  } catch (error) {
-    try { await client.query('ROLLBACK') } catch { discard = true }
-    throw error
-  } finally {
-    client.release(discard)
-  }
 }
 
 
@@ -246,7 +156,7 @@ export function customizationRuntime(scope: MedusaContainer): CustomizationRunti
         const changed=new Set<string>()
         const result=await run({ query: db.query.bind(db), eventSink, afterCommit: work=>observers.push(work), observeOrder:id=>changed.add(id),
           checkOrder:(order,action,amount,intent)=>checkCustomOrder(db,order,action,amount,intent),
-          promoteDraftToMedusaOrder: (order,shipping) => promoteDraftToMedusaOrder(acl, getOrders(), order, db, shipping) })
+          promoteDraftToMedusaOrder: (order,shipping) => promoteDraftToMedusaOrder(acl, getOrders, order, db, shipping) })
         for (const id of [...changed].sort()) await recordOrderEvents(db,id)
         return result
       })

@@ -9,7 +9,7 @@ import { notifyInvoiceHold } from '../../lib/invoice-hold-email'
 import { hasD4uInvoiceByDisplayId } from '../../lib/invoice-pg'
 import { notifyInstallmentChange } from '../../lib/klarna-notifications'
 import { buildOrderNotificationConsentRecord, ContractValidationError, formatCentsToMajorString, parseUnifiedInvoiceDisplayId, unifiedPaymentIntentResponseSchema, unifiedResolveResponseSchema,
-  type UnifiedConfirm, type UnifiedCreate, type UnifiedPaymentIntentResponse, type UnifiedResolve } from '../../shared/contracts'
+  type UnifiedConfirm, type UnifiedCreate, type UnifiedPaymentIntentResponse, type UnifiedResolve, type UnifiedTargetType } from '../../shared/contracts'
 import { open, seal } from '../customer-account/cipher'
 import { CustomizationError, type Connection } from '../customization/store'
 import { PayPalAuthenticationError, PayPalDuplicateInvoice, PayPalRequestError } from '../paypal/client'
@@ -589,6 +589,21 @@ export class UnifiedPaymentCore {
       if (!rows.length) return intent(pool,i.id)
       settled=rows[0]
     } catch (error) {
+      if ((error as { retryable?: boolean } | null)?.retryable === true) {
+        return transaction(pool, async db => {
+          const live = await intent(db, i.id, true)
+          if (live.recovery_lease_token !== i.recovery_lease_token) return live
+          return (
+            await db.query<Intent>(
+              `UPDATE d4u_payment_intent SET recovery_status='pending',
+                recovery_attempts=greatest(recovery_attempts-1,0),
+                recovery_lease_token=NULL,recovery_lease_until=NULL,next_recovery_at=now(),
+                updated_at=now() WHERE id=$1 RETURNING *`,
+              [i.id],
+            )
+          ).rows[0]
+        })
+      }
       const code=error instanceof PaymentError?error.code:'POSTING_FAILED'
       const failed=await transaction(pool,async db=>{
         const live=await intent(db,i.id,true)
@@ -605,10 +620,63 @@ export class UnifiedPaymentCore {
     try {await publish(settled)} catch {console.warn('Unified payment projection deferred',settled.id)}
     return settled
   }
-  async sweep(expiry=false) {
+  async sweep(
+    expiry=false,
+    options?: {
+      targetTypes?: readonly UnifiedTargetType[]
+      excludeLegacyPostLocallyInvoices?: boolean
+      excludeDraftCustomIntents?: boolean
+      onlyContainerBound?: {
+        includeLegacyPostLocallyInvoices?: boolean
+        includeDraftCustomIntents?: boolean
+      }
+    },
+  ) {
     const {pool}=this.ctx
+    const draftCustomPredicate = `(
+      target_type IN ('payment_card','custom_order')
+      AND (
+        (target_type='custom_order' AND EXISTS (
+          SELECT 1 FROM d4u_custom_order o WHERE o.id=target_id AND o.status='draft' AND o.deleted_at IS NULL
+        ))
+        OR (target_type='payment_card' AND EXISTS (
+          SELECT 1 FROM d4u_custom_order o
+          WHERE o.status='draft' AND o.deleted_at IS NULL
+            AND (
+              (jsonb_typeof(plan_json->'selected')='array' AND plan_json->'selected' ? o.id)
+              OR EXISTS (
+                SELECT 1 FROM d4u_custom_payment_card c
+                WHERE c.id=target_id AND c.items_json @> jsonb_build_array(jsonb_build_object('custom_order_id',o.id))
+              )
+            )
+        ))
+      )
+    )`
+    const params: unknown[] = [this.env]
+    const filters: string[] = []
+    if (options?.targetTypes) {
+      if (!options.targetTypes.length) return
+      params.push([...options.targetTypes])
+      filters.push(`AND target_type = ANY($${params.length}::text[])`)
+    }
+    if (options?.excludeLegacyPostLocallyInvoices) {
+      filters.push(`AND NOT (target_type = 'invoice' AND NOT starts_with(target_id, 'inv_'))`)
+    }
+    if (options?.excludeDraftCustomIntents) {
+      filters.push(`AND NOT ${draftCustomPredicate}`)
+    }
+    if (options?.onlyContainerBound) {
+      const branches = [`target_type = 'cart'`]
+      if (options.onlyContainerBound.includeLegacyPostLocallyInvoices) {
+        branches.push(`(target_type = 'invoice' AND NOT starts_with(target_id, 'inv_'))`)
+      }
+      if (options.onlyContainerBound.includeDraftCustomIntents) {
+        branches.push(draftCustomPredicate)
+      }
+      filters.push(`AND (${branches.join(' OR ')})`)
+    }
     const due=await pool.query<Intent>(`WITH batch AS (
-      SELECT id FROM d4u_payment_intent WHERE business_env=$1 AND
+      SELECT id FROM d4u_payment_intent WHERE business_env=$1 ${filters.join(' ')} AND
       (recovery_lease_until IS NULL OR recovery_lease_until<=now()) AND
       ${expiry?"((status='awaiting_customer' AND expires_at<=now()) OR (status='created' AND (expires_at<=now() OR (provider_session_id IS NULL AND action_ciphertext IS NULL AND created_at<=now()-interval '30 seconds'))))":
         "status IN ('capturing','created','awaiting_customer','awaiting_clearing','captured_pending_fulfillment') AND next_recovery_at<=now()"}
@@ -618,7 +686,7 @@ export class UnifiedPaymentCore {
         WHEN status='awaiting_clearing' AND clearing_kind='ocean_80000'
           AND coalesce(authorized_at, created_at) <= now() - interval '1 hour'
           THEN now()+interval '10 minutes'
-        ELSE now()+interval '2 minutes' END FROM batch b WHERE i.id=b.id RETURNING i.*`,[this.env])
+        ELSE now()+interval '2 minutes' END FROM batch b WHERE i.id=b.id RETURNING i.*`,params)
     for (const i of due.rows) {
       try {
         if (i.status==='captured_pending_fulfillment') {

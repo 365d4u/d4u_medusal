@@ -477,7 +477,103 @@ export const SITE_PUBLISH_ROUTES: readonly FastifyRouteEntry[] = [
   { pattern: '/admin/catalog-cli/site/rollback', methods: ['POST'], corsScope: 'admin' },
 ] as const
 
+/**
+ * Step 3D pure-PG customization, payment cards, shipping fee bills, guest deposits,
+ * account payment requests, unified order creation, order center reads/replay,
+ * flow-sync internal endpoints, and tracking dispatch/replay routes
+ * (48 path entries / 52 method+path endpoints).
+ *
+ * Honestly retained on Express (zero fake `req.scope` — depend on Medusa `Modules.ORDER`
+ * when `CUSTOM_NATIVE_ANCHOR_ENABLED=true`, cancelling legacy anchored orders, or
+ * executing native order-center workflows):
+ * - POST /admin/custom-orders/:id/payments
+ * - POST /admin/custom-orders/:id/cancel
+ * - POST /admin/payment-cards/:id/payments
+ * - POST /store/custom-orders/:id/payments
+ * - POST /store/custom-orders/payment-intents/:id/capture
+ * - POST /store/payment-cards/:token/intents
+ * - POST /store/payment-cards/:token/payment-intents
+ * - POST /store/payment-cards/:token/payment-intents/:intentId/capture
+ * - POST /store/payment-cards/:token/payment-intents/:intentId/status
+ * - POST /store/payment-cards/returns/confirm
+ * - POST /admin/order-center/orders/:id/actions
+ * - POST /store/order-center/orders/:id/actions
+ */
+export const STEP3D_FASTIFY_ROUTES: readonly FastifyRouteEntry[] = [
+  // Admin custom orders (19 path entries / 21 endpoints; 3 product-specs already in Step 5A)
+  { pattern: '/admin/custom-orders', methods: ['GET', 'POST'], corsScope: 'admin' },
+  { pattern: '/admin/custom-orders/drafts', methods: ['POST'], corsScope: 'admin' },
+  { pattern: '/admin/custom-orders/context', methods: ['GET'], corsScope: 'admin' },
+  { pattern: '/admin/custom-orders/policies', methods: ['GET'], corsScope: 'admin' },
+  { pattern: '/admin/custom-orders/outbox', methods: ['GET'], corsScope: 'admin' },
+  { pattern: '/admin/custom-orders/outbox/:id/retry', methods: ['POST'], corsScope: 'admin' },
+  { pattern: '/admin/custom-orders/outbox/:id/replay', methods: ['POST'], corsScope: 'admin' },
+  { pattern: '/admin/custom-orders/payment-intents', methods: ['GET'], corsScope: 'admin' },
+  { pattern: '/admin/custom-orders/payment-intents/:id/refund', methods: ['POST'], corsScope: 'admin' },
+  { pattern: '/admin/custom-orders/refunds', methods: ['GET'], corsScope: 'admin' },
+  { pattern: '/admin/custom-orders/refunds/:id/close', methods: ['POST'], corsScope: 'admin' },
+  { pattern: '/admin/custom-orders/:id', methods: ['GET', 'PATCH'], corsScope: 'admin' },
+  { pattern: '/admin/custom-orders/:id/advance-stage', methods: ['POST'], corsScope: 'admin' },
+  { pattern: '/admin/custom-orders/:id/artifacts', methods: ['POST'], corsScope: 'admin' },
+  { pattern: '/admin/custom-orders/:id/artifacts/:artifactId/review', methods: ['POST'], corsScope: 'admin' },
+  { pattern: '/admin/custom-orders/:id/quote-revisions', methods: ['POST'], corsScope: 'admin' },
+  { pattern: '/admin/custom-orders/:id/refunds', methods: ['POST'], corsScope: 'admin' },
+  { pattern: '/admin/custom-orders/:id/ship', methods: ['POST'], corsScope: 'admin' },
+  { pattern: '/admin/custom-orders/:id/complete', methods: ['POST'], corsScope: 'admin' },
+
+  // Admin payment cards (2 path entries / 3 endpoints; /:id/payments stays on Express)
+  { pattern: '/admin/payment-cards', methods: ['GET', 'POST'], corsScope: 'admin' },
+  { pattern: '/admin/payment-cards/:id/cancel', methods: ['POST'], corsScope: 'admin' },
+
+  // Admin shipping fee bills (4 path entries / 5 endpoints)
+  { pattern: '/admin/shipping-fee-bills', methods: ['GET', 'POST'], corsScope: 'admin' },
+  { pattern: '/admin/shipping-fee-bills/:id', methods: ['GET'], corsScope: 'admin' },
+  { pattern: '/admin/shipping-fee-bills/:id/cancel', methods: ['POST'], corsScope: 'admin' },
+  { pattern: '/admin/shipping-fee-bills/:id/refund', methods: ['POST'], corsScope: 'admin' },
+
+  // Store custom orders (5 path entries / 5 endpoints; payments & capture stay on Express)
+  { pattern: '/store/custom-orders', methods: ['GET'], corsScope: 'store' },
+  { pattern: '/store/custom-orders/:id', methods: ['GET'], corsScope: 'store' },
+  { pattern: '/store/custom-orders/:id/artifacts/:artifactId/review', methods: ['POST'], corsScope: 'store' },
+  { pattern: '/store/custom-orders/:id/payment-intents', methods: ['POST'], corsScope: 'store' },
+  { pattern: '/store/custom-orders/self-serve-deposit', methods: ['POST'], corsScope: 'store' },
+
+  // Store payment cards (2 path entries / 2 endpoints; intents/capture/status/returns stay on Express)
+  { pattern: '/store/payment-cards/:token', methods: ['GET'], corsScope: 'store' },
+  { pattern: '/store/payment-cards/:token/payment-intents/:intentId/dispatch', methods: ['POST'], corsScope: 'store' },
+
+  // Store guest deposits (1 path entry / 1 endpoint)
+  { pattern: '/store/guest-deposits', methods: ['POST'], corsScope: 'store' },
+
+  // Store account payment requests (1 path entry / 1 endpoint)
+  { pattern: '/store/account/orders/payment-requests', methods: ['GET'], corsScope: 'store' },
+
+  // Admin unified orders create (1 path entry / 1 endpoint; GET already in Step 2B-2)
+  { pattern: '/admin/unified-orders', methods: ['POST'], corsScope: 'admin' },
+
+  // Admin & Store order center reads + replay (7 path entries / 7 endpoints; actions stay on Express)
+  { pattern: '/admin/order-center', methods: ['GET'], corsScope: 'admin' },
+  { pattern: '/admin/order-center/orders', methods: ['GET'], corsScope: 'admin' },
+  { pattern: '/admin/order-center/orders/:id', methods: ['GET'], corsScope: 'admin' },
+  { pattern: '/admin/order-center/events/replay', methods: ['POST'], corsScope: 'admin' },
+  { pattern: '/admin/order-center/:id', methods: ['GET'], corsScope: 'admin' },
+  { pattern: '/store/order-center/orders', methods: ['GET'], corsScope: 'store' },
+  { pattern: '/store/order-center/orders/:id', methods: ['GET'], corsScope: 'store' },
+
+  // Admin internal flow-sync (3 path entries / 3 endpoints; isolated x-flow-sync-token auth)
+  { pattern: '/admin/internal/flow-sync/state', methods: ['GET'], corsScope: 'admin' },
+  { pattern: '/admin/internal/flow-sync/apply-batch', methods: ['POST'], corsScope: 'admin' },
+  { pattern: '/admin/internal/flow-sync/media-transferred', methods: ['POST'], corsScope: 'admin' },
+
+  // Admin & CLI tracking dispatch / replay (3 path entries / 3 endpoints)
+  { pattern: '/admin/tracking/dispatch', methods: ['POST'], corsScope: 'admin' },
+  { pattern: '/admin/tracking/events/:id/replay', methods: ['POST'], corsScope: 'admin' },
+  { pattern: '/admin/catalog-cli/tracking/events/:id/replay', methods: ['POST'], corsScope: 'admin' },
+] as const
+
 // Migrated endpoints with a corresponding legacy route.
+// Complete deterministic manifest of all migrated routes owned by the Fastify coprocess
+// (Step 2A + Step 2B-1 + Step 2B-2 + Step 4B + Step 5A-1 + Step 5A-2A/B + Step 3B + Step 3C + Step 3D).
 export const FASTIFY_COPROCESS_ROUTES: readonly FastifyRouteEntry[] = [
   ...STEP2A_FASTIFY_ROUTES,
   ...STEP2B1_FASTIFY_ROUTES,
@@ -488,6 +584,7 @@ export const FASTIFY_COPROCESS_ROUTES: readonly FastifyRouteEntry[] = [
   ...STEP5A2B_FASTIFY_ROUTES,
   ...STEP3B_FASTIFY_ROUTES,
   ...STEP3C_FASTIFY_ROUTES,
+  ...STEP3D_FASTIFY_ROUTES,
 ] as const
 
 export const FASTIFY_ROUTES = [...FASTIFY_COPROCESS_ROUTES, ...SITE_PUBLISH_ROUTES] as const

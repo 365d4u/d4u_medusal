@@ -28,7 +28,9 @@ import {
 import { extractPathname } from '../core/routes-manifest'
 import { registerAdminCommsRoutes } from './comms'
 import { registerAdminCustomerRoutes } from './customers'
+import { registerAdminCustomOrdersRoutes } from './custom-orders'
 import { registerAdminInvoicesRoutes } from './invoices'
+import { registerAdminOrderCenterRoutes } from './order-center'
 import { registerAdminOrderMediaLogsRoute } from './order-media'
 import { registerAdminOrderProgressRoutes } from './order-progress'
 import { registerAdminPaymentBillsRoutes } from './payment-bills'
@@ -328,4 +330,8 @@ export async function registerAdminRoutes(
 
   // --- Step 3C Pure PG Admin Ops/Reconciliation/Management Domains ---
   await registerAdminStep3cRoutes(app)
+
+  // --- Step 3D Pure PG Admin Custom Orders, Payment Cards, Shipping Bills & Order Center ---
+  await registerAdminCustomOrdersRoutes(app)
+  await registerAdminOrderCenterRoutes(app)
 }

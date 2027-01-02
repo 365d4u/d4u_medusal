@@ -296,7 +296,7 @@ batch_checks AS (
       OR (p.posted>0 AND b.id IS NULL AND (
         t.status<>'captured' OR t.currency_code<>c.currency_code OR t.provider_payment_id IS DISTINCT FROM c.provider_payment_id
         OR t.provider IS DISTINCT FROM c.provider OR o.customer_id IS DISTINCT FROM c.customer_id
-        OR o.currency_code IS DISTINCT FROM c.currency_code OR o.medusa_order_id IS NULL
+        OR o.currency_code IS DISTINCT FROM c.currency_code OR (o.medusa_order_id IS NULL AND o.promoted_at IS NULL)
         OR NOT c.items @> jsonb_build_array(jsonb_build_object('custom_order_id',o.id,'custom_order_no',o.order_no))
         OR NOT c.settled @> jsonb_build_array(jsonb_build_object('custom_order_id',o.id,
           'custom_order_no',o.order_no,'allocated_amount_cents',t.amount_cents))

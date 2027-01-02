@@ -669,7 +669,6 @@ test('Step 2B-1 static architecture guards: 0 @medusajs/* in server/**, namespac
     /^\/webhooks\/oceanpayment/,
     /^\/hooks\/payment/,
     /^\/store\/track\/confirm$/,
-    /^\/store\/account\/orders\/payment-requests$/,
     /^\/store\/customers\/me\/active-cart$/,
   ]
   for (const entry of FASTIFY_COPROCESS_ROUTES) {

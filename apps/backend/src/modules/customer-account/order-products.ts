@@ -1,5 +1,5 @@
 import type { MedusaContainer } from '@medusajs/framework/types'
-import { concreteProductSql, ensureGenericCustomProduct, genericHandle, publicProductSql } from '../../lib/generic-custom-product-sql'
+import { concreteProductSql, ensureGenericCustomProductPg, genericHandle, publicProductSql } from '../../lib/generic-custom-product-sql'
 import { DEFAULT_GENERIC_CUSTOM_JEWELRY_SKU as genericSku, type AdminUnifiedOrderCreateRequest,
   type OrderLineItem, type AdminOrderProductSearchResponse } from '../../shared/contracts'
 import type { Connection, Row } from '../customization/store'
@@ -32,15 +32,19 @@ async function product(db:Connection,id:string,variant?:string|null,historical=f
       AND ($2::text IS NULL OR v.id IS NOT NULL OR $3) `,[id,variant,historical])).rows[0]
 }
 
-export async function genericLine(db:Connection,scope?:MedusaContainer) {
+export async function genericLine(db:Connection,_scope?:MedusaContainer) {
   const find = async () => (await db.query<OrderLineItem>(`SELECT ${columns},v.id variant_id,v.sku,'1' quantity,
     true is_generic_custom_product FROM product p JOIN product_variant v ON v.product_id=p.id AND v.deleted_at IS NULL
     WHERE p.deleted_at IS NULL AND p.status='draft' AND p.handle=$1 AND v.sku=$2
       AND p.metadata @> '{"internal_only":true,"d4u_generic_custom_product":true}'`,[genericHandle,genericSku])).rows[0]
   let line = await find()
-  if (!line && scope) {
-    await ensureGenericCustomProduct(scope.resolve('product'))
-    line = await find()
+  if (!line) {
+    try {
+      await ensureGenericCustomProductPg(db)
+      line = await find()
+    } catch {
+      // Read-only snapshots or restricted schemas fall through to GENERIC_CUSTOM_PRODUCT_REQUIRED.
+    }
   }
   if (!line) throw new AccountError(503,'GENERIC_CUSTOM_PRODUCT_REQUIRED')
   return line

@@ -50,8 +50,10 @@ import {
   type PublishableKeyQueryRunner,
 } from '../core/publishable-key'
 import { registerAccountRoutes } from './account'
+import { registerStoreCustomOrdersRoutes } from './custom-orders'
 import { registerCustomerRoutes } from './customers'
 import { registerStoreInvoicesRoutes } from './invoices'
+import { registerStoreOrderCenterRoutes } from './order-center'
 import { registerReviewUploadRoutes } from './review-uploads'
 import { registerStoreStaffRoutes } from './staff'
 import { registerStoreTrackingRoutes } from './tracking'
@@ -126,8 +128,15 @@ export async function registerStoreRoutes(
     }
     request.publishableKeyContext = check.context
 
-    // The Express protectCustomOrderFields matcher excludes the account namespace.
-    if (request.routeOptions.url?.startsWith('/store/account/')) return
+    // The Express protectCustomOrderFields matcher excludes custom-orders, payment-cards, and account namespaces.
+    const routeUrl = request.routeOptions.url ?? ''
+    if (
+      routeUrl.startsWith('/store/account/') ||
+      routeUrl === '/store/custom-orders' ||
+      routeUrl.startsWith('/store/custom-orders/') ||
+      routeUrl.startsWith('/store/payment-cards/')
+    )
+      return
     const query = (request.query ?? {}) as Record<string, unknown>
     const fields = query.fields
     if (
@@ -277,6 +286,8 @@ export async function registerStoreRoutes(
   await app.register(registerReviewUploadRoutes)
   await app.register(registerStoreInvoicesRoutes)
   await app.register(registerStoreStaffRoutes)
+  await app.register(registerStoreCustomOrdersRoutes)
+  await app.register(registerStoreOrderCenterRoutes)
 
   // 6. /store/tracking/* pure PG routes (GET config + POST behavior and events)
   await registerStoreTrackingRoutes(app, {

@@ -1,6 +1,6 @@
 import { status, audit as feedAudit, sample, refresh } from '../../lib/catalog-feeds/http'
 import type { FastifyInstance } from 'fastify'
-import { attributions, detail, events, overview } from '../../lib/tracking/admin-http'
+import { attributions, detail, dispatch, events, overview, replay } from '../../lib/tracking/admin-http'
 import { summary } from '../../lib/tracking/behavior-http'
 import { channels, testEvent, updateChannel, updateSecret } from '../../lib/tracking/channel-http'
 import { audit, list, preview, publish, rollback, save, schema, validate } from '../../lib/tracking/rules-http'
@@ -9,12 +9,8 @@ import { runExpressHandler } from '../core/express-bridge'
 const TRACKING_RULES_BODY_LIMIT = 256 * 1024
 
 /**
- * Pure PG `/admin/tracking/*` routes (20 path entries / 21 method+path endpoints).
+ * Pure PG `/admin/tracking/*` routes (22 path entries / 23 method+path endpoints).
  * Mounted inside the standard Admin IAM + RBAC plugin (`registerAdminRoutes`).
- *
- * Routes staying on Express due to genuine `req.scope` / Medusa module usage:
- * - POST /admin/tracking/dispatch (`dispatcher(req.scope).dispatch`)
- * - POST /admin/tracking/events/:id/replay (`dispatcher(req.scope).replay`)
  */
 export async function registerAdminTrackingRoutes(app: FastifyInstance): Promise<void> {
   for (const [path, handler] of [['status', status], ['audit', feedAudit], ['sample', sample]] as const) {
@@ -36,6 +32,14 @@ export async function registerAdminTrackingRoutes(app: FastifyInstance): Promise
 
   app.get('/admin/tracking/events/:id', async (request, reply) => {
     await runExpressHandler(detail, request, reply)
+  })
+
+  app.post('/admin/tracking/dispatch', async (request, reply) => {
+    await runExpressHandler(dispatch, request, reply)
+  })
+
+  app.post('/admin/tracking/events/:id/replay', async (request, reply) => {
+    await runExpressHandler(replay, request, reply)
   })
 
   app.get('/admin/tracking/attributions', async (request, reply) => {

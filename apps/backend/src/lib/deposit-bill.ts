@@ -23,10 +23,12 @@ export function formatCustomerSelfServeOrderNo(value: string | null) {
 export async function depositOrderNumbers(db: Connection, customerId: string, ids: string[]) {
   const numbers = new Map<string,string>()
   if (!ids.length) return numbers
-  const {rows} = await db.query(`SELECT o.id,n.display_id::text AS number
-    FROM d4u_custom_order o JOIN "order" n ON ${nativeLink}
+  const {rows} = await db.query(`SELECT o.id,coalesce(n.display_id::text,nullif(to_jsonb(o)->>'display_id','')) AS number
+    FROM d4u_custom_order o LEFT JOIN "order" n ON ${nativeLink}
     WHERE o.customer_id=$1 AND o.id=ANY($2::text[]) AND o.source='storefront_self_serve'
-      AND o.status<>'draft' AND o.deleted_at IS NULL`,[customerId,ids])
+      AND o.status<>'draft' AND o.deleted_at IS NULL
+      AND o.promoted_at IS NOT NULL AND (o.medusa_order_id IS NULL OR n.id IS NOT NULL)
+      AND coalesce(n.display_id::text,nullif(to_jsonb(o)->>'display_id','')) IS NOT NULL`,[customerId,ids])
   for (const row of rows) numbers.set(row.id,formatCustomerSelfServeOrderNo(row.number))
   return numbers
 }
@@ -37,7 +39,10 @@ export function depositSql(mode: 'list' | 'selected' | 'notice') {
   const scope = mode==='notice' ? 'o.id=$1 AND t.id=$2' : mode==='selected'
     ? "o.id IN (SELECT split_part(k,':',2) FROM unnest($4::text[]) k WHERE starts_with(k,'self_serve_deposit:'))"
     : 'true'
-  return `SELECT o.id AS ref,n.display_id::text AS number,o.medusa_order_id AS medusa_id,o.created_at,t.paid_at,
+  return `SELECT o.id AS ref,
+    CASE WHEN o.promoted_at IS NOT NULL AND (o.medusa_order_id IS NULL OR n.id IS NOT NULL)
+      THEN coalesce(n.display_id::text,nullif(to_jsonb(o)->>'display_id','')) END AS number,
+    o.medusa_order_id AS medusa_id,o.created_at,t.paid_at,
     t.id AS capture_id,t.provider AS gateway,t.provider_payment_id AS tx,
     t.payment_card_id AS payment_card_id,t.metadata_json->>'payment_intent_id' AS payment_intent_id,
     t.amount_cents::numeric/100 AS gross,coalesce(r.amount,0)::numeric/100 AS refunded,

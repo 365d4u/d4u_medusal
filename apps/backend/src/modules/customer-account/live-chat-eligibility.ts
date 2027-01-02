@@ -14,12 +14,21 @@ export async function isCustomerLiveChatEligible(db: Connection | AccountDatabas
   // deposits customer_id may be a card key. Prefer owner_email over payer_email.
   const emails = family?.active_emails ?? (family === undefined && mailbox ? [mailbox] : [])
   const hasD4u = await hasD4uInvoiceTable(db)
+  const { rows: [hasCustomOrderTable] } = await db.query<{ ready: boolean }>(
+    "SELECT to_regclass('public.d4u_custom_order') IS NOT NULL AS ready",
+  )
   const d4uInvoiceClause = hasD4u
     ? `
     OR EXISTS (SELECT 1 FROM public.d4u_invoice di WHERE di.deleted_at IS NULL
       AND di.status <> 'canceled'
       AND (di.owner_customer_id = ANY($2::text[])
         OR (di.owner_customer_id IS NULL AND lower(coalesce(nullif(btrim(di.recipient_email),''), btrim(di.payer_email))) = ANY($3::text[]))))`
+    : ''
+  const customOrderClause = hasCustomOrderTable?.ready
+    ? `
+    OR EXISTS (SELECT 1 FROM public.d4u_custom_order co WHERE co.customer_id = ANY($2::text[])
+      AND co.deleted_at IS NULL AND (nullif(to_jsonb(co)->>'promoted_at','') IS NOT NULL OR co.medusa_order_id IS NOT NULL)
+      AND co.status NOT IN ('draft', 'cancelled'))`
     : ''
   // Native website orders are linked by d4u_order.medusa_order_id. The
   // native branch also covers checkout before that projection is created.
@@ -28,7 +37,7 @@ export async function isCustomerLiveChatEligible(db: Connection | AccountDatabas
       AND o.deleted_at IS NULL AND NOT o.is_test
       AND lower(btrim(o.status)) NOT IN ('cancelled','canceled','hold','review','draft'))
     OR EXISTS (SELECT 1 FROM public."order" n WHERE n.customer_id=ANY($2::text[])
-      AND n.deleted_at IS NULL AND n.status<>'canceled')${d4uInvoiceClause}
+      AND n.deleted_at IS NULL AND n.status<>'canceled')${d4uInvoiceClause}${customOrderClause}
     OR EXISTS (SELECT 1 FROM public.d4u_live_chat_outbound_delivery d
       WHERE d.medusa_customer_id=ANY($2::text[]) AND d.status='sent')
     OR EXISTS (SELECT 1 FROM public.d4u_chat_notice_link l
