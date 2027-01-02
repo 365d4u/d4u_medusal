@@ -1,0 +1,135 @@
+---
+export const prerender = false
+
+import SiteBaseLayout from '../kit/SiteBaseLayout.astro'
+import { isPreviewHost } from '../kit/homepage-api'
+import {
+  buildBreadcrumbJsonLd,
+  computeCatalogCacheControl,
+  fetchCatalogBrowse,
+  fetchCatalogShellData,
+  fetchCategoryIndex,
+  fetchShopFacets,
+  parseShopSearchParams,
+  selectFirstPublicOgImage,
+} from '../kit/catalog-api'
+import CatalogBrowseView from '../sections/catalog/CatalogBrowseView'
+
+// Strictly public edge SSR — never read or forward user Cookie headers.
+const runtimeEnv =
+  (Astro.locals as { runtime?: { env?: Record<string, string | undefined> } })?.runtime?.env ?? {}
+const allowedHostsEnv =
+  runtimeEnv.PUBLIC_TRACKING_ALLOWED_HOSTS || import.meta.env.PUBLIC_TRACKING_ALLOWED_HOSTS || ''
+
+const preview =
+  isPreviewHost(Astro.url.hostname, allowedHostsEnv) ||
+  Astro.url.searchParams.get('preview') === '1' ||
+  Astro.url.searchParams.get('__no_track') === '1'
+
+const params = parseShopSearchParams(Astro.url.searchParams)
+
+const categoryIndexPromise = fetchCategoryIndex(runtimeEnv)
+const browsePromise = params.category
+  ? categoryIndexPromise.then((categoryIndex) =>
+      fetchCatalogBrowse(params, { runtimeEnv, categoryIndex }),
+    )
+  : fetchCatalogBrowse(params, { runtimeEnv })
+const facetsPromise = fetchShopFacets({ runtimeEnv, categoryIndex: categoryIndexPromise })
+const shellPromise = fetchCatalogShellData({
+  runtimeEnv,
+  isPreview: preview,
+  categoryIndex: categoryIndexPromise,
+})
+
+const [result, facets, shell] = await Promise.all([browsePromise, facetsPromise, shellPromise])
+
+let heading = 'Shop All Jewelry'
+let seoTitle = 'Shop Fine Jewelry'
+let seoDescription =
+  'Explore custom iced-out pendants, VVS moissanite Cuban & tennis chains, signature designs, and ready-to-ship pieces backed by our 1.5-year warranty.'
+
+if (params.feed === 'flash') {
+  heading = 'Flash Sale'
+  seoTitle = 'Flash Sale'
+  seoDescription = 'Limited-time 365D4U flash drops on signature iced fine jewelry.'
+} else if (params.feed === 'live') {
+  heading = 'Live Sale Picks'
+  seoTitle = 'Live Sale'
+  seoDescription = 'Exclusive 365D4U live stream fine jewelry drops.'
+} else if (params.feed === 'fresh') {
+  heading = 'Fresh Drops'
+  seoTitle = 'Fresh Drops'
+  seoDescription = 'Newest custom and signature jewelry designs from the 365D4U atelier.'
+} else if (result.resolvedCategory) {
+  heading = result.resolvedCategory.name
+  seoTitle = `${result.resolvedCategory.name} Fine Jewelry`
+} else if (params.tag) {
+  const matched =
+    facets.hotTags.find((t) => t.slug.toLowerCase() === params.tag?.toLowerCase()) ??
+    facets.allTags.find((t) => t.slug.toLowerCase() === params.tag?.toLowerCase())
+  heading = matched?.name ?? params.tag.replace(/-/g, ' ')
+  seoTitle = `${heading} Jewelry`
+} else if (params.collection) {
+  const matched = facets.collections.find(
+    (c) => c.slug.toLowerCase() === params.collection?.toLowerCase(),
+  )
+  heading = matched?.name ?? params.collection.replace(/-/g, ' ')
+  seoTitle = `${heading} Collection`
+}
+
+const resolvedCategoryId = result.resolvedCategory?.id.startsWith('pcat_')
+  ? result.resolvedCategory.id
+  : params.category?.startsWith('pcat_')
+    ? params.category
+    : null
+
+const breadcrumbs = [{ label: 'Home', href: '/' }, { label: 'Shop' }]
+const breadcrumbJsonLd = buildBreadcrumbJsonLd(breadcrumbs, '/shop')
+const ogImage = selectFirstPublicOgImage(result.products)
+
+const freshness =
+  params.feed === 'flash' || params.feed === 'live' ? 'volatile_30s' : 'products_60s'
+Astro.response.headers.set(
+  'Cache-Control',
+  computeCatalogCacheControl({ isPreview: preview, freshness }),
+)
+Astro.response.headers.set('Vary', 'Accept-Encoding')
+if (preview) {
+  Astro.response.headers.set('X-Robots-Tag', 'noindex, nofollow')
+}
+---
+
+<SiteBaseLayout
+  mode="catalog"
+  slug="shop"
+  canonicalPath="/shop"
+  title={seoTitle}
+  description={seoDescription}
+  ogImage={ogImage}
+  headerMode="standard"
+  announcements={shell.announcements}
+  navItems={shell.navItems}
+  showMessageUs={true}
+  showMobileTabBar={true}
+  showDailyShipments={false}
+  showStatementVideo={false}
+  noindex={preview}
+  disableTracking={preview}
+  siteVerifications={shell.siteVerifications}
+>
+  {breadcrumbJsonLd && (
+    <script type="application/ld+json" set:html={breadcrumbJsonLd} />
+  )}
+  <CatalogBrowseView
+    client:load
+    basePath="/shop"
+    title={heading}
+    breadcrumbs={breadcrumbs}
+    params={params}
+    result={result}
+    facets={facets}
+    subcategories={result.resolvedCategory?.children ?? []}
+    activeCategoryHandle={result.resolvedCategory?.handle ?? null}
+    categoryId={resolvedCategoryId}
+  />
+</SiteBaseLayout>

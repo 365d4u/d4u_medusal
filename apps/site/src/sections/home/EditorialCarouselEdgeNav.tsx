@@ -1,7 +1,7 @@
 import type { MouseEvent } from 'react'
 
 export interface EditorialCarouselEdgeNavProps {
-  sectionKey: 'fresh-drops' | 'whats-hot' | 'collections' | 'customer-says'
+  sectionKey: 'fresh-drops' | 'whats-hot' | 'collections' | 'customer-says' | (string & {})
   onPrev: () => void
   onNext: () => void
   canPrev: boolean

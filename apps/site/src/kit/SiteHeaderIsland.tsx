@@ -20,7 +20,10 @@ import {
   resolveHeaderContactChannels,
   useLpContactChannels,
 } from './contact-channels'
-import { useStorefrontClientSession } from './storefront-session'
+import {
+  openCartDrawer,
+  useStorefrontClientSession,
+} from './storefront-session'
 
 export interface SiteTopAnnouncement {
   text: string
@@ -737,19 +740,24 @@ export default function SiteHeaderIsland({
                 ) : null}
               </a>
 
-              {/* 4. Shopping Bag Icon (/cart) with live cart badge */}
-              <a
-                href="/cart"
-                onClick={closeMenuImmediately}
+              {/* 4. Shopping Bag Icon (Opens Shared CartDrawerIsland) with live cart badge */}
+              <button
+                type="button"
+                onClick={() => {
+                  closeMenuImmediately()
+                  openCartDrawer()
+                }}
                 aria-label={
                   session.cartItemCount > 0
                     ? `Shopping cart (${session.cartItemCount} items)`
                     : 'Shopping cart'
                 }
+                aria-expanded={session.drawerOpen}
+                aria-haspopup="dialog"
                 title="Shopping cart"
                 data-testid="header-cart-button"
                 data-track-id="lp_header_cart"
-                className="relative inline-flex h-9 w-9 items-center justify-center rounded-full text-[#111111] hover:bg-black/[0.04] transition-colors"
+                className="relative inline-flex h-9 w-9 items-center justify-center rounded-full text-[#111111] hover:bg-black/[0.04] transition-colors cursor-pointer"
               >
                 <ShoppingBag aria-hidden="true" className="h-[19px] w-[19px]" strokeWidth={1.65} />
                 {session.cartItemCount > 0 ? (
@@ -760,7 +768,7 @@ export default function SiteHeaderIsland({
                     {session.cartItemCount > 99 ? '99+' : session.cartItemCount}
                   </span>
                 ) : null}
-              </a>
+              </button>
             </div>
           </div>
         </div>

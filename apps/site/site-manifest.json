@@ -7,6 +7,7 @@
   "editable_paths": [
     "src/pages/index.astro",
     "src/sections/home/**",
+    "src/sections/catalog/**",
     "src/content/pages/*.json",
     "src/blocks/**",
     "src/styles/custom.css",
@@ -16,6 +17,9 @@
     "src/kit/**",
     "src/styles/tokens.css",
     "src/pages/lp/**",
+    "src/pages/shop.astro",
+    "src/pages/search.astro",
+    "src/pages/product-category/**",
     "src/pages/404.astro",
     "public/_site/fonts/**",
     "astro.config.mjs",

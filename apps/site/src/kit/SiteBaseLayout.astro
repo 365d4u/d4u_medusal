@@ -6,6 +6,7 @@ import SiteHeaderIsland, {
   type SiteTopAnnouncement,
 } from './SiteHeaderIsland'
 import SiteFooterIsland from './SiteFooterIsland'
+import CartDrawerIsland from './CartDrawerIsland'
 import MessageUsIsland from './MessageUsIsland'
 import MobileBottomTabBarIsland from './MobileBottomTabBarIsland'
 import DailyShipmentsToastIsland from './DailyShipmentsToastIsland'
@@ -14,7 +15,7 @@ import { fetchLpTopAnnouncements } from './medusa'
 import type { LpHeaderMode } from './contracts/lp-blocks'
 
 export interface Props {
-  mode?: 'home' | 'lp'
+  mode?: 'home' | 'lp' | 'catalog'
   slug?: string
   canonicalPath?: string
   title: string
@@ -22,6 +23,7 @@ export interface Props {
   ogImage?: string
   ogType?: 'website' | 'article'
   noindex?: boolean
+  robotsContent?: string
   headerMode?: LpHeaderMode
   headerTagline?: string
   headerCtaLabel?: string
@@ -45,14 +47,15 @@ const {
   ogImage = '/_site/images/pendant-crest.svg',
   ogType = 'website',
   noindex = false,
-  headerMode = mode === 'home' ? 'standard' : 'minimal',
+  robotsContent,
+  headerMode = mode === 'home' || mode === 'catalog' ? 'standard' : 'minimal',
   headerTagline = 'High Custom Fine Jewelry Atelier · 48h 3D CAD',
   headerCtaLabel = 'Start Inquiry',
   headerCtaHref = '/contact',
   announcements: passedAnnouncements,
   navItems,
   showMessageUs = true,
-  showMobileTabBar = mode === 'home',
+  showMobileTabBar = mode === 'home' || mode === 'catalog',
   showDailyShipments = mode === 'home',
   showStatementVideo = mode === 'home',
   disableTracking = false,
@@ -98,7 +101,9 @@ const trackingSlug = mode === 'home' ? 'home' : cleanSlug || 'index'
     <title>{fullTitle}</title>
     <meta name="description" content={description} />
     <link rel="canonical" href={canonicalUrl} />
-    {noindex && <meta name="robots" content="noindex, nofollow" />}
+    {(robotsContent || noindex) && (
+      <meta name="robots" content={robotsContent || 'noindex, nofollow'} />
+    )}
 
     {siteVerifications.map((tag) => (
       <meta name={tag.name} content={tag.content} />
@@ -190,6 +195,8 @@ const trackingSlug = mode === 'home' ? 'home' : cleanSlug || 'index'
         hasMobileTabBar={showMobileTabBar}
       />
     )}
+
+    <CartDrawerIsland client:load />
 
     {showStatementVideo && <StatementVideoIsland client:idle />}
     {showDailyShipments && <DailyShipmentsToastIsland client:idle />}

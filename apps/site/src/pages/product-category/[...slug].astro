@@ -1,0 +1,302 @@
+---
+export const prerender = false
+
+import SiteBaseLayout from '../../kit/SiteBaseLayout.astro'
+import { isPreviewHost } from '../../kit/homepage-api'
+import { appendPreservedQueryParams } from '../../kit/custom-taxonomy-map'
+import {
+  buildBreadcrumbJsonLd,
+  capExcludeProductIdsForQuery,
+  computeCatalogCacheControl,
+  fetchCatalogBrowse,
+  fetchCatalogShellData,
+  fetchCategoryIndex,
+  fetchCategoryPageConfig,
+  fetchHighCustomPins,
+  fetchHighCustomStories,
+  fetchShopFacets,
+  isHighCustomRootCategory,
+  parseShopSearchParams,
+  resolveCategoryRoute,
+  selectFirstPublicOgImage,
+} from '../../kit/catalog-api'
+import CatalogBrowseView from '../../sections/catalog/CatalogBrowseView'
+import CategoryPageRenderer from '../../sections/catalog/CategoryPageRenderer'
+import HighCustomHotCatalogView from '../../sections/catalog/HighCustomHotCatalogView'
+
+const CATEGORY_DESCRIPTIONS: Record<string, string> = {
+  'high-custom':
+    'One-of-a-kind bespoke commissions designed from scratch with 2D sketches, 3D CAD mockups, and direct bench previews. Request a custom quote for tailored pricing.',
+  'ready-to-ship':
+    'In-stock diamond-tested pieces crafted and ready for express insured dispatch.',
+}
+
+// Strictly public edge SSR — never read or forward user Cookie headers.
+const runtimeEnv =
+  (Astro.locals as { runtime?: { env?: Record<string, string | undefined> } })?.runtime?.env ?? {}
+const allowedHostsEnv =
+  runtimeEnv.PUBLIC_TRACKING_ALLOWED_HOSTS || import.meta.env.PUBLIC_TRACKING_ALLOWED_HOSTS || ''
+
+const preview =
+  isPreviewHost(Astro.url.hostname, allowedHostsEnv) ||
+  Astro.url.searchParams.get('preview') === '1' ||
+  Astro.url.searchParams.get('__no_track') === '1'
+
+const rawSlug = Astro.params.slug ?? ''
+const slugSegments = rawSlug
+  .split('/')
+  .map((s) => s.trim())
+  .filter(Boolean)
+
+const categoryIndex = await fetchCategoryIndex(runtimeEnv)
+const resolution = resolveCategoryRoute(slugSegments, categoryIndex)
+
+// 1. Canonical 308 permanent redirect for legacy / alias category paths
+if (resolution.kind === 'redirect') {
+  const destination = appendPreservedQueryParams(resolution.destination, Astro.url.searchParams)
+  return Astro.redirect(destination, 308)
+}
+
+// 2. Honest 404 when category does not exist
+if (resolution.kind === 'not_found') {
+  Astro.response.status = 404
+  Astro.response.headers.set('Cache-Control', 'private, no-store, max-age=0')
+  Astro.response.headers.set('X-Robots-Tag', 'noindex, nofollow')
+}
+
+const shell = await fetchCatalogShellData({
+  runtimeEnv,
+  isPreview: preview,
+  categoryIndex,
+})
+
+const matchedNode = resolution.kind === 'match' ? resolution.node : null
+const matchedBreadcrumbs = resolution.kind === 'match' ? resolution.breadcrumbs : []
+
+let livePage = null
+let liveConfig = null
+let effectiveParams = parseShopSearchParams(Astro.url.searchParams)
+let matchedInitialSub = null
+let isHighCustomRoot = false
+let isHighCustomHotView = false
+let initialPins = null
+let result = null
+let facets = null
+let highCustomStories = undefined
+let crumbItems: Array<{ label: string; href?: string }> = []
+let seoTitle = 'Category Not Found'
+let seoDescription = 'The requested 365D4U fine jewelry category could not be found.'
+let ogImage: string | undefined = undefined
+let breadcrumbJsonLd: string | null = null
+
+if (matchedNode) {
+  const browseParams = parseShopSearchParams(Astro.url.searchParams)
+  livePage = await fetchCategoryPageConfig(matchedNode.id, runtimeEnv).catch(() => null)
+  liveConfig = livePage?.config ?? null
+
+  const mainSection = liveConfig?.sections.find((s) => s.type === 'product_collection')
+  const hasExplicitSort = Astro.url.searchParams.has('sort')
+  const hasExplicitLimit = Astro.url.searchParams.has('limit')
+
+  isHighCustomRoot = isHighCustomRootCategory(slugSegments, matchedNode.handle)
+  isHighCustomHotView = !liveConfig && isHighCustomRoot
+
+  const rawSubParam = Astro.url.searchParams.get('sub')?.trim().toLowerCase()
+  matchedInitialSub =
+    isHighCustomHotView && rawSubParam
+      ? matchedNode.children.find((child) => child.handle.toLowerCase() === rawSubParam) ?? null
+      : null
+
+  const queryCategoryId = matchedInitialSub?.id ?? matchedNode.id
+
+  effectiveParams = {
+    ...browseParams,
+    category: queryCategoryId,
+    sort:
+      !hasExplicitSort && liveConfig?.filters.default_sort
+        ? liveConfig.filters.default_sort
+        : browseParams.sort,
+    limit:
+      !hasExplicitLimit && mainSection?.page_size ? mainSection.page_size : browseParams.limit,
+  }
+
+  const shouldLoadHighCustomPins =
+    isHighCustomHotView &&
+    !effectiveParams.q &&
+    !effectiveParams.tag &&
+    !effectiveParams.collection &&
+    !effectiveParams.feed &&
+    effectiveParams.sort === 'menu_order' &&
+    effectiveParams.page === 1
+
+  const facetsPromise = fetchShopFacets({ runtimeEnv, categoryIndex })
+  const storiesPromise = isHighCustomRoot
+    ? fetchHighCustomStories(runtimeEnv)
+    : Promise.resolve(undefined)
+
+  initialPins = shouldLoadHighCustomPins
+    ? await fetchHighCustomPins(matchedInitialSub?.handle ?? null, runtimeEnv)
+    : null
+
+  const usePinnedBrowse = Boolean(
+    initialPins && initialPins.enabled && !initialPins.degraded && initialPins.items.length > 0,
+  )
+  const queryExcludeProductIds = usePinnedBrowse
+    ? capExcludeProductIdsForQuery(initialPins?.pinned_product_ids)
+    : undefined
+
+  const [browseResult, resolvedFacets, resolvedStories] = await Promise.all([
+    fetchCatalogBrowse(
+      usePinnedBrowse
+        ? { ...effectiveParams, excludeProductIds: queryExcludeProductIds }
+        : effectiveParams,
+      { runtimeEnv, categoryIndex },
+    ),
+    facetsPromise,
+    storiesPromise,
+  ])
+
+  result = browseResult
+  facets = resolvedFacets
+  highCustomStories = resolvedStories
+
+  crumbItems = [
+    { label: 'Home', href: '/' },
+    { label: 'Shop', href: '/shop' },
+    ...matchedBreadcrumbs.map((b, idx) => ({
+      label: b.name,
+      href: idx < matchedBreadcrumbs.length - 1 ? b.href : undefined,
+    })),
+  ]
+
+  const rootHandle = matchedNode.pathSegments[0] ?? matchedNode.handle
+  seoTitle = liveConfig?.seo.meta_title?.trim() || matchedNode.name
+  seoDescription =
+    liveConfig?.seo.meta_description?.trim() ||
+    livePage?.category.description?.trim() ||
+    matchedNode.description?.trim() ||
+    CATEGORY_DESCRIPTIONS[matchedNode.handle] ||
+    CATEGORY_DESCRIPTIONS[rootHandle] ||
+    `Shop ${matchedNode.name} custom fine jewelry from 365D4U — VVS moissanite, solid 14K/18K gold, and 1.5-year free warranty.`
+
+  const firstHeroSlide = liveConfig?.sections.find((s) => s.type === 'hero_banner')?.slides[0]
+  ogImage =
+    liveConfig?.seo.og_image_url ||
+    firstHeroSlide?.desktop_image_url ||
+    selectFirstPublicOgImage(result.products)
+
+  breadcrumbJsonLd = buildBreadcrumbJsonLd(crumbItems, matchedNode.href)
+
+  const freshness =
+    effectiveParams.feed === 'flash' ||
+    effectiveParams.feed === 'live' ||
+    shouldLoadHighCustomPins
+      ? 'volatile_30s'
+      : 'products_60s'
+
+  Astro.response.headers.set(
+    'Cache-Control',
+    computeCatalogCacheControl({ isPreview: preview, freshness }),
+  )
+  Astro.response.headers.set('Vary', 'Accept-Encoding')
+  if (preview) {
+    Astro.response.headers.set('X-Robots-Tag', 'noindex, nofollow')
+  }
+}
+---
+
+<SiteBaseLayout
+  mode="catalog"
+  slug={matchedNode ? `category-${matchedNode.handle}` : 'category-404'}
+  canonicalPath={matchedNode ? matchedNode.href : '/shop'}
+  title={seoTitle}
+  description={seoDescription}
+  ogImage={ogImage}
+  headerMode="standard"
+  announcements={shell.announcements}
+  navItems={shell.navItems}
+  showMessageUs={true}
+  showMobileTabBar={true}
+  showDailyShipments={false}
+  showStatementVideo={false}
+  noindex={preview || !matchedNode}
+  disableTracking={preview || !matchedNode}
+  siteVerifications={shell.siteVerifications}
+>
+  {breadcrumbJsonLd && (
+    <script type="application/ld+json" set:html={breadcrumbJsonLd} />
+  )}
+
+  {!matchedNode || !result || !facets ? (
+    <section class="w-full bg-[#FFFFFF] py-20 sm:py-28" data-testid="category-not-found">
+      <div class="mx-auto max-w-[680px] px-4 sm:px-6 text-center space-y-5">
+        <p class="m-0 text-[12px] font-semibold uppercase tracking-[0.16em] text-[#8A6C34]">
+          404 · Category Not Found
+        </p>
+        <h1 class="m-0 text-[30px] sm:text-[40px] font-semibold text-[#0B0B0B]">
+          This collection has moved
+        </h1>
+        <p class="m-0 text-[15px] leading-relaxed text-[#555555]">
+          Explore our bespoke high-custom pieces or browse ready-to-ship fine jewelry.
+        </p>
+        <div class="pt-3 flex flex-wrap items-center justify-center gap-3">
+          <a
+            href="/product-category/high-custom"
+            class="inline-flex items-center justify-center rounded-full bg-[#0B0B0B] px-6 py-3 text-[14px] font-medium text-white no-underline hover:bg-[#222222] transition-colors"
+          >
+            Explore Custom
+          </a>
+          <a
+            href="/shop"
+            class="inline-flex items-center justify-center rounded-full border border-[#0B0B0B] bg-white px-6 py-3 text-[14px] font-medium text-[#0B0B0B] no-underline hover:bg-[#F7F6F3] transition-colors"
+          >
+            Shop All Jewelry
+          </a>
+        </div>
+      </div>
+    </section>
+  ) : liveConfig ? (
+    <CategoryPageRenderer
+      client:load
+      config={liveConfig}
+      basePath={matchedNode.href}
+      categoryName={livePage?.category.name || matchedNode.name}
+      breadcrumbs={crumbItems}
+      params={effectiveParams}
+      result={result}
+      facets={facets}
+      subcategories={matchedNode.children}
+      activeCategoryHandle={matchedNode.handle}
+      categoryId={matchedNode.id}
+      featuredCarousels={livePage?.featured_carousels ?? {}}
+      stories={highCustomStories}
+    />
+  ) : isHighCustomHotView ? (
+    <HighCustomHotCatalogView
+      client:load
+      basePath={matchedNode.href}
+      categoryId={matchedNode.id}
+      breadcrumbs={crumbItems}
+      params={effectiveParams}
+      result={result}
+      facets={facets}
+      subcategories={matchedNode.children}
+      initialSubcategoryHandle={matchedInitialSub?.handle ?? null}
+      stories={highCustomStories ?? []}
+      initialPins={initialPins}
+    />
+  ) : (
+    <CatalogBrowseView
+      client:load
+      basePath={matchedNode.href}
+      title={matchedNode.name}
+      breadcrumbs={crumbItems}
+      params={effectiveParams}
+      result={result}
+      facets={facets}
+      subcategories={matchedNode.children}
+      activeCategoryHandle={matchedNode.handle}
+      categoryId={matchedNode.id}
+    />
+  )}
+</SiteBaseLayout>

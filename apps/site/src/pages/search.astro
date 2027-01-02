@@ -1,0 +1,175 @@
+---
+export const prerender = false
+
+import SiteBaseLayout from '../kit/SiteBaseLayout.astro'
+import { isPreviewHost } from '../kit/homepage-api'
+import {
+  buildBreadcrumbJsonLd,
+  computeCatalogCacheControl,
+  fetchCatalogBrowse,
+  fetchCatalogShellData,
+  fetchCategoryIndex,
+  fetchShopFacets,
+  parseShopSearchParams,
+  selectFirstPublicOgImage,
+} from '../kit/catalog-api'
+import CatalogBrowseView from '../sections/catalog/CatalogBrowseView'
+import CatalogSearchBar from '../sections/catalog/CatalogSearchBar'
+
+const POPULAR_SEARCHES = [
+  'Cuban Chain',
+  'Tennis Chain',
+  'Custom Pendant',
+  'Photo Pendant',
+  'Ring',
+  'Clover Bracelet',
+  'Grillz',
+] as const
+
+// Strictly public edge SSR — never read or forward user Cookie headers.
+const runtimeEnv =
+  (Astro.locals as { runtime?: { env?: Record<string, string | undefined> } })?.runtime?.env ?? {}
+const allowedHostsEnv =
+  runtimeEnv.PUBLIC_TRACKING_ALLOWED_HOSTS || import.meta.env.PUBLIC_TRACKING_ALLOWED_HOSTS || ''
+
+const preview =
+  isPreviewHost(Astro.url.hostname, allowedHostsEnv) ||
+  Astro.url.searchParams.get('preview') === '1' ||
+  Astro.url.searchParams.get('__no_track') === '1'
+
+const params = parseShopSearchParams(Astro.url.searchParams)
+const categoryIndexPromise = fetchCategoryIndex(runtimeEnv)
+const facetsPromise = fetchShopFacets({ runtimeEnv, categoryIndex: categoryIndexPromise })
+const shellPromise = fetchCatalogShellData({
+  runtimeEnv,
+  isPreview: preview,
+  categoryIndex: categoryIndexPromise,
+})
+
+const hasQuery = Boolean(params.q)
+const browsePromise = hasQuery
+  ? categoryIndexPromise.then((categoryIndex) =>
+      fetchCatalogBrowse(params, { runtimeEnv, categoryIndex }),
+    )
+  : Promise.resolve(null)
+
+const [facets, shell, result] = await Promise.all([facetsPromise, shellPromise, browsePromise])
+
+const seoTitle = params.q ? `Search: ${params.q}` : 'Search Catalog'
+const seoDescription =
+  'Search 365D4U custom fine jewelry, iced chains, pendants, bracelets, rings, and ready-to-ship drops.'
+const ogImage = result ? selectFirstPublicOgImage(result.products) : undefined
+const breadcrumbs = [{ label: 'Home', href: '/' }, { label: 'Search' }]
+const breadcrumbJsonLd = buildBreadcrumbJsonLd(breadcrumbs, '/search')
+
+const resolvedCategoryId = result?.resolvedCategory?.id.startsWith('pcat_')
+  ? result.resolvedCategory.id
+  : params.category?.startsWith('pcat_')
+    ? params.category
+    : null
+
+Astro.response.headers.set(
+  'Cache-Control',
+  computeCatalogCacheControl({
+    isPreview: preview,
+    freshness: hasQuery ? 'products_60s' : 'taxonomy_300s',
+  }),
+)
+Astro.response.headers.set('Vary', 'Accept-Encoding')
+if (preview) {
+  Astro.response.headers.set('X-Robots-Tag', 'noindex, nofollow')
+}
+---
+
+<SiteBaseLayout
+  mode="catalog"
+  slug="search"
+  canonicalPath="/search"
+  title={seoTitle}
+  description={seoDescription}
+  ogImage={ogImage}
+  headerMode="standard"
+  announcements={shell.announcements}
+  navItems={shell.navItems}
+  showMessageUs={true}
+  showMobileTabBar={true}
+  showDailyShipments={false}
+  showStatementVideo={false}
+  noindex={true}
+  robotsContent={preview ? 'noindex, nofollow' : 'noindex, follow'}
+  disableTracking={preview}
+  siteVerifications={shell.siteVerifications}
+>
+  {breadcrumbJsonLd && (
+    <script type="application/ld+json" set:html={breadcrumbJsonLd} />
+  )}
+
+  {!hasQuery || !result ? (
+    <div class="w-full bg-white text-[#111111]" data-testid="search-landing-view">
+      <div class="mx-auto max-w-[1340px] px-4 sm:px-5 pt-3 pb-20 sm:pt-5 sm:pb-24">
+        <header class="mb-4 sm:mb-5">
+          <h1 class="m-0 text-[24px] sm:text-[32px] font-semibold tracking-[-0.02em] leading-[1.15] text-[#0B0B0B]">
+            Search 365D4U Jewelry
+          </h1>
+        </header>
+
+        <CatalogSearchBar client:load initialQuery="" />
+
+        <div class="mt-10 grid grid-cols-1 md:grid-cols-2 gap-8 border-t border-[#e5e5e5] pt-8">
+          <section class="space-y-3">
+            <h2 class="m-0 text-[12px] font-semibold uppercase tracking-[0.14em] text-[#737373]">
+              Popular Searches
+            </h2>
+            <div class="flex flex-wrap gap-2">
+              {POPULAR_SEARCHES.map((term) => (
+                <a
+                  href={`/search?q=${encodeURIComponent(term)}`}
+                  class="rounded-full border border-[#e5e5e5] bg-[#f8f9fa] px-4 py-2 text-[13px] font-medium text-[#111111] no-underline hover:border-[#0B0B0B] hover:bg-white transition-colors"
+                >
+                  {term}
+                </a>
+              ))}
+            </div>
+          </section>
+
+          <section class="space-y-3">
+            <h2 class="m-0 text-[12px] font-semibold uppercase tracking-[0.14em] text-[#737373]">
+              Explore Curated Tags &amp; Collections
+            </h2>
+            <div class="flex flex-wrap gap-2">
+              {facets.hotTags.slice(0, 6).map((tag) => (
+                <a
+                  href={tag.href}
+                  class="rounded-full border border-[#e5e5e5] bg-white px-4 py-2 text-[13px] font-medium text-[#333333] no-underline hover:border-[#0B0B0B] hover:text-[#111111] transition-colors"
+                >
+                  {tag.name}
+                </a>
+              ))}
+              {facets.collections.slice(0, 6).map((col) => (
+                <a
+                  href={col.href}
+                  class="rounded-full border border-[#e5e5e5] bg-white px-4 py-2 text-[13px] font-medium text-[#333333] no-underline hover:border-[#0B0B0B] hover:text-[#111111] transition-colors"
+                >
+                  {col.name}
+                </a>
+              ))}
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+  ) : (
+    <CatalogBrowseView
+      client:load
+      basePath="/search"
+      title={`Results for “${params.q}”`}
+      breadcrumbs={breadcrumbs}
+      params={params}
+      result={result}
+      facets={facets}
+      activeCategoryHandle={result.resolvedCategory?.handle ?? null}
+      categoryId={resolvedCategoryId}
+      showSearchBar={true}
+    />
+  )}
+</SiteBaseLayout>
