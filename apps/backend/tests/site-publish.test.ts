@@ -34,8 +34,11 @@ function archive(entries: [string, string | Buffer, string?][]) {
   return gzipSync(Buffer.concat([...blocks, Buffer.alloc(1024)]))
 }
 const page = 'src/content/pages/first.json'
+const routes = ['src/pages/shop.astro', 'src/pages/search.astro', 'src/pages/product/[handle].astro',
+  'src/pages/product-category/[...slug].astro']
 const fixed: [string,string][] = [
-  ['site-manifest.json', JSON.stringify({ ...sitePolicy, guardrail_version: '1.0.0', site_id: 'd4u-site', worker_name: 'd4u-site' })],
+  ['site-manifest.json', JSON.stringify({ ...sitePolicy, guardrail_version: '1.1.0', site_id: 'd4u-site', worker_name: 'd4u-site' })],
+  ...routes.map((file): [string, string] => [file, '<SiteBaseLayout />']),
   ['scripts/site-guardrails.mjs', '// trusted'], ['src/pages/index.astro', '<SiteBaseLayout />'],
 ]
 const base = archive([...fixed, [page, '{"title":"a"}']])
@@ -212,10 +215,11 @@ test('private R2 signing fails closed and binds size, checksum, content type and
   assert.deepEqual(await storage.read(key, next.length, sha256(next)), next)
 })
 
-test('M3 policy accepts all six UI areas and locks the trusted sources, routes and fonts', () => {
+test('Phase 2 accepts all eight UI areas and locks the trusted sources, routes and fonts', () => {
   const changes = (file: string, data = 'ok') => checkGuardrails(new Map(), new Map([[file, Buffer.from(data)]]),
     sitePolicy.editable_paths, sitePolicy.protected_paths).violations
   for (const file of ['src/pages/index.astro', 'src/blocks/hero/Block.tsx', 'src/sections/home/Hero.tsx',
+    'src/sections/catalog/Grid.astro', 'src/sections/pdp/Gallery.tsx',
     'src/styles/custom.css', 'public/_site/images/hero.svg', page]) assert.deepEqual(changes(file, '{}'), [])
   for (const file of [...sitePolicy.protected_paths.map(p => p.replace('**', 'file.ts')), 'src/content/pages/sub/nested.json',
     'src/blocks/node_modules/hidden.js', 'wrangler.toml', 'astro.config.ts'])
@@ -360,6 +364,18 @@ async function temporaryPg(t: TestContext) {
   await assertMigrationsCurrent(pool, migrations)
   assert.deepEqual(await runMigrations(pool, migrations), [])
   await pool.query(readFileSync(join(migrations.dir, filename), 'utf8'))
+  const phase2 = readFileSync(join(migrations.dir, '20270102112500_site_phase2_guardrails.sql'), 'utf8')
+  const policy = async () => (await pool.query(`SELECT guardrail_version, editable_paths_json, protected_paths_json
+    FROM public.d4u_site_state WHERE site_key = 'default'`)).rows[0]
+  const expected = { guardrail_version: '1.1.0', editable_paths_json: sitePolicy.editable_paths,
+    protected_paths_json: sitePolicy.protected_paths }
+  assert.deepEqual(await policy(), expected)
+  await pool.query(`UPDATE public.d4u_site_state SET guardrail_version='1.0.0',
+    editable_paths_json='[]', protected_paths_json='[]' WHERE site_key='default'`)
+  for (let i = 0; i < 2; i++) {
+    await pool.query(phase2)
+    assert.deepEqual(await policy(), expected)
+  }
   const worker = await import('graphile-worker')
   await worker.runMigrations({ pgPool: pool })
   return pool
@@ -431,12 +447,12 @@ test('PG17 + Graphile + Fastify: idempotent upload, build, approval race, failed
     assert.deepEqual(job.payload, { preview_id: first.preview_id })
     const publish = (preview_id: string) => ({ preview_id, release_note: 'Ship', base_version: 0 })
     assert.equal((await call('publish', publish(first.preview_id), 400)).code, 'SITE_PREVIEW_NOT_READY')
-    const storage = () => ({
-      read: async (key: string) => key === baselineKey ? base : next,
-      snapshot: async (_key: string, body: Buffer) => { assert.deepEqual(body, next) },
+    const storage = (candidate = next) => ({
+      read: async (key: string) => key === baselineKey ? base : candidate,
+      snapshot: async (_key: string, body: Buffer) => { assert.deepEqual(body, candidate) },
     })
-    const build = async (preview_id: string) => buildSitePreview(pool, { preview_id }, {
-      storage, build: async (_files, _template, _violations, onBuild) => {
+    const build = async (preview_id: string, candidate = next) => buildSitePreview(pool, { preview_id }, {
+      storage: () => storage(candidate), build: async (_files, _template, _violations, onBuild) => {
         await onBuild?.()
         return { assets: new Map(), modules: new Map(), tail: 'ok' }
       },
@@ -448,6 +464,17 @@ test('PG17 + Graphile + Fastify: idempotent upload, build, approval race, failed
     assert.equal(detail.stage, 'cf_deploy')
     assert.equal(detail.actor_mode, 'ai_assisted')
     assert.equal(detail.diff_summary.modified_count, 1)
+    const edited = unpackArchive(base)
+    for (const route of routes) edited.set(route, Buffer.from('<main>Changed</main>'))
+    const candidate = archive([...edited])
+    const digest = sha256(candidate)
+    const ticket = await call(issue, { ...upload, sha256: digest, size_bytes: candidate.length })
+    const blocked = await call('previews', { ...request, upload_id: ticket.upload_id, sha256: digest })
+    await build(blocked.preview_id, candidate)
+    const denial = await call('publish', publish(blocked.preview_id), 422)
+    assert.equal(denial.code, 'SITE_GUARDRAIL_FAILED')
+    assert.deepEqual(denial.details.violations.map(({ file, rule_code }: site.SiteGuardrailViolation) => [file, rule_code]),
+      routes.map(file => [file, 'PROTECTED_PATH_MODIFIED']))
     await pool.query("UPDATE d4u_site_preview SET expires_at=now()-interval '1 minute'")
     assert.equal((await call('publish', publish(first.preview_id), 410)).code, 'SITE_PREVIEW_EXPIRED')
     await pool.query("UPDATE d4u_site_preview SET expires_at=now()+interval '1 hour'")

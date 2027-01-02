@@ -75,23 +75,26 @@ export function unpackArchive(input: Buffer): Files {
   invalid('Missing tar trailer')
 }
 
-// A database override can narrow the trusted M3 policy, never expand it.
+export const SITE_GUARDRAIL_VERSION = '1.1.0'
+
+// A database override can narrow the trusted policy, never expand it.
 export const sitePolicy = {
-  editable_paths: ['src/pages/index.astro', 'src/sections/home/**', 'src/content/pages/*.json', 'src/blocks/**',
-    'src/styles/custom.css', 'public/_site/images/**'],
+  editable_paths: ['src/pages/index.astro', 'src/sections/home/**', 'src/sections/catalog/**', 'src/sections/pdp/**',
+    'src/blocks/**', 'src/content/pages/*.json', 'src/styles/custom.css', 'public/_site/images/**'],
   protected_paths: ['src/kit/**', 'src/styles/tokens.css', 'src/pages/lp/**', 'src/pages/404.astro',
     'public/_site/fonts/**', 'astro.config.mjs', 'wrangler.jsonc', 'package.json', 'package-lock.json',
-    'tsconfig.json', 'site-manifest.json', 'scripts/site-guardrails.mjs'],
+    'tsconfig.json', 'site-manifest.json', 'scripts/site-guardrails.mjs',
+    'src/pages/shop.astro', 'src/pages/search.astro', 'src/pages/product-category/**', 'src/pages/product/**'],
   forbidden_routes: ['/checkout', '/pay', '/payit', '/cart', '/account', '/track', '/sms-consent'],
 }
 
 export function siteManifest(files: Files) {
   const manifest = JSON.parse(files.get('site-manifest.json')?.toString() ?? '{}')
   if (manifest.site_id !== 'd4u-site' || manifest.worker_name !== 'd4u-site' ||
-      typeof manifest.guardrail_version !== 'string' || !manifest.guardrail_version.trim() ||
+      manifest.guardrail_version !== SITE_GUARDRAIL_VERSION ||
       Object.entries(sitePolicy).some(([k,v]) => JSON.stringify(manifest[k]) !== JSON.stringify(v)))
     throw new Error('Unsupported site manifest')
-  return { ...sitePolicy, guardrail_version: String(manifest.guardrail_version) }
+  return { ...sitePolicy, guardrail_version: SITE_GUARDRAIL_VERSION }
 }
 
 const protectedPaths = [...sitePolicy.protected_paths, 'src/styles/tokens*', 'astro.config.*', 'wrangler.*',
