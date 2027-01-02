@@ -15,6 +15,25 @@ function identifier(value: string) {
   return value
 }
 
+// Only public storefront settings belong in the version. Never forward the build or server environment.
+function storefrontBindings(env: NodeJS.ProcessEnv) {
+  const backend = URL.parse(env.CF_SITE_MEDUSA_BACKEND_URL?.trim() ?? '')
+  const key = env.CF_SITE_MEDUSA_PUBLISHABLE_KEY?.trim()
+  const hosts = env.CF_SITE_TRACKING_ALLOWED_HOSTS?.trim()
+  if (!backend || backend.protocol !== 'https:' || backend.href !== backend.origin + '/')
+    throw new SiteUnavailable('CF_SITE_MEDUSA_BACKEND_URL must be a public HTTPS origin')
+  if (!key || !/^pk_[\w-]+$/.test(key))
+    throw new SiteUnavailable('CF_SITE_MEDUSA_PUBLISHABLE_KEY must be a public storefront key')
+  if (hosts && hosts.split(',').some(host => !/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(host.trim())))
+    throw new SiteUnavailable('CF_SITE_TRACKING_ALLOWED_HOSTS must be a comma-separated list of hostnames')
+  return [
+    { name: 'ASSETS', type: 'assets' },
+    { name: 'MEDUSA_BACKEND_URL', type: 'plain_text', text: backend.origin },
+    { name: 'MEDUSA_PUBLISHABLE_KEY', type: 'plain_text', text: key },
+    ...(hosts ? [{ name: 'PUBLIC_TRACKING_ALLOWED_HOSTS', type: 'plain_text', text: hosts }] : []),
+  ]
+}
+
 export function cloudflareVersions(env = process.env, request = fetch) {
   const { CF_ACCOUNT_ID: account, CF_SITE_API_TOKEN: token, CF_SITE_WORKER_NAME: worker } = env
   if (!account || !token?.trim() || worker !== 'd4u-site' || !/^[\w-]+$/.test(account))
@@ -58,6 +77,7 @@ export function cloudflareVersions(env = process.env, request = fetch) {
       return identifier(deployment.id)
     },
     async uploadPreviewVersion(files: Files, modules: Files) {
+      const bindings = storefrontBindings(env)
       if (!modules.has('index.js')) throw new SiteUnavailable('Missing SSR Worker module')
       if (!files.size) throw new SiteUnavailable('Empty Astro output')
       const assets = new Map<string, { data: Buffer, type: string }>()
@@ -81,14 +101,16 @@ export function cloudflareVersions(env = process.env, request = fetch) {
           if (!asset) throw failure()
           bucket.append(hash, new Blob([asset.data.toString('base64')], { type: asset.type }), hash)
         }
-        completion = (await api<{jwt?: string}>('/assets/upload?base64=true', bucket, jwt)).jwt
+        const res = await api<{jwt?: string}>('/assets/upload?base64=true', bucket, jwt)
+        completion = res.jwt ?? completion
       }
       if (!completion) throw failure()
       const form = new FormData()
-      form.append('metadata', JSON.stringify({
+      const metadata = {
         main_module: 'index.js', compatibility_date: '2026-01-01', compatibility_flags: ['nodejs_compat'],
-        bindings: [{ name: 'ASSETS', type: 'assets' }], assets: { jwt: completion },
-      }))
+        bindings, keep_bindings: ['secret_text'], assets: { jwt: completion },
+      }
+      form.append('metadata', new Blob([JSON.stringify(metadata)], { type: 'application/json' }), 'metadata.json')
       for (const [path, bytes] of modules) {
         if (!/^[\w@./-]+\.(?:m?js|wasm)$/.test(path) || path.split('/').some(p => !p || p.startsWith('.')))
           throw new SiteUnavailable('Unsupported Worker module')

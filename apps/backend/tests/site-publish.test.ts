@@ -85,10 +85,35 @@ test('guardrails compare protected bytes, paths, links and anchor multiplicity, 
   ] })
 })
 
+const cfEnv = {
+  CF_ACCOUNT_ID: 'acct', CF_SITE_API_TOKEN: 'secret', CF_SITE_WORKER_NAME: 'd4u-site',
+  CF_SITE_MEDUSA_BACKEND_URL: 'https://store.example.test', CF_SITE_MEDUSA_PUBLISHABLE_KEY: 'pk_storefront',
+}
+
+test('Cloudflare rejects missing or unsafe storefront settings before contacting the API', async () => {
+  let requests = 0
+  for (const overrides of [
+    { CF_SITE_MEDUSA_BACKEND_URL: undefined }, { CF_SITE_MEDUSA_BACKEND_URL: '  ' },
+    { CF_SITE_MEDUSA_PUBLISHABLE_KEY: undefined }, { CF_SITE_MEDUSA_PUBLISHABLE_KEY: '  ' },
+    { CF_SITE_MEDUSA_BACKEND_URL: 'https://admin:password@store.example.test' },
+    { CF_SITE_MEDUSA_BACKEND_URL: 'https://store.example.test/?token=private' },
+    { CF_SITE_MEDUSA_PUBLISHABLE_KEY: 'sk_admin' },
+    { CF_SITE_TRACKING_ALLOWED_HOSTS: 'https://www.example.test/?token=private' },
+  ]) {
+    const client = cloudflareVersions({ ...cfEnv, ...overrides,
+      MEDUSA_BACKEND_URL: 'https://internal.example.test', MEDUSA_PUBLISHABLE_KEY: 'pk_unrelated',
+    }, async () => { requests++; throw new Error('Unexpected network request') })
+    await assert.rejects(client.uploadPreviewVersion(new Map([['index.html', Buffer.from('page')]]),
+      new Map([['index.js', Buffer.from('export default {}')]])), SiteUnavailable)
+  }
+  assert.equal(requests, 0)
+})
+
 test('Cloudflare uses scoped bucket tokens, completion JWT, version URL and a separate 100% deployment', async () => {
   assert.throws(() => cloudflareVersions({}), SiteUnavailable)
   const calls: string[] = []
-  const client = cloudflareVersions({ CF_ACCOUNT_ID: 'acct', CF_SITE_API_TOKEN: 'secret', CF_SITE_WORKER_NAME: 'd4u-site' },
+  const client = cloudflareVersions({ ...cfEnv, CF_SITE_TRACKING_ALLOWED_HOSTS: 'www.example.test,example.test',
+    MEDUSA_ADMIN_API_KEY: 'sk_private', CF_SITE_PRIVATE_TOKEN: 'never-forward' },
     async (url, init) => {
       const path = new URL(String(url)).pathname.split('/workers/')[1]
       calls.push(path)
@@ -98,24 +123,37 @@ test('Cloudflare uses scoped bucket tokens, completion JWT, version URL and a se
         assert.equal(new Headers(init!.headers).get('authorization'), 'Bearer upload')
         assert.ok(body instanceof FormData)
         const part = [...body.values()][0] as Blob
-        assert.equal(await part.text(), Buffer.from('page').toString('base64'))
+        const first = calls.filter(call => call === path).length === 1
+        assert.equal(await part.text(), Buffer.from(first ? 'page' : 'other').toString('base64'))
         assert.match(part.type, /text\/html/)
-        return ok({ jwt: 'complete' })
+        return ok(first ? { jwt: 'complete' } : {})
       }
       assert.equal(new Headers(init!.headers).get('authorization'), 'Bearer secret')
       if (path === 'subdomain') return ok({ subdomain: 'example' })
       if (path === 'scripts/d4u-site/assets-upload-session') {
-        const { hash, size } = JSON.parse(String(body)).manifest['/lp/index.html']
+        const { manifest } = JSON.parse(String(body))
+        const { hash, size } = manifest['/lp/index.html']
         assert.equal(size, 4)
         assert.match(hash, /^[a-f0-9]{32}$/)
-        return ok({ jwt: 'upload', buckets: [[hash]] })
+        return ok({ jwt: 'upload', buckets: [[hash], [manifest['/404.html'].hash]] })
       }
       if (path === 'scripts/d4u-site/versions') {
         assert.ok(body instanceof FormData)
-        const meta = JSON.parse(String(body.get('metadata')))
+        const part = body.get('metadata')
+        assert.ok(part instanceof File)
+        assert.equal(part.name, 'metadata.json')
+        assert.equal(part.type, 'application/json')
+        const meta = JSON.parse(await part.text())
         assert.equal(meta.assets.jwt, 'complete')
         assert.equal(meta.main_module, 'index.js')
-        assert.deepEqual(meta.bindings, [{ type: 'assets', name: 'ASSETS' }])
+        assert.deepEqual(meta.bindings, [
+          { type: 'assets', name: 'ASSETS' },
+          { type: 'plain_text', name: 'MEDUSA_BACKEND_URL', text: 'https://store.example.test' },
+          { type: 'plain_text', name: 'MEDUSA_PUBLISHABLE_KEY', text: 'pk_storefront' },
+          { type: 'plain_text', name: 'PUBLIC_TRACKING_ALLOWED_HOSTS', text: 'www.example.test,example.test' },
+        ])
+        assert.deepEqual(meta.keep_bindings, ['secret_text'])
+        assert.doesNotMatch(JSON.stringify(meta), /sk_private|never-forward/)
         assert.deepEqual(meta.compatibility_flags, ['nodejs_compat'])
         assert.equal((body.get('index.js') as Blob).type, 'application/javascript+module')
         assert.equal(await (body.get('chunks/part.mjs') as Blob).text(), 'export default {}')
@@ -127,11 +165,13 @@ test('Cloudflare uses scoped bucket tokens, completion JWT, version URL and a se
       assert.deepEqual(JSON.parse(String(body)), { annotations: { 'workers/message': 'intent' }, strategy: 'percentage', versions: [{ version_id: 'a1234567-1234', percentage: 100 }] })
       return ok({ id: 'deploy1' })
     })
-  const preview = await client.uploadPreviewVersion(new Map([['lp/index.html', Buffer.from('page')]]), new Map([
+  const preview = await client.uploadPreviewVersion(new Map([
+    ['lp/index.html', Buffer.from('page')], ['404.html', Buffer.from('other')],
+  ]), new Map([
     ['index.js', Buffer.from('import "./chunks/part.mjs"')], ['chunks/part.mjs', Buffer.from('export default {}')],
   ]))
   assert.equal(preview.preview_url, 'https://a1234567-d4u-site.example.workers.dev/?__no_track=1')
-  assert.equal(calls.length, 4)
+  assert.equal(calls.length, 5)
   assert.equal(await client.deployVersion(preview.cf_version_id, 'intent'), 'deploy1')
   assert.deepEqual(await client.currentDeployment(), { id: 'deploy1', version: preview.cf_version_id, marker: 'intent' })
 })
@@ -194,7 +234,7 @@ test('M3 real isolated SSR build and merged template reports', { skip: !hasTempl
   assert.ok(assets.has('404.html') && assets.has('lp/index.html'))
   assert.ok(![...assets.keys()].some(name => name.startsWith('_worker.js') || name === '_routes.json'))
   const calls: string[] = []
-  const cf = cloudflareVersions({ CF_ACCOUNT_ID: 'acct', CF_SITE_API_TOKEN: 'secret', CF_SITE_WORKER_NAME: 'd4u-site' },
+  const cf = cloudflareVersions(cfEnv,
     async (url, init) => {
       calls.push(String(url))
       const ok = (result: object) => Response.json({ success: true, result })
@@ -205,6 +245,9 @@ test('M3 real isolated SSR build and merged template reports', { skip: !hasTempl
       }
       assert.ok(String(url).endsWith('/versions'))
       const form = init!.body as FormData
+      const metadata = JSON.parse(await (form.get('metadata') as Blob).text())
+      assert.deepEqual(metadata.bindings.map((binding: { name: string }) => binding.name),
+        ['ASSETS', 'MEDUSA_BACKEND_URL', 'MEDUSA_PUBLISHABLE_KEY'])
       for (const path of modules.keys()) assert.ok(form.has(path), path)
       return ok({ id: '12345678-abcd' })
     })
