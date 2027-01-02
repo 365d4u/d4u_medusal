@@ -183,3 +183,35 @@ test('CLI tracking rule commands and route templates are audited without raw pay
   }
   assert(!JSON.stringify(rows).includes(sensitive))
 })
+
+test('site audit accepts only exact site commands and redacts preview and approval IDs', t => {
+  const rows: StaffAuditLog[] = []
+  t.mock.method(auditQueue, 'add', (row: StaffAuditLog) => rows.push(row))
+  const base = '/admin/catalog-cli/site/'
+  for (const [cmd, method, route] of [
+    ['site.pull', 'GET', 'snapshot'],
+    ['site.status', 'GET', 'status'],
+    ['site.preview', 'POST', 'previews/upload-url'],
+    ['site.preview', 'POST', 'previews'],
+    ['site.preview', 'GET', 'previews/:id'],
+    ['site.publish', 'POST', 'publish'],
+    ['site.approve', 'GET', 'approvals/:id'],
+    ['site.approve', 'POST', 'approvals/:id/decision'],
+    ['site.releases', 'GET', 'releases'],
+    ['site.rollback', 'POST', 'rollback'],
+  ]) {
+    request(base + route.replace(':id', sensitive), method, 200, '0.17.0', cmd)
+    const row = rows.at(-1)!
+    assert.equal(row.cli_command, cmd)
+    assert.equal(row.route_template, base + route)
+    assert.equal(row.resource_type, 'site')
+    assert.equal(row.source_channel, 'cli')
+  }
+  for (const cmd of ['site.publish ' + sensitive, 'siteXpublish', 'site publish', 'site.delete', 'catalog list']) {
+    request(base + 'publish', 'POST', 403, '0.17.0', cmd)
+    assert.equal(rows.at(-1)?.cli_command, null)
+  }
+  request('/admin/catalog-cli/products/list', 'GET', 200, '0.17.0', 'site.pull')
+  assert.equal(rows.at(-1)?.cli_command, null)
+  assert(!JSON.stringify(rows).includes(sensitive))
+})
