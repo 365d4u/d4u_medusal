@@ -2,14 +2,15 @@
   "schema_version": 1,
   "site_id": "d4u-site",
   "worker_name": "d4u-site",
-  "guardrail_version": "1.0.0",
+  "guardrail_version": "1.1.0",
   "assets_prefix": "/_site/",
   "editable_paths": [
     "src/pages/index.astro",
     "src/sections/home/**",
     "src/sections/catalog/**",
-    "src/content/pages/*.json",
+    "src/sections/pdp/**",
     "src/blocks/**",
+    "src/content/pages/*.json",
     "src/styles/custom.css",
     "public/_site/images/**"
   ],
@@ -17,9 +18,6 @@
     "src/kit/**",
     "src/styles/tokens.css",
     "src/pages/lp/**",
-    "src/pages/shop.astro",
-    "src/pages/search.astro",
-    "src/pages/product-category/**",
     "src/pages/404.astro",
     "public/_site/fonts/**",
     "astro.config.mjs",
@@ -28,7 +26,11 @@
     "package-lock.json",
     "tsconfig.json",
     "site-manifest.json",
-    "scripts/site-guardrails.mjs"
+    "scripts/site-guardrails.mjs",
+    "src/pages/shop.astro",
+    "src/pages/search.astro",
+    "src/pages/product-category/**",
+    "src/pages/product/**"
   ],
   "forbidden_routes": [
     "/checkout",

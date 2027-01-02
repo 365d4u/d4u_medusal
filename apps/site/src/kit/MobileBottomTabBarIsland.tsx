@@ -18,6 +18,8 @@ import {
   FLOATING_CONTACT_OPEN_EVENT,
   notifyContactMenuOpened,
   subscribeContactMenuOpened,
+  type FloatingContactOpenDetail,
+  type FloatingContactProductContext,
 } from './floating-contact-bus'
 import { isAppleIMessageDevice } from './imessage-device'
 import {
@@ -54,6 +56,8 @@ export default function MobileBottomTabBarIsland({
     () => true,
   )
   const [menuOpen, setMenuOpen] = useState(false)
+  const [productContext, setProductContext] =
+    useState<FloatingContactProductContext | null>(null)
   const [isMobileViewport, setIsMobileViewport] = useState(false)
   const buttonRef = useRef<HTMLButtonElement | null>(null)
   const handledUrlTriggerKeyRef = useRef<string | null>(null)
@@ -88,6 +92,11 @@ export default function MobileBottomTabBarIsland({
     }
     const onExternalOpen = (event: Event) => {
       event.preventDefault()
+      const detail =
+        event instanceof CustomEvent
+          ? (event.detail as FloatingContactOpenDetail | undefined)
+          : undefined
+      setProductContext(detail?.productContext ?? null)
       notifyContactMenuOpened('mobile_bottom_tabbar')
       setMenuOpen(true)
     }
@@ -214,6 +223,7 @@ export default function MobileBottomTabBarIsland({
                   channels={channels}
                   chatAccess={session.chatAccess}
                   titleId={titleId}
+                  productContext={productContext}
                   onSelectChannel={() => closeMenu(false)}
                 />
               </div>

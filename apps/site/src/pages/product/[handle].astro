@@ -1,0 +1,255 @@
+---
+export const prerender = false
+
+import SiteBaseLayout from '../../kit/SiteBaseLayout.astro'
+import { isPreviewHost } from '../../kit/homepage-api'
+import { appendPreservedQueryParams } from '../../kit/custom-taxonomy-map'
+import {
+  buildBreadcrumbJsonLd,
+  fetchCatalogShellData,
+} from '../../kit/catalog-api'
+import {
+  buildProductJsonLdString,
+  computePdpCacheControl,
+  createEmptyGlobalPolicies,
+  fetchGlobalPolicies,
+  fetchProductDetailByHandle,
+  fetchProductDiscussion,
+  fetchStoreReviews,
+} from '../../kit/pdp-api'
+import type { ProductDiscussionPage, PublicReviewsPage } from '../../kit/pdp-shared'
+import CustomProductDetailView from '../../sections/pdp/CustomProductDetailView'
+import StandardProductDetailView from '../../sections/pdp/StandardProductDetailView'
+
+// Strictly public edge SSR — never read or forward incoming user Cookie headers.
+const runtimeEnv =
+  (Astro.locals as { runtime?: { env?: Record<string, string | undefined> } })?.runtime?.env ?? {}
+const allowedHostsEnv =
+  runtimeEnv.PUBLIC_TRACKING_ALLOWED_HOSTS || import.meta.env.PUBLIC_TRACKING_ALLOWED_HOSTS || ''
+
+const preview =
+  isPreviewHost(Astro.url.hostname, allowedHostsEnv) ||
+  Astro.url.searchParams.get('preview') === '1' ||
+  Astro.url.searchParams.get('__no_track') === '1'
+
+const rawHandle = Astro.params.handle ?? ''
+
+const [resolution, shell] = await Promise.all([
+  fetchProductDetailByHandle(rawHandle, runtimeEnv),
+  fetchCatalogShellData({ runtimeEnv, isPreview: preview }),
+])
+
+// 1. Legacy handle alias -> permanent 308 redirect preserving campaign query params
+if (resolution.kind === 'redirect') {
+  const destination = appendPreservedQueryParams(resolution.destination, Astro.url.searchParams)
+  return Astro.redirect(destination, 308)
+}
+
+// 2. Nonexistent product -> honest 404
+if (resolution.kind === 'not_found') {
+  Astro.response.status = 404
+  Astro.response.headers.set('Cache-Control', 'private, no-store, max-age=0')
+  Astro.response.headers.set('X-Robots-Tag', 'noindex, nofollow')
+}
+
+// 3. Upstream temporary availability issue -> graceful 503 with retry CTA
+if (resolution.kind === 'error') {
+  Astro.response.status = resolution.status >= 400 ? resolution.status : 503
+  Astro.response.headers.set('Cache-Control', 'private, no-store, max-age=0')
+  if (preview) {
+    Astro.response.headers.set('X-Robots-Tag', 'noindex, nofollow')
+  }
+}
+
+const product = resolution.kind === 'match' ? resolution.product : null
+
+let policies = createEmptyGlobalPolicies()
+let reviewsPage: PublicReviewsPage = { reviews: [], total: 0, currentPage: 1, maxPages: 0 }
+let discussionPage: ProductDiscussionPage = { threads: [], total: 0, currentPage: 1, maxPages: 0 }
+
+if (product) {
+  const rawDiscPage = Astro.url.searchParams.get('discussion_page')?.trim()
+  const discPageNum =
+    rawDiscPage && /^\d+$/.test(rawDiscPage) ? Math.max(1, Number.parseInt(rawDiscPage, 10)) : 1
+
+  const [loadedPolicies, loadedReviews, loadedDiscussion] = await Promise.all([
+    fetchGlobalPolicies(runtimeEnv).catch(() => createEmptyGlobalPolicies()),
+    fetchStoreReviews(runtimeEnv, { page: 1, perPage: 18 }).catch(() => ({
+      reviews: [],
+      total: 0,
+      currentPage: 1,
+      maxPages: 0,
+    })),
+    fetchProductDiscussion(runtimeEnv, {
+      productId: product.id,
+      page: discPageNum,
+      perPage: 10,
+    }).catch(() => ({
+      threads: [],
+      total: 0,
+      currentPage: discPageNum,
+      maxPages: 0,
+    })),
+  ])
+
+  policies = loadedPolicies
+  reviewsPage = loadedReviews
+  discussionPage = loadedDiscussion
+
+  Astro.response.headers.set(
+    'Cache-Control',
+    computePdpCacheControl({ isPreview: preview, isFlashSale: product.isFlashSale }),
+  )
+  Astro.response.headers.set('Vary', 'Accept-Encoding')
+  if (preview) {
+    Astro.response.headers.set('X-Robots-Tag', 'noindex, nofollow')
+  }
+}
+
+const isCustomQuotePdp = Boolean(
+  product && (product.isCustomQuote || product.customPricing?.pricing_mode === 'custom_quote'),
+)
+
+const canonicalPath = product
+  ? `/product/${encodeURIComponent(product.handle)}`
+  : '/shop'
+
+const seoTitle = product
+  ? product.title
+  : resolution.kind === 'error'
+    ? 'Temporarily Unavailable'
+    : 'Product Not Found'
+
+const seoDescription = product
+  ? product.subtitle?.trim() ||
+    (isCustomQuotePdp
+      ? `${product.title} — bespoke custom fine jewelry crafted to order by 365D4U with 48h 3D CAD approval and 1.5-year free warranty.`
+      : `${product.title} — shop fine jewelry from 365D4U backed by our 1.5-year free warranty and insured express delivery.`)
+  : 'Explore custom fine jewelry, VVS moissanite chains, pendants, and ready-to-ship favorites from 365D4U.'
+
+const ogImage = product
+  ? product.media.find((m) => m.type === 'image' && m.url.startsWith('https://'))?.url
+  : undefined
+
+const primaryCategory = product?.categories[0] ?? null
+const breadcrumbs = product
+  ? [
+      { label: 'Home', href: '/' },
+      { label: 'Shop', href: '/shop' },
+      ...(primaryCategory
+        ? [
+            {
+              label: primaryCategory.name,
+              href: `/product-category/${encodeURIComponent(primaryCategory.handle)}`,
+            },
+          ]
+        : []),
+      { label: product.title },
+    ]
+  : []
+
+const productJsonLd = product ? buildProductJsonLdString(product) : null
+const breadcrumbJsonLd = product ? buildBreadcrumbJsonLd(breadcrumbs, canonicalPath) : null
+---
+
+<SiteBaseLayout
+  mode="catalog"
+  slug={product ? `product-${product.handle}` : 'product-404'}
+  canonicalPath={canonicalPath}
+  title={seoTitle}
+  description={seoDescription}
+  ogImage={ogImage}
+  headerMode="standard"
+  announcements={shell.announcements}
+  navItems={shell.navItems}
+  showMessageUs={true}
+  showMobileTabBar={true}
+  showDailyShipments={false}
+  showStatementVideo={false}
+  noindex={preview || !product}
+  disableTracking={preview || !product}
+  siteVerifications={shell.siteVerifications}
+>
+  {productJsonLd && (
+    <script type="application/ld+json" data-testid="pdp-product-jsonld" set:html={productJsonLd} />
+  )}
+  {breadcrumbJsonLd && (
+    <script type="application/ld+json" set:html={breadcrumbJsonLd} />
+  )}
+
+  {resolution.kind === 'not_found' ? (
+    <section class="w-full bg-[#FFFFFF] py-20 sm:py-28" data-testid="pdp-not-found">
+      <div class="mx-auto max-w-[680px] px-4 sm:px-6 text-center space-y-5">
+        <p class="m-0 text-[12px] font-semibold uppercase tracking-[0.16em] text-[#8A6C34]">
+          404 · Piece Not Found
+        </p>
+        <h1 class="m-0 text-[30px] sm:text-[40px] font-semibold text-[#0B0B0B]">
+          This piece is no longer in our showcase
+        </h1>
+        <p class="m-0 text-[15px] leading-relaxed text-[#555555]">
+          Explore our bespoke high-custom commissions or browse ready-to-ship fine jewelry.
+        </p>
+        <div class="pt-3 flex flex-wrap items-center justify-center gap-3">
+          <a
+            href="/product-category/high-custom"
+            class="inline-flex items-center justify-center rounded-full bg-[#0B0B0B] px-6 py-3 text-[14px] font-medium text-white no-underline hover:bg-[#222222] transition-colors"
+          >
+            Explore Custom Atelier
+          </a>
+          <a
+            href="/shop"
+            class="inline-flex items-center justify-center rounded-full border border-[#0B0B0B] bg-white px-6 py-3 text-[14px] font-medium text-[#0B0B0B] no-underline hover:bg-[#F7F6F3] transition-colors"
+          >
+            Shop All Jewelry
+          </a>
+        </div>
+      </div>
+    </section>
+  ) : resolution.kind === 'error' || !product ? (
+    <section class="w-full bg-[#FFFFFF] py-20 sm:py-28" data-testid="pdp-unavailable">
+      <div class="mx-auto max-w-[680px] px-4 sm:px-6 text-center space-y-5">
+        <p class="m-0 text-[11px] font-semibold uppercase tracking-[0.16em] text-[#737373]">
+          TEMPORARY AVAILABILITY ISSUE
+        </p>
+        <h1 class="m-0 text-[28px] sm:text-[36px] font-semibold text-[#0B0B0B]">
+          Unable to Load Product Details Right Now
+        </h1>
+        <p class="m-0 text-[14.5px] leading-relaxed text-[#595959]">
+          {resolution.kind === 'error'
+            ? resolution.message
+            : 'We are unable to load this piece right now. Please try again shortly.'}
+        </p>
+        <div class="pt-2 flex flex-wrap items-center justify-center gap-3">
+          <a
+            href={`/product/${encodeURIComponent(rawHandle)}`}
+            class="rounded-full bg-[#0B0B0B] px-6 py-2.5 text-[13.5px] font-medium text-white no-underline hover:bg-[#262626]"
+          >
+            Try Again
+          </a>
+          <a
+            href="/shop"
+            class="rounded-full border border-[#d4d4d4] bg-white px-6 py-2.5 text-[13.5px] font-medium text-[#111111] no-underline hover:border-[#0B0B0B]"
+          >
+            Browse Catalog
+          </a>
+        </div>
+      </div>
+    </section>
+  ) : isCustomQuotePdp ? (
+    <CustomProductDetailView
+      client:load
+      product={product}
+      policies={policies}
+      initialReviews={reviewsPage}
+      initialDiscussion={discussionPage}
+    />
+  ) : (
+    <StandardProductDetailView
+      client:load
+      product={product}
+      policies={policies}
+      initialReviews={reviewsPage}
+      initialDiscussion={discussionPage}
+    />
+  )}
+</SiteBaseLayout>

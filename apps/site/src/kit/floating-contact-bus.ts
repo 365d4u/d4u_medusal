@@ -13,12 +13,21 @@ export type ContactMenuOwner =
   | 'hot_story_contact'
   | (string & {})
 
+export interface FloatingContactProductContext {
+  title: string
+  handle: string
+  url: string
+  sku?: string | null
+  priceLabel?: string | null
+}
+
 export interface FloatingContactOpenDetail {
   source?: string
   orderNo?: string
   clientX?: number
   clientY?: number
   returnFocusEl?: HTMLElement | null
+  productContext?: FloatingContactProductContext | null
 }
 
 export interface ContactMenuOpenedDetail {

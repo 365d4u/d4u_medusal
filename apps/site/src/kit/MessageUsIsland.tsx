@@ -29,6 +29,8 @@ import {
   FLOATING_CONTACT_OPEN_EVENT,
   notifyContactMenuOpened,
   subscribeContactMenuOpened,
+  type FloatingContactOpenDetail,
+  type FloatingContactProductContext,
 } from './floating-contact-bus'
 import { isAppleIMessageDevice } from './imessage-device'
 import { useStorefrontClientSession } from './storefront-session'
@@ -211,16 +213,47 @@ function SupportOnlineDot() {
   )
 }
 
+function buildChannelHrefWithProductContext(
+  ch: ResolvedChannelItem,
+  productContext?: FloatingContactProductContext | null,
+): string {
+  if (!productContext) return ch.href
+  const summaryParts = [
+    `Hi 365D4U, I would like a custom quote for: ${productContext.title}`,
+    productContext.sku ? `(SKU: ${productContext.sku})` : null,
+    productContext.url ? `- ${productContext.url}` : null,
+  ].filter(Boolean)
+  const inquiryText = summaryParts.join(' ')
+  if (ch.id === 'whatsapp') {
+    try {
+      const parsed = new URL(ch.href)
+      parsed.searchParams.set('text', inquiryText)
+      return parsed.toString()
+    } catch {
+      return ch.href
+    }
+  }
+  if (ch.id === 'email') {
+    const base = ch.href.split('?')[0] || ch.href
+    const subject = encodeURIComponent(`Custom Quote Inquiry: ${productContext.title}`)
+    const body = encodeURIComponent(inquiryText)
+    return `${base}?subject=${subject}&body=${body}`
+  }
+  return ch.href
+}
+
 export function ContactChannelMenuContent({
   channels,
   chatAccess,
   titleId,
   onSelectChannel,
+  productContext = null,
 }: {
   channels: readonly ResolvedChannelItem[]
   chatAccess: 'guest' | 'eligible' | 'order_required'
   titleId: string
   onSelectChannel: () => void
+  productContext?: FloatingContactProductContext | null
 }) {
   return (
     <>
@@ -246,6 +279,24 @@ export function ContactChannelMenuContent({
         >
           How would you like to reach us?
         </h2>
+        {productContext ? (
+          <div
+            data-testid="message-us-product-context"
+            className="mt-2.5 rounded-xl border border-[#E7E2DA] bg-[#F7F6F3] px-3 py-2 text-[12px] leading-snug text-[#404040]"
+          >
+            <span className="block text-[10px] font-semibold uppercase tracking-[0.1em] text-[#737373]">
+              Inquiry Piece
+            </span>
+            <span className="block font-semibold text-[#0B0B0B] truncate">
+              {productContext.title}
+            </span>
+            {productContext.sku ? (
+              <span className="block text-[11px] text-[#666666] tabular-nums">
+                SKU: {productContext.sku}
+              </span>
+            ) : null}
+          </div>
+        ) : null}
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-white">
@@ -254,14 +305,15 @@ export function ContactChannelMenuContent({
             <div key={ch.id}>
               {idx > 0 ? <div aria-hidden="true" className="mx-5 h-px bg-[#EFECE6]" /> : null}
               <a
-                href={ch.href}
+                href={buildChannelHrefWithProductContext(ch, productContext)}
                 target={ch.external ? '_blank' : undefined}
                 rel={ch.external ? 'noopener noreferrer' : undefined}
                 onClick={onSelectChannel}
                 data-d4u-cta={`message_us_${ch.id}`}
                 data-d4u-event="contact"
-                data-d4u-placement="floating_contact_widget"
+                data-d4u-placement={productContext ? 'pdp_custom_cta' : 'floating_contact_widget'}
                 data-d4u-channel={ch.id}
+                data-d4u-product-handle={productContext?.handle || undefined}
                 data-track-id={ch.trackId}
                 data-testid={`message-us-channel-${ch.id}`}
                 className="group flex items-center gap-3.5 bg-white px-5 py-3.5 text-left no-underline transition-colors hover:bg-[#F7F6F3] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#111111]"
@@ -423,6 +475,8 @@ export default function MessageUsIsland({
     getServerIMessageSupport,
   )
   const [open, setOpen] = useState(false)
+  const [productContext, setProductContext] =
+    useState<FloatingContactProductContext | null>(null)
   const [isMobileViewport, setIsMobileViewport] = useState(false)
   const rootRef = useRef<HTMLElement | null>(null)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
@@ -457,6 +511,11 @@ export default function MessageUsIsland({
     }
     const onExternalOpen = (event: Event) => {
       event.preventDefault()
+      const detail =
+        event instanceof CustomEvent
+          ? (event.detail as FloatingContactOpenDetail | undefined)
+          : undefined
+      setProductContext(detail?.productContext ?? null)
       notifyContactMenuOpened('floating_contact_widget')
       setOpen(true)
     }
@@ -583,6 +642,7 @@ export default function MessageUsIsland({
             channels={channels}
             chatAccess={session.chatAccess}
             titleId={titleId}
+            productContext={productContext}
             onSelectChannel={() => setOpen(false)}
           />
         </div>
