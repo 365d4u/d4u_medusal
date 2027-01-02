@@ -96,6 +96,7 @@ interface Options {
   scheduleRetry?:(tx:PoolClient,id:string,channel:string,runAt:Date)=>Promise<void>
   verify:(payload:Row)=>Promise<string|null>
   deliver:(payload:Row)=>Promise<unknown>
+  onSettled?:(tx:Connection,info:{key:string;payload:Row;patch:Row;attempts:number})=>Promise<void>
   logger?:{warn(message:string):void}
 }
 
@@ -174,8 +175,13 @@ export async function drainMailOutbox(db:Connection,options:Options) {
       WHERE id=$1 AND payload->>'lease'=$3 AND payload->>'state'='sending' RETURNING id`,[row.id,JSON.stringify(patch),lease])
     if (options.prefix==='paid-notification' && options.recordId && patch.state==='uncertain') {
       await websiteTransaction(db,async tx=>{
-        if ((await save(tx)).rows.length) await reviewNotification(tx,'paid-delivery',row.id,'smtp',
-          patch.smtp_error?.code==='LEASE_EXPIRED'?'LEASE_EXPIRED':'SMTP_UNCONFIRMED')
+        if ((await save(tx)).rows.length) {
+          await reviewNotification(tx,'paid-delivery',row.id,'smtp',
+            patch.smtp_error?.code==='LEASE_EXPIRED'?'LEASE_EXPIRED':'SMTP_UNCONFIRMED')
+          if (options.onSettled) {
+            await options.onSettled(tx,{key:row.key,payload:p,patch,attempts:Number(p.attempts ?? row.attempts ?? 0)})
+          }
+        }
       })
       continue
     }
@@ -189,6 +195,9 @@ export async function drainMailOutbox(db:Connection,options:Options) {
           return result
         })
       : await save(db)
+    if (saved.rows.length && options.onSettled) {
+      await options.onSettled(db,{key:row.key,payload:p,patch,attempts:Number(p.attempts ?? row.attempts ?? 0)})
+    }
     if (saved.rows.length && patch.smtp_error) {
       const number=String(p.order_no??p.invoice_number??'')
       options.logger?.warn(JSON.stringify({event:'smtp_delivery',outbox:options.prefix,state:patch.state,

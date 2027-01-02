@@ -692,11 +692,13 @@ test('Step 2B-2 static architecture guards, manifest precision, fallback files, 
 
     for (const spec of specifiers) {
       assert.equal(spec.startsWith('@medusajs/'), false, `Forbidden @medusajs/* import "${spec}" in ${rel}`)
-      assert.equal(
-        spec.includes('compat/woo-mobile') || spec.includes('plugins/woo-compat'),
-        false,
-        `Forbidden woo-compat import "${spec}" in ${rel}`,
-      )
+      if (!rel.startsWith('server/woo-compat/')) {
+        assert.equal(
+          spec.includes('compat/woo-mobile') || spec.includes('plugins/woo-compat'),
+          false,
+          `Forbidden woo-compat import "${spec}" in ${rel}`,
+        )
+      }
     }
 
     const withoutComments = content.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
@@ -737,7 +739,7 @@ test('Step 2B-2 static architecture guards, manifest precision, fallback files, 
   for (const dir of ['server', 'modules', 'lib']) {
     for (const file of collectTsFiles(join(SRC_ROOT, dir))) {
       const rel = relative(SRC_ROOT, file)
-      if (/^lib\/woocommerce-/i.test(rel)) continue
+      if (/^lib\/woocommerce-|^server\/woo-compat\//i.test(rel)) continue
       for (const spec of extractImportSpecifiers(readFileSync(file, 'utf8'))) {
         assert.equal(
           spec.includes('compat/woo-mobile') || spec.includes('plugins/woo-compat'),
@@ -757,8 +759,8 @@ test('Step 2B-2 static architecture guards, manifest precision, fallback files, 
   assert.equal(countEndpoints(STEP2B1_FASTIFY_ROUTES), 71)
   assert.equal(STEP2B2_FASTIFY_ROUTES.length, 113)
   assert.equal(countEndpoints(STEP2B2_FASTIFY_ROUTES), 122)
-  assert.equal(FASTIFY_COPROCESS_ROUTES.length, 364)
-  assert.equal(countEndpoints(FASTIFY_COPROCESS_ROUTES), 395)
+  assert.equal(FASTIFY_COPROCESS_ROUTES.length, 389)
+  assert.equal(countEndpoints(FASTIFY_COPROCESS_ROUTES), 426)
 
   // Every migrated Step 2B-2 route must retain its Express src/api/**/route.ts fallback intact.
   const toFallbackRouteFile = (pattern: string) => {
@@ -808,9 +810,12 @@ test('Step 2B-2 static architecture guards, manifest precision, fallback files, 
     // Excluded Medusa commerce/pay catalog-cli subdomains (writes stay on Express; read/link migrated in Step 3C)
     ['POST', '/admin/catalog-cli/pay/invoices'],
     ['POST', '/admin/catalog-cli/pay/invoices/1001/void'],
-    // Protected payments / Woo / CRM / billing / native-anchor write routes
+    // Protected payments / Woo write / CRM create / billing / native-anchor write routes
     ['POST', '/wp-json/cus365d/v1/auto_create_order'],
-    ['GET', '/wp-json/cus365d/v1/get_order_status'],
+    ['POST', '/wp-json/wc/v3/orders'],
+    ['POST', '/wp-json/wc/v3/orders/200001'],
+    ['PUT', '/wp-json/wc/v3/orders/200001'],
+    ['DELETE', '/wp-json/wc/v3/orders/200001'],
     ['POST', '/webhooks/oceanpayment'],
     ['POST', '/hooks/payment/paypal_paypal'],
     ['POST', '/admin/invoices'],

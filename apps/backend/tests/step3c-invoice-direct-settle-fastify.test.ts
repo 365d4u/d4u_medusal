@@ -994,10 +994,10 @@ test('Step 3C static boundaries, switches, and route manifest invariants (343 Fa
   assert.equal(step3cEndpoints.length, 22)
   assert.equal(new Set(step3cEndpoints).size, 22)
 
-  assert.equal(FASTIFY_COPROCESS_ROUTES.length, 364)
+  assert.equal(FASTIFY_COPROCESS_ROUTES.length, 389)
   const allEndpoints = FASTIFY_COPROCESS_ROUTES.flatMap(r => r.methods.map(m => `${m} ${r.pattern}`))
-  assert.equal(allEndpoints.length, 395)
-  assert.equal(new Set(allEndpoints).size, 395)
+  assert.equal(allEndpoints.length, 426)
+  assert.equal(new Set(allEndpoints).size, 426)
 
   // Every Step 3C route has an intact Express src/api/**/route.ts fallback
   for (const entry of STEP3C_FASTIFY_ROUTES) {

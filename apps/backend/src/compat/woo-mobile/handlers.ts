@@ -3,7 +3,7 @@ import { database } from '../../modules/payment-shared/security'
 import { requireWooMobileStaff, wooMobileOrigin, wooMobileReadOwner } from './auth'
 import { mobileAdminSetting, mobileAdminSettings, mobileOnboardingGroups } from './dashboard-settings'
 import { mobileGeneralSettings, mobileSiteIndex, mobileSystemStatus, mobileXmlRpc } from './discovery'
-import { WooMobileOrders } from './orders'
+import { readMobileOrderNotes } from './order-draft-reads'
 import { listWooMobileProducts } from './products'
 import { wooMobileRoute } from './response'
 
@@ -31,7 +31,7 @@ export const onboardingTasks = wooMobileRoute(async (req, res) => {
 
 export const orderNotes = wooMobileRoute(async (req, res) => {
   const staff = await requireWooMobileStaff(req, 'read')
-  const notes = await new WooMobileOrders(req.scope).notes(staff.id, String(req.params.id), wooMobileReadOwner(staff))
+  const notes = await readMobileOrderNotes(staff.id, String(req.params.id), wooMobileReadOwner(staff))
   return res.json(notes)
 })
 

@@ -2,15 +2,18 @@
  * P0 Woo Mobile & CRM Woo Compatibility Plugin Boundary Manifest.
  *
  * One-way architecture contract:
- * - Core modules (`src/server/**`, `src/modules/**`, non-woocommerce `src/lib/**`)
- *   MUST NEVER import from `src/plugins/woo-compat/**` or `src/compat/woo-mobile/**`.
+ * - Core modules (`src/server/{admin,store,auth,internal,webhooks,core}/**` except the single
+ *   top-level plugin registration in `src/server/core/app.ts`, `src/modules/**`, `src/workflows/**`,
+ *   and non-woocommerce `src/lib/**`) MUST NEVER import from `src/plugins/woo-compat/**`,
+ *   `src/compat/woo-mobile/**`, or `src/server/woo-compat/**`.
  * - This plugin layer wraps all active Woo Mobile App and CRM invoice creation
  *   compatibility assets behind dual switches (`WOO_MOBILE_ENABLED` and
  *   `WOO_COMPAT_CREATE_ENABLED`) and a standalone Nginx include (`deploy/domains/www-woo-mobile.inc`)
  *   so it can be cleanly retired once business traffic fully migrates off Woo protocols.
  *
- * Runtime behavior of `/wp-json/*`, `/wp-admin*`, `/wp-login.php`, and `/xmlrpc.php`
- * is strictly unchanged (100% passthrough on Express).
+ * Step 3E mounts the 31 pure-PG Woo/CRM endpoints via the isolated Fastify 5 plugin
+ * (`src/server/woo-compat/index.ts`) while honestly retaining the 5 Medusa-coupled
+ * write endpoints on Express (`FASTIFY_COPROCESS_ENABLED=false` preserves 100% Express fallback).
  */
 
 export const WOO_COMPAT_FEATURE_FLAGS = {
@@ -55,6 +58,7 @@ export const WOO_COMPAT_PLUGIN_MANIFEST = {
   directories: [
     'apps/backend/src/plugins/woo-compat',
     'apps/backend/src/compat/woo-mobile',
+    'apps/backend/src/server/woo-compat',
     'apps/backend/src/api/wp-json',
     'apps/backend/src/api/wp-admin',
     'apps/backend/src/api/wp-login.php',

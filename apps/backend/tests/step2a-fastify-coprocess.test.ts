@@ -426,11 +426,13 @@ test('static architecture boundary guards: 0 @medusajs/* in server/*, store/admi
         false,
         `Forbidden @medusajs/* import "${spec}" in ${rel}`,
       )
-      assert.equal(
-        spec.includes('compat/woo-mobile') || spec.includes('plugins/woo-compat'),
-        false,
-        `Forbidden woo-compat import "${spec}" in ${rel}`,
-      )
+      if (!rel.startsWith('server/woo-compat/')) {
+        assert.equal(
+          spec.includes('compat/woo-mobile') || spec.includes('plugins/woo-compat'),
+          false,
+          `Forbidden woo-compat import "${spec}" in ${rel}`,
+        )
+      }
     }
     const codeWithoutComments = content
       .replace(/\/\*[\s\S]*?\*\//g, '')
@@ -470,7 +472,7 @@ test('static architecture boundary guards: 0 @medusajs/* in server/*, store/admi
   for (const dir of ['server', 'modules', 'lib']) {
     for (const file of collectTsFiles(join(SRC_ROOT, dir))) {
       const rel = relative(SRC_ROOT, file)
-      if (/woo-mobile|woocommerce/i.test(rel)) continue
+      if (/woo-mobile|woocommerce|server\/woo-compat\//i.test(rel)) continue
       const content = readFileSync(file, 'utf8')
       for (const spec of extractImportSpecifiers(content)) {
         assert.equal(
@@ -1292,14 +1294,16 @@ test('real http.Server + GracefulShutdownServer coprocess: parity, trailing slas
     assert.equal(wooCreateJson.xff, '203.0.113.42')
     assert.equal(expressReceived.at(-1)?.rawBodyText, wooBody)
 
-    // P0 Woo Mobile App order list route with trailing slash
-    const wooOrdersRes = await fetch(`${base}/wp-json/wc/v3/orders/?per_page=10`, {
-      headers: { 'x-forwarded-for': '198.51.100.7' },
+    // P0 Woo Mobile App order create route (retained on Express in Step 3E) with trailing slash
+    const wooOrdersRes = await fetch(`${base}/wp-json/wc/v3/orders/?source=mobile`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-forwarded-for': '198.51.100.7' },
+      body: JSON.stringify({ status: 'auto-draft' }),
     })
     assert.equal(wooOrdersRes.status, 200)
     const wooOrdersJson = (await wooOrdersRes.json()) as any
     assert.equal(wooOrdersJson.handled_by, 'express')
-    assert.equal(wooOrdersJson.originalUrl, '/wp-json/wc/v3/orders/?per_page=10')
+    assert.equal(wooOrdersJson.originalUrl, '/wp-json/wc/v3/orders/?source=mobile')
     assert.equal(wooOrdersJson.xff, '198.51.100.7')
   }
 

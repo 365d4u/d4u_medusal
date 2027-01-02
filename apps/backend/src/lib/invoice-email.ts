@@ -12,7 +12,7 @@ import { buildInvoiceEmailTemplate, invoiceCopyEmail, invoiceEmailText } from '.
 import { mailEscape as esc } from './mail-escape'
 import { validInvoiceEmail } from './invoice-note'
 import { loadInvoiceEmailView } from './paid-order-reader'
-import { findD4uInvoiceById, hasD4uInvoiceTable, isD4uInvoiceId } from './invoice-pg'
+import { findD4uInvoiceById, hasD4uInvoiceTable, isD4uInvoiceId, recordInvoiceAudit } from './invoice-pg'
 import { parseUnifiedInvoiceDisplayId } from '../shared/contracts'
 const db=()=>database(process.env.DATABASE_URL!)
 export function invoiceEmailSettings(env:NodeJS.ProcessEnv=process.env){
@@ -54,21 +54,44 @@ export async function enqueueInvoiceEmail(record:any,invoice:any,resendKey?:stri
  const keyFor=(channel:string)=>invoiceMailKey(settings.environment!,record.display_id,recipient,channel)+(resendKey?':resend:'+resendKey:'')
  const customerKey=keyFor('customer'),mail=await customizedMail('invoice',{ORDER_ID:invoice.display_id,PAY_URL:invoice.payment_url,PRICE:'$'+Number(invoice.amount).toFixed(2),AMOUNT:'USD '+Number(invoice.amount).toFixed(2),PRODUCT:invoice.items.map((i:any)=>`${i.title} × ${i.quantity}`).join(', '),NOTE:invoice.customer_note||'',SITE_URL:settings.origin,EMAIL:recipient},renderInvoiceEmail(invoice,settings.origin))
  // Render both templates before opening the transaction. Template reads use the pool.
- const envelopes:string[][]=[]
+ const envelopes:Array<{values:string[];channel:string;key:string}>=[]
  const worker=graphileInvoice()
  const transactional=Boolean(worker || options?.tx || options?.beforeTx || options?.onTx)
+ const auditEnqueued=(client:Pool|PoolClient,channel:string,key:string)=>recordInvoiceAudit(client,{
+  invoiceId:String(record.order_id),
+  invoiceNumber:String(record.display_id),
+  source:'invoice_email',
+  operation:'ENQUEUED',
+  actor:resendKey?'invoice_email_resend':'invoice_email',
+  beforeValue:null,
+  afterValue:{
+   invoice_id:String(record.order_id),
+   order_id:String(record.order_id),
+   invoice_number:String(record.display_id),
+   channel,
+   state:'pending',
+   attempts:0,
+   sent_at:null,
+   last_error:null,
+  },
+  eventKey:`invoice-mail-audit:${key}:enqueued`,
+ })
  for(const channel of ['customer','admin_copy']){
   const target=channel==='customer'?recipient:settings.copy_to,key=keyFor(channel)
   const payload={environment:settings.environment,order_email:String(invoice.email||'').trim().toLowerCase(),contact_version:Number(record.contact_version||0),order_id:record.order_id,invoice_number:String(record.display_id),channel,recipient:target,customer_recipient:recipient,depends_on:channel==='admin_copy'?customerKey:null,state:'pending',attempts:0,next_at:new Date().toISOString(),message_id:createHash('sha256').update(key).digest('hex'),mail:channel==='customer'?mail:invoiceCopyEmail(record.display_id,recipient,Number(invoice.amount).toFixed(2),mail)}
   if(channel==='admin_copy')payload.mail=await customizedMail('invoice_copy',{ORDER_ID:record.display_id,EMAIL:recipient,AMOUNT:'USD '+Number(invoice.amount).toFixed(2)},payload.mail)
   const values=['invmail_'+randomUUID(),key,JSON.stringify(payload)]
-  if(transactional) envelopes.push(values)
-  else await saveEnvelope(db(),values)
+  if(transactional) envelopes.push({values,channel,key})
+  else {
+   await saveEnvelope(db(),values)
+   await auditEnqueued(db(),channel,key)
+  }
  }
  if(transactional) await websiteTransaction(options?.tx ?? db(),async tx=>{
   if(options?.beforeTx) await options.beforeTx(tx)
-  for(const values of envelopes){
-   const {rows:[row]}=await saveEnvelope(tx,values)
+  for(const item of envelopes){
+   const {rows:[row]}=await saveEnvelope(tx,item.values)
+   await auditEnqueued(tx,item.channel,item.key)
    if(worker) await queueInvoiceRecord(tx,row.id)
   }
   if(options?.onTx) await options.onTx(tx)
@@ -105,6 +128,34 @@ async function processInvoiceMail(pool:Pool,deliver:(p:any)=>Promise<unknown>,on
   const settings=invoiceEmailSettings()
   return drainMailOutbox(pool,{prefix:'invoice-mail',environment:settings.environment!,recordId,invoice:onlyInvoice,logger,deliver,
     scheduleRetry:(tx,id,_channel,runAt)=>queueInvoice(tx,id,runAt),
+    onSettled:async(tx,{key,payload,patch,attempts})=>{
+      if(!payload.order_id || !payload.invoice_number) return
+      const state=String(patch.state ?? 'unknown')
+      await recordInvoiceAudit(tx,{
+        invoiceId:String(payload.order_id),
+        invoiceNumber:String(payload.invoice_number),
+        source:'invoice_email',
+        operation:state.toUpperCase(),
+        actor:'invoice_email',
+        beforeValue:{
+          invoice_id:String(payload.order_id),
+          invoice_number:String(payload.invoice_number),
+          channel:payload.channel ?? null,
+          state:'sending',
+        },
+        afterValue:{
+          invoice_id:String(payload.order_id),
+          order_id:String(payload.order_id),
+          invoice_number:String(payload.invoice_number),
+          channel:payload.channel ?? null,
+          state,
+          attempts,
+          sent_at:patch.sent_at ?? null,
+          last_error:patch.last_error ?? null,
+        },
+        eventKey:`invoice-mail-audit:${key}:${state}:a${attempts}`,
+      })
+    },
     verify:async p=>{
       if (isD4uInvoiceId(p.order_id)) {
         const inv = await findD4uInvoiceById(pool, p.order_id)

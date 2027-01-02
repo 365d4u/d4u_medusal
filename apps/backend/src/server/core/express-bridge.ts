@@ -49,6 +49,7 @@ export interface ExpressBridgeResponse {
   readonly destroyed: boolean
   readonly writableFinished: boolean
   readonly responded: boolean
+  set(name: string, value: string | number | readonly string[]): ExpressBridgeResponse
   setHeader(name: string, value: string | number | readonly string[]): ExpressBridgeResponse
   getHeader(name: string): ReturnType<FastifyReply['getHeader']>
   append(name: string, value: string | readonly string[]): ExpressBridgeResponse
@@ -310,6 +311,9 @@ export function createExpressResponse(reply: FastifyReply): ExpressBridgeRespons
     },
     get responded() {
       return responded || hijacked || reply.sent
+    },
+    set(name: string, value: string | number | readonly string[]) {
+      return res.setHeader(name, value)
     },
     setHeader(name: string, value: string | number | readonly string[]) {
       if (name.toLowerCase() === 'set-cookie') {

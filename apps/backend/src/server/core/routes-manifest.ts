@@ -571,9 +571,61 @@ export const STEP3D_FASTIFY_ROUTES: readonly FastifyRouteEntry[] = [
   { pattern: '/admin/catalog-cli/tracking/events/:id/replay', methods: ['POST'], corsScope: 'admin' },
 ] as const
 
+/**
+ * Step 3E isolated one-way P0 Woo Mobile & CRM compatibility pure-PG plugin routes
+ * (25 path entries / 31 method+path endpoints).
+ *
+ * Honestly retained on Express (zero fake `req.scope` — depend on Medusa
+ * `createOrderWorkflow` / `Modules.LOCKING` when `D4U_INVOICE_WRITE_MODE` is
+ * off/channels or operating on legacy Medusa `"order"` records):
+ * - POST /wp-json/cus365d/v1/auto_create_order
+ * - POST /wp-json/wc/v3/orders
+ * - POST /wp-json/wc/v3/orders/:id
+ * - PUT /wp-json/wc/v3/orders/:id
+ * - DELETE /wp-json/wc/v3/orders/:id
+ */
+export const STEP3E_WOO_FASTIFY_ROUTES: readonly FastifyRouteEntry[] = [
+  // CRM order status (1 path entry / 2 endpoints)
+  { pattern: '/wp-json/cus365d/v1/get_order_status', methods: ['GET', 'POST'] },
+
+  // Woo REST order reads & notes (3 path entries / 3 endpoints)
+  { pattern: '/wp-json/wc/v3/orders', methods: ['GET'] },
+  { pattern: '/wp-json/wc/v3/orders/:id', methods: ['GET'] },
+  { pattern: '/wp-json/wc/v3/orders/:id/notes', methods: ['GET'] },
+
+  // Woo REST products, totals, settings & system status (6 path entries / 6 endpoints)
+  { pattern: '/wp-json/wc/v3/products', methods: ['GET'] },
+  { pattern: '/wp-json/wc/v3/reports/orders/totals', methods: ['GET'] },
+  { pattern: '/wp-json/wc/v3/settings/general', methods: ['GET'] },
+  { pattern: '/wp-json/wc/v3/settings/wc_admin', methods: ['GET'] },
+  { pattern: '/wp-json/wc/v3/settings/wc_admin/:id', methods: ['GET'] },
+  { pattern: '/wp-json/wc/v3/system_status', methods: ['GET'] },
+
+  // Woo discovery, onboarding & analytics (7 path entries / 7 endpoints)
+  { pattern: '/wp-json', methods: ['GET'] },
+  { pattern: '/wp-json/wc-admin/onboarding/tasks', methods: ['GET'] },
+  { pattern: '/wp-json/wc-analytics/leaderboards', methods: ['GET'] },
+  { pattern: '/wp-json/wc-analytics/leaderboards/products', methods: ['GET'] },
+  { pattern: '/wp-json/wc-analytics/reports/orders/stats', methods: ['GET'] },
+  { pattern: '/wp-json/wc-analytics/reports/revenue/stats', methods: ['GET'] },
+  { pattern: '/wp-json/wc-analytics/reports/products', methods: ['GET'] },
+
+  // WP REST users/me & application passwords (3 path entries / 4 endpoints)
+  { pattern: '/wp-json/wp/v2/users/me', methods: ['GET'] },
+  { pattern: '/wp-json/wp/v2/users/me/application-passwords', methods: ['GET', 'POST'] },
+  { pattern: '/wp-json/wp/v2/users/me/application-passwords/:uuid', methods: ['DELETE'] },
+
+  // WP Admin, Login & XML-RPC discovery/pairing (5 path entries / 9 endpoints)
+  { pattern: '/wp-admin', methods: ['GET', 'POST'] },
+  { pattern: '/wp-admin/admin-ajax.php', methods: ['GET'] },
+  { pattern: '/wp-admin/authorize-application.php', methods: ['GET', 'POST'] },
+  { pattern: '/wp-login.php', methods: ['GET', 'POST'] },
+  { pattern: '/xmlrpc.php', methods: ['GET', 'POST'] },
+] as const
+
 // Migrated endpoints with a corresponding legacy route.
 // Complete deterministic manifest of all migrated routes owned by the Fastify coprocess
-// (Step 2A + Step 2B-1 + Step 2B-2 + Step 4B + Step 5A-1 + Step 5A-2A/B + Step 3B + Step 3C + Step 3D).
+// (Step 2A + Step 2B-1 + Step 2B-2 + Step 4B + Step 5A-1 + Step 5A-2A/B + Step 3B + Step 3C + Step 3D + Step 3E).
 export const FASTIFY_COPROCESS_ROUTES: readonly FastifyRouteEntry[] = [
   ...STEP2A_FASTIFY_ROUTES,
   ...STEP2B1_FASTIFY_ROUTES,
@@ -585,6 +637,7 @@ export const FASTIFY_COPROCESS_ROUTES: readonly FastifyRouteEntry[] = [
   ...STEP3B_FASTIFY_ROUTES,
   ...STEP3C_FASTIFY_ROUTES,
   ...STEP3D_FASTIFY_ROUTES,
+  ...STEP3E_WOO_FASTIFY_ROUTES,
 ] as const
 
 export const FASTIFY_ROUTES = [...FASTIFY_COPROCESS_ROUTES, ...SITE_PUBLISH_ROUTES] as const

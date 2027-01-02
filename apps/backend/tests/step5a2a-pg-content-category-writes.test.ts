@@ -18,7 +18,12 @@ import { apiMethods, concrete, files, fixture, listen, src } from './catalog-htt
 test('24 writes stay within domain boundaries and cannot shadow the 184 retained methods', async t => {
   for (const file of files(join(src,'server'))) {
     const code = readFileSync(file,'utf8')
-    assert.doesNotMatch(code,/['"]@medusajs\/|new\s+(?:pg\.)?Pool\s*\(|compat\/woo-mobile|plugins\/woo-compat/,file)
+    const isWooPlugin = file.includes('/server/woo-compat/')
+    assert.doesNotMatch(
+      code,
+      isWooPlugin ? /['"]@medusajs\/|new\s+(?:pg\.)?Pool\s*\(/ : /['"]@medusajs\/|new\s+(?:pg\.)?Pool\s*\(|compat\/woo-mobile|plugins\/woo-compat/,
+      file,
+    )
     if (file.includes('/store/')) assert.doesNotMatch(code,/from ['"][^'"]*\/admin\//,file)
     if (file.includes('/admin/')) assert.doesNotMatch(code,/from ['"]\.\.\/store\//,file)
   }
@@ -32,9 +37,9 @@ test('24 writes stay within domain boundaries and cannot shadow the 184 retained
   const remaining = apiMethods()
   const routes = FASTIFY_COPROCESS_ROUTES.flatMap(e => e.methods.map(m => m+' '+e.pattern))
   assert.equal(STEP5A2A_FASTIFY_ROUTES.length,24)
-  assert.equal(routes.length,395)
+  assert.equal(routes.length,426)
   for (const route of routes) assert.ok(remaining.delete(route),route)
-  assert.equal(remaining.size,110)
+  assert.equal(remaining.size,79)
   const {request,flags} = await listen(t)
   for (const route of remaining) {
     const [method,path] = route.split(' ')

@@ -32,9 +32,9 @@ test('four product POST routes, no framework writes, no intersections with the 1
   }
   const routes = FASTIFY_COPROCESS_ROUTES.flatMap(e => e.methods.map(m => m + ' ' + e.pattern))
   const remaining = apiMethods()
-  assert.equal(routes.length, 395)
+  assert.equal(routes.length, 426)
   for (const route of routes) assert.ok(remaining.delete(route), route)
-  assert.equal(remaining.size, 110)
+  assert.equal(remaining.size, 79)
   assert.equal(STEP5A2B_FASTIFY_ROUTES.length, 4)
   const matcher = createRouteMatcher()
   for (const entry of STEP5A2B_FASTIFY_ROUTES) {

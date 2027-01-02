@@ -245,6 +245,7 @@ export async function fulfillD4uInvoicePg(
         },
         afterValue: {
           id: inv.id,
+          invoice_id: inv.id,
           display_id: Number(inv.display_id),
           status: 'paid',
           captured_cents: Number(inv.amount_cents),
@@ -505,6 +506,7 @@ export async function fulfillLegacyInvoiceDirectPg(
         },
         afterValue: {
           id: orderRow.id,
+          invoice_id: orderRow.id,
           display_id: Number(orderRow.display_id),
           status: 'paid',
           captured_cents: Number(liveIntent.amount_cents),

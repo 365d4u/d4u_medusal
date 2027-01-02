@@ -1158,10 +1158,10 @@ test('Step 3D static architecture guards, manifest precision, default switches, 
   assert.equal(step3dEndpoints.length, 52)
   assert.equal(new Set(step3dEndpoints).size, 52)
 
-  assert.equal(FASTIFY_COPROCESS_ROUTES.length, 364)
+  assert.equal(FASTIFY_COPROCESS_ROUTES.length, 389)
   const allEndpoints = FASTIFY_COPROCESS_ROUTES.flatMap(r => r.methods.map(m => `${m} ${r.pattern}`))
-  assert.equal(allEndpoints.length, 395)
-  assert.equal(new Set(allEndpoints).size, 395)
+  assert.equal(allEndpoints.length, 426)
+  assert.equal(new Set(allEndpoints).size, 426)
 
   // 4. Every Step 3D route has an intact Express src/api/**/route.ts fallback
   for (const entry of STEP3D_FASTIFY_ROUTES) {
@@ -1196,8 +1196,10 @@ test('Step 3D static architecture guards, manifest precision, default switches, 
     ['POST', '/webhooks/oceanpayment'],
     ['POST', '/hooks/payment/paypal_paypal'],
     ['POST', '/wp-json/cus365d/v1/auto_create_order'],
-    ['GET', '/wp-json/cus365d/v1/get_order_status'],
-    ['GET', '/wp-json/wc/v3/orders'],
+    ['POST', '/wp-json/wc/v3/orders'],
+    ['POST', '/wp-json/wc/v3/orders/200001'],
+    ['PUT', '/wp-json/wc/v3/orders/200001'],
+    ['DELETE', '/wp-json/wc/v3/orders/200001'],
   ]
   for (const [method, path] of mustStayOnExpress) {
     assert.equal(matcher.match(method, path), undefined, `Must stay on Express: ${method} ${path}`)

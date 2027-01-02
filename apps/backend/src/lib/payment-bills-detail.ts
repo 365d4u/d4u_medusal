@@ -13,7 +13,8 @@ import { findD4uInvoiceById, isD4uInvoiceId } from './invoice-pg'
 import { selectedBills, type BillAccess } from './payment-bills-query'
 import { billItem, billSnapshot, cents, iso, paymentUrl, text } from './payment-bills-view'
 
-const auditFields = new Set(`id order_id display_id amount currency_code note email customer_note created_by payment_provider
+const auditFields = new Set(`id invoice_id order_id display_id amount amount_cents captured_cents refunded_cents
+  currency_code origin note email recipient_email customer_note invoice_email_enabled created_by payment_provider
   payment_version contact_version invoice_number channel recipient state attempts sent_at last_error order_no queue
   order_number order_amount order_currency payment_id payment_status payment_authType payment_details payment_risk
   status shipping_address_id billing_address_id canceled_at deleted_at no_ocean_limit company first_name last_name address_1
@@ -21,6 +22,8 @@ const auditFields = new Set(`id order_id display_id amount currency_code note em
   description internal_note requested_by confirmed_by declined_by canceled_by requested_at confirmed_at declined_at
   decline_reason provider_id authorized_at payment_session_id captured_at refund_reason_id authorized_amount captured_amount
   refunded_amount completed_at paypal_order_id capture_id ocean_payment_id last_refund_id invoice_payment_version
+  paid_intent_id paid_at paid_time_basis paid_provider_id paid_channel paid_transaction_id paid_paypal_order_id
+  paid_gateway_order_no refund_id refund_channel reason external_refund_ref recorded_by refunded_at
   order_status payment_status_internal action resource`.split(/\s+/))
 
 export function auditValue(input: Row | null): PaymentBillAuditValue | null {

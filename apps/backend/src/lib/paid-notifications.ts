@@ -29,7 +29,7 @@ import { CUSTOMER_EMAIL_PROVIDERS, customerEmailCutoff, customerPaidEmailEligibl
 import { reconcileSelfServe, verifySelfServe } from './self-serve-paid'
 import { validInvoiceEmail } from './invoice-note'
 import { loadPaidOrder } from './paid-order-reader'
-import { findD4uInvoiceById, hasD4uInvoiceTable, isD4uInvoiceId } from './invoice-pg'
+import { findD4uInvoiceById, hasD4uInvoiceTable, isD4uInvoiceId, recordInvoiceAudit } from './invoice-pg'
 import { hasUnifiedPayments } from '../modules/payment-shared/target'
 
 export { chinaTime, notificationKey, notificationTargets, paidEmail } from './payment-notification-outbox'
@@ -150,12 +150,44 @@ export async function enqueuePaidOrder(scope: any, orderId: string, pool?: Pool)
   const evidence = crmPaymentEvidence(order, payload, paidAt)
   const orderStatus = order.status === 'completed' ? 'completed' : 'processing'
   const email = await paymentSuccessEmail(paymentEmailDetails(order, payload.method), order.currency_code, evidence ? orderStatus : null)
+  const isInvoiceOrder = isD4uInvoiceId(order.id) || order.metadata?.is_invoice === true
+  const auditPaidNotification = async (
+    client: Connection,
+    key: string,
+    channel: string,
+    state: string,
+    lastError: string | null = null,
+  ) => {
+    if (!isInvoiceOrder) return
+    await recordInvoiceAudit(client, {
+      invoiceId: String(order.id),
+      invoiceNumber: String(payload.order_no),
+      source: 'payment_notification',
+      operation: state === 'pending' ? 'ENQUEUED' : state.toUpperCase(),
+      actor: 'payment_notification',
+      beforeValue: null,
+      afterValue: {
+        invoice_id: String(order.id),
+        order_id: String(order.id),
+        order_no: String(payload.order_no),
+        channel,
+        queue: channel === 'queue' ? targets.queue : null,
+        state,
+        attempts: 0,
+        sent_at: null,
+        last_error: lastError,
+      },
+      eventKey: `paid-notify-audit:${key}:${state}`,
+    })
+  }
   const saveInternal=async(client:Connection)=>{
     await saveInternalNotification(client,targets,order.id,{channel:'email',order_no:payload.order_no,payload,email_body:email,
       ...(installmentProvider(payment.provider_id) && {session_id:fact?.source_session??payment.payment_session_id??payment.data?.binding?.session_id})})
+    await auditPaidNotification(client,notificationKey(targets.environment!,order.id,'email'),'email','pending')
     await saveInternalNotification(client,targets,order.id,{channel:'queue',order_no:payload.order_no,
       payload:{...payload,crm_payment_evidence:evidence,
         website_order:evidence ? checkoutProducts(order,frozen?.target_type) : undefined}})
+    await auditPaidNotification(client,notificationKey(targets.environment!,order.id,'queue'),'queue','pending')
   }
   // Render before acquiring a transaction client. Templates use the same pool.
   const queued=graphilePaid()
@@ -171,9 +203,15 @@ export async function enqueuePaidOrder(scope: any, orderId: string, pool?: Pool)
   if (queued) {
     await websiteTransaction(conn,async tx=>{
       await saveInternal(tx)
-      if (envelope) await savePaidRecord(tx,customerKey,envelope)
+      if (envelope) {
+        await savePaidRecord(tx,customerKey,envelope)
+        await auditPaidNotification(tx,customerKey,'customer_email',String(envelope.state),envelope.last_error ?? null)
+      }
     })
-  } else if (envelope) await savePaidRecord(conn,customerKey,envelope)
+  } else if (envelope) {
+    await savePaidRecord(conn,customerKey,envelope)
+    await auditPaidNotification(conn,customerKey,'customer_email',String(envelope.state),envelope.last_error ?? null)
+  }
 }
 
 export async function deliverNotification(envelope: any) {
@@ -221,7 +259,49 @@ async function processPaidNotifications(pool:Pool,loadOrder:(id:string)=>Promise
   logger?:{warn(message:string):void},recordId?:string) {
   const environment=notificationTargets().environment
   return drainMailOutbox(pool,{prefix:'paid-notification',environment,logger,recordId,scheduleRetry:queuePaid,
-    deliver:transmitNotification,verify:async p=>{
+    deliver:transmitNotification,
+    onSettled:async(tx,{key,payload,patch,attempts})=>{
+      if (!payload.order_id || !payload.order_no) return
+      let belongsToInvoice = isD4uInvoiceId(payload.order_id)
+      if (!belongsToInvoice) {
+        const { rows } = await tx.query(
+          `SELECT 1 FROM d4u_content_record
+            WHERE key = $1 AND payload->>'order_id' = $2 AND deleted_at IS NULL
+            LIMIT 1`,
+          ['invoice:' + String(payload.order_no), String(payload.order_id)],
+        )
+        belongsToInvoice = rows.length > 0
+      }
+      if (!belongsToInvoice) return
+      const state = String(patch.state ?? 'unknown')
+      await recordInvoiceAudit(tx, {
+        invoiceId: String(payload.order_id),
+        invoiceNumber: String(payload.order_no),
+        source: 'payment_notification',
+        operation: state.toUpperCase(),
+        actor: 'payment_notification',
+        beforeValue: {
+          invoice_id: String(payload.order_id),
+          order_id: String(payload.order_id),
+          order_no: String(payload.order_no),
+          channel: payload.channel ?? null,
+          state: 'sending',
+        },
+        afterValue: {
+          invoice_id: String(payload.order_id),
+          order_id: String(payload.order_id),
+          order_no: String(payload.order_no),
+          channel: payload.channel ?? null,
+          queue: payload.channel === 'queue' ? (payload.queue ?? null) : null,
+          state,
+          attempts,
+          sent_at: patch.sent_at ?? null,
+          last_error: patch.last_error ?? null,
+        },
+        eventKey: `paid-notify-audit:${key}:${state}:a${attempts}`,
+      })
+    },
+    verify:async p=>{
       if(p.channel===retryChannel) return prepareCustomerRetry(pool,p)
       if (['klarna_approved_email','klarna_failed_email','afterpay_approved_email','afterpay_failed_email'].includes(p.channel))
         return await installmentNoticeCurrent(pool,p) ? null : p.channel.startsWith('klarna_') ? 'KLARNA_STATUS_CHANGED' : 'AFTERPAY_STATUS_CHANGED'

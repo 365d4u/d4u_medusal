@@ -16,6 +16,7 @@ import { registerAuthRoutes, type AuthRoutesOptions } from '../auth'
 import { registerInternalRoutes, type InternalRoutesOptions } from '../internal'
 import { registerStoreRoutes, type StoreRoutesOptions } from '../store'
 import { registerWebhookRoutes, type WebhookRoutesOptions } from '../webhooks'
+import { registerWooCompatRoutes } from '../woo-compat'
 import { applyCorsHeaders, corsScopeForPath, type CorsConfig } from './cors'
 import {
   createExpressResponse,
@@ -283,6 +284,10 @@ export function buildFastifyApp(options: FastifyAppOptions = {}): FastifyInstanc
   })
   void app.register(async instance => {
     await registerAdminFlowSyncRoutes(instance)
+  })
+  // Isolated one-way P0 Woo Mobile & CRM compatibility plugin (top-level registration only).
+  void app.register(async instance => {
+    await registerWooCompatRoutes(instance)
   })
 
   if (options.registerShutdown !== false) {

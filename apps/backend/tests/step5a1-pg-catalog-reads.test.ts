@@ -89,7 +89,12 @@ test('PG batch matches native calculatePrices amounts, ordering, raw values, pre
 test('Step 5A-1 static boundaries, exact ownership, all retained API templates and preflights', () => {
   for (const file of [...files(join(src,'server')), ...files(join(src,'lib/catalog'))]) {
     const code = readFileSync(file,'utf8')
-    assert.doesNotMatch(code, /['"]@medusajs\/|new\s+(?:pg\.)?Pool\s*\(|compat\/woo-mobile|plugins\/woo-compat/,file)
+    const isWooPlugin = file.includes('/server/woo-compat/')
+    assert.doesNotMatch(
+      code,
+      isWooPlugin ? /['"]@medusajs\/|new\s+(?:pg\.)?Pool\s*\(/ : /['"]@medusajs\/|new\s+(?:pg\.)?Pool\s*\(|compat\/woo-mobile|plugins\/woo-compat/,
+      file,
+    )
     if (file.includes('/server/store/')) assert.doesNotMatch(code,/from ['"][^'"]*\/admin\//,file)
     if (file.includes('/server/admin/')) assert.doesNotMatch(code,/from ['"]\.\.\/store\//,file)
   }
@@ -98,10 +103,10 @@ test('Step 5A-1 static boundaries, exact ownership, all retained API templates a
   assert.equal(api.size,505)
   const matcher = createRouteMatcher()
   const routes = FASTIFY_COPROCESS_ROUTES.flatMap(e => e.methods.map(m => m+' '+e.pattern))
-  assert.equal(routes.length,395)
-  assert.equal(new Set(routes).size,395)
+  assert.equal(routes.length,426)
+  assert.equal(new Set(routes).size,426)
   for (const route of routes) assert.ok(api.delete(route),route)
-  assert.equal(api.size,110)
+  assert.equal(api.size,79)
   for (const entry of STEP5A1_FASTIFY_ROUTES) {
     const method = entry.methods[0]
     const path = concrete(entry.pattern)

@@ -1,26 +1,27 @@
 import { randomInt, randomUUID } from 'node:crypto'
 import type { MedusaContainer } from '@medusajs/framework/types'
 import { Modules } from '@medusajs/framework/utils'
-import { ordinaryOrderSql } from '../../lib/custom-native-order'
-import { hasD4uInvoiceTable } from '../../lib/invoice-pg'
 import { database, sha256 } from '../../modules/payment-shared/security'
 import { createInvoice } from '../../lib/invoices'
-import { localDate, orderBase, positiveId, wooError, wpDate } from '../../lib/woocommerce-contract'
+import { positiveId, wooError } from '../../lib/woocommerce-contract'
 import { mobileOrderRepository } from './order-contact'
+import {
+  formatMobileDraftOrder,
+  lookupMobileDraftRow,
+  MOBILE_DRAFT_BASE,
+  MOBILE_ORDER_PREFIX,
+  readMobileOrderNotes,
+  type MobileOrderForm,
+  type MobileOrderRow,
+} from './order-draft-reads'
 import { MobileAmount, parseMobileAmount } from './order-input'
-import { readOrderNotes } from './order-notes'
 
-// These client-visible draft identifiers fit a Swift Int64 and an exact JS integer,
-// and do not consume or overlap Medusa's PostgreSQL serial order numbers.
-const draftBase = 4_000_000_000_000_000
-const prefix = 'woo-mobile-order:'
+const draftBase = MOBILE_DRAFT_BASE
+const prefix = MOBILE_ORDER_PREFIX
 const notFound = () => wooError('woocommerce_rest_shop_order_invalid_id', 'Invalid order ID.', 404)
 const conflict = () => wooError('woocommerce_mobile_order_conflict', 'This invoice has already been submitted with different details.', 409)
-type Form = {
-  actor: string, draftId: number, requestId: string, original: string, status: string,
-  amount: MobileAmount, phase: 'draft' | 'issuing' | 'issued', number?: number, lastUpdate?: string
-}
-type Row = {id: string, payload: Form, created_at: Date, updated_at: Date, deleted_at?: Date | null}
+type Form = MobileOrderForm
+type Row = MobileOrderRow
 
 function inputHash(body: unknown) {
   function canonical(value: unknown, depth = 0): unknown {
@@ -32,17 +33,7 @@ function inputHash(body: unknown) {
   return sha256(JSON.stringify(canonical(body)))
 }
 
-function draftOrder(row: Row) {
-  const {draftId, amount, status} = row.payload
-  const zone = process.env.WOO_COMPAT_TIMEZONE || 'UTC'
-  const fees = amount.fees.map(fee => ({...fee, tax_class: '', total_tax: '0.00', taxes: [], meta_data: []}))
-  const order = orderBase(draftId)
-  return {...order, status, created_via: 'rest-api', currency_symbol: '$', is_editable: true,
-    billing: {...order.billing, email: amount.email}, customer_note: amount.note, fee_lines: fees,
-    total: (fees.reduce((sum, row) => sum + Math.round(Number(row.total) * 100), 0) / 100).toFixed(2),
-    date_created: localDate(row.created_at, zone), date_created_gmt: wpDate(row.created_at),
-    date_modified: localDate(row.updated_at, zone), date_modified_gmt: wpDate(row.updated_at), payment_url: null}
-}
+const draftOrder = formatMobileDraftOrder
 
 export class WooMobileOrders {
   constructor(private scope: MedusaContainer, private pool: any = database(process.env.DATABASE_URL!),
@@ -106,29 +97,7 @@ export class WooMobileOrders {
   }
 
   private async lookup(actor: string, number: string): Promise<Row | undefined> {
-    if (!positiveId(number)) return
-    let key = prefix + number
-    if (Number(number) < draftBase) {
-      if (Number(number) > 2147483647) return
-      let draftId: string | undefined
-      if (await hasD4uInvoiceTable(this.pool)) {
-        const pgRes = await this.pool.query(
-          `SELECT woo_mobile_draft_id AS draft_id FROM public.d4u_invoice
-            WHERE display_id=$1::bigint AND woo_mobile_staff_id=$2 AND deleted_at IS NULL`,
-          [number, actor],
-        )
-        draftId = pgRes.rows[0]?.draft_id ?? undefined
-      }
-      if (!draftId) {
-        const real = await this.pool.query(`SELECT metadata->>'woo_mobile_draft_id' AS draft_id FROM "order" o
-          WHERE ${ordinaryOrderSql} AND o.display_id=$1 AND metadata->>'woo_mobile_staff_id'=$2 AND deleted_at IS NULL`, [number, actor])
-        draftId = real.rows[0]?.draft_id ?? undefined
-      }
-      if (!draftId) return
-      key = prefix + draftId
-    }
-    return (await this.pool.query(`SELECT id,payload,created_at,updated_at FROM d4u_content_record
-      WHERE key=$1 AND payload->>'actor'=$2 AND deleted_at IS NULL`, [key, actor])).rows[0]
+    return lookupMobileDraftRow(this.pool, actor, number)
   }
 
   async getDraft(actor: string, number: string) {
@@ -139,15 +108,7 @@ export class WooMobileOrders {
   }
 
   async notes(actor: string, number: string, owner: string | undefined) {
-    if (!positiveId(number)) throw notFound()
-    if (Number(number) < draftBase) return readOrderNotes(this.pool, number, owner)
-    const row = await this.lookup(actor, number)
-    if (!row || row.payload.phase === 'issuing') throw notFound()
-    if (row.payload.phase === 'draft') return []
-    const issued = String(row.payload.number)
-    if (!positiveId(issued) || Number(issued) >= draftBase) throw notFound()
-    // An alias remains private even for staff who can otherwise view the shop.
-    return readOrderNotes(this.pool, issued, actor, number)
+    return readMobileOrderNotes(actor, number, owner, this.pool)
   }
 
   async discard(actor: string, number: string) {

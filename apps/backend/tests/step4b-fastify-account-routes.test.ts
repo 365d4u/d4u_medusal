@@ -38,8 +38,8 @@ const retained = [
   ['POST', '/webhooks/oceanpayment'],
   ['POST', '/hooks/payment/paypal_paypal'],
   ['POST', '/wp-json/cus365d/v1/auto_create_order'],
-  ['GET', '/wp-json/cus365d/v1/get_order_status'],
-  ['GET', '/wp-json/wc/v3/orders'],
+  ['POST', '/wp-json/wc/v3/orders'],
+  ['DELETE', '/wp-json/wc/v3/orders/123'],
   ['GET', '/payit/42/mo_1234567'],
   ['POST', '/store/account/profile'],
   ['GET', '/store/account/orders/unified/item/extra'],
@@ -50,7 +50,9 @@ test('Step 4B boundaries, exact method ownership, fallback coverage and retained
     if (!/^(server|modules|lib)\/.*\.ts$/.test(file) || file.startsWith('lib/woocommerce-')) continue
     const code = readFileSync(join(src, file), 'utf8')
     for (const [, spec] of code.matchAll(/(?:from\s*|import\s*(?:\(\s*)?|require\(\s*)['"]([^'"]+)['"]/g)) {
-      assert.doesNotMatch(spec, /(?:compat\/woo-mobile|plugins\/woo-compat)/, file)
+      if (!file.startsWith('server/woo-compat/')) {
+        assert.doesNotMatch(spec, /(?:compat\/woo-mobile|plugins\/woo-compat)/, file)
+      }
       if (file.startsWith('server/')) assert.doesNotMatch(spec, /^@medusajs\//, file)
       if (file.startsWith('server/store/')) assert.doesNotMatch(spec, /\/admin(?:\/|$)/, file)
       if (file.startsWith('server/admin/')) assert.doesNotMatch(spec, /^(?:\.\.\/store\/)|\/server\/store\//, file)
@@ -59,7 +61,7 @@ test('Step 4B boundaries, exact method ownership, fallback coverage and retained
   }
   const matcher = createRouteMatcher()
   for (const [routes, entries, count] of [
-    [STEP4B_FASTIFY_ROUTES, 40, 44], [FASTIFY_COPROCESS_ROUTES, 364, 395],
+    [STEP4B_FASTIFY_ROUTES, 40, 44], [FASTIFY_COPROCESS_ROUTES, 389, 426],
   ] as const) {
     assert.equal(routes.length, entries)
     const methods = routes.flatMap(e => e.methods.map(m => m + ' ' + e.pattern))

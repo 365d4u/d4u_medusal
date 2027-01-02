@@ -585,11 +585,13 @@ test('Step 2B-1 static architecture guards: 0 @medusajs/* in server/**, namespac
 
     for (const spec of specifiers) {
       assert.equal(spec.startsWith('@medusajs/'), false, `Forbidden @medusajs/* import "${spec}" in ${rel}`)
-      assert.equal(
-        spec.includes('compat/woo-mobile') || spec.includes('plugins/woo-compat'),
-        false,
-        `Forbidden woo-compat import "${spec}" in ${rel}`,
-      )
+      if (!rel.startsWith('server/woo-compat/')) {
+        assert.equal(
+          spec.includes('compat/woo-mobile') || spec.includes('plugins/woo-compat'),
+          false,
+          `Forbidden woo-compat import "${spec}" in ${rel}`,
+        )
+      }
     }
 
     const withoutComments = content.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
@@ -630,7 +632,7 @@ test('Step 2B-1 static architecture guards: 0 @medusajs/* in server/**, namespac
   for (const dir of ['server', 'modules', 'lib']) {
     for (const file of collectTsFiles(join(SRC_ROOT, dir))) {
       const rel = relative(SRC_ROOT, file)
-      if (/^lib\/woocommerce-/i.test(rel)) continue
+      if (/^lib\/woocommerce-|^server\/woo-compat\//i.test(rel)) continue
       for (const spec of extractImportSpecifiers(readFileSync(file, 'utf8'))) {
         assert.equal(
           spec.includes('compat/woo-mobile') || spec.includes('plugins/woo-compat'),
@@ -660,12 +662,9 @@ test('Step 2B-1 static architecture guards: 0 @medusajs/* in server/**, namespac
     { wooMobileEnabled: true, crmCreateEnabled: false },
   )
 
-  // Protected Woo/payment/Medusa-scope routes must NEVER be registered in FASTIFY_COPROCESS_ROUTES.
+  // Protected Medusa-coupled Woo writes, payment & Medusa-scope routes must NEVER be registered in FASTIFY_COPROCESS_ROUTES.
   const forbiddenPatterns = [
-    /^\/wp-json(?:\/|$)/,
-    /^\/wp-admin(?:\/|$)/,
-    /^\/wp-login\.php/,
-    /^\/xmlrpc\.php/,
+    /^\/wp-json\/cus365d\/v1\/auto_create_order$/,
     /^\/webhooks\/oceanpayment/,
     /^\/hooks\/payment/,
     /^\/store\/track\/confirm$/,
@@ -678,6 +677,9 @@ test('Step 2B-1 static architecture guards: 0 @medusajs/* in server/**, namespac
         pattern,
         `Protected/Medusa-coupled route must stay on Express: ${entry.pattern}`,
       )
+    }
+    if (entry.pattern === '/wp-json/wc/v3/orders' || entry.pattern === '/wp-json/wc/v3/orders/:id') {
+      assert.deepEqual(entry.methods, ['GET'], `Woo order writes must stay on Express: ${entry.pattern}`)
     }
   }
   // Step 4B adds both issuers while the original GET remains in Step 2B-1.
@@ -1653,8 +1655,10 @@ test('real http.Server Step 2B-1 coprocess: all migrated namespaces, rawBody HMA
     assert.equal(wooCreateBody.xff, '203.0.113.99')
     assert.equal(wooCreateBody.raw_text, 'crm_id=12345&amount=299.00')
 
-    const wooOrders = await fetch(`${base}/wp-json/wc/v3/orders/?per_page=20`, {
-      headers: { 'x-forwarded-for': '198.51.100.44' },
+    const wooOrders = await fetch(`${base}/wp-json/wc/v3/orders/?source=mobile`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-forwarded-for': '198.51.100.44' },
+      body: JSON.stringify({ status: 'auto-draft' }),
     })
     const wooOrdersBody = (await wooOrders.json()) as any
     assert.equal(wooOrdersBody.handled_by, 'express')
