@@ -62,11 +62,69 @@ function boundRuntime(rt: CustomizationRuntime,key: string,locked?: Transaction)
     transaction:run=>locked ? run(bind(locked)) : rt.transaction(tx=>run(bind(tx)))}
 }
 
+function normalizedShippingAddressJson(address: Extract<OrderCommand, { action: 'set_address' }>['address']) {
+  const withCompany = address as Extract<OrderCommand, { action: 'set_address' }>['address'] & {
+    company?: string | null
+  }
+  return {
+    first_name: address.first_name,
+    last_name: address.last_name,
+    company: withCompany.company ?? null,
+    address_1: address.address_1,
+    address_2: address.address_2 ?? null,
+    city: address.city,
+    province: address.province ?? null,
+    postal_code: address.postal_code,
+    country_code: address.country_code,
+    phone: address.phone,
+  }
+}
+
+async function syncCustomShippingAddressMirror(
+  db: Connection,
+  customId: string,
+  address: Extract<OrderCommand, { action: 'set_address' }>['address'],
+) {
+  const {
+    rows: [col],
+  } = await db.query<{ has_col: boolean }>(
+    `SELECT EXISTS (
+       SELECT 1 FROM pg_attribute
+        WHERE attrelid = to_regclass('public.d4u_custom_order')
+          AND attname = 'shipping_address_json' AND attnum > 0 AND NOT attisdropped
+     ) AS has_col`,
+  )
+  if (!col?.has_col) return
+  await db.query(
+    `UPDATE d4u_custom_order
+        SET shipping_address_json = $2::jsonb,
+            shipping_address_updated_at = clock_timestamp(),
+            updated_at = clock_timestamp()
+      WHERE id = $1 AND deleted_at IS NULL`,
+    [customId, JSON.stringify(normalizedShippingAddressJson(address))],
+  )
+}
+
 async function local(rt: CustomizationRuntime,tx: Transaction,actor: Actor,row: Row,cmd: OrderCommand,key: string) {
   const id=row.custom_id
   const expected_version=row.custom_version
   switch (cmd.action) {
     case 'verify_address': return row.id
+    case 'set_address': {
+      const updated = await tx.query(
+        `UPDATE d4u_custom_order
+            SET shipping_address_json = $3::jsonb,
+                shipping_address_updated_at = clock_timestamp(),
+                version = version + 1,
+                updated_at = clock_timestamp()
+          WHERE id = $1 AND version = $2 AND deleted_at IS NULL
+          RETURNING id`,
+        [id, expected_version, JSON.stringify(normalizedShippingAddressJson(cmd.address))],
+      )
+      if (updated.rows.length !== 1) conflict('Custom order version changed')
+      tx.observeOrder?.(row.id)
+      return row.id
+    }
     case 'confirm_quote':
     case 'void_quote': return decideQuote(tx,await getOrder(tx,id,true),actor,cmd)
     case 'propose_quote': {
@@ -161,7 +219,12 @@ async function reserve(rt: CustomizationRuntime,actor: Actor,access: OrderAccess
       if (observed) {
         const receipt={...saved,resource_id:observed.resource_id}
         const state=await finish(tx,receipt,observed.status)
-        if (state==='applied') await recordShippingOverride(tx,shippingOverride)
+        if (state==='applied') {
+          await recordShippingOverride(tx,shippingOverride)
+          if (cmd.action==='set_address' && row.order_kind==='custom' && row.custom_id && row.has_native_anchor!==false) {
+            await syncCustomShippingAddressMirror(tx, row.custom_id, cmd.address)
+          }
+        }
         return {receipt,row,replay:true,external:false,rejected:state==='rejected'}
       }
       // COMMIT may have succeeded before the process received its reply.
@@ -183,9 +246,10 @@ async function reserve(rt: CustomizationRuntime,actor: Actor,access: OrderAccess
     if (!projection.allowed_actions.includes(cmd.action)) conflict('Order action blocked')
     validateAmount(row,cmd)
     const custom=row.order_kind==='custom'
-    const native=cmd.action==='set_address' || (!custom && cmd.action!=='verify_address')
+    const hasNativeAnchor=row.has_native_anchor!==false
+    const native=(cmd.action==='set_address' && (!custom || hasNativeAnchor)) || (!custom && cmd.action!=='verify_address')
     if (native) await validateNative(tx,row,cmd)
-    const external=native || cmd.action==='pay' || (cmd.action==='cancel' && (!custom || row.has_native_anchor!==false))
+    const external=native || cmd.action==='pay' || (cmd.action==='cancel' && (!custom || hasNativeAnchor))
     const key=newId('oca')
     const receipt: OrderCommandReceipt={action_id:key,order_id:id,previous_version:cmd.version,action:cmd.action,status:'applied'}
     if (!native && cmd.action!=='pay')
@@ -271,6 +335,10 @@ export async function executeOrderCommand(rt: CustomizationRuntime,scope: Medusa
       const {rows}=await tx.query('SELECT result FROM d4u_order_action WHERE id=$1 FOR UPDATE',[key])
       const outcome=await finish(tx,receipt)
       if (outcome==='applied') await recordShippingOverride(tx,rows[0]?.result?.shippingOverride)
+      return outcome
+    }) : cmd.action==='set_address' && custom && row.custom_id ? await rt.transaction(async tx=>{
+      const outcome=await finish(tx,receipt)
+      if (outcome==='applied') await syncCustomShippingAddressMirror(tx, row.custom_id, cmd.address)
       return outcome
     }) : await finish(rt.reader,receipt)
     if (state==='rejected') conflict('Original operation was rejected')

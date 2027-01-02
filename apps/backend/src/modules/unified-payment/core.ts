@@ -328,6 +328,23 @@ export class UnifiedPaymentCore {
         await guardLegacy(db,{type:i.target_type,id:i.target_id,plan:i.plan_json})
       })
     } catch (error) {
+      if ((error as { retryable?: boolean } | null)?.retryable === true) {
+        await transaction(pool, async db => {
+          const live = await intent(db, leased.id, true)
+          if (live.capture_lease_token !== leased.capture_lease_token || live.status !== 'capturing') return
+          await db.query(
+            `UPDATE d4u_payment_intent
+                SET status = $2,
+                    capture_lease_token = NULL,
+                    capture_lease_until = NULL,
+                    next_recovery_at = now(),
+                    updated_at = now()
+              WHERE id = $1`,
+            [leased.id, i.status],
+          )
+        })
+        throw error
+      }
       if (error instanceof PaymentError || invalidTarget(error)) {
         await transaction(pool,db=>retire(db,leased,'cancelled',error instanceof PaymentError?error.code:'TARGET_AMOUNT_CHANGED'))
         throw new LostLease()
@@ -625,6 +642,7 @@ export class UnifiedPaymentCore {
     options?: {
       targetTypes?: readonly UnifiedTargetType[]
       excludeLegacyPostLocallyInvoices?: boolean
+      excludePostedLegacyInvoices?: boolean
       excludeDraftCustomIntents?: boolean
       onlyContainerBound?: {
         includeLegacyPostLocallyInvoices?: boolean
@@ -659,6 +677,9 @@ export class UnifiedPaymentCore {
       params.push([...options.targetTypes])
       filters.push(`AND target_type = ANY($${params.length}::text[])`)
     }
+    if (options?.excludePostedLegacyInvoices) {
+      filters.push(`AND NOT (target_type = 'invoice' AND posting_session_id IS NOT NULL)`)
+    }
     if (options?.excludeLegacyPostLocallyInvoices) {
       filters.push(`AND NOT (target_type = 'invoice' AND NOT starts_with(target_id, 'inv_'))`)
     }
@@ -666,7 +687,12 @@ export class UnifiedPaymentCore {
       filters.push(`AND NOT ${draftCustomPredicate}`)
     }
     if (options?.onlyContainerBound) {
-      const branches = [`target_type = 'cart'`]
+      // Any invoice intent that already persisted a Medusa posting_session_id
+      // stays permanently pinned to the 165 container until settled.
+      const branches = [
+        `target_type = 'cart'`,
+        `(target_type = 'invoice' AND posting_session_id IS NOT NULL)`,
+      ]
       if (options.onlyContainerBound.includeLegacyPostLocallyInvoices) {
         branches.push(`(target_type = 'invoice' AND NOT starts_with(target_id, 'inv_'))`)
       }

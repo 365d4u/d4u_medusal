@@ -16,6 +16,16 @@ export const finance: Actor = { type: 'staff', id: 'staff_fin', role: 'finance',
 export async function fixture() {
   const pg = new PGlite()
   await initializeCustomizationSchema(pg)
+  await pg.exec(`
+    CREATE SEQUENCE IF NOT EXISTS public.order_display_id_seq START WITH 210000 INCREMENT BY 1;
+    ALTER TABLE public.d4u_custom_order
+      ADD COLUMN IF NOT EXISTS display_id bigint CHECK (display_id IS NULL OR display_id > 0),
+      ADD COLUMN IF NOT EXISTS shipping_address_json jsonb,
+      ADD COLUMN IF NOT EXISTS shipping_address_updated_at timestamptz;
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_d4u_custom_order_display_id
+      ON public.d4u_custom_order (display_id)
+      WHERE display_id IS NOT NULL AND deleted_at IS NULL;
+  `)
   for (const sql of fundsSchema) await pg.query(sql)
   await pg.exec('CREATE TABLE fixture_native_order (id text PRIMARY KEY, cancelled boolean NOT NULL DEFAULT false, verified boolean DEFAULT false)')
   let failPromotion = ''

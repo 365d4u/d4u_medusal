@@ -1,15 +1,20 @@
 import type { Pool } from 'pg'
+import { isCustomNativeOrder } from '../../../lib/custom-native-order'
+import { invoiceAttemptKey, invoicePaymentState } from '../../../lib/invoice-payment-status'
 import {
+  attachLegacyDirectSettlement,
   d4uInvoicePaymentState,
   effectiveD4uInvoiceOwnerEmail,
   findD4uInvoiceByDisplayId,
   findD4uInvoiceById,
   isD4uInvoiceId,
   isUnifiedInvoiceDirectSettleLegacyEnabled,
+  loadLegacyInvoiceOrderSnapshotPg,
   recordInvoiceAudit,
   type D4uInvoiceRecord,
   type D4uInvoiceRow,
 } from '../../../lib/invoice-pg'
+import { legacyPaymentStatus } from '../../../lib/woo-payment-status'
 import { resolveRootCustomer } from '../../customer-account/customer-root'
 import { accountDatabase } from '../../customer-account/database'
 import {
@@ -23,6 +28,7 @@ import {
 } from '../../customer-account/order-payment-links'
 import { businessEnvironment } from '../../payment-shared/environment'
 import { minorUnits } from '../../payment-shared/money-amount'
+import { sha256 } from '../../payment-shared/security'
 import { invoiceKey, lockTarget } from '../../payment-shared/target'
 import { invoiceSettledFact, legacyInvoiceSettledFact } from '../payment-fact'
 import {
@@ -86,6 +92,14 @@ export async function fulfillD4uInvoicePg(
         inv.currency_code !== liveIntent.currency_code ||
         Number(inv.payment_version) !== Number(liveIntent.plan_json?.paymentVersion ?? 0)
       ) {
+        changed()
+      }
+
+      const frozenTargetOrderId =
+        'targetOrderId' in (liveIntent.plan_json ?? {})
+          ? (liveIntent.plan_json.targetOrderId ?? null)
+          : (inv.target_order_id ?? null)
+      if ((inv.target_order_id ?? null) !== frozenTargetOrderId) {
         changed()
       }
 
@@ -186,15 +200,15 @@ export async function fulfillD4uInvoicePg(
           at: paidAt,
         }
         const factKeys = ['K:' + digest([cap.family, cap.tx]), 'invoice:' + inv.id]
-        if (inv.target_order_id) factKeys.push('order:' + inv.target_order_id)
+        if (frozenTargetOrderId) factKeys.push('order:' + frozenTargetOrderId)
         await lockFacts(tx, factKeys)
         const ledger = await allocations(tx, cap)
         const existingCap = ledger.existing('cap')
         let targetKey = existingCap[0]?.target_key ?? 'unallocated'
-        if (!existingCap.length && inv.target_order_id) {
+        if (!existingCap.length && frozenTargetOrderId) {
           const {
             rows: [orderRow],
-          } = await tx.query('SELECT * FROM d4u_order WHERE id = $1 FOR UPDATE', [inv.target_order_id])
+          } = await tx.query('SELECT * FROM d4u_order WHERE id = $1 FOR UPDATE', [frozenTargetOrderId])
           const ownerRoot = inv.owner_customer_id
             ? (await resolveRootCustomer(tx, { medusa_customer_id: inv.owner_customer_id }))?.root_customer_no
             : null
@@ -274,10 +288,14 @@ export async function fulfillLegacyInvoiceDirectPg(
         !liveIntent ||
         liveIntent.status !== 'captured_pending_fulfillment' ||
         liveIntent.recovery_lease_token !== i.recovery_lease_token ||
-        !liveIntent.provider_payment_id ||
-        liveIntent.posting_session_id !== null
+        !liveIntent.provider_payment_id
       ) {
         changed()
+      }
+      if (liveIntent.posting_session_id !== null) {
+        throw new LegacyInvoicePostLocallyRequiredError(
+          'Legacy invoice with active posting_session_id must complete on backend container',
+        )
       }
 
       const {
@@ -398,12 +416,22 @@ export async function fulfillLegacyInvoiceDirectPg(
       const paidTimeBasis = liveIntent.channel === 'paypal' ? 'payment_captured_at' : 'receipt_received_at'
       const paidPaypalOrderId = liveIntent.channel === 'paypal' ? (liveIntent.provider_session_id ?? null) : null
       const paidGatewayOrderNo = liveIntent.gateway_order_no ?? null
-      const targetOrderId =
-        typeof doc.target_order_id === 'string' && doc.target_order_id
-          ? doc.target_order_id
-          : typeof orderRow.metadata?.target_order_id === 'string' && orderRow.metadata.target_order_id
-            ? orderRow.metadata.target_order_id
-            : null
+      const docTargetOrderId =
+        typeof doc.target_order_id === 'string' && doc.target_order_id ? doc.target_order_id : null
+      const nativeTargetOrderId =
+        typeof orderRow.metadata?.target_order_id === 'string' && orderRow.metadata.target_order_id
+          ? orderRow.metadata.target_order_id
+          : null
+      const hasFrozenTarget = 'targetOrderId' in (liveIntent.plan_json ?? {})
+      const frozenTargetOrderId = hasFrozenTarget
+        ? (typeof liveIntent.plan_json.targetOrderId === 'string' && liveIntent.plan_json.targetOrderId
+            ? liveIntent.plan_json.targetOrderId
+            : null)
+        : nativeTargetOrderId
+      if (docTargetOrderId !== frozenTargetOrderId) {
+        changed()
+      }
+      const targetOrderId = frozenTargetOrderId
       const ownerCustomerId = doc.owner_id ?? orderRow.customer_id ?? null
 
       const {
@@ -576,12 +604,34 @@ export class WorkerInvoiceAdapter implements FulfillmentAdapter {
     throw new PaymentError('WORKER_READONLY_ADAPTER')
   }
 
+  private async loadDualStorage(displayId: string): Promise<{
+    pgRow: D4uInvoiceRecord | null
+    legacyRow: Record<string, any> | null
+  }> {
+    if (!/^\d+$/.test(displayId)) changed()
+    const [pgRow, legacyRes] = await Promise.all([
+      findD4uInvoiceByDisplayId(this.pool, displayId),
+      this.pool.query<{ payload: Record<string, any> }>(
+        `SELECT payload FROM d4u_content_record WHERE key = $1 AND deleted_at IS NULL`,
+        ['invoice:' + displayId],
+      ),
+    ])
+    const legacyRow = legacyRes.rows[0]?.payload ?? null
+    if (pgRow && legacyRow) changed()
+    return { pgRow, legacyRow }
+  }
+
   private async checkD4u(i: Intent, stage: 'before_capture' | 'posting'): Promise<D4uInvoiceRecord> {
-    const live =
-      (await findD4uInvoiceById(this.pool, i.target_id)) ??
-      (await findD4uInvoiceByDisplayId(this.pool, i.target_display_ref))
-    if (!live) changed()
+    const { pgRow, legacyRow } = await this.loadDualStorage(i.target_display_ref)
+    if (legacyRow) changed()
+    const live = pgRow ?? (await findD4uInvoiceById(this.pool, i.target_id))
+    if (!live || String(live.display_id) !== i.target_display_ref) changed()
     const cents = live.amount_cents
+    if (!Number.isSafeInteger(cents) || cents <= 0) changed()
+    if (live.captured_cents > 0 && (live.captured_cents !== cents || live.refunded_cents > 0)) {
+      changed()
+    }
+    const paymentVersion = Number(live.payment_version ?? 0)
     if (
       live.payment_target_id !== i.target_id ||
       String(live.display_id) !== i.target_display_ref ||
@@ -590,12 +640,24 @@ export class WorkerInvoiceAdapter implements FulfillmentAdapter {
       live.currency_code !== i.currency_code ||
       (live.owner_id ?? null) !== i.customer_id ||
       (effectiveD4uInvoiceOwnerEmail(live) || null) !== i.owner_email ||
-      Number(live.payment_version ?? 0) !== Number(i.plan_json.paymentVersion ?? 0)
+      paymentVersion !== Number(i.plan_json.paymentVersion ?? 0)
     ) {
       changed()
     }
-    const target = 'targetOrderId' in i.plan_json ? i.plan_json.targetOrderId : live.target_order_id ?? null
-    if (stage === 'posting' && (live.target_order_id ?? null) !== target) changed()
+    const revision = sha256(
+      JSON.stringify([
+        String(live.display_id),
+        cents,
+        live.currency_code,
+        paymentVersion,
+        live.contact_version ?? 0,
+        live.target_order_id ?? null,
+      ]),
+    )
+    const target = 'targetOrderId' in i.plan_json ? i.plan_json.targetOrderId : (live.target_order_id ?? null)
+    if (revision !== i.target_revision && (stage === 'before_capture' || (live.target_order_id ?? null) !== target)) {
+      changed()
+    }
     const state = await d4uInvoicePaymentState(this.pool, live, false)
     const paid = !['unpaid', 'failed'].includes(state.status)
     if (
@@ -613,61 +675,154 @@ export class WorkerInvoiceAdapter implements FulfillmentAdapter {
   }
 
   private async checkLegacy(i: Intent, stage: 'before_capture' | 'posting'): Promise<{ order_id: string }> {
+    // Any legacy invoice intent that already persisted a Medusa posting_session_id
+    // stays permanently pinned to the 165 container so worker 69 never poisons it.
+    if (i.posting_session_id) {
+      throw new LegacyInvoicePostLocallyRequiredError(
+        'Legacy invoice with active posting_session_id must complete on backend container',
+      )
+    }
     const directState = await detectExistingDirectSettlementPg(this.pool, i)
     if (directState === 'conflict') changed()
     if (directState !== 'self' && !isUnifiedInvoiceDirectSettleLegacyEnabled(this.env)) {
       throw new LegacyInvoicePostLocallyRequiredError()
     }
-    const {
-      rows: [docRow],
-    } = await this.pool.query(
-      `SELECT payload FROM d4u_content_record WHERE key = $1 AND deleted_at IS NULL`,
-      ['invoice:' + i.target_display_ref],
-    )
-    const doc = docRow?.payload
-    if (
-      !doc ||
-      doc.order_id !== i.target_id ||
-      String(doc.display_id) !== i.target_display_ref ||
-      doc.payment_collection_id !== i.plan_json.collection ||
-      minorUnits(doc.amount) !== BigInt(i.amount_cents) ||
-      String(doc.currency_code ?? '').toLowerCase() !== i.currency_code ||
-      Number(doc.payment_version ?? 0) !== Number(i.plan_json.paymentVersion ?? 0)
-    ) {
+
+    const { pgRow, legacyRow: doc } = await this.loadDualStorage(i.target_display_ref)
+    if (pgRow || !doc) changed()
+
+    const order = await loadLegacyInvoiceOrderSnapshotPg(this.pool, doc.order_id)
+    const collection =
+      doc.payment_collection_id &&
+      order?.payment_collections?.find((entry: any) => entry.id === doc.payment_collection_id)
+    if (!order || order.id !== doc.order_id || (doc.payment_collection_id && !collection)) {
       changed()
     }
-    const {
-      rows: [orderRow],
-    } = await this.pool.query(
-      `SELECT o.id, o.display_id, o.status, o.currency_code, o.customer_id, o.email, o.metadata,
-              pc.amount AS pc_amount, pc.captured_amount, pc.refunded_amount, pc.currency_code AS pc_currency
+    const { rows: boundaryRows } = await this.pool.query(
+      `SELECT o.id, o.metadata,
+              EXISTS(SELECT 1 FROM d4u_custom_order c WHERE c.medusa_order_id = o.id) AS linked,
+              EXISTS(SELECT 1 FROM d4u_order_action a WHERE a.order_id = o.id AND a.business_env = $2
+                AND (a.state IN ('running','uncertain')
+                  OR (a.action = 'refund' AND a.state = 'applied' AND a.result->>'status' = 'pending'))) AS busy
          FROM "order" o
-         JOIN order_payment_collection opc ON opc.order_id = o.id AND opc.payment_collection_id = $2 AND opc.deleted_at IS NULL
-         JOIN payment_collection pc ON pc.id = opc.payment_collection_id AND pc.deleted_at IS NULL
         WHERE o.id = $1 AND o.deleted_at IS NULL`,
-      [i.target_id, i.plan_json.collection],
+      [doc.order_id, businessEnvironment()],
     )
     if (
-      !orderRow ||
-      orderRow.status === 'canceled' ||
-      orderRow.metadata?.is_invoice !== true ||
-      String(orderRow.display_id) !== i.target_display_ref ||
-      String(orderRow.currency_code ?? '').toLowerCase() !== i.currency_code ||
-      (orderRow.customer_id ?? null) !== i.customer_id ||
-      (orderRow.email ?? null) !== i.owner_email ||
-      minorUnits(orderRow.pc_amount) !== BigInt(i.amount_cents) ||
-      String(orderRow.pc_currency ?? '').toLowerCase() !== i.currency_code
+      boundaryRows.length !== 1 ||
+      boundaryRows.some(o => o.busy || o.linked || isCustomNativeOrder(o.metadata))
     ) {
       changed()
     }
-    const nativePaid = Number(orderRow.captured_amount ?? 0) > 0 || Number(orderRow.refunded_amount ?? 0) > 0
-    if (nativePaid) changed()
-    if (directState === 'self') {
-      if (stage !== 'posting') changed()
-      const settled = await legacyInvoiceSettledFact(this.pool, i.id, i.target_id)
-      if (settled && settled.source_session !== i.intent_no) changed()
+
+    if (doc.created_by === 'api:woo-bill') {
+      const {
+        rows: [legacyWoo],
+      } = await this.pool.query<{ payload: Record<string, any> }>(
+        `SELECT payload FROM d4u_content_record WHERE key = $1 AND deleted_at IS NULL`,
+        ['order:' + String(doc.display_id)],
+      )
+      order.legacy_status = legacyWoo ? legacyPaymentStatus(legacyWoo.payload) : 'on_hold'
     }
-    return { order_id: orderRow.id }
+
+    const keys = (collection?.payment_sessions ?? []).map(invoiceAttemptKey).filter(Boolean)
+    order.invoice_receipts = {}
+    if (keys.length) {
+      const {
+        rows: [table],
+      } = await this.pool.query<{ ready: boolean }>(
+        "SELECT to_regclass('d4u_content_record') IS NOT NULL AS ready",
+      )
+      if (table?.ready) {
+        const { rows } = await this.pool.query<{ key: string; payload: Record<string, any> }>(
+          'SELECT key, payload FROM d4u_content_record WHERE key = ANY($1::text[]) AND deleted_at IS NULL',
+          [keys],
+        )
+        order.invoice_receipts = Object.fromEntries(rows.map(row => [row.key, row.payload]))
+      }
+    }
+    await attachLegacyDirectSettlement(this.pool, order, doc)
+
+    const cents = Number(minorUnits(doc.amount))
+    const orderCurrency = String(order.currency_code ?? '').toLowerCase()
+    const docCurrency = String(doc.currency_code ?? '').toLowerCase()
+    const colCurrency = String(collection?.currency_code ?? '').toLowerCase()
+    if (
+      order.metadata?.is_invoice !== true ||
+      String(doc.display_id) !== String(order.display_id) ||
+      orderCurrency !== docCurrency ||
+      minorUnits(order.total) !== BigInt(cents) ||
+      !collection ||
+      minorUnits(collection.amount) !== BigInt(cents) ||
+      colCurrency !== orderCurrency
+    ) {
+      changed()
+    }
+
+    if (
+      order.payment_collections.some(
+        (c: any) =>
+          Number(c.captured_amount) > 0 &&
+          (c.id !== collection.id ||
+            minorUnits(c.captured_amount) !== BigInt(cents) ||
+            Number(c.refunded_amount) > 0),
+      )
+    ) {
+      changed()
+    }
+
+    const paymentVersion = Number(doc.payment_version ?? 0)
+    if (
+      order.id !== i.target_id ||
+      String(doc.display_id) !== i.target_display_ref ||
+      collection.id !== i.plan_json.collection ||
+      cents !== Number(i.amount_cents) ||
+      docCurrency !== i.currency_code ||
+      (order.customer_id ?? null) !== i.customer_id ||
+      (order.email ?? null) !== i.owner_email ||
+      paymentVersion !== Number(i.plan_json.paymentVersion ?? 0)
+    ) {
+      changed()
+    }
+
+    const revision = sha256(
+      JSON.stringify([
+        String(doc.display_id),
+        cents,
+        docCurrency,
+        paymentVersion,
+        doc.contact_version ?? 0,
+        doc.target_order_id ?? null,
+      ]),
+    )
+    const nativeTargetOrderId = order.metadata?.target_order_id ?? null
+    const target = 'targetOrderId' in i.plan_json ? i.plan_json.targetOrderId : nativeTargetOrderId
+    if (revision !== i.target_revision && (stage === 'before_capture' || (doc.target_order_id ?? null) !== target)) {
+      changed()
+    }
+
+    const sanitized: Parameters<typeof invoicePaymentState>[0] = {
+      ...doc,
+      amount: Number(doc.amount),
+      installment_return_session_id: null,
+      klarna_return_session_id: null,
+    }
+    const status = invoicePaymentState(sanitized, order as Parameters<typeof invoicePaymentState>[1]).status
+    const paid = !['unpaid', 'failed'].includes(status)
+    if (paid) {
+      if (
+        stage === 'posting' &&
+        status === 'paid' &&
+        !i.posting_session_id &&
+        (await legacyInvoiceSettledFact(this.pool, i.id, i.target_id))?.source_session === i.intent_no
+      ) {
+        return { order_id: order.id }
+      }
+      changed()
+    }
+
+    if (directState === 'self' && stage !== 'posting') changed()
+    return { order_id: order.id }
   }
 
   async validate(i: Intent): Promise<void> {

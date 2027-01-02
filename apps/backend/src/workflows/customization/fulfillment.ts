@@ -3,7 +3,7 @@ import { recordShippingOverride, shippingGuard } from '../../modules/customizati
 import { ContractValidationError, assertArtifactReviewBody, assertCompleteCustomOrderRequest, assertReviewArtifactRequest, assertShipCustomOrderRequest, type CustomOrderArtifactReviewEvent } from '../../shared/contracts'
 import { evaluateAutoReleases, shipmentStageBlock } from '../../shared/customization-core'
 import { domainEvent, stageEvent } from '../../modules/customization/events'
-import { orderDetail, progress, progressInput } from '../../modules/customization/queries'
+import { orderDetail, progress, progressInput, stripInternalOrderStorage } from '../../modules/customization/queries'
 import { newId, assertOrderVersion, CustomizationError, expireUnissuedOrderIntents, forbidden, notFound, orderForChange, staff, update,
   type CustomizationRuntime, type CustomOrder, type Transaction } from '../../modules/customization/store'
 import type { Command } from './orders'
@@ -47,7 +47,7 @@ export async function shipCustomOrder(rt: CustomizationRuntime, { actor, id, bod
       order_id: order.id, order_no: order.order_no, shipping_carrier: shipment.shipping_carrier,
       tracking_number: shipment.tracking_number, tracking_url: shipment.tracking_url ?? null, shipped_at,
     })])
-    return { order: result }
+    return { order: stripInternalOrderStorage(result) }
   })
 }
 
@@ -67,7 +67,7 @@ export async function completeCustomOrder(rt: CustomizationRuntime, { actor, id,
     await tx.eventSink.append(tx, [domainEvent(order, 'custom_order.completed', 'completed:' + order.id, {
       order_id: order.id, order_no: order.order_no, completed_at,
     })])
-    return { order: result }
+    return { order: stripInternalOrderStorage(result) }
   })
 }
 

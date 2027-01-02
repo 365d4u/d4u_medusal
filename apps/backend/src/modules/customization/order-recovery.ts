@@ -47,6 +47,16 @@ export async function recoverOrderEffect(db: Connection,row: Row,key: string,cmd
     }
     case 'set_address': {
       const address={address_2:null,province:null,...cmd.address}
+      if (row.order_kind==='custom' && row.has_native_anchor===false) {
+        const {rows}=await db.query(`SELECT c.id FROM d4u_custom_order c
+          JOIN d4u_order_action h ON h.order_id=c.id AND h.id=$2
+          WHERE c.id=$1 AND c.deleted_at IS NULL AND c.medusa_order_id IS NULL
+            AND c.shipping_address_updated_at>=h.created_at
+            AND c.shipping_address_json @> $3::jsonb`,
+          [id,key,address])
+        if (rows.length===1 && row.address_digest) return {status:'applied',resource_id:id}
+        break
+      }
       const {rows}=await db.query(`SELECT o.id FROM "order" o JOIN order_address a ON a.id=o.shipping_address_id
         JOIN d4u_order_action h ON h.order_id=o.id AND h.id=$2
         WHERE o.id=$1 AND a.deleted_at IS NULL AND a.updated_at>=h.created_at AND to_jsonb(a) @> $3::jsonb`,

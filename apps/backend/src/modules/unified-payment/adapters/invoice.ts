@@ -238,6 +238,11 @@ export class InvoiceAdapter implements FulfillmentAdapter {
     if (isD4uInvoiceRecord(rec)) {
       return this.fulfillD4uInvoice(i, rec)
     }
+    // An intent that already started local Medusa posting (posting_session_id persisted)
+    // must always finish via postLocally(), even if direct-settle was turned on afterward.
+    if (i.posting_session_id) {
+      return this.fulfillLegacyInvoiceViaPostLocally(i, rec)
+    }
     const directState = await this.detectExistingDirectSettlement(i)
     if (directState === 'conflict') changed()
     if (directState === 'self' || isUnifiedInvoiceDirectSettleLegacyEnabled()) {

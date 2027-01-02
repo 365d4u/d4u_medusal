@@ -6,7 +6,7 @@ import { assertCurrencyCode, normalizeCustomProductPricingInput, assertCreateCus
 import { evaluateAutoReleases, evaluateOrderProgress, applyQuoteRevision, computeStageThresholds, calculateCancellationRefund, evaluateStageRelease } from '../../shared/customization-core'
 import { anchorColumns, assertMutable, conflict, CustomizationError, expireUnissuedOrderIntents, forbidden, orderForChange, insert, newId, notFound, requireFinance, staff, staffCapabilities, update,
   type Actor, type CustomOrder, type CustomizationRuntime, type Transaction, type Row } from '../../modules/customization/store'
-import { domainStatus, progress, progressInput } from '../../modules/customization/queries'
+import { domainStatus, progress, progressInput, stripInternalOrderStorage } from '../../modules/customization/queries'
 import { recordArtifactDecision } from './fulfillment'
 import { domainEvent, stageEvent } from '../../modules/customization/events'
 
@@ -46,7 +46,8 @@ export async function createCustomDraft(rt: CustomizationRuntime, { actor, body 
       specs: body.specs ?? body.spec_json, note: body.note, custom_stage_thresholds_cents: body.custom_stage_thresholds_cents })
     const order = await insertCustomDraft(tx, draft, { audit, creator: employee.id,
       bundleGroup: body.bundle_group_no, attribution: body.attribution })
-    return pricing ? {...order, custom_pricing:pricing, intended_deposit_cents:pricing.deposit_cents} : order
+    const clean = stripInternalOrderStorage(order)
+    return pricing ? {...clean, custom_pricing:pricing, intended_deposit_cents:pricing.deposit_cents} : clean
   })
 }
 
@@ -82,9 +83,9 @@ export async function updateCustomOrderSpec(rt: CustomizationRuntime, { id, acto
       if (value === null) delete specs[field]
       else specs[field] = value
     }
-    return update(tx, 'order', order.id, { spec_json: specs,
+    return stripInternalOrderStorage(await update<CustomOrder>(tx, 'order', order.id, { spec_json: specs,
       bundle_group_no: body.bundle_group_no === undefined ? order.bundle_group_no : body.bundle_group_no,
-      ...(spec.physical_anchor ? anchorColumns(spec.physical_anchor) : {}) })
+      ...(spec.physical_anchor ? anchorColumns(spec.physical_anchor) : {}) }))
   })
 }
 export async function addCustomArtifact(rt: CustomizationRuntime, { id, actor, body }: Command) {
@@ -260,5 +261,5 @@ export async function cancelCustomOrder(rt: CustomizationRuntime, { id, actor, b
     return cancelled
   })
   if (result.medusa_order_id) await rt.acl.cancelMedusaOrder(result.medusa_order_id)
-  return result
+  return stripInternalOrderStorage(result)
 }

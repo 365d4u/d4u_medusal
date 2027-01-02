@@ -192,6 +192,11 @@ export async function checkoutCard(db: Connection, card: PaymentCard) {
   }
 }
 
+export function stripInternalOrderStorage<T extends Row>(o: T): T {
+  const { shipping_address_json: _addr, shipping_address_updated_at: _addrAt, ...clean } = o
+  return clean as T
+}
+
 export async function orderDetail(db: Connection, identifier: string, actor: Actor) {
   const id = actor.type === 'staff' ? await resolveCustomOrderId(db, identifier) : identifier
   const o = await getOrder(db, id)
@@ -239,7 +244,7 @@ export async function orderDetail(db: Connection, identifier: string, actor: Act
       ? await submittedCardContact(db,id,t.id,shipping_address) : {source:'unavailable'})
   }
   return { can_ship: p.can_ship, ship_blocked_reason: p.ship_blocked_reason, order_refundable_cents,
-    order: { ...o, ...(staffOnly && { shipping_address }) }, progress: p, cancellation_preview: o.cancellation_summary_json ?? calculateCancellationRefund({
+    order: { ...stripInternalOrderStorage(o), ...(staffOnly && { shipping_address }) }, progress: p, cancellation_preview: o.cancellation_summary_json ?? calculateCancellationRefund({
     custom_order_id: id, highest_started_stage_no: p.current_unlocked_stage, total_paid_cents: p.total_paid_cents, thresholds: p.thresholds }),
     artifacts, quote_revisions: await history('quote_revision'), stage_overrides: await history('stage_override'),
     payments: payments.map(({ metadata_json, refunded_cents, pending_refund_cents, ...t }) => {
@@ -267,5 +272,5 @@ export async function listOrders(db: Connection, filter: Row, actor: Actor) {
   const from = ' FROM d4u_custom_order WHERE ' + where.join(' AND ')
   const count = Number((await db.query('SELECT count(*) AS count' + from, args)).rows[0].count)
   const { rows } = await db.query<CustomOrder>('SELECT *' + from + ` ORDER BY created_at DESC,id LIMIT $${args.length + 1} OFFSET $${args.length + 2}`, [...args, limit, offset])
-  return { orders: actor.type === 'staff' ? rows : await customerOrders(db,actor.id,rows), count, limit, offset }
+  return { orders: actor.type === 'staff' ? rows.map(stripInternalOrderStorage) : await customerOrders(db,actor.id,rows), count, limit, offset }
 }

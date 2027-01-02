@@ -57,37 +57,42 @@ export async function contactSavepoint<T>(db:Connection, run:()=>Promise<T>):Pro
   }
 }
 
+function normalizeJsonShippingAddress(a: Row | null | undefined) {
+  if (!a || typeof a !== 'object') return null
+  return {
+    first_name: a.first_name ?? null,
+    last_name: a.last_name ?? null,
+    address_1: a.address_1 ?? null,
+    address_2: a.address_2 ?? null,
+    city: a.city ?? null,
+    province: a.province ?? null,
+    postal_code: a.postal_code ?? null,
+    country_code: a.country_code ?? null,
+    phone: a.phone ?? null,
+    company: a.company ?? null,
+  }
+}
+
 export async function currentShippingAddress(db:Connection, orderId:string) {
   const {rows:[custom]} = await db.query(`SELECT c.medusa_order_id,to_jsonb(c)->'shipping_address_json' AS shipping_address_json
     FROM d4u_custom_order c
     WHERE c.id=$1 AND c.deleted_at IS NULL`,[orderId])
   if (!custom) return null
-  if (custom.shipping_address_json && typeof custom.shipping_address_json === 'object') {
-    const a = custom.shipping_address_json
-    return {
-      first_name: a.first_name ?? null,
-      last_name: a.last_name ?? null,
-      address_1: a.address_1 ?? null,
-      address_2: a.address_2 ?? null,
-      city: a.city ?? null,
-      province: a.province ?? null,
-      postal_code: a.postal_code ?? null,
-      country_code: a.country_code ?? null,
-      phone: a.phone ?? null,
-      company: a.company ?? null,
+  // When a native Medusa anchor exists, the ownership-protected native order_address is authoritative
+  // (matching order-center-query.ts); fall back to shipping_address_json only if native address is absent.
+  if (custom.medusa_order_id) {
+    if ((await db.query("SELECT to_regclass('order_address') IS NOT NULL AS ready")).rows[0].ready) {
+      const {rows:[a]} = await db.query(`SELECT a.first_name,a.last_name,a.address_1,a.address_2,a.city,
+          a.province,a.postal_code,a.country_code,a.phone,a.company
+        FROM d4u_custom_order c JOIN "order" o ON o.id=c.medusa_order_id AND o.deleted_at IS NULL
+          AND o.customer_id=c.customer_id AND o.metadata->>'custom_order_id'=c.id
+          AND o.metadata->>'is_invoice' IS DISTINCT FROM 'true'
+        JOIN order_address a ON a.id=o.shipping_address_id AND a.deleted_at IS NULL
+        WHERE c.id=$1 AND c.deleted_at IS NULL`,[orderId])
+      if (a) return a
     }
   }
-  if (!custom.medusa_order_id) return null
-  // Some standalone ledger installations do not include the native order module.
-  if (!(await db.query("SELECT to_regclass('order_address') IS NOT NULL AS ready")).rows[0].ready) return null
-  const {rows:[a]} = await db.query(`SELECT a.first_name,a.last_name,a.address_1,a.address_2,a.city,
-      a.province,a.postal_code,a.country_code,a.phone,a.company
-    FROM d4u_custom_order c JOIN "order" o ON o.id=c.medusa_order_id AND o.deleted_at IS NULL
-      AND o.customer_id=c.customer_id AND o.metadata->>'custom_order_id'=c.id
-      AND o.metadata->>'is_invoice' IS DISTINCT FROM 'true'
-    JOIN order_address a ON a.id=o.shipping_address_id AND a.deleted_at IS NULL
-    WHERE c.id=$1 AND c.deleted_at IS NULL`,[orderId])
-  return a ?? null
+  return normalizeJsonShippingAddress(custom.shipping_address_json)
 }
 
 export async function submittedCardContact(db:Connection, orderId:string, trancheId:string,

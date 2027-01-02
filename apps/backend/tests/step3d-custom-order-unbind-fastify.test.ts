@@ -29,7 +29,12 @@ import {
   paidProductOrdersQuery,
 } from '../src/adapters/order-center-query'
 import { depositOrderNumbers } from '../src/lib/deposit-bill'
-import { createD4uInvoicePg, isUnifiedInvoiceDirectSettleLegacyEnabled } from '../src/lib/invoice-pg'
+import {
+  createD4uInvoicePg,
+  findD4uInvoiceById,
+  isUnifiedInvoiceDirectSettleLegacyEnabled,
+  updateD4uInvoiceContactPg,
+} from '../src/lib/invoice-pg'
 import { paymentBillDetail } from '../src/lib/payment-bills-detail'
 import { billAccess, listPaymentBills } from '../src/lib/payment-bills-query'
 import { legacyInvoiceTriggersRequired } from '../src/lib/runtime-preflight'
@@ -40,7 +45,7 @@ import { assertPaymentCurrent } from '../src/modules/customer-account/order-paym
 import { projectPaidOrder } from '../src/modules/customer-account/paid-order-projection'
 import { currentShippingAddress } from '../src/modules/customization/card-contact'
 import { expireGuestDeposits } from '../src/modules/customization/guest-deposit-expiry'
-import { checkCustomOrder } from '../src/modules/customization/order-authority'
+import { authoritativeOrder, checkCustomOrder } from '../src/modules/customization/order-authority'
 import { readOrderCenter } from '../src/modules/customization/order-center'
 import { orderEventSources } from '../src/modules/customization/order-event-scan'
 import { reconcileOrderEvents, recordOrderEvents } from '../src/modules/customization/order-events'
@@ -56,6 +61,13 @@ import { cliBearer } from '../src/modules/staff-iam/cli'
 import { randomToken, seal as sealIam } from '../src/modules/staff-iam/sessions'
 import { trackingSchema } from '../src/modules/tracking/schema-v1'
 import { trackingChannelSchema } from '../src/modules/tracking/schema-v2'
+import {
+  LegacyInvoicePostLocallyRequiredError,
+  WorkerInvoiceAdapter,
+} from '../src/modules/unified-payment/adapters/invoice-pg-fulfill'
+import { InvoiceAdapter } from '../src/modules/unified-payment/adapters/invoice'
+import { UnifiedPaymentCore } from '../src/modules/unified-payment/core'
+import type { Intent } from '../src/modules/unified-payment/types'
 import {
   runWorkerUnifiedNonCartSweep,
   workerCustomPaymentRecoveryEnabled,
@@ -84,7 +96,9 @@ import {
   createCustomDraft,
   reviseCustomQuote,
 } from '../src/workflows/customization/orders'
+import { recordCustomPayment } from '../src/workflows/customization/payments'
 import { issueSelfServeDeposit } from '../src/workflows/customization/self-serve-deposit'
+import { executeOrderCommand } from '../src/workflows/order-center'
 
 const MIGRATIONS_DIR = resolve(__dirname, '../src/db/migrations')
 const SRC_ROOT = resolve(__dirname, '../src')
@@ -496,6 +510,14 @@ async function seedFullPg17Schema(pool: Pool) {
       deleted_at timestamptz
     );
 
+    CREATE TABLE IF NOT EXISTS public.cart (
+      id text PRIMARY KEY,
+      email text,
+      customer_id text,
+      completed_at timestamptz,
+      deleted_at timestamptz
+    );
+
     CREATE TABLE IF NOT EXISTS public.cart_payment_collection (
       id text PRIMARY KEY,
       cart_id text NOT NULL,
@@ -702,40 +724,36 @@ async function seedFullPg17Schema(pool: Pool) {
 
     CREATE SEQUENCE IF NOT EXISTS public.d4u_customer_no_seq AS BIGINT START WITH 100 INCREMENT BY 1;
 
+    -- Authentic Migration20261223052300 schema (NO fake primary_email / external_id / deleted_at columns!)
     CREATE TABLE IF NOT EXISTS public.d4u_customer_profile (
       customer_no text PRIMARY KEY,
       crm_id text,
       primary_medusa_customer_id text,
-      status text NOT NULL DEFAULT 'active',
-      audit_status text NOT NULL DEFAULT 'ok',
-      source text NOT NULL DEFAULT 'website',
-      contact_channel text,
-      merged_into_customer_no text,
-      primary_email text,
+      merged_into_customer_no text REFERENCES public.d4u_customer_profile(customer_no),
+      status text NOT NULL DEFAULT 'active' CHECK (status IN ('active','hold','merged')),
       display_name text,
       phone text,
-      notes text,
+      contact_channel text,
+      audit_status text NOT NULL DEFAULT 'ok',
+      source text NOT NULL DEFAULT 'website',
       version integer NOT NULL DEFAULT 1,
       created_at timestamptz NOT NULL DEFAULT now(),
-      updated_at timestamptz NOT NULL DEFAULT now(),
-      deleted_at timestamptz
+      updated_at timestamptz NOT NULL DEFAULT now()
     );
 
     CREATE TABLE IF NOT EXISTS public.d4u_customer_identity (
       id text PRIMARY KEY,
-      customer_no text NOT NULL,
+      customer_no text NOT NULL REFERENCES public.d4u_customer_profile(customer_no) ON DELETE RESTRICT,
+      email_normalized text NOT NULL,
       medusa_customer_id text,
-      email_normalized text,
       is_primary boolean NOT NULL DEFAULT false,
-      status text NOT NULL DEFAULT 'active',
+      status text NOT NULL DEFAULT 'active' CHECK (status IN ('pending','active','conflict','hold','revoked')),
       verified_at timestamptz,
       source text NOT NULL DEFAULT 'website_auth',
       source_id text,
       snapshot_at timestamptz,
-      revoked_at timestamptz,
       created_at timestamptz NOT NULL DEFAULT now(),
       updated_at timestamptz NOT NULL DEFAULT now(),
-      deleted_at timestamptz,
       UNIQUE (customer_no, email_normalized)
     );
 
@@ -1282,10 +1300,10 @@ test('Step 3D isolated PG 17: SQL migration, unbound custom order lifecycle, gue
 
     INSERT INTO public.customer(id, email, first_name, last_name, phone, has_account)
     VALUES ('cus_3d_1', 'alice3d@example.com', 'Alice', 'Wang', '+13105550199', true);
-    INSERT INTO public.d4u_customer_profile(customer_no, status, primary_email, display_name)
-    VALUES ('CUS30001', 'active', 'alice3d@example.com', 'Alice Wang');
-    INSERT INTO public.d4u_customer_identity(id, customer_no, medusa_customer_id, email_normalized, status)
-    VALUES ('cid_3d_1', 'CUS30001', 'cus_3d_1', 'alice3d@example.com', 'active');
+    INSERT INTO public.d4u_customer_profile(customer_no, primary_medusa_customer_id, status, display_name)
+    VALUES ('CUS30001', 'cus_3d_1', 'active', 'Alice Wang');
+    INSERT INTO public.d4u_customer_identity(id, customer_no, medusa_customer_id, email_normalized, is_primary, status)
+    VALUES ('CID_00000000000000000000000000000001', 'CUS30001', 'cus_3d_1', 'alice3d@example.com', true, 'active');
     INSERT INTO public.d4u_customer_email(id, customer_no, email_normalized, is_primary, verified)
     VALUES ('cem_3d_1', 'CUS30001', 'alice3d@example.com', true, true);
     INSERT INTO public.d4u_customer_security_state(customer_id, session_version)
@@ -2393,7 +2411,7 @@ test('Step 3D isolated PG 17: SQL migration, unbound custom order lifecycle, gue
     assert.equal(gdRes.status, 201, `POST /store/guest-deposits failed: ${gdRes.status}`)
     assert.ok(((await gdRes.json()) as any).card_token)
 
-    // 6f. POST /admin/shipping-fee-bills (pure PG shippingSourcePg!) via Fastify
+    // 6f. POST /admin/shipping-fee-bills (P0-1: native_order + unified ORD_ + customer mismatch 409!)
     const shipBillRes = await fetch(`${base}/admin/shipping-fee-bills`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', cookie: superCookie, origin: iam.appOrigin },
@@ -2408,7 +2426,72 @@ test('Step 3D isolated PG 17: SQL migration, unbound custom order lifecycle, gue
         currency_code: 'usd',
       }),
     })
-    assert.equal(shipBillRes.status, 201, `POST /admin/shipping-fee-bills failed: ${shipBillRes.status}`)
+    assert.equal(shipBillRes.status, 201, `POST /admin/shipping-fee-bills (native) failed: ${shipBillRes.status}`)
+
+    // P0-1: Unified order (ORD_...) on authentic Migration20261223052300 schema -> 201 (0 42703 / 500)!
+    const unifiedShipBillRes = await fetch(`${base}/admin/shipping-fee-bills`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: superCookie, origin: iam.appOrigin },
+      body: JSON.stringify({
+        source_order_type: 'native_order',
+        source_order_id: createdUnified.order.id,
+        source_order_no: createdUnified.order.order_no,
+        customer_email: 'alice3d@example.com',
+        original_shipping_method: 'Standard',
+        requested_shipping_method: 'FedEx Priority',
+        amount_cents: 4500,
+        currency_code: 'usd',
+      }),
+    })
+    assert.equal(
+      unifiedShipBillRes.status,
+      201,
+      `P0-1 POST /admin/shipping-fee-bills (unified ORD_) failed: ${unifiedShipBillRes.status}`,
+    )
+
+    // P0-1: Unified order customer/email mismatch -> 409 (never 500!)
+    const mismatchShipBillRes = await fetch(`${base}/admin/shipping-fee-bills`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: superCookie, origin: iam.appOrigin },
+      body: JSON.stringify({
+        source_order_type: 'native_order',
+        source_order_id: createdUnified.order.id,
+        source_order_no: createdUnified.order.order_no,
+        customer_email: 'wrong-customer@example.com',
+        original_shipping_method: 'Standard',
+        requested_shipping_method: 'FedEx Priority',
+        amount_cents: 4500,
+        currency_code: 'usd',
+      }),
+    })
+    assert.equal(mismatchShipBillRes.status, 409, 'P0-1 mismatched unified order email must return 409')
+
+    // P0-4: CRM S2S GET /admin/custom-orders & GET /admin/custom-orders/:id MUST NEVER leak shipping_address_json or PII!
+    const crmListRes = await fetch(`${base}/admin/custom-orders`, {
+      headers: { 'x-d4u-integration-key': process.env.CRM_INTEGRATION_SECRET! },
+    })
+    assert.equal(crmListRes.status, 200)
+    const crmListText = await crmListRes.text()
+    assert.doesNotMatch(crmListText, /shipping_address_json|shipping_address_updated_at|"shipping_address"/)
+    assert.doesNotMatch(crmListText, /100 Jewelry Blvd|\+13105550199/)
+
+    const crmDetailRes = await fetch(`${base}/admin/custom-orders/${unboundOrderId}`, {
+      headers: { 'x-d4u-integration-key': process.env.CRM_INTEGRATION_SECRET! },
+    })
+    assert.equal(crmDetailRes.status, 200)
+    const crmDetailText = await crmDetailRes.text()
+    assert.doesNotMatch(crmDetailText, /shipping_address_json|shipping_address_updated_at|"shipping_address"/)
+    assert.doesNotMatch(crmDetailText, /100 Jewelry Blvd|\+13105550199/)
+
+    // Staff Admin DOES receive projected shipping_address while internal shipping_address_json stays stripped
+    const staffDetailRes = await fetch(`${base}/admin/custom-orders/${unboundOrderId}`, {
+      headers: { cookie: superCookie },
+    })
+    assert.equal(staffDetailRes.status, 200)
+    const staffDetailJson = (await staffDetailRes.json()) as any
+    assert.equal(staffDetailJson.order.shipping_address?.city, 'Los Angeles')
+    assert.equal('shipping_address_json' in staffDetailJson.order, false)
+    assert.equal('shipping_address_updated_at' in staffDetailJson.order, false)
 
     // 6g. /admin/internal/flow-sync/* (isolated token auth, NO Staff IAM cookie!)
     const fsUnauth = await fetch(`${base}/admin/internal/flow-sync/state`)
@@ -2473,5 +2556,738 @@ test('Step 3D isolated PG 17: SQL migration, unbound custom order lifecycle, gue
     const fallbackRes = await fetch(`${base}/admin/internal/flow-sync/state`)
     assert.equal(fallbackRes.status, 200)
     assert.equal(((await fallbackRes.json()) as any).handled_by, 'express')
+  }
+
+  // =========================================================================
+  // 7. Codex xhigh P0 Review Regressions (P0-2, P0-3, P0-5, P0-6) on Isolated PG 17
+  // =========================================================================
+  const adminOcAccess = {
+    customerId: null,
+    kinds: ['custom', 'standard'] as ('custom' | 'standard')[],
+    read: true,
+    manage: true,
+    finance: true,
+    nativeAdmin: true,
+    nativeFulfillment: true,
+    canSupervise: true,
+  }
+
+  // --- P0-2: Unbound custom order set_address -> idempotent retry -> verify_address -> ship -> rollback check ---
+  {
+    process.env.CUSTOM_NATIVE_ANCHOR_ENABLED = 'false'
+    const rtP02 = pgCustomizationRuntime({ pool })
+    const noAddrDraft = await createCustomDraft(rtP02, {
+      actor: staffActor,
+      body: {
+        customer_id: 'cus_3d_1',
+        customer_email: 'alice3d@example.com',
+        title: 'P0-2 Manual Unbound Ring',
+        currency_code: 'usd',
+        estimated_product_total_cents: 50000,
+        shipping_fee_cents: 0,
+        sku: 'RING-3D-001',
+      },
+    })
+    // Promote via manual_recorded payment WITHOUT collecting shipping address
+    await recordCustomPayment(rtP02, {
+      actor: { ...staffActor, role: 'finance' },
+      id: noAddrDraft.id,
+      body: {
+        amount_cents: 50000,
+        payment_provider: 'manual_recorded',
+        idempotency_key: 'idem_p02_manual_full',
+        note: 'Wire transfer',
+      },
+    })
+    const { rows: [preAddr] } = await pool.query(
+      `SELECT medusa_order_id, promoted_at, shipping_address_json FROM d4u_custom_order WHERE id = $1`,
+      [noAddrDraft.id],
+    )
+    assert.equal(preAddr.medusa_order_id, null)
+    assert.ok(preAddr.promoted_at !== null)
+    assert.equal(preAddr.shipping_address_json, null)
+
+    // Strict mock scope: orders.updateOrders MUST NEVER be called for unbound custom order!
+    const forbidNativeScope = {
+      resolve(name: string) {
+        throw new Error(`P0-2 violation: native scope.resolve(${name}) must never be called for unbound set_address`)
+      },
+    } as any
+
+    const ocBefore = (await readOrderCenter(pool, adminOcAccess, { limit: 1, offset: 0 }, noAddrDraft.id)) as any
+    assert.ok(ocBefore.order.allowed_actions.includes('set_address'))
+
+    const newAddr = {
+      first_name: 'Alice',
+      last_name: 'Wang',
+      address_1: '777 Rodeo Dr',
+      city: 'Beverly Hills',
+      province: 'CA',
+      postal_code: '90210',
+      country_code: 'us',
+      phone: '+13105559999',
+    }
+    const setCmd = {
+      action: 'set_address' as const,
+      version: ocBefore.order.version,
+      idempotency_key: 'idem_p02_set_addr_1',
+      address: newAddr,
+    }
+    const setReceipt = await executeOrderCommand(
+      rtP02,
+      forbidNativeScope,
+      staffActor,
+      adminOcAccess,
+      noAddrDraft.id,
+      setCmd,
+    )
+    assert.equal(setReceipt.status, 'applied', 'P0-2 unbound set_address must commit applied immediately')
+
+    // Zero uncertain rows in d4u_order_action
+    const { rows: uncertainRows } = await pool.query(
+      `SELECT state FROM d4u_order_action WHERE order_id = $1 AND state = 'uncertain'`,
+      [noAddrDraft.id],
+    )
+    assert.equal(uncertainRows.length, 0, 'P0-2 unbound set_address must never get stuck in uncertain')
+
+    // Idempotent retry with same idempotency_key returns applied without ORDER_ACTION_PENDING
+    const replayReceipt = await executeOrderCommand(
+      rtP02,
+      forbidNativeScope,
+      staffActor,
+      adminOcAccess,
+      noAddrDraft.id,
+      setCmd,
+    )
+    assert.equal(replayReceipt.status, 'applied')
+    assert.equal(replayReceipt.action_id, setReceipt.action_id)
+    assert.equal((await currentShippingAddress(pool, noAddrDraft.id))?.city, 'Beverly Hills')
+
+    // Verify address -> approve stages 1..3 -> ship!
+    const ocAfterAddr = (await readOrderCenter(pool, adminOcAccess, { limit: 1, offset: 0 }, noAddrDraft.id)) as any
+    const verifyReceipt = await executeOrderCommand(rtP02, forbidNativeScope, staffActor, adminOcAccess, noAddrDraft.id, {
+      action: 'verify_address',
+      version: ocAfterAddr.order.version,
+      idempotency_key: 'idem_p02_verify_addr_1',
+    })
+    assert.equal(verifyReceipt.status, 'applied')
+
+    for (const [stageNo, kind] of [
+      [1, 'concept_sketch'],
+      [2, 'cad_3d_render'],
+      [3, 'production_qc_photo'],
+    ] as const) {
+      const art = await addCustomArtifact(rtP02, {
+        actor: staffActor,
+        id: noAddrDraft.id,
+        body: {
+          stage_no: stageNo,
+          kind,
+          title: `P0-2 Stage ${stageNo}`,
+          media_urls: [`https://cdn.example.com/p02-${stageNo}.jpg`],
+        },
+      })
+      await reviewCustomArtifact(rtP02, {
+        actor: customerActor,
+        id: noAddrDraft.id,
+        artifactId: art.id,
+        body: { decision: 'approved', review_note: 'Approved' },
+      })
+    }
+    const verBeforeShip = (await pool.query(`SELECT version FROM d4u_custom_order WHERE id = $1`, [noAddrDraft.id]))
+      .rows[0].version
+    const shippedP02 = await shipCustomOrder(rtP02, {
+      actor: staffActor,
+      id: noAddrDraft.id,
+      body: {
+        expected_version: verBeforeShip,
+        shipping_carrier: 'FedEx',
+        tracking_number: 'FX-P02-8888',
+      },
+    })
+    assert.equal(shippedP02.order.status, 'shipped')
+
+    // Flip CUSTOM_NATIVE_ANCHOR_ENABLED=true and re-read -> still 100% intact!
+    process.env.CUSTOM_NATIVE_ANCHOR_ENABLED = 'true'
+    const afterFlipP02 = await orderDetail(pool, noAddrDraft.id, staffActor)
+    assert.equal(afterFlipP02.order.status, 'shipped')
+    assert.equal((afterFlipP02.order as any).shipping_address?.city, 'Beverly Hills')
+  }
+
+  // --- P0-3: Anchored custom order (CUSTOM_NATIVE_ANCHOR_ENABLED=true) address consistency ---
+  {
+    process.env.CUSTOM_NATIVE_ANCHOR_ENABLED = 'true'
+    const mockAnchorScope = {
+      resolve(name: string, opts?: { allowUnregistered?: boolean }) {
+        if (name === 'order') {
+          return {
+            async createOrders(data: any) {
+              const id = `order_p03_${randomBytes(4).toString('hex')}`
+              const { rows: [seq] } = await pool.query(`SELECT nextval('public.order_display_id_seq')::bigint AS d`)
+              let shipId: string | null = null
+              if (data.shipping_address) {
+                shipId = `oa_p03_${randomBytes(4).toString('hex')}`
+                const a = data.shipping_address
+                await pool.query(
+                  `INSERT INTO order_address(id, first_name, last_name, address_1, city, province, postal_code, country_code, phone)
+                   VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+                  [shipId, a.first_name, a.last_name, a.address_1, a.city, a.province ?? null, a.postal_code, a.country_code, a.phone],
+                )
+              }
+              await pool.query(
+                `INSERT INTO public."order"(id, display_id, status, currency_code, customer_id, email, shipping_address_id, metadata)
+                 VALUES ($1,$2,'pending',$3,$4,$5,$6,$7::jsonb)`,
+                [id, Number(seq.d), data.currency_code, data.customer_id, data.email, shipId, JSON.stringify(data.metadata ?? {})],
+              )
+              return { id, display_id: Number(seq.d), metadata: data.metadata ?? {} }
+            },
+            async updateOrders(orderId: string, patch: any) {
+              if (patch.shipping_address) {
+                const shipId = `oa_p03_upd_${randomBytes(4).toString('hex')}`
+                const a = patch.shipping_address
+                await pool.query(
+                  `INSERT INTO order_address(id, first_name, last_name, address_1, address_2, city, province, postal_code, country_code, phone)
+                   VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+                  [
+                    shipId,
+                    a.first_name,
+                    a.last_name,
+                    a.address_1,
+                    a.address_2 ?? null,
+                    a.city,
+                    a.province ?? null,
+                    a.postal_code,
+                    a.country_code,
+                    a.phone,
+                  ],
+                )
+                await pool.query(
+                  `UPDATE public."order" SET shipping_address_id = $2, updated_at = clock_timestamp() WHERE id = $1`,
+                  [orderId, shipId],
+                )
+              }
+            },
+          }
+        }
+        if (opts?.allowUnregistered) return undefined
+        throw new Error(`Unexpected scope.resolve(${name})`)
+      },
+    } as any
+
+    const rtP03 = customizationRuntime(mockAnchorScope)
+    const ancOrder = await createCustomDraft(rtP03, {
+      actor: staffActor,
+      body: {
+        customer_id: 'cus_3d_1',
+        customer_email: 'alice3d@example.com',
+        title: 'P0-3 Anchored Ring',
+        currency_code: 'usd',
+        estimated_product_total_cents: 40000,
+        shipping_fee_cents: 0,
+      },
+    })
+    await recordCustomPayment(rtP03, {
+      actor: { ...staffActor, role: 'finance' },
+      id: ancOrder.id,
+      body: {
+        amount_cents: 40000,
+        payment_provider: 'manual_recorded',
+        idempotency_key: 'idem_p03_pay_1',
+        note: 'Full wire',
+      },
+    })
+    const liveAnc = await getOrder(pool, ancOrder.id)
+    assert.ok(liveAnc.medusa_order_id)
+    await rtP03.transaction(tx => attachCardShipping(tx, liveAnc, liveAnc.medusa_order_id, sampleShipping))
+    const { rows: [p03Row] } = await pool.query(
+      `SELECT medusa_order_id, shipping_address_json FROM d4u_custom_order WHERE id = $1`,
+      [ancOrder.id],
+    )
+    assert.ok(p03Row.medusa_order_id)
+    assert.equal(p03Row.shipping_address_json?.city, 'Los Angeles')
+
+    // Verify initial Los Angeles address
+    const ocP03Init = (await readOrderCenter(pool, adminOcAccess, { limit: 1, offset: 0 }, p03Row.medusa_order_id)) as any
+    await executeOrderCommand(rtP03, mockAnchorScope, staffActor, adminOcAccess, p03Row.medusa_order_id, {
+      action: 'verify_address',
+      version: ocP03Init.order.version,
+      idempotency_key: 'idem_p03_verify_la',
+    })
+
+    // Update address via set_address -> New City (updates native order_address AND mirrors shipping_address_json!)
+    const ocP03Verified = (await readOrderCenter(pool, adminOcAccess, { limit: 1, offset: 0 }, p03Row.medusa_order_id)) as any
+    const authVerifiedBefore = await authoritativeOrder(pool, p03Row.medusa_order_id, adminOcAccess)
+    assert.equal(authVerifiedBefore.address_verified, true, 'Los Angeles address must be verified')
+    await executeOrderCommand(rtP03, mockAnchorScope, staffActor, adminOcAccess, p03Row.medusa_order_id, {
+      action: 'set_address',
+      version: ocP03Verified.order.version,
+      idempotency_key: 'idem_p03_set_new_city',
+      address: {
+        first_name: 'Alice',
+        last_name: 'Wang',
+        address_1: '999 Madison Ave',
+        city: 'New City',
+        province: 'NY',
+        postal_code: '10001',
+        country_code: 'us',
+        phone: '+12125550101',
+      },
+    })
+    assert.equal((await currentShippingAddress(pool, ancOrder.id))?.city, 'New City')
+    const { rows: [p03Mirrored] } = await pool.query(
+      `SELECT shipping_address_json FROM d4u_custom_order WHERE id = $1`,
+      [ancOrder.id],
+    )
+    assert.equal(p03Mirrored.shipping_address_json?.city, 'New City', 'set_address must mirror onto shipping_address_json')
+    const authVerifiedAfter = await authoritativeOrder(pool, p03Row.medusa_order_id, adminOcAccess)
+    assert.equal(authVerifiedAfter.address_verified, false, 'Old Los Angeles verification must be invalidated')
+    assert.notEqual(authVerifiedAfter.address_digest, authVerifiedBefore.address_digest)
+
+    // Even if native order_address is changed directly out-of-band without updating shipping_address_json,
+    // currentShippingAddress MUST read authoritative native order_address (zero split-brain)!
+    await pool.query(
+      `INSERT INTO order_address(id, first_name, last_name, address_1, city, province, postal_code, country_code, phone)
+       VALUES ('oa_p03_direct', 'Alice', 'Wang', '500 Fifth Ave', 'Direct Native City', 'NY', '10018', 'US', '+12125550102')`,
+    )
+    await pool.query(`UPDATE public."order" SET shipping_address_id = 'oa_p03_direct' WHERE id = $1`, [
+      p03Row.medusa_order_id,
+    ])
+    assert.equal(
+      (await currentShippingAddress(pool, ancOrder.id))?.city,
+      'Direct Native City',
+      'Anchored custom order must prioritize native order_address over stale shipping_address_json',
+    )
+  }
+
+  // --- P0-5: posting_session_id IS NOT NULL permanently pinned to 165 (never poisoned by Worker 69!) ---
+  {
+    const seedLegacyOrderForPosting = async (
+      orderId: string,
+      displayId: number,
+      pcId: string,
+      sessId: string,
+      intentId: string,
+      alreadyCaptured: boolean,
+    ) => {
+      const amount = 250
+      const amountCents = 25000
+      const intentNo = `d4u_pi_${intentId}`
+      const rev = sha256(JSON.stringify([String(displayId), amountCents, 'usd', 0, 0, null]))
+      await pool.query(
+        `INSERT INTO public."order"(id, display_id, status, currency_code, customer_id, email, metadata)
+         VALUES ($1,$2,'pending','usd','cus_3d_1','alice3d@example.com','{"is_invoice":true}'::jsonb)`,
+        [orderId, displayId],
+      )
+      await pool.query(
+        `INSERT INTO public.order_summary(id, order_id, version, totals)
+         VALUES ($1,$2,1,$3::jsonb)`,
+        [`os_${orderId}`, orderId, JSON.stringify({ current_order_total: amount })],
+      )
+      await pool.query(
+        `INSERT INTO public.payment_collection(id, currency_code, amount, captured_amount, refunded_amount, status)
+         VALUES ($1,'usd',$2,$3,0,$4)`,
+        [pcId, amount, alreadyCaptured ? amount : 0, alreadyCaptured ? 'completed' : 'not_paid'],
+      )
+      await pool.query(
+        `INSERT INTO public.order_payment_collection(id, order_id, payment_collection_id)
+         VALUES ($1,$2,$3)`,
+        [`opc_${orderId}`, orderId, pcId],
+      )
+      await pool.query(
+        `INSERT INTO public.payment_session(id, payment_collection_id, provider_id, currency_code, amount, status, data)
+         VALUES ($1,$2,'pp_paypal_paypal','usd',$3,$4,$5::jsonb)`,
+        [
+          sessId,
+          pcId,
+          amount,
+          alreadyCaptured ? 'captured' : 'pending',
+          JSON.stringify({ unified_posting: intentId, session_id: sessId }),
+        ],
+      )
+      if (alreadyCaptured) {
+        const payId = `pay_${orderId}`
+        const capId = `cap_${orderId}`
+        await pool.query(
+          `INSERT INTO public.payment(id, payment_collection_id, payment_session_id, provider_id, currency_code, amount, captured_at, data)
+           VALUES ($1,$2,$3,'pp_paypal_paypal','usd',$4,now(),$5::jsonb)`,
+          [payId, pcId, sessId, amount, JSON.stringify({ unified_posting: intentId, capture_id: `CAP_${intentId}` })],
+        )
+        await pool.query(
+          `INSERT INTO public.capture(id, payment_id, amount) VALUES ($1,$2,$3)`,
+          [capId, payId, amount],
+        )
+        await pool.query(
+          `INSERT INTO public.order_transaction(id, order_id, version, reference, reference_id, amount, currency_code)
+           VALUES ($1,$2,1,'capture',$3,$4,'usd')`,
+          [`otx_${orderId}`, orderId, capId, amount],
+        )
+      }
+      await pool.query(
+        `INSERT INTO public.d4u_content_record(id, key, payload)
+         VALUES ($1,$2,$3::jsonb)`,
+        [
+          `cr_inv_${displayId}`,
+          `invoice:${displayId}`,
+          JSON.stringify({
+            order_id: orderId,
+            display_id: displayId,
+            amount,
+            currency_code: 'usd',
+            payment_collection_id: pcId,
+            payment_version: 0,
+            contact_version: 0,
+            target_order_id: null,
+            token: sha256(`tok_${displayId}`),
+            email: 'alice3d@example.com',
+            created_at: new Date().toISOString(),
+          }),
+        ],
+      )
+      await pool.query(
+        `INSERT INTO public.d4u_payment_intent(
+           id, business_env, intent_no, target_type, target_id, target_display_ref, target_revision,
+           amount_cents, currency_code, resource_keys, plan_json, customer_id, owner_email, payer_email,
+           channel, provider_id, status, idempotency_key, request_fingerprint, return_token_hash,
+           capability_hash, provider_payment_id, captured_at, posting_collection_id, posting_session_id,
+           expires_at, next_recovery_at
+         ) VALUES (
+           $1,$2,$3,'invoice',$4,$5,$6,
+           $7,'usd',ARRAY['invoice:'||$4],$8::jsonb,'cus_3d_1','alice3d@example.com','alice3d@example.com',
+           'paypal','pp_paypal_paypal','captured_pending_fulfillment','idem_'||$1,'fp_'||$1,'rth_'||$1,
+           'ch_'||$1,$9,now(),$10,$11,
+           now()+interval '1 hour', now()-interval '1 minute'
+         )`,
+        [
+          intentId,
+          TEST_ENV,
+          intentNo,
+          orderId,
+          String(displayId),
+          rev,
+          amountCents,
+          JSON.stringify({ collection: pcId, paymentVersion: 0, targetOrderId: null }),
+          `CAP_${intentId}`,
+          pcId,
+          sessId,
+        ],
+      )
+      await pool.query(
+        `INSERT INTO d4u_payment_gateway_evidence(business_env, gateway_family, psp_transaction_id, target_type, target_ref,
+           session_id, amount_minor, currency_code, allocation_status, note)
+         VALUES ($1,'paypal',$2,'invoice',$3,$4,$5,'usd','allocated',$6)`,
+        [TEST_ENV, `CAP_${intentId}`, orderId, sessId, amountCents, intentNo],
+      )
+      const p05ContactJson = JSON.stringify({
+        email: 'alice3d@example.com',
+        shipping_address: sampleShipping,
+        billing_address: sampleShipping,
+      })
+      await pool.query(
+        `INSERT INTO d4u_payment_contact(business_env, session_id, collection_id, target_type, target_id, provider_id, payment_version, contact_json)
+         VALUES ($1,$2,$3,'invoice',$4,'pp_paypal_paypal','0',$5::jsonb),
+                ($1,$6,$3,'invoice',$4,'pp_paypal_paypal','0',$5::jsonb)`,
+        [TEST_ENV, intentNo, pcId, orderId, p05ContactJson, sessId],
+      )
+    }
+
+    // Breakpoint 1: posting_session_id mapped, NOT yet captured
+    await seedLegacyOrderForPosting('order_p05_a', 240501, 'pc_p05_a', 'payses_p05_a', 'upi_p05_a', false)
+    // Breakpoint 2: posting_session_id already captured, intent NOT yet marked settled
+    await seedLegacyOrderForPosting('order_p05_b', 240502, 'pc_p05_b', 'payses_p05_b', 'upi_p05_b', true)
+
+    const p05Env = {
+      ...process.env,
+      WORKER_UNIFIED_NON_CART_SWEEP_ENABLED: 'true',
+      UNIFIED_INVOICE_DIRECT_SETTLE_LEGACY: 'true',
+    }
+    // 1. Worker 69 sweep MUST skip BOTH posting_session_id IS NOT NULL intents!
+    await runWorkerUnifiedNonCartSweep(pool, false, p05Env)
+    const { rows: afterW69 } = await pool.query<{ id: string; status: string; recovery_attempts: number }>(
+      `SELECT id, status, recovery_attempts FROM d4u_payment_intent WHERE id IN ('upi_p05_a','upi_p05_b') ORDER BY id`,
+    )
+    assert.deepEqual(
+      afterW69.map(r => [r.id, r.status, r.recovery_attempts]),
+      [
+        ['upi_p05_a', 'captured_pending_fulfillment', 0],
+        ['upi_p05_b', 'captured_pending_fulfillment', 0],
+      ],
+      'P0-5 Worker 69 must skip in-flight posting_session_id intents without poisoning',
+    )
+
+    // 2. Direct race check: WorkerInvoiceAdapter.fulfill MUST throw retryable LegacyInvoicePostLocallyRequiredError (NOT changed/manual_review!)
+    const wAdapter = new WorkerInvoiceAdapter(pool, p05Env)
+    const { rows: [intentA] } = await pool.query<Intent>(`SELECT * FROM d4u_payment_intent WHERE id='upi_p05_a'`)
+    await assert.rejects(
+      () => wAdapter.fulfill(intentA),
+      err => err instanceof LegacyInvoicePostLocallyRequiredError && err.retryable === true,
+    )
+
+    // 3. 165 container sweep with onlyContainerBound (even when includeLegacyPostLocallyInvoices=false!) MUST pick up & settle BOTH via postLocally!
+    process.env.UNIFIED_INVOICE_DIRECT_SETTLE_LEGACY = 'true'
+    const authorizedSessions: string[] = []
+    const mockPaymentScope = {
+      resolve(name: string) {
+        if (name === 'payment') {
+          return {
+            async listPaymentSessions({ payment_collection_id }: { payment_collection_id: string }) {
+              return (
+                await pool.query(
+                  `SELECT id, payment_collection_id, provider_id, status, data, NULL::timestamptz AS authorized_at
+                     FROM payment_session
+                    WHERE payment_collection_id = $1 AND deleted_at IS NULL`,
+                  [payment_collection_id],
+                )
+              ).rows
+            },
+            async authorizePaymentSession(sessionId: string) {
+              authorizedSessions.push(sessionId)
+              const { rows: [s] } = await pool.query(`SELECT * FROM payment_session WHERE id = $1`, [sessionId])
+              const payId = `pay_auto_${sessionId}`
+              const capId = `cap_auto_${sessionId}`
+              const intentId = s.data.unified_posting
+              const { rows: [opc] } = await pool.query(
+                `SELECT order_id FROM order_payment_collection WHERE payment_collection_id = $1`,
+                [s.payment_collection_id],
+              )
+              await pool.query(
+                `INSERT INTO public.payment(id, payment_collection_id, payment_session_id, provider_id, currency_code, amount, captured_at, data)
+                 VALUES ($1,$2,$3,'pp_paypal_paypal','usd',$4,now(),$5::jsonb)`,
+                [payId, s.payment_collection_id, sessionId, s.amount, JSON.stringify({ unified_posting: intentId, capture_id: `CAP_${intentId}` })],
+              )
+              await pool.query(`INSERT INTO public.capture(id, payment_id, amount) VALUES ($1,$2,$3)`, [
+                capId,
+                payId,
+                s.amount,
+              ])
+              await pool.query(
+                `INSERT INTO public.order_transaction(id, order_id, version, reference, reference_id, amount, currency_code)
+                 VALUES ($1,$2,1,'capture',$3,$4,'usd')`,
+                [`otx_auto_${sessionId}`, opc.order_id, capId, s.amount],
+              )
+              await pool.query(
+                `UPDATE public.payment_collection SET captured_amount = amount, status = 'completed' WHERE id = $1`,
+                [s.payment_collection_id],
+              )
+              return { id: payId, captured_at: new Date().toISOString() }
+            },
+          }
+        }
+        throw new Error(`Unexpected scope.resolve(${name})`)
+      },
+    } as any
+
+    const containerCore = new UnifiedPaymentCore({
+      pool,
+      secret: TEST_SECRET,
+      gateway: {} as any,
+      adapter: () => new InvoiceAdapter(mockPaymentScope, pool),
+      publish: async () => {},
+    })
+    await containerCore.sweep(false, {
+      onlyContainerBound: {
+        includeLegacyPostLocallyInvoices: false,
+        includeDraftCustomIntents: false,
+      },
+    })
+    const { rows: after165 } = await pool.query<{ id: string; status: string; last_recovery_error: string | null; recovery_attempts: number }>(
+      `SELECT id, status, last_recovery_error, recovery_attempts FROM d4u_payment_intent WHERE id IN ('upi_p05_a','upi_p05_b') ORDER BY id`,
+    )
+    assert.deepEqual(
+      after165.map(r => [r.id, r.status, r.last_recovery_error, r.recovery_attempts]),
+      [
+        ['upi_p05_a', 'settled', null, 1],
+        ['upi_p05_b', 'settled', null, 1],
+      ],
+      'P0-5 165 container must settle both posting_session_id intents via postLocally',
+    )
+    assert.deepEqual(authorizedSessions, ['payses_p05_a'], 'Breakpoint 1 authorizes payses_p05_a; Breakpoint 2 reuses existing capture')
+    process.env.UNIFIED_INVOICE_DIRECT_SETTLE_LEGACY = 'false'
+  }
+
+  // --- P0-6: WorkerInvoiceAdapter pre-capture parity (Woo wc-processing, contact_version 0->1, post-debit note edit, targetOrderId drift) ---
+  {
+    const p06Env = { ...process.env, UNIFIED_INVOICE_DIRECT_SETTLE_LEGACY: 'true' }
+    const wAdapter = new WorkerInvoiceAdapter(pool, p06Env)
+
+    // Repro A: Legacy api:woo-bill invoice whose order:<display_id> became wc-processing (paid) -> MUST reject beforeCapture!
+    const wooDisp = 199501
+    const wooOrderId = 'order_p06_woo'
+    const wooPcId = 'pc_p06_woo'
+    const wooRev = sha256(JSON.stringify([String(wooDisp), 18000, 'usd', 0, 0, null]))
+    await pool.query(
+      `INSERT INTO public."order"(id, display_id, status, currency_code, customer_id, email, metadata)
+       VALUES ($1,$2,'pending','usd','cus_3d_1','alice3d@example.com','{"is_invoice":true}'::jsonb)`,
+      [wooOrderId, wooDisp],
+    )
+    await pool.query(
+      `INSERT INTO public.order_summary(id, order_id, version, totals) VALUES ('os_p06_woo', $1, 1, '{"current_order_total":180}'::jsonb)`,
+      [wooOrderId],
+    )
+    await pool.query(
+      `INSERT INTO public.payment_collection(id, currency_code, amount, captured_amount, refunded_amount, status)
+       VALUES ($1,'usd',180,0,0,'not_paid')`,
+      [wooPcId],
+    )
+    await pool.query(
+      `INSERT INTO public.order_payment_collection(id, order_id, payment_collection_id) VALUES ('opc_p06_woo', $1, $2)`,
+      [wooOrderId, wooPcId],
+    )
+    await pool.query(
+      `INSERT INTO public.d4u_content_record(id, key, payload) VALUES
+       ('cr_p06_inv', $1, $2::jsonb),
+       ('cr_p06_woo', $3, $4::jsonb)`,
+      [
+        `invoice:${wooDisp}`,
+        JSON.stringify({
+          order_id: wooOrderId,
+          display_id: wooDisp,
+          amount: 180,
+          currency_code: 'usd',
+          payment_collection_id: wooPcId,
+          payment_version: 0,
+          contact_version: 0,
+          target_order_id: null,
+          created_by: 'api:woo-bill',
+          token: sha256('tok_p06_woo'),
+          email: 'alice3d@example.com',
+          created_at: new Date().toISOString(),
+        }),
+        `order:${wooDisp}`,
+        JSON.stringify({ order_number: String(wooDisp), status: 'processing' }),
+      ],
+    )
+    const wooIntent = {
+      id: 'upi_p06_woo',
+      business_env: TEST_ENV,
+      intent_no: 'd4u_pi_p06_woo',
+      target_type: 'invoice',
+      target_id: wooOrderId,
+      target_display_ref: String(wooDisp),
+      target_revision: wooRev,
+      amount_cents: 18000,
+      currency_code: 'usd',
+      customer_id: 'cus_3d_1',
+      owner_email: 'alice3d@example.com',
+      plan_json: { collection: wooPcId, paymentVersion: 0, targetOrderId: null, legacyWoo: true },
+      posting_session_id: null,
+      channel: 'paypal',
+      provider_payment_id: null,
+    } as unknown as Intent
+    await assert.rejects(
+      () => wAdapter.validate(wooIntent),
+      (err: any) => err?.code === 'TARGET_AMOUNT_CHANGED',
+      'P0-6A: WorkerInvoiceAdapter MUST reject api:woo-bill invoice when Woo order is wc-processing',
+    )
+
+    // Repro B: d4u_invoice contact_version 0 -> 1 -> MUST reject beforeCapture, MUST STILL fulfill after debit!
+    const p06Inv = (
+      await createD4uInvoicePg(pool, {
+        items: [{ title: 'P0-6 Revision Guard', quantity: 1, unit_price: '150.00' }],
+        actor: 'staff_super',
+        email: 'alice3d@example.com',
+        owner_customer_id: 'cus_3d_1',
+        requestKey: sha256('p06-d4u-inv-1'),
+        requestFingerprint: sha256('p06-d4u-inv-1-fp'),
+      })
+    ).record!
+    const p06RevV0 = sha256(
+      JSON.stringify([String(p06Inv.display_id), 15000, 'usd', 0, 0, null]),
+    )
+    const p06IntentNo = 'd4u_pi_p06_d4u'
+    const p06LeaseTok = randomUUID()
+    await pool.query(
+      `INSERT INTO public.d4u_payment_intent(
+         id, business_env, intent_no, target_type, target_id, target_display_ref, target_revision,
+         amount_cents, currency_code, resource_keys, plan_json, customer_id, owner_email, payer_email,
+         channel, provider_id, status, idempotency_key, request_fingerprint, return_token_hash,
+         capability_hash, expires_at, next_recovery_at
+       ) VALUES (
+         'upi_p06_d4u',$1,$2,'invoice',$3,$4,$5,
+         15000,'usd',ARRAY['invoice:'||$3],$6::jsonb,'cus_3d_1','alice3d@example.com','alice3d@example.com',
+         'paypal','pp_paypal_paypal','awaiting_customer','idem_p06_d4u','fp_p06_d4u','rth_p06_d4u',
+         'ch_p06_d4u',now()+interval '1 hour',now()+interval '5 minutes'
+       )`,
+      [
+        TEST_ENV,
+        p06IntentNo,
+        p06Inv.id,
+        String(p06Inv.display_id),
+        p06RevV0,
+        JSON.stringify({
+          storage: 'd4u_invoice',
+          invoiceId: p06Inv.id,
+          collection: `d4u_inv:${p06Inv.id}`,
+          paymentVersion: 0,
+          targetOrderId: null,
+        }),
+      ],
+    )
+    // Before note edit: validate passes!
+    const { rows: [p06IntentRow0] } = await pool.query<Intent>(`SELECT * FROM d4u_payment_intent WHERE id='upi_p06_d4u'`)
+    await wAdapter.validate(p06IntentRow0)
+
+    // Edit note -> contact_version becomes 1 -> target_revision changes!
+    await updateD4uInvoiceContactPg(
+      pool,
+      p06Inv,
+      { email: 'alice3d@example.com', note: 'Updated customer note', contact_version: 0 },
+      'staff_super',
+    )
+    await assert.rejects(
+      () => wAdapter.validate(p06IntentRow0),
+      (err: any) => err?.code === 'TARGET_AMOUNT_CHANGED',
+      'P0-6B: WorkerInvoiceAdapter beforeCapture MUST reject contact_version drift (0 -> 1)',
+    )
+
+    // Repro C: Frozen plan_json.targetOrderId drift MUST be rejected at fulfill!
+    const driftedIntent = {
+      ...p06IntentRow0,
+      status: 'captured_pending_fulfillment',
+      provider_payment_id: 'CAP_P06_DRIFT',
+      captured_at: new Date(),
+      recovery_lease_token: p06LeaseTok,
+      plan_json: {
+        ...p06IntentRow0.plan_json,
+        targetOrderId: 'ORD_DRIFTED_999',
+      },
+    } as unknown as Intent
+    await assert.rejects(
+      () => wAdapter.fulfill(driftedIntent),
+      (err: any) => err?.code === 'TARGET_AMOUNT_CHANGED',
+      'P0-6C: WorkerInvoiceAdapter MUST reject frozen plan_json.targetOrderId drift',
+    )
+
+    // Post-debit note-only edit (contact_version=1, targetOrderId STILL null) MUST fulfill cleanly!
+    await pool.query(
+      `UPDATE d4u_payment_intent
+          SET status = 'captured_pending_fulfillment',
+              provider_payment_id = 'CAP_P06_OK',
+              captured_at = now(),
+              recovery_lease_token = $1
+        WHERE id = 'upi_p06_d4u'`,
+      [p06LeaseTok],
+    )
+    await pool.query(
+      `INSERT INTO d4u_payment_gateway_evidence(business_env, gateway_family, psp_transaction_id, target_type, target_ref,
+         session_id, amount_minor, currency_code, allocation_status)
+       VALUES ($1,'paypal','CAP_P06_OK','invoice',$2,$3,15000,'usd','allocated')`,
+      [TEST_ENV, p06Inv.id, p06IntentNo],
+    )
+    await pool.query(
+      `INSERT INTO d4u_payment_contact(business_env, session_id, collection_id, target_type, target_id, provider_id, payment_version, contact_json)
+       VALUES ($1,$2,$3,'invoice',$4,'pp_paypal_paypal','0',$5::jsonb)`,
+      [
+        TEST_ENV,
+        p06IntentNo,
+        `d4u_inv:${p06Inv.id}`,
+        p06Inv.id,
+        JSON.stringify({ email: 'alice3d@example.com', shipping_address: sampleShipping, billing_address: sampleShipping }),
+      ],
+    )
+    const { rows: [p06Captured] } = await pool.query<Intent>(`SELECT * FROM d4u_payment_intent WHERE id='upi_p06_d4u'`)
+    const p06Fulfilled = await wAdapter.fulfill(p06Captured)
+    assert.equal(p06Fulfilled.orderId, p06Inv.id)
+    const liveAfterP06 = await findD4uInvoiceById(pool, p06Inv.id)
+    assert.equal(liveAfterP06?.status, 'paid', 'Post-debit note-only edit must still fulfill paid d4u_invoice')
   }
 })

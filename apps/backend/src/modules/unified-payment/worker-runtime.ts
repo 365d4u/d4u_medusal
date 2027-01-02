@@ -109,6 +109,7 @@ export async function runWorkerUnifiedNonCartSweep(
   const core = workerPaymentCore(pool, env)
   await core.sweep(expiry, {
     targetTypes: NON_CART_UNIFIED_TARGET_TYPES,
+    excludePostedLegacyInvoices: true,
     excludeLegacyPostLocallyInvoices: !isUnifiedInvoiceDirectSettleLegacyEnabled(env),
     excludeDraftCustomIntents: isCustomNativeAnchorEnabled(env),
   })

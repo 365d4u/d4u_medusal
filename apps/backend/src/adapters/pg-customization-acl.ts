@@ -271,9 +271,18 @@ export async function shippingSourcePg(
 ): Promise<{ order_no: string; customer_id?: string | null; email?: string | null } | undefined> {
   const {
     rows: [tables],
-  } = await db.query<{ has_order: boolean; has_d4u_order: boolean }>(
+  } = await db.query<{
+    has_order: boolean
+    has_d4u_order: boolean
+    has_profile: boolean
+    has_identity: boolean
+    has_customer: boolean
+  }>(
     `SELECT to_regclass('public."order"') IS NOT NULL OR to_regclass('"order"') IS NOT NULL AS has_order,
-            to_regclass('public.d4u_order') IS NOT NULL OR to_regclass('d4u_order') IS NOT NULL AS has_d4u_order`,
+            to_regclass('public.d4u_order') IS NOT NULL OR to_regclass('d4u_order') IS NOT NULL AS has_d4u_order,
+            to_regclass('public.d4u_customer_profile') IS NOT NULL AS has_profile,
+            to_regclass('public.d4u_customer_identity') IS NOT NULL AS has_identity,
+            to_regclass('public.customer') IS NOT NULL OR to_regclass('customer') IS NOT NULL AS has_customer`,
   )
 
   if (tables?.has_order) {
@@ -307,28 +316,106 @@ export async function shippingSourcePg(
       rows: [uOrder],
     } = await db.query<{
       order_no: string
-      medusa_customer_id: string | null
-      email: string | null
+      customer_no: string | null
+      medusa_order_id: string | null
     }>(
-      `SELECT o.order_no,
-              (SELECT i.external_id FROM d4u_customer_identity i
-                WHERE i.customer_no = o.customer_no AND i.identity_type = 'medusa_customer_id'
-                  AND i.deleted_at IS NULL
-                ORDER BY i.created_at, i.id LIMIT 1) AS medusa_customer_id,
-              (SELECT c.primary_email FROM d4u_customer_profile c
-                WHERE c.customer_no = o.customer_no AND c.deleted_at IS NULL
-                LIMIT 1) AS email
-         FROM d4u_order o
+      `SELECT o.order_no, o.customer_no, o.medusa_order_id
+         FROM public.d4u_order o
         WHERE o.id = $1 AND o.deleted_at IS NULL
         LIMIT 1`,
       [id],
     )
-    if (uOrder) {
-      return {
-        order_no: uOrder.order_no,
-        customer_id: uOrder.medusa_customer_id,
-        email: uOrder.email,
+    if (!uOrder) return undefined
+
+    let customerId: string | null = null
+    let email: string | null = null
+
+    if (uOrder.customer_no) {
+      let rootCustomerNo = uOrder.customer_no
+      if (tables.has_profile) {
+        const {
+          rows: [prof],
+        } = await db.query<{
+          customer_no: string
+          primary_medusa_customer_id: string | null
+        }>(
+          `WITH RECURSIVE lineage AS (
+             SELECT customer_no, merged_into_customer_no, primary_medusa_customer_id, 0 AS depth
+               FROM public.d4u_customer_profile
+              WHERE customer_no = $1
+             UNION ALL
+             SELECT p.customer_no, p.merged_into_customer_no, p.primary_medusa_customer_id, l.depth + 1
+               FROM public.d4u_customer_profile p
+               JOIN lineage l ON p.customer_no = l.merged_into_customer_no
+              WHERE l.merged_into_customer_no IS NOT NULL AND l.depth < 16
+           )
+           SELECT customer_no, primary_medusa_customer_id
+             FROM lineage
+            WHERE merged_into_customer_no IS NULL
+            ORDER BY depth DESC
+            LIMIT 1`,
+          [uOrder.customer_no],
+        )
+        if (prof) {
+          rootCustomerNo = prof.customer_no
+          customerId = prof.primary_medusa_customer_id ?? null
+        }
       }
+
+      if (tables.has_identity) {
+        const {
+          rows: [ident],
+        } = await db.query<{
+          medusa_customer_id: string | null
+          email_normalized: string | null
+        }>(
+          `SELECT i.medusa_customer_id, i.email_normalized
+             FROM public.d4u_customer_identity i
+            WHERE i.customer_no = ANY($1::text[]) AND i.status = 'active'
+            ORDER BY (i.customer_no = $2) DESC, i.is_primary DESC,
+                     (i.medusa_customer_id IS NOT NULL) DESC, i.created_at, i.id
+            LIMIT 1`,
+          [
+            rootCustomerNo === uOrder.customer_no
+              ? [rootCustomerNo]
+              : [rootCustomerNo, uOrder.customer_no],
+            rootCustomerNo,
+          ],
+        )
+        if (ident) {
+          customerId ??= ident.medusa_customer_id ?? null
+          email ??= ident.email_normalized ?? null
+        }
+      }
+
+      if (!email && customerId && tables.has_customer) {
+        const {
+          rows: [cus],
+        } = await db.query<{ email: string | null }>(
+          `SELECT email FROM customer WHERE id = $1 AND deleted_at IS NULL LIMIT 1`,
+          [customerId],
+        )
+        email = cus?.email ?? null
+      }
+    }
+
+    if ((!customerId || !email) && uOrder.medusa_order_id && tables.has_order) {
+      const {
+        rows: [linkedNative],
+      } = await db.query<{ customer_id: string | null; email: string | null }>(
+        `SELECT customer_id, email FROM "order" WHERE id = $1 AND deleted_at IS NULL LIMIT 1`,
+        [uOrder.medusa_order_id],
+      )
+      if (linkedNative) {
+        customerId ??= linkedNative.customer_id ?? null
+        email ??= linkedNative.email ?? null
+      }
+    }
+
+    return {
+      order_no: uOrder.order_no,
+      customer_id: customerId,
+      email,
     }
   }
 
