@@ -4,9 +4,11 @@ import type { Pool } from 'pg'
 import { sharedPool } from '../../db/pool'
 import { crmIntegrationAccess } from '../../lib/crm-integration-auth'
 import { registerShutdownHook, trackInFlightRequest } from '../../lib/graceful-shutdown'
-import { staffAudit } from '../../lib/staff-audit'
+import { resolvedSiteCommand, staffAudit } from '../../lib/staff-audit'
 import { registerAdminRoutes, type AdminRoutesOptions } from '../admin'
 import { registerCatalogCliRoutes } from '../admin/catalog-cli'
+import { registerSitePublishRoutes } from '../admin/site-publish'
+import { noteAuditActor } from '../../modules/staff-iam/audit-actor'
 import { registerMarketingHubRoutes } from '../admin/marketing-hub'
 import { registerAdminOrderMediaPdsImportRoutes } from '../admin/order-media'
 import { registerAuthRoutes, type AuthRoutesOptions } from '../auth'
@@ -264,6 +266,16 @@ export function buildFastifyApp(options: FastifyAppOptions = {}): FastifyInstanc
   })
   void app.register(async instance => {
     await registerCatalogCliRoutes(instance)
+  })
+  void app.register(async instance => {
+    await registerSitePublishRoutes(instance, {
+      pool: options.pool ?? sharedPool,
+      audit: (request, user, command) => {
+        const target = getExpressRequest(request)
+        noteAuditActor(target, user)
+        resolvedSiteCommand.set(target, command)
+      },
+    })
   })
   void app.register(async instance => {
     await registerAdminOrderMediaPdsImportRoutes(instance)

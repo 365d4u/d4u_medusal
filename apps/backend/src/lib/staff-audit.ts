@@ -56,6 +56,7 @@ export function markAuditCommitted(req: MedusaRequest) {
 const cliPath = /^\/(admin\/catalog-cli|auth\/staff\/iam\/cli)(?:\/|$)/i
 const siteCliPath = /^\/admin\/catalog-cli\/site(?:\/|$)/i
 const siteCommands = new Set<string>(SITE_PUBLISH_AUDIT_COMMANDS)
+export const resolvedSiteCommand = new WeakMap<object, (typeof SITE_PUBLISH_AUDIT_COMMANDS)[number]>()
 const siteRoutes = /^\/admin\/catalog-cli\/site\/(snapshot|status|previews(?:\/upload-url)?|publish|releases|rollback)\/?$/i
 const payCliPath = /^\/admin\/catalog-cli\/pay(?:\/|$)/i
 const command = /^(?:pay (?:create|list|get|link|resend|void|update-contact)|feeds (?:status|audit|sample|refresh)|tracking (?:schema|audit|rules (?:list|set|validate|preview|publish|rollback)|channels list|channel set|secret set|verify-meta (?:list|set|rm)|test-event|events list|summary|replay|attribution show)|login|logout|whoami|banner (?:list|upload|add|update|schedule|enable|disable|reorder|remove)|pins (?:list|get|validate|set|prepend|remove|clear|diff|publish|revoke|history|rollback)|stories (?:list|get|media upload|validate|draft|prepend|diff|publish|history|rollback|revoke)|storefront config|category (?:schema|update|media upload|page (?:init|get|validate|draft|diff|revoke|publish|history|rollback|reset|revalidate))|landing (?:schema|validate|preview|get|status|refresh|revoke)|(?:catalog|product|category|reviews?|daily|customer-say) (?:get|list)|(?:catalog|reviews|daily) (?:validate|push|status)|catalog taxonomy|(?:catalog|daily) publish|daily unpublish|reviews (?:approve|hide|trash|policy))$/
@@ -206,7 +207,7 @@ export function staffAudit(req: MedusaRequest, res: MedusaResponse, next: () => 
         const resource = hub ? hubTarget(req,rawPath) : target(req,rawPath)
         const errorCode = !hub && status === 403 ? transitionAuditCode(req) : undefined
         const version = cli && req.get('x-d4u-cli-version')
-        const cmd = cli && req.get('x-d4u-cli-command')
+        const cmd = cli && (resolvedSiteCommand.get(req) ?? req.get('x-d4u-cli-command'))
         const validCommand = cmd && cmd.length <= 64 && (siteCliPath.test(path) ? siteCommands.has(cmd) : command.test(cmd))
         const valid = isCatalogCliVersion(version) && version.length <= 32 ? version : null
         const isPay = payCliPath.test(rawPath)
@@ -218,6 +219,7 @@ export function staffAudit(req: MedusaRequest, res: MedusaResponse, next: () => 
           duration_ms:Math.round(performance.now()-start), status_code:status,
           outcome:status === 401 || status === 403 || status === 426 ? 'denied' : status >= 400 ? 'error' : 'success',
           safe_summary_json:{ body_keys:hub ? [] : keys(req.body,isPay), query_keys:hub ? [] : keys(req.query,isPay),
+            ...(siteCliPath.test(path) && {actor_mode:req.get('x-d4u-actor-mode') === 'ai' ? 'ai_assisted' : 'human'}),
             ...(hub && hubFailure(req,resource.route_template,resource.resource_id)),
             ...(status < 400 && nativeProductChanges.get(req)),
             ...(status >= 400 && {error_code:errorCode ?? (status === 426 ? 'CLI_UPGRADE_REQUIRED' : 'HTTP_'+status)}) },

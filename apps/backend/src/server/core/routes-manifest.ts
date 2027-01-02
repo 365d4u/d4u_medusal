@@ -463,12 +463,21 @@ export const STEP3C_FASTIFY_ROUTES: readonly FastifyRouteEntry[] = [
   { pattern: '/webhooks/woo-legacy/:gateway', methods: ['GET', 'POST'] },
 ] as const
 
-/**
- * Complete deterministic manifest of all routes owned by the Fastify coprocess
- * (Step 2A + Step 2B-1 + Step 2B-2 + Step 4B + Step 5A-1 + Step 5A-2A/B + Step 3B + Step 3C).
- * Only requests matching an entry here (and matching an allowed method or CORS preflight for an
- * allowed method) are dispatched to Fastify; every other request passes untouched to Medusa's Express stack.
- */
+// Native-only endpoints have no fallback route.ts. Keep them separate from migration parity checks.
+export const SITE_PUBLISH_ROUTES: readonly FastifyRouteEntry[] = [
+  { pattern: '/admin/catalog-cli/site/snapshot', methods: ['GET'], corsScope: 'admin' },
+  { pattern: '/admin/catalog-cli/site/status', methods: ['GET'], corsScope: 'admin' },
+  { pattern: '/admin/catalog-cli/site/previews/upload-url', methods: ['POST'], corsScope: 'admin' },
+  { pattern: '/admin/catalog-cli/site/previews', methods: ['POST'], corsScope: 'admin' },
+  { pattern: '/admin/catalog-cli/site/previews/:preview_id', methods: ['GET'], corsScope: 'admin' },
+  { pattern: '/admin/catalog-cli/site/publish', methods: ['POST'], corsScope: 'admin' },
+  { pattern: '/admin/catalog-cli/site/approvals/:approval_id', methods: ['GET'], corsScope: 'admin' },
+  { pattern: '/admin/catalog-cli/site/approvals/:approval_id/decision', methods: ['POST'], corsScope: 'admin' },
+  { pattern: '/admin/catalog-cli/site/releases', methods: ['GET'], corsScope: 'admin' },
+  { pattern: '/admin/catalog-cli/site/rollback', methods: ['POST'], corsScope: 'admin' },
+] as const
+
+// Migrated endpoints with a corresponding legacy route.
 export const FASTIFY_COPROCESS_ROUTES: readonly FastifyRouteEntry[] = [
   ...STEP2A_FASTIFY_ROUTES,
   ...STEP2B1_FASTIFY_ROUTES,
@@ -480,6 +489,8 @@ export const FASTIFY_COPROCESS_ROUTES: readonly FastifyRouteEntry[] = [
   ...STEP3B_FASTIFY_ROUTES,
   ...STEP3C_FASTIFY_ROUTES,
 ] as const
+
+export const FASTIFY_ROUTES = [...FASTIFY_COPROCESS_ROUTES, ...SITE_PUBLISH_ROUTES] as const
 
 interface CompiledRoute {
   readonly pattern: string
@@ -512,7 +523,7 @@ export interface RouteMatcher {
   readonly routes: readonly FastifyRouteEntry[]
 }
 
-export function createRouteMatcher(entries: readonly FastifyRouteEntry[] = FASTIFY_COPROCESS_ROUTES): RouteMatcher {
+export function createRouteMatcher(entries: readonly FastifyRouteEntry[] = FASTIFY_ROUTES): RouteMatcher {
   const compiled: Array<{ entry: FastifyRouteEntry; compiled: CompiledRoute }> = entries.map(entry => {
     const allowed = new Set<string>(entry.methods)
     if (allowed.has('GET')) allowed.add('HEAD')

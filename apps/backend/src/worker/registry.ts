@@ -12,6 +12,7 @@ import { graphileTracking, TRACKING_TASK } from '../lib/tracking/queue'
 import { workerCronTasks } from './cron'
 import { task as reviewTask, type Media } from '../lib/review-media/queue'
 import { optimizeReview } from '../lib/review-media/optimize'
+import { buildSitePreview } from './tasks/site-build-preview'
 
 // Comms is hot-configured in PostgreSQL. Register independently of the legacy
 // engine switches so existing task-specific runners keep their original scope.
@@ -28,6 +29,10 @@ export function commsTasks(db:Pool):TaskList {
 
 export function websiteTasks(db: Pool, tracking?: ReturnType<typeof trackingDispatcher>): TaskList {
   const tasks: TaskList = pdsTasks(db)
+  tasks['site.build_preview'] = async payload => {
+    try { await buildSitePreview(db, payload) }
+    catch { throw new Error('Site preview persistence failed') }
+  }
   tasks[reviewTask] = async payload => {
     try { await optimizeReview(db, payload as Media) }
     catch { throw Error('Review media optimization failed') }

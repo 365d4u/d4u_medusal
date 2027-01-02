@@ -16,6 +16,10 @@ export function openStorage() {
     throw new UploadError(503, 'Media uploads are currently unavailable. Please try again later.', 'UPLOAD_UNAVAILABLE')
   }
   const { publicFiles: config } = r2FileOptions()
+  return openR2Storage(config)
+}
+
+export function openR2Storage(config: ReturnType<typeof r2FileOptions>['publicFiles']) {
   if (!config.endpoint || !config.access_key_id || !config.secret_access_key || !config.prefix) {
     throw new UploadError(503, 'Media uploads are currently unavailable. Please try again later.', 'UPLOAD_UNAVAILABLE')
   }

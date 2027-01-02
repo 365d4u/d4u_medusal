@@ -15,37 +15,49 @@ const actors = new WeakMap<object, CliStaffUser>()
 export const cliActor = (req: object) => actors.get(req)
 const unauthorized = (res: MedusaResponse) => res.status(401).json({ message: '会话无效，请运行 d4u login 重新登录' })
 
-export function acceptsCliVersion(req: MedusaRequest, res: MedusaResponse) {
-  res.setHeader('Cache-Control', 'private, no-store')
-  res.setHeader('Referrer-Policy', 'no-referrer')
-  const current = req.get(CATALOG_CLI_VERSION_HEADER)
+export function cliVersionPolicy() {
   const { D4U_CLI_MIN_VERSION: minimum, D4U_CLI_LATEST_VERSION: latest } = process.env
   // Old release overrides cannot lower the compiled floor.
   const minVersion = isCatalogCliVersion(minimum) && compareSemver(minimum,CATALOG_CLI_DEFAULT_MIN_VERSION) > 0
     ? minimum : CATALOG_CLI_DEFAULT_MIN_VERSION
   const release = isCatalogCliVersion(latest) ? latest : DEFAULT_CLI_LATEST_VERSION
   const latestVersion = compareSemver(release, minVersion) < 0 ? minVersion : release
+  return { minVersion, latestVersion }
+}
+
+export function acceptsCliVersion(req: MedusaRequest, res: MedusaResponse) {
+  res.setHeader('Cache-Control', 'private, no-store')
+  res.setHeader('Referrer-Policy', 'no-referrer')
+  const current = req.get(CATALOG_CLI_VERSION_HEADER)
+  const { minVersion, latestVersion } = cliVersionPolicy()
   res.setHeader('X-D4U-CLI-Min-Version', minVersion)
   res.setHeader('X-D4U-CLI-Latest-Version', latestVersion)
   if (!current || current.length > 32 || compareSemver(current, minVersion) < 0) {
+    const details = {
+      current_version: current ?? null, min_version: minVersion, latest_version: latestVersion,
+      upgrade_command: 'd4u upgrade',
+    }
     res.status(426).json({
       code: 'CLI_UPGRADE_REQUIRED',
       message: '当前 d4u CLI 版本过低（需 >= ' + minVersion + '），请先运行 d4u upgrade 升级后再继续操作。',
-      current_version: current ?? null, min_version: minVersion, latest_version: latestVersion,
-      upgrade_command: 'd4u upgrade',
+      ...(req.originalUrl?.startsWith('/admin/catalog-cli/site/') ? { details } : details),
     })
     return false
   }
   return true
 }
 
+export async function resolveCliActor(token?: string) {
+  if (!iamEnabled()) return
+  return (await cliIdentity(iamConfig(), token))?.user
+}
+
 export async function requireCliStaffAuth(req: MedusaRequest, res: MedusaResponse, next: () => void) {
   if (!acceptsCliVersion(req,res)) return
-  if (!iamEnabled()) return unauthorized(res)
   try {
-    const identity = await cliIdentity(iamConfig(), cliAuthorization(req))
-    if (!identity) return unauthorized(res)
-    actors.set(req, identity.user)
+    const actor = await resolveCliActor(cliAuthorization(req))
+    if (!actor) return unauthorized(res)
+    actors.set(req, actor)
   } catch {
     return res.status(503).json({ message: 'Staff directory unavailable' })
   }

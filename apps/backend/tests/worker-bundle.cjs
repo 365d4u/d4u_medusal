@@ -105,7 +105,7 @@ if (require.main === module) {
         export async function runMigrations() {}
         export async function run({taskList, preset}) {
           if (!preset.plugins?.some(p => p.name === 'WebsiteExplicitMigrations')) throw Error('Missing migration guard')
-          for (const task of ['review_media_optimize', 'comms.send_sms', 'tracking.deliver_outbox_event', 'invoice.send_email',
+          for (const task of ['site.build_preview', 'review_media_optimize', 'comms.send_sms', 'tracking.deliver_outbox_event', 'invoice.send_email',
               'paid_notifications.deliver', 'custom_outbox.deliver_event', 'order_center.deliver_event']) {
             if (!taskList[task]) throw Error('Missing task ' + task)
           }

@@ -7,7 +7,6 @@ import http, {
 import type { FastifyInstance } from 'fastify'
 import { buildFastifyApp, type FastifyAppOptions } from './app'
 import {
-  FASTIFY_COPROCESS_ROUTES,
   createRouteMatcher,
   type FastifyRouteEntry,
   type RouteMatcher,
@@ -37,7 +36,7 @@ export function isFastifyCoprocessEnabled(env: NodeJS.ProcessEnv = process.env):
 export function createFastifyCoprocess(options: FastifyCoprocessOptions = {}): FastifyCoprocess {
   const env = options.env ?? process.env
   const isEnabled = options.enabled ?? (() => isFastifyCoprocessEnabled(env))
-  const matcher = createRouteMatcher(options.routes ?? FASTIFY_COPROCESS_ROUTES)
+  const matcher = createRouteMatcher(options.routes)
   const app = buildFastifyApp(options)
 
   let readyApp: FastifyInstance | undefined

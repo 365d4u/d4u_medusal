@@ -1475,6 +1475,19 @@ test('real http.Server Step 2B-2 coprocess: unified-orders, order-media, marketi
   {
     const auditBefore = auditLogs.length
 
+    // Native site routes share the real version, IAM and audit hooks even on denied requests.
+    const siteUrl = base + '/admin/catalog-cli/site/rollback'
+    const siteHeaders = { [CATALOG_CLI_VERSION_HEADER]: '0.17.0', 'x-d4u-actor-mode': 'ai' }
+    assert.equal((await fetch(siteUrl, { method: 'POST' })).status, 426)
+    assert.equal((await fetch(siteUrl, { method: 'POST', headers: { ...siteHeaders, cookie: superCookie } })).status, 401)
+    const siteDenied = await fetch(siteUrl, { method: 'POST', headers: {
+      ...siteHeaders, authorization: 'Bearer ' + limitedCliToken,
+    } })
+    assert.equal(siteDenied.status, 403)
+    assert.equal((await siteDenied.json() as {code:string}).code, 'SITE_PERMISSION_DENIED')
+    assert.ok(auditLogs.some(row => row.actor_id === 'user_limited' && row.cli_command === 'site.rollback' &&
+      row.safe_summary_json.actor_mode === 'ai_assisted' && row.status_code === 403))
+
     // Missing or outdated CLI version -> HTTP 426 CLI_UPGRADE_REQUIRED + version headers + audit denied
     const upgradeMissing = await fetch(`${base}/admin/catalog-cli/banners`)
     assert.equal(upgradeMissing.status, 426)
